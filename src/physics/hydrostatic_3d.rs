@@ -1254,11 +1254,13 @@ where
 
     /// The fluxes of [`Self::with_surface_fluxes`] at time `t` over
     /// `state`'s surface layer, as `[SST, SSS, non-solar, shortwave, E − P]`
-    /// on every column, or `None` if there are none.
+    /// on every column (the fluxes fresh on the columns of `elements` only),
+    /// or `None` if there are none.
     fn surface_fluxes_at(
         &self,
         state: &Solution3D,
         t: f64,
+        elements: Blocks,
     ) -> Option<std::sync::MutexGuard<'_, [Vec<f64>; 5]>> {
         let fluxes = self.surface_fluxes.as_ref()?;
         let mut guard = self
@@ -1291,6 +1293,7 @@ where
                 shortwave,
                 freshwater,
             },
+            elements,
         );
         Some(guard)
     }
@@ -2868,7 +2871,7 @@ where
         dt: f64,
         drag: StepDrag<'_>,
     ) {
-        let fluxes = self.surface_fluxes_at(state, t + 0.5 * dt);
+        let fluxes = self.surface_fluxes_at(state, t + 0.5 * dt, elements);
         let tracers =
             fluxes.as_deref().map(
                 |[_, _, nonsolar, shortwave, freshwater]| SurfaceTracerFluxes {

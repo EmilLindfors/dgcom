@@ -92,19 +92,35 @@ impl Terms {
 /// non-solar loss growing with the SST, a shortwave varying from node to
 /// node, an E − P growing with the SSS. A device that evaluated them over
 /// another surface or at another time would give other values. Without
-/// `sst`, the non-solar flux is a uniform 10 °C surface's.
+/// `sst`, the non-solar flux is a uniform 10 °C surface's. Only the asked
+/// elements' nodes are written, as `GriddedSurfaceFluxes` writes them: a
+/// device that asked for other elements than its vertical step's would read
+/// another time's fluxes.
 struct SeaSurfaceFluxes {
     sst: bool,
 }
 
 impl SurfaceFluxes3D for SeaSurfaceFluxes {
-    fn surface_fluxes_into(&self, t: f64, surface: SeaSurface<'_>, fluxes: SurfaceFluxFields<'_>) {
+    fn surface_fluxes_into(
+        &self,
+        t: f64,
+        surface: SeaSurface<'_>,
+        fluxes: SurfaceFluxFields<'_>,
+        elements: dgcom::solver::Blocks<'_>,
+    ) {
         let hour = (t / 3600.0).sin();
-        for (i, (&sst, sss)) in surface.temperature.iter().zip(surface.salinity).enumerate() {
-            let sst = if self.sst { sst } else { 10.0 };
-            fluxes.nonsolar[i] = -80.0 - 15.0 * (sst - 10.0) + 20.0 * hour;
-            fluxes.shortwave[i] = 300.0 * (1.0 + hour) * (i % 9) as f64 / 8.0;
-            fluxes.freshwater[i] = 2e-5 * (sss - 33.0);
+        let nn = surface.temperature.len() / elements.n();
+        for k in elements.iter() {
+            for i in k * nn..(k + 1) * nn {
+                let sst = if self.sst {
+                    surface.temperature[i]
+                } else {
+                    10.0
+                };
+                fluxes.nonsolar[i] = -80.0 - 15.0 * (sst - 10.0) + 20.0 * hour;
+                fluxes.shortwave[i] = 300.0 * (1.0 + hour) * (i % 9) as f64 / 8.0;
+                fluxes.freshwater[i] = 2e-5 * (surface.salinity[i] - 33.0);
+            }
         }
     }
 }

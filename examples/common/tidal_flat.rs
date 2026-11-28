@@ -190,7 +190,13 @@ impl SourceTerm2D for RockingForce {
 struct Weather(Config);
 
 impl SurfaceFluxes3D for Weather {
-    fn surface_fluxes_into(&self, t: f64, surface: SeaSurface<'_>, fluxes: SurfaceFluxFields<'_>) {
+    fn surface_fluxes_into(
+        &self,
+        t: f64,
+        surface: SeaSurface<'_>,
+        fluxes: SurfaceFluxFields<'_>,
+        _elements: dgcom::solver::Blocks<'_>,
+    ) {
         for (((q_ns, q_sw), f), &sst) in fluxes
             .nonsolar
             .iter_mut()
