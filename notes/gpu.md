@@ -1102,6 +1102,14 @@ A probe build counted the element layers `kuzmin_limit` sends on to their vertex
 
 An experiment (not kept; `output/pernode/r4_experiment.patch`): `advect_horizontal`'s wet paths on the pairs of a common GLL line only (54 half-terms for 81 pairs, D from the 1D operator) and each face jump lifted into its face node alone. Frøya's 2 h: 30.7, 30.8 → 30.2, 30.2 s, **−1.8 %**: the kernel −29 %, as its FP64 count falls (the dense pair shares one `{{q}}` and both accumulations between the r and s terms, so splitting it saves a third, not two thirds; the face lift was a fifth of the kernel). The rest of R4 (`layer_divergence`, `reference_edges`, `pressure_gradient`) would add ≈ 2 %: about the modelled −4 % for Frøya. It leaves the CPU's bits in the 3D transport (D_r's 4.4e-16 off the lines), so `transport3d`, `step3d` and the 3D case gates would judge within tolerances. Worth it with the CPU's D built as the tensor product (both backends' bits shared again, and the CPU's pair loops gain as P2.2 says), which changes every run's bits once: a decision to take, not a GPU kernel. The face lift alone keeps the bits but for a zero's sign (`d − (+0·jump)` where `d` is −0), ≈ 0.7 %.
 
+### Two cuts that keep the bits (`perf/gpu-bit-identical-cuts`)
+
+- **The face lift at its face node.** `subcell_divergence`, `layer_divergence` and `advect_horizontal` lifted each face jump into all nine nodes, though the GLL lift is zero but at the face node (`DGOperators2D::lift`: the face mass over the diagonal mass, both exact there), as `pressure_gradient` and the viscosity already did: 12 × 8 multiply-adds of zero a field and face set.
+- **`damp_node` without a division where nothing damps.** With no friction or cages and a node at least `h_dry` deep the rate is 0 and the factor `1/(1 + Δt·0)` is 1 exactly: the 3D pass's 2D module (its drags are the pass's own) divided by it at every node and stage. Shared with the CPU, whose bits stay too.
+- **The same bits** without contraction: `transport3d`, `step3d`, `pass3d`, `nest`, `phase1` bit for bit, and Frøya's first hour from both builds the same bytes. The FMA build fuses differently around the changed code: its stations move by ≈ 1e-14 of their values.
+- **Measured** (A is the surface-flux branch): 30.7, 30.7 → 30.1, 30.1 s, **−2.0 %**.
+- **Counted for the next**: `sloping_frequencies` measures only 17–85 of Frøya's 9,848 elements a coarse step, yet takes 34 ms: one thread's serial power iteration (40 iterations over 36 pairs × 20 levels) in its slice of a global scratch. A warp per element, its lanes over the levels and the sums gathered in the CPU's order, keeps the bits and has ≈ 0.5 ms of FP64 work.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:
