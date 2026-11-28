@@ -1118,7 +1118,9 @@ An experiment (not kept; `output/pernode/r4_experiment.patch`): `advect_horizont
 
 ### The stack on Frøya's 2 h (RTX 4060)
 
-`main` 34.2 s → 32.3 (the band) → 30.7 (the surface fluxes) → 30.1 (the cuts) → **29.7 s: −13 %, 17.1 → 14.9 s per model hour**. In the profile of the first half hour the span falls from 8.06 to 7.11 s; the largest kernels are now the pass's `edge_fluxes_hll` (8.6 %), `kuzmin_limit` (8.1), `pass_stage_lts` (7.4), `advect_vertical` (7.3), `element_rhs_volume` (7.0), `subcell_terms` (6.9), `reference_edges` (6.3), all FP64-bound but `kuzmin_limit` (its patches' height brackets); the device waits 0.23 s before `vertical_columns` (the sea surface's download behind the queue, and the host's fluxes of the level).
+`main` 34.2 s → 32.3 (the band) → 30.7 (the surface fluxes) → 30.1 (the cuts) → **29.7 s: −13 %, 17.1 → 14.9 s per model hour**.
+
+**The 71 h** (3 levels, 120 s cap, weather, alone on the card; `output/pernode/stack71_120`) against the run after the subcell fix (`output/radical/drift/runs/subcell_lts3_120`): **1,489.1 → 1,281.4 s, 21.0 → 18.0 s per model hour (−14 %)**, the same 2,130 coarse steps and end volume. Mausund the same to the printed digits (centred RMSE 5.7 cm, bias +2.5 cm, r 0.9980; daily 3.7–7.3 against 3.7–7.4 cm). `norkyst_profiles_3d` at the NorKyst point, Kattholmen and Frohavet: every depth mean and M2 ellipse the same digits, T and S biases and RMSEs within 0.01, the mean currents within 0.001 m/s, the bed layer's T range within 0.02 °C: the FMA build's round-off of the cuts, grown over three days. In the profile of the first half hour the span falls from 8.06 to 7.11 s; the largest kernels are now the pass's `edge_fluxes_hll` (8.6 %), `kuzmin_limit` (8.1), `pass_stage_lts` (7.4), `advect_vertical` (7.3), `element_rhs_volume` (7.0), `subcell_terms` (6.9), `reference_edges` (6.3), all FP64-bound but `kuzmin_limit` (its patches' height brackets); the device waits 0.23 s before `vertical_columns` (the sea surface's download behind the queue, and the host's fluxes of the level).
 
 ## On the RTX PRO 6000: what to run and what to record
 
