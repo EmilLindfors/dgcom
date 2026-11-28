@@ -10,9 +10,9 @@
 //! [`Statics3D`]'s tables). The elements whose bound comes near the step the
 //! others allow have their frequency measured (`sloping_level_frequency_of`,
 //! a power iteration): they are listed on the device and taken by a fixed
-//! grid, each thread with its own scratch in global memory (as a thread's
-//! stack the 5·NN·levels numbers would reserve gigabytes over the card). The
-//! static bounds (Coriolis, a viscosity without Smagorinsky) are the host's,
+//! grid of warps, a warp an element and a lane a level, every sum over the
+//! element's values gathered from the lanes in the CPU's order
+//! (`warp_frequency`; at most 32 levels). The static bounds (Coriolis, a viscosity without Smagorinsky) are the host's,
 //! once; Smagorinsky's largest viscosity of every element is the device's
 //! viscosity module's (`Viscosity3D::largest`). Every per-element step comes
 //! to the host, which takes the smallest with its element in the CPU's order
@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use cuda_core::DeviceBuffer;
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
-use cuda_device::{DisjointSlice, kernel, thread};
+use cuda_device::{DisjointSlice, device, kernel, thread, warp};
 use cuda_host::cuda_module;
 use dgcom::boundary::SWEBoundaryCondition2D;
 use dgcom::physics::{
@@ -37,7 +37,7 @@ use dgcom::physics::{
 };
 use dgcom::solver::SWESolution2D;
 use dgcom::solver::rhs::baroclinic::{
-    ElementReference, SlopingElement, sloping_level_frequency_of, sloping_level_rate_of,
+    ElementReference, SlopingElement, has_residual, sloping_level_rate_of,
 };
 use dgcom::solver::rhs::subcells::subcell_slot;
 use dgcom::solver::rhs::{viscous_dt, viscous_metric};
@@ -50,9 +50,18 @@ use crate::swe2d::{Gpu, N1, NN};
 use crate::three_d::{COLUMN_BLOCK, NSUB, Statics3D, launch};
 use crate::viscosity::Viscosity3D;
 
-/// Threads of the frequencies' grid: each takes every this many'th listed
-/// element, with scratch for one.
-const FREQUENCY_THREADS: usize = 2048;
+/// Warps of the frequencies' grid: each takes every this many'th listed
+/// element.
+const FREQUENCY_WARPS: usize = 256;
+
+/// The lanes of a warp: a measured element's levels, one each, so at most
+/// this many.
+pub const LANES: usize = 32;
+
+/// The pairs `(i, j)`, `i < j`, of an element's nodes: two a lane at most,
+/// a bit each of a `u64`.
+const PAIRS: usize = NN * (NN - 1) / 2;
+const _: () = assert!(PAIRS <= 2 * LANES && PAIRS <= 64);
 
 /// Element `k` as dgcom's sloping-level bounds read it, from [`Statics3D`]'s
 /// tables and the state's free surface.
@@ -284,14 +293,336 @@ pub mod kernels_bound {
         }
     }
 
-    /// The listed elements' steps `limit / frequency`
-    /// (`sloping_level_frequency_of` about the reference `density`,
-    /// `stratification`, `residual`), a fixed grid of `threads` taking every
-    /// `threads`'th of them, thread `t` with the scratch from
-    /// `t·5·NN·nl` of `scratch`.
+    /// A pair `(i, j)`, `i < j`, of an element's nodes, as
+    /// `sloping_level_frequency_of` forms it: `½√(m_i D_i)` times the pair's
+    /// coefficients from `i` and from `j`, and `η_j − η_i`, `D_j − D_i`.
+    #[derive(Clone, Copy, Default)]
+    pub struct PairTerms {
+        ax: f64,
+        ay: f64,
+        bx: f64,
+        by: f64,
+        d_eta: f64,
+        d_depth: f64,
+    }
+
+    /// Pair `p`'s nodes, the pairs `(i, j)`, `i < j`, in the CPU's order.
+    #[device]
+    #[allow(unused_attributes)]
+    #[inline(always)]
+    fn pair_nodes(p: usize) -> (usize, usize) {
+        let (mut q, mut nodes) = (0, (0, 0));
+        for i in 0..NN {
+            for j in 0..NN {
+                if j > i {
+                    if q == p {
+                        nodes = (i, j);
+                    }
+                    q += 1;
+                }
+            }
+        }
+        nodes
+    }
+
+    /// The terms of pair `(i, j)` of `e`.
+    #[inline(always)]
+    fn pair_terms(e: &DeviceElement<'_>, i: usize, j: usize) -> PairTerms {
+        let depth = |n: usize| e.eta(n) - e.bed(n);
+        let [(dx_ij, dy_ij), (dx_ji, dy_ji)] = e.pair(i, j);
+        let at_i = 0.5 * (e.node_mass(i) * depth(i)).sqrt();
+        let at_j = 0.5 * (e.node_mass(j) * depth(j)).sqrt();
+        PairTerms {
+            ax: at_i * dx_ij,
+            ay: at_i * dy_ij,
+            bx: at_j * dx_ji,
+            by: at_j * dy_ji,
+            d_eta: e.eta(j) - e.eta(i),
+            d_depth: depth(j) - depth(i),
+        }
+    }
+
+    /// Pair `p`'s terms from the lane that holds them (lane `p % 32`, its
+    /// `held[p / 32]`).
+    #[inline(always)]
+    fn shared_terms(held: &[PairTerms; 2], p: usize) -> PairTerms {
+        let (h, lane) = (&held[p / LANES], (p % LANES) as u32);
+        let from = |v: f64| warp::shuffle_f64_sync(u32::MAX, v, lane);
+        PairTerms {
+            ax: from(h.ax),
+            ay: from(h.ay),
+            bx: from(h.bx),
+            by: from(h.by),
+            d_eta: from(h.d_eta),
+            d_depth: from(h.d_depth),
+        }
+    }
+
+    /// `sum` plus every level's `value` (lane `l`'s, `l < nl`) in level
+    /// order: each lane the same bits.
+    #[inline(always)]
+    fn add_levels(mut sum: f64, value: f64, nl: usize) -> f64 {
+        for l in 0..nl {
+            sum += warp::shuffle_f64_sync(u32::MAX, value, l as u32);
+        }
+        sum
+    }
+
+    /// `√Σ x²` over an element's values (`x` a lane's nodes at its level),
+    /// node by node and level by level within it from −0, as `f64`'s `Sum`
+    /// adds them on the CPU.
+    #[device]
+    #[allow(unused_attributes)]
+    #[inline(always)]
+    fn warp_norm(x: &[f64; NN], nl: usize) -> f64 {
+        let mut sum = -0.0;
+        #[unroll]
+        for i in 0..NN {
+            sum = add_levels(sum, x[i] * x[i], nl);
+        }
+        sum.sqrt()
+    }
+
+    /// One lane's level of an element (a level of `sloping_level_frequency_of`'s
+    /// per-element arrays): its nodes' density, stratification, `n/√(m D)`
+    /// (`tangent`) and `s n √(m D Δσ)/W` (`taken`), the level's `√Δσ` and
+    /// `σ`, and the element's pairs (`valid`, a bit per pair; `held`, the
+    /// terms of the pairs this lane holds).
+    pub struct LaneLevel {
+        density: [f64; NN],
+        stratification: [f64; NN],
+        tangent: [f64; NN],
+        taken: [f64; NN],
+        root: f64,
+        sigma: f64,
+        valid: u64,
+        held: [PairTerms; 2],
+        nl: usize,
+    }
+
+    /// `e √Δσ` of pair `(i, j)` at the lane's level (`error` of
+    /// `sloping_level_frequency_of`).
+    #[inline(always)]
+    fn level_error(v: &LaneLevel, i: usize, j: usize, dz: f64) -> f64 {
+        v.root
+            * (2.0 * (v.density[j] - v.density[i])
+                + (v.stratification[i] + v.stratification[j]) * dz)
+    }
+
+    /// `v ← Bᵀ r` of `sloping_level_frequency_of` at the lane's level.
+    #[device]
+    #[allow(unused_attributes)]
+    #[inline(always)]
+    fn transpose(v: &LaneLevel, anomaly: &[f64; NN], vx: &mut [f64; NN], vy: &mut [f64; NN]) {
+        #[unroll]
+        for i in 0..NN {
+            vx[i] = 0.0;
+            vy[i] = 0.0;
+        }
+        let mut moved = -0.0;
+        #[unroll]
+        for i in 0..NN {
+            moved = add_levels(moved, v.taken[i] * anomaly[i], v.nl);
+        }
+        let mut p = 0;
+        #[unroll]
+        for i in 0..NN {
+            #[unroll]
+            for j in 0..NN {
+                if j <= i {
+                    continue;
+                }
+                let q = p;
+                p += 1;
+                if v.valid & (1 << q) == 0 {
+                    continue;
+                }
+                let t = shared_terms(&v.held, q);
+                let dz = t.d_eta + v.sigma * t.d_depth;
+                let w = (v.tangent[i] * anomaly[i] + v.tangent[j] * anomaly[j]) * dz
+                    - moved * level_error(v, i, j, dz);
+                vx[i] += t.ax * w;
+                vy[i] += t.ay * w;
+                vx[j] -= t.bx * w;
+                vy[j] -= t.by * w;
+            }
+        }
+    }
+
+    /// `r ← B v` of `sloping_level_frequency_of` at the lane's level, and
+    /// the sum `made` over the element's pairs and levels.
+    #[device]
+    #[allow(unused_attributes)]
+    #[inline(always)]
+    fn forward(v: &LaneLevel, vx: &[f64; NN], vy: &[f64; NN], anomaly: &mut [f64; NN]) -> f64 {
+        #[unroll]
+        for i in 0..NN {
+            anomaly[i] = 0.0;
+        }
+        let mut made = 0.0;
+        let mut p = 0;
+        #[unroll]
+        for i in 0..NN {
+            #[unroll]
+            for j in 0..NN {
+                if j <= i {
+                    continue;
+                }
+                let q = p;
+                p += 1;
+                if v.valid & (1 << q) == 0 {
+                    continue;
+                }
+                let t = shared_terms(&v.held, q);
+                let half = (t.ax * vx[i] + t.ay * vy[i]) - (t.bx * vx[j] + t.by * vy[j]);
+                let dz = t.d_eta + v.sigma * t.d_depth;
+                anomaly[i] += v.tangent[i] * dz * half;
+                anomaly[j] += v.tangent[j] * dz * half;
+                made = add_levels(made, half * level_error(v, i, j, dz), v.nl);
+            }
+        }
+        made
+    }
+
+    /// dgcom's `sloping_level_frequency_of` of `e` by a warp, a lane per
+    /// level (`lane`'s level `min(lane, nl − 1)`: the lanes past the levels
+    /// repeat the last and are no lane's source): each lane holds its
+    /// level's per-element values in registers, the pairs' terms are
+    /// computed once and shared by the lane holding each, and every sum
+    /// over the element's values is gathered from the lanes in the CPU's
+    /// order (node by node, level by level within it), so that every lane
+    /// has the CPU's bits of it.
+    #[device]
+    #[allow(unused_attributes)]
+    #[inline(always)]
+    fn warp_frequency(
+        e: &DeviceElement<'_>,
+        r: ElementReference<'_>,
+        sigma_rho: &[f64],
+        d_sigma: &[f64],
+        nl: usize,
+        lane: usize,
+        buoyancy: f64,
+        min_column_depth: f64,
+    ) -> Option<f64> {
+        let depth = |i: usize| e.eta(i) - e.bed(i);
+        let mut deep = true;
+        #[unroll]
+        for i in 0..NN {
+            deep &= depth(i) >= min_column_depth;
+        }
+        if !deep {
+            return None;
+        }
+        let l = lane.min(nl - 1);
+        let mut v = LaneLevel {
+            density: [0.0; NN],
+            stratification: [0.0; NN],
+            tangent: [0.0; NN],
+            taken: [0.0; NN],
+            root: d_sigma[l].sqrt(),
+            sigma: sigma_rho[l],
+            valid: 0,
+            held: [PairTerms::default(); 2],
+            nl,
+        };
+        let mut residual = [0.0; NN];
+        #[unroll]
+        for i in 0..NN {
+            let c = i * nl + l;
+            v.density[i] = r.density[c];
+            v.stratification[i] = r.stratification[c];
+            residual[i] = r.residual[c];
+        }
+        let (mut weight, mut scale, mut mean_weight) = (0.0, 0.0, 0.0);
+        #[unroll]
+        for i in 0..NN {
+            let volume = e.node_mass(i) * depth(i);
+            let gamma = v.stratification[i].max(0.0);
+            v.tangent[i] = (buoyancy * gamma / volume).sqrt();
+            weight = add_levels(weight, volume * d_sigma[l] * gamma * residual[i], nl);
+            scale = add_levels(scale, volume * d_sigma[l] * gamma * gamma, nl);
+            mean_weight = add_levels(mean_weight, volume * d_sigma[l] * gamma, nl);
+        }
+        if mean_weight <= 0.0 {
+            return Some(0.0);
+        }
+        let shaped = has_residual(weight, scale);
+        let weight = if shaped { weight } else { mean_weight };
+        #[unroll]
+        for i in 0..NN {
+            let volume = e.node_mass(i) * depth(i);
+            let shape = if shaped { residual[i] } else { 1.0 };
+            v.taken[i] = shape * v.tangent[i] * volume * v.root / weight;
+        }
+        // The pairs: which are kept, and the terms of this lane's
+        let mut p = 0;
+        #[unroll]
+        for i in 0..NN {
+            #[unroll]
+            for j in 0..NN {
+                if j <= i {
+                    continue;
+                }
+                if !(e.apart(i, j) && e.apart(j, i)) {
+                    v.valid |= 1 << p;
+                }
+                p += 1;
+            }
+        }
+        for slot in 0..2 {
+            let p = slot * LANES + lane;
+            if p < PAIRS {
+                let (i, j) = pair_nodes(p);
+                v.held[slot] = pair_terms(e, i, j);
+            }
+        }
+        // Start from the anomaly n: every stratified row, in phase
+        let mut anomaly = [0.0; NN];
+        #[unroll]
+        for i in 0..NN {
+            anomaly[i] = (buoyancy * v.stratification[i].max(0.0)).sqrt();
+        }
+        let (mut vx, mut vy) = ([0.0; NN], [0.0; NN]);
+        transpose(&v, &anomaly, &mut vx, &mut vy);
+        let mut frequency = 0.0_f64;
+        for iteration in 0..40 {
+            // (the squares as products: `powi(2)`'s bits)
+            let (norm_x, norm_y) = (warp_norm(&vx, nl), warp_norm(&vy, nl));
+            let length = (norm_x * norm_x + norm_y * norm_y).sqrt();
+            if length == 0.0 {
+                return Some(frequency);
+            }
+            #[unroll]
+            for i in 0..NN {
+                vx[i] /= length;
+                vy[i] /= length;
+            }
+            let made = forward(&v, &vx, &vy, &mut anomaly);
+            #[unroll]
+            for i in 0..NN {
+                anomaly[i] -= v.taken[i] * made;
+            }
+            let last = frequency;
+            frequency = warp_norm(&anomaly, nl);
+            if iteration >= 2 && (frequency - last).abs() <= 3e-4 * frequency {
+                break;
+            }
+            transpose(&v, &anomaly, &mut vx, &mut vy);
+        }
+        Some(frequency)
+    }
+
+    /// The listed elements' steps `limit / frequency` (dgcom's
+    /// `sloping_level_frequency_of` about the reference `density`,
+    /// `stratification`, `residual`), a warp per element ([`warp_frequency`]:
+    /// a lane per level, at most 32), a fixed grid of `warps` warps taking
+    /// every `warps`'th of them. A thread per element ran the power
+    /// iteration alone through a scratch in global memory: on Frøya 34 ms a
+    /// coarse step for its 17–85 elements.
     #[kernel]
     pub fn sloping_frequencies(
-        threads: u32,
+        warps: u32,
         nl: u32,
         limit: f64,
         buoyancy: f64,
@@ -313,19 +644,14 @@ pub mod kernels_bound {
         density: &[f64],
         stratification: &[f64],
         residual: &[f64],
-        scratch: *mut f64,
         mut steps: DisjointSlice<f64>,
     ) {
         let t = thread::index_1d().get();
-        let (threads, nl) = (threads as usize, nl as usize);
-        let (sigma_rho, d_sigma) = (&sigma_rho[..nl], &d_sigma[..nl]);
+        let (in_grid, lane) = (t / LANES, t % LANES);
+        let (warps, nl) = (warps as usize, nl as usize);
         let per_element = NN * nl;
-        // SAFETY: `scratch` holds `5·NN·nl` numbers for each of `threads`
-        // threads; thread t alone touches its own.
-        let scratch = unsafe {
-            core::slice::from_raw_parts_mut(scratch.add(t * 5 * per_element), 5 * per_element)
-        };
-        let mut c = t;
+        // The element is the warp's: every lane takes the same turns
+        let mut c = in_grid;
         while c < count[0] as usize {
             let k = candidates[c] as usize;
             let element = DeviceElement {
@@ -342,7 +668,7 @@ pub mod kernels_bound {
                 sub_metric,
             };
             let block = k * per_element..(k + 1) * per_element;
-            let frequency = sloping_level_frequency_of(
+            let frequency = warp_frequency(
                 &element,
                 ElementReference {
                     density: &density[block.clone()],
@@ -351,18 +677,22 @@ pub mod kernels_bound {
                 },
                 sigma_rho,
                 d_sigma,
+                nl,
+                lane,
                 buoyancy,
                 min_column_depth,
-                scratch,
             );
-            // A listed element has no thin column (`sloping_steps`)
-            let dt = match frequency {
-                Some(frequency) => limit / frequency,
-                None => f64::NAN,
-            };
-            // SAFETY: an element is listed once.
-            unsafe { *steps.get_unchecked_mut(k) = dt };
-            c += threads;
+            if lane == 0 {
+                // A listed element has no thin column (`sloping_steps`)
+                let dt = match frequency {
+                    Some(frequency) => limit / frequency,
+                    None => f64::NAN,
+                };
+                // SAFETY: an element is listed once, and its warp's lane 0
+                // alone writes it.
+                unsafe { *steps.get_unchecked_mut(k) = dt };
+            }
+            c += warps;
         }
     }
 }
@@ -403,8 +733,6 @@ pub struct Bound3D {
     /// The elements whose frequency is measured, and how many
     candidates: DeviceBuffer<u32>,
     count: DeviceBuffer<u32>,
-    /// The frequencies' scratch (empty without a reference)
-    scratch: DeviceBuffer<f64>,
     /// Coriolis's bound (static), and every element's
     coriolis: TimeStepLimit,
     coriolis_each: Vec<f64>,
@@ -418,7 +746,8 @@ pub struct Bound3D {
 
 impl Bound3D {
     /// The bound of `physics` on `statics`' mesh, with or without a
-    /// reference (`reference`: the frequencies' scratch).
+    /// reference (`reference`: the sloping levels' frequencies, a warp's
+    /// lane per level, so at most [`LANES`] levels).
     pub fn new<BC: SWEBoundaryCondition2D>(
         gpu: &Arc<Gpu>,
         statics: &Statics3D,
@@ -427,6 +756,12 @@ impl Bound3D {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let st = &gpu.stream;
         let (ne, nl) = (statics.n_elements, statics.n_levels);
+        if reference && nl > LANES {
+            return Err(format!(
+                "{nl} levels: the device measures the sloping levels' frequency on at most {LANES}"
+            )
+            .into());
+        }
         let (mesh, geom) = (&physics.mesh, &physics.geom);
         let lengths: Vec<f64> = (0..ne * NN)
             .map(|idx| inverse_length(geom, idx / NN, idx % NN))
@@ -469,11 +804,6 @@ impl Bound3D {
             steps: zeros(ne)?,
             candidates: DeviceBuffer::zeroed(st, ne)?,
             count: DeviceBuffer::zeroed(st, 1)?,
-            scratch: zeros(if reference {
-                FREQUENCY_THREADS * 5 * NN * nl
-            } else {
-                0
-            })?,
             coriolis,
             coriolis_each,
             needed: zeros(ne)?,
@@ -707,7 +1037,7 @@ impl Bound3D {
         let needed_each = if each { &self.needed } else { &none };
         self.count.copy_from_host(st, &[0])?;
         // SAFETY: as above; `count` is a u32 the atomics alone touch, and
-        // `scratch` holds `FREQUENCY_THREADS` threads' (`Self::new`).
+        // the frequencies' grid is whole warps (`LANES` divides the block).
         unsafe {
             m.sloping_steps(
                 st,
@@ -726,8 +1056,8 @@ impl Bound3D {
             )?;
             m.sloping_frequencies(
                 st,
-                launch(FREQUENCY_THREADS, COLUMN_BLOCK),
-                FREQUENCY_THREADS as u32,
+                launch(FREQUENCY_WARPS * LANES, COLUMN_BLOCK),
+                FREQUENCY_WARPS as u32,
                 nl,
                 limit,
                 buoyancy,
@@ -749,7 +1079,6 @@ impl Bound3D {
                 &fields.density,
                 &fields.stratification,
                 &fields.residual,
-                self.scratch.cu_deviceptr() as *mut f64,
                 &mut self.steps,
             )?;
         }
