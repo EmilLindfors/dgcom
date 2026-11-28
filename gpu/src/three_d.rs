@@ -229,6 +229,8 @@ fn subcell_divergence(
     for i in 0..NN {
         d[i] *= jinv[k * NN + i];
     }
+    // The GLL lift is zero but at the face node itself
+    // (`DGOperators2D::lift`: the face mass over the diagonal mass)
     #[unroll]
     for f in 0..4 {
         #[unroll]
@@ -236,11 +238,7 @@ fn subcell_divergence(
             let node = face_node(f, fi);
             let g = fnode[(k * 4 + f) * N1 + fi];
             let jump = g[0] * fx[node] + g[1] * fy[node] - f_star[f * N1 + fi];
-            #[unroll]
-            for i in 0..NN {
-                let lift = g[2] * lift[(f * NN + i) * N1 + fi];
-                d[i] -= lift * jump;
-            }
+            d[node] -= g[2] * lift[(f * NN + node) * N1 + fi] * jump;
         }
     }
     d
@@ -590,6 +588,7 @@ pub mod kernels3d {
                     d[i] = scale * (a + acc);
                 }
             }
+            // The GLL lift is zero but at the face node itself
             #[unroll]
             for f in 0..4 {
                 #[unroll]
@@ -598,11 +597,7 @@ pub mod kernels3d {
                     let s = (k * 4 + f) * N1 + fi;
                     let g = fnode[s];
                     let jump = g[0] * q_u[node] + g[1] * q_v[node] - face[s * nl + l];
-                    #[unroll]
-                    for i in 0..NN {
-                        let lift = g[2] * lift[(f * NN + i) * N1 + fi];
-                        d[i] -= lift * jump;
-                    }
+                    d[node] -= g[2] * lift[(f * NN + node) * N1 + fi] * jump;
                 }
             }
         }
@@ -897,7 +892,8 @@ pub mod kernels3d {
                 }
             }
             // The face terms, field a's then field b's (each a node's in the
-            // CPU's order of faces and face nodes)
+            // CPU's order of faces and face nodes); the GLL lift is zero but
+            // at the face node itself
             #[unroll]
             for field in 0..2 {
                 let (phi, f_star) = if field == 0 {
@@ -914,14 +910,11 @@ pub mod kernels3d {
                         let g = fnode[s];
                         let normal = g[0] * q_u[node] + g[1] * q_v[node];
                         let jump = normal * phi[node] - f_star[f * N1 + fi];
-                        #[unroll]
-                        for i in 0..NN {
-                            let lift = g[2] * lift[(f * NN + i) * N1 + fi];
-                            if field == 0 {
-                                da[i] -= lift * jump;
-                            } else {
-                                db[i] -= lift * jump;
-                            }
+                        let lift = g[2] * lift[(f * NN + node) * N1 + fi];
+                        if field == 0 {
+                            da[node] -= lift * jump;
+                        } else {
+                            db[node] -= lift * jump;
                         }
                     }
                 }

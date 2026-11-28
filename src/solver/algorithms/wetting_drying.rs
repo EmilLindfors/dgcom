@@ -356,6 +356,12 @@ pub fn damp_node<F: BottomFriction2D + ?Sized>(
     if let Some(wet_dry) = wet_dry {
         rate += wet_dry.thin_layer_rate(h);
     }
+    // No damping (no friction or cages, a node at least h_dry deep): the
+    // factor would be 1 exactly, so the division is spared (a division is a
+    // dozen FP64 instructions on a GPU)
+    if rate == 0.0 {
+        return;
+    }
     // rate may be +inf (factor 0); dt > 0 keeps dt·rate from being NaN
     let factor = 1.0 / (1.0 + dt * rate);
     *hu *= factor;
