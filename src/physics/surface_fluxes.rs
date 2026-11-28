@@ -28,6 +28,8 @@
 //! [`crate::source::GriddedSurfaceFluxes`] (the COARE 3.5 bulk formulae on a
 //! weather model's fields), and anything with a closed form for tests.
 
+use crate::solver::Blocks;
+
 /// Every column's surface layer (`[element][node]`).
 #[derive(Clone, Copy, Debug)]
 pub struct SeaSurface<'a> {
@@ -51,8 +53,17 @@ pub struct SurfaceFluxFields<'a> {
 
 /// Surface heat and freshwater fluxes on the mesh nodes.
 pub trait SurfaceFluxes3D: Send + Sync {
-    /// Overwrite `fluxes` (one entry per mesh node, `[element][node]`) with
-    /// the fluxes at simulation time `t` over a sea whose surface layer is
-    /// `surface`.
-    fn surface_fluxes_into(&self, t: f64, surface: SeaSurface<'_>, fluxes: SurfaceFluxFields<'_>);
+    /// Overwrite `fluxes` (one entry per mesh node, `[element][node]`) at
+    /// the nodes of `elements` with the fluxes at simulation time `t` over a
+    /// sea whose surface layer is `surface`; the other nodes' entries may be
+    /// left as they are. A node's fluxes are its own column's, so the
+    /// vertical step of some elements (a level of local time stepping) asks
+    /// for theirs alone.
+    fn surface_fluxes_into(
+        &self,
+        t: f64,
+        surface: SeaSurface<'_>,
+        fluxes: SurfaceFluxFields<'_>,
+        elements: Blocks<'_>,
+    );
 }

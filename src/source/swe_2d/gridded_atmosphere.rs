@@ -70,8 +70,8 @@ use crate::mesh::Mesh2D;
 use crate::operators::DGOperators2D;
 use crate::physics::air_sea::{AirState, Coare35};
 use crate::physics::{SeaSurface, SurfaceFluxFields, SurfaceFluxes3D, SurfaceStress3D};
-use crate::solver::SWEState2D;
 use crate::solver::core::blocks::for_each_block;
+use crate::solver::{Blocks, SWEState2D};
 use crate::source::{DeviceSource2D, ElementSources, SourceContext2D, SourceTerm2D};
 use crate::time::ModelClock;
 use crate::types::ElementIndex;
@@ -831,7 +831,13 @@ impl GriddedSurfaceFluxes {
 }
 
 impl SurfaceFluxes3D for GriddedSurfaceFluxes {
-    fn surface_fluxes_into(&self, t: f64, surface: SeaSurface<'_>, fluxes: SurfaceFluxFields<'_>) {
+    fn surface_fluxes_into(
+        &self,
+        t: f64,
+        surface: SeaSurface<'_>,
+        fluxes: SurfaceFluxFields<'_>,
+        elements: Blocks<'_>,
+    ) {
         let inner = &self.atmosphere.inner;
         let n = inner.nodes.len();
         assert!(
@@ -847,10 +853,11 @@ impl SurfaceFluxes3D for GriddedSurfaceFluxes {
             nonsolar.len() == n && shortwave.len() == n && freshwater.len() == n,
             "one flux per node"
         );
-        let time = self.atmosphere.time_stencil(t);
         let nn = inner.n_nodes;
+        assert_eq!(elements.n(), n / nn, "the elements of the weather's mesh");
+        let time = self.atmosphere.time_stencil(t);
         for_each_block(
-            n / nn,
+            elements,
             [nonsolar, shortwave, freshwater],
             || (),
             |_, k, [nonsolar, shortwave, freshwater]| {
@@ -1298,7 +1305,39 @@ mod tests {
                 shortwave: &mut shortwave,
                 freshwater: &mut freshwater,
             },
+            Blocks::All(mesh.n_elements),
         );
+        // Some elements alone: their nodes' fluxes the same bits, the other
+        // nodes untouched
+        let listed = [1, 4, 7];
+        let [mut some_ns, mut some_sw, mut some_fw] = std::array::from_fn(|_| vec![f64::NAN; n]);
+        fluxes.surface_fluxes_into(
+            1800.0,
+            SeaSurface {
+                temperature: &sst,
+                salinity: &sss,
+            },
+            SurfaceFluxFields {
+                nonsolar: &mut some_ns,
+                shortwave: &mut some_sw,
+                freshwater: &mut some_fw,
+            },
+            Blocks::list(mesh.n_elements, &listed),
+        );
+        for node in 0..n {
+            let on = listed.contains(&((node / ops.n_nodes) as u32));
+            for (some, all) in [
+                (&some_ns, &nonsolar),
+                (&some_sw, &shortwave),
+                (&some_fw, &freshwater),
+            ] {
+                if on {
+                    assert_eq!(some[node].to_bits(), all[node].to_bits(), "node {node}");
+                } else {
+                    assert!(some[node].is_nan(), "node {node} outside the elements");
+                }
+            }
+        }
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for k in ElementIndex::iter(mesh.n_elements) {
             for i in 0..ops.n_nodes {

@@ -6380,6 +6380,7 @@ mod tests {
             t: f64,
             surface: SeaSurface<'_>,
             fluxes: SurfaceFluxFields<'_>,
+            _elements: crate::solver::Blocks<'_>,
         ) {
             for (q, &sst) in fluxes.nonsolar.iter_mut().zip(surface.temperature) {
                 *q = -self.lambda * (sst - self.t_star);

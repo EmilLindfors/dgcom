@@ -1248,8 +1248,9 @@ where
     /// The surface heat and fresh-water fluxes at `t` over `state`'s sea
     /// surface into `work`'s device buffers (`Hydrostatic3D`'s
     /// `surface_fluxes_at`: the physics' own fluxes on the host, from the
-    /// top layer of T and S), if the physics has them.
-    fn surface_fluxes_at(&self, state: &State3D, t: f64, work: &mut Work3D) {
+    /// top layer of T and S), if the physics has them: fresh on the columns
+    /// of `elements` (the vertical step's), the others as they were.
+    fn surface_fluxes_at(&self, state: &State3D, t: f64, work: &mut Work3D, elements: Blocks<'_>) {
         let (Some(fluxes), Some(w)) = (&self.physics.surface_fluxes, &mut work.surface_fluxes)
         else {
             return;
@@ -1290,6 +1291,7 @@ where
                     shortwave,
                     freshwater,
                 },
+                elements,
             );
             for (to, from) in w
                 .fluxes
@@ -2446,7 +2448,7 @@ where
         };
         // The surface fluxes and stress at the middle of the step, the fluxes
         // over the columns' own sea surface
-        self.surface_fluxes_at(target, t + 0.5 * dt, work);
+        self.surface_fluxes_at(target, t + 0.5 * dt, work, elements);
         self.stress_at(t + 0.5 * dt, work);
         let id = work.list(elements);
         let Work3D {
