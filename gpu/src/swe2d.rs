@@ -1251,12 +1251,19 @@ pub mod kernels {
 
     /// The nesting's relaxation band towards parent `p` (`NestingRelaxation2D`
     /// with `rate`, `wet_depth`, `momentum_only`), added to the RHS `out`
-    /// of the listed elements (one thread per element), after the element
-    /// kernels: as the CPU adds its sources after the Coriolis force, its
-    /// `add_element` node by node over the band's elements (`band`, every
-    /// node with a slot, `slot_of_node`; both parent `p`'s of
-    /// `n_elements` elements), dgcom's `relaxation_source` at the element's
-    /// level's time ([`parent_at`]).
+    /// after the element kernels, as the CPU adds its sources after the
+    /// Coriolis force: its `add_element` at every node with a slot
+    /// (`slot_of_node`, parent `p`'s of `n_elements` elements) of the band's
+    /// elements in the pass (`band`, the first `n`), a thread per node:
+    /// dgcom's `relaxation_source` at the element's level's time
+    /// ([`parent_at`]). With `sources`, the same source also goes into
+    /// `src` (the band's volume source, `mass_sources_into`'s, which is
+    /// this one where the band relaxes the level).
+    ///
+    /// A thread per node of the band's own elements: the band is a fifth
+    /// of a nested mesh, and with a thread per listed element a warp
+    /// holding one band element paid the whole band's FP64 issue (Frøya:
+    /// 70 µs a launch, twice a barotropic stage, 8 % of a 3D run).
     #[kernel]
     #[allow(clippy::too_many_arguments)]
     pub fn nesting_relaxation(
@@ -1264,16 +1271,16 @@ pub mod kernels {
         rate: f64,
         wet_depth: f64,
         momentum_only: u32,
+        sources: u32,
         parents: &[ParentForm],
         series: &[[f32; 3]],
         slots: &[[f64; 2]],
         slot_of_node: &[u32],
-        band: &[u32],
         n_elements: u32,
         moments: &[f64],
         width: u32,
         level: &[u32],
-        list: &[u32],
+        band: &[u32],
         n: u32,
         h: &[f64],
         hu: &[f64],
@@ -1282,43 +1289,48 @@ pub mod kernels {
         mut out_h: DisjointSlice<f64>,
         mut out_hu: DisjointSlice<f64>,
         mut out_hv: DisjointSlice<f64>,
+        mut src_h: DisjointSlice<f64>,
+        mut src_hu: DisjointSlice<f64>,
+        mut src_hv: DisjointSlice<f64>,
     ) {
-        let Some(k) = item(thread::index_1d().get(), list, n) else {
+        let t = thread::index_1d().get();
+        if t >= n as usize * NN {
             return;
-        };
+        }
+        let (k, i) = (band[t / NN] as usize, t % NN);
         let p = p as usize;
-        let n_el = n_elements as usize;
-        if band[p * n_el + k] == 0 {
+        let node = k * NN + i;
+        let slot = slot_of_node[p * n_elements as usize * NN + node];
+        if slot == u32::MAX {
             return;
         }
         let form = &parents[p];
         let width = width as usize;
         let l = level_of(level, k);
         let moment = &moments[l * width..(l + 1) * width];
-        for i in 0..NN {
-            let node = k * NN + i;
-            let slot = slot_of_node[p * n_el * NN + node];
-            if slot == u32::MAX {
-                continue;
-            }
-            let slot = slot as usize;
-            let q = SWEState2D::new(h[node], hu[node], hv[node]);
-            let b = bed[node];
-            let s = relaxation_source(
-                slots[form.slots as usize + slot][1],
-                rate,
-                wet_depth,
-                momentum_only != 0,
-                &q,
-                b,
-                || parent_at(form, slot, moment, series, slots, b),
-            );
-            // SAFETY: thread k writes only its own element's rows (the
-            // listed elements are distinct), and k < n_elements.
-            unsafe {
-                *out_h.get_unchecked_mut(node) += s.h;
-                *out_hu.get_unchecked_mut(node) += s.hu;
-                *out_hv.get_unchecked_mut(node) += s.hv;
+        let slot = slot as usize;
+        let q = SWEState2D::new(h[node], hu[node], hv[node]);
+        let b = bed[node];
+        let s = relaxation_source(
+            slots[form.slots as usize + slot][1],
+            rate,
+            wet_depth,
+            momentum_only != 0,
+            &q,
+            b,
+            || parent_at(form, slot, moment, series, slots, b),
+        );
+        // SAFETY: thread t alone writes node `node` (the band's listed
+        // elements are distinct, a thread per node of each), which is
+        // within the mesh's nodes.
+        unsafe {
+            *out_h.get_unchecked_mut(node) += s.h;
+            *out_hu.get_unchecked_mut(node) += s.hu;
+            *out_hv.get_unchecked_mut(node) += s.hv;
+            if sources != 0 {
+                *src_h.get_unchecked_mut(node) += s.h;
+                *src_hu.get_unchecked_mut(node) += s.hu;
+                *src_hv.get_unchecked_mut(node) += s.hv;
             }
         }
     }
@@ -2790,6 +2802,9 @@ pub struct GpuSWE2D<'a> {
     /// CPU adds them (after the Coriolis force)
     parents: Vec<&'a dyn ParentSeries2D>,
     relaxations: Vec<(usize, Relaxation)>,
+    /// Each band's elements in index order and their count (a pass over
+    /// every element), by band as `relaxations`
+    bands: Vec<(DeviceBuffer<u32>, usize)>,
     /// The sources after the element kernels, in the CPU's order
     post: Vec<Post>,
     /// The weather of the air-pressure source or of the open boundaries'
@@ -2936,6 +2951,37 @@ struct PlanLists<'s> {
     level: &'s DeviceBuffer<u32>,
     last_rate: &'s DeviceBuffer<u32>,
     rate: &'s DeviceBuffer<u32>,
+    bands: BandLists<'s>,
+}
+
+/// A pass's elements of each relaxation band: every band element
+/// ([`GpuSWE2D::bands`]) for a pass over every element, else a prefix of the
+/// schedule's band list at the pass's key and depth.
+#[derive(Clone, Copy)]
+enum BandLists<'s> {
+    All(&'s [(DeviceBuffer<u32>, usize)]),
+    Pass {
+        schedule: &'s Schedule,
+        key: usize,
+        depth: usize,
+    },
+}
+
+impl<'s> BandLists<'s> {
+    /// Band `b`'s list and how many of it the pass takes.
+    fn band(self, b: usize) -> (&'s DeviceBuffer<u32>, usize) {
+        match self {
+            Self::All(bands) => (&bands[b].0, bands[b].1),
+            Self::Pass {
+                schedule,
+                key,
+                depth,
+            } => (
+                &schedule.band_elements[b][key],
+                schedule.band_counts[b][key][depth],
+            ),
+        }
+    }
 }
 
 /// A stage pass of the 3D model's barotropic pass on local time steps, as
@@ -2992,10 +3038,8 @@ struct Forcing {
     parents: DeviceBuffer<ParentForm>,
     series: DeviceBuffer<[f32; 3]>,
     slots: DeviceBuffer<[f64; 2]>,
-    /// Each parent's slot of every mesh node and its band elements (a
-    /// mesh's worth per parent)
+    /// Each parent's slot of every mesh node (a mesh's worth per parent)
     slot_of_node: DeviceBuffer<u32>,
-    band: DeviceBuffer<u32>,
     /// A parent row's slot
     parent_row_slot: DeviceBuffer<u32>,
     /// The values of a level's moments
@@ -3060,7 +3104,7 @@ impl Forcing {
         let n_flat = mesh.n_elements * NN;
         let mut parent_forms = Vec::with_capacity(parents.len());
         let (mut series, mut slots) = (Vec::new(), Vec::new());
-        let (mut slot_of_node, mut band) = (Vec::new(), Vec::new());
+        let mut slot_of_node = Vec::new();
         for parent in parents {
             parent_forms.push(ParentForm {
                 n_times: parent.n_times() as u32,
@@ -3082,7 +3126,6 @@ impl Forcing {
                 "the parent of this mesh"
             );
             slot_of_node.extend_from_slice(parent.slot_of_node());
-            band.extend(parent.band_elements().iter().map(|&b| u32::from(b)));
         }
 
         // A row per face node of a tide- or parent-forced edge
@@ -3141,7 +3184,6 @@ impl Forcing {
             series: DeviceBuffer::from_host(stream, &series).map_err(device)?,
             slots: DeviceBuffer::from_host(stream, &slots).map_err(device)?,
             slot_of_node: DeviceBuffer::from_host(stream, &slot_of_node).map_err(device)?,
-            band: DeviceBuffer::from_host(stream, &band).map_err(device)?,
             parent_row_slot: DeviceBuffer::from_host(stream, &parent_row_slot).map_err(device)?,
             width,
         })
@@ -3220,11 +3262,19 @@ impl BoundaryUploads {
 /// rates `rates[s]`, then the levels) the elements sorted by it, largest
 /// first, so that a pass's elements (those whose key is at least its depth)
 /// are a prefix; for every stage the edges by the larger key of their two
-/// elements (the edges whose fluxes the pass's elements read). With one
-/// level (global steps through the fused stages) there are no lists: every
-/// pass is every element.
+/// elements (the edges whose fluxes the pass's elements read); and every
+/// relaxation band's elements in each key's order, so that a pass's band
+/// elements are a prefix too. With one level (global steps through the
+/// fused stages) there are no lists: every pass is every element.
 struct Schedule {
     finest: usize,
+    /// Every relaxation band's elements, by band (as
+    /// [`GpuSWE2D::relaxations`])
+    band_masks: Vec<Vec<bool>>,
+    /// Per band and key, its elements in the key's order and how many have
+    /// a key of at least `d`
+    band_elements: Vec<Vec<DeviceBuffer<u32>>>,
+    band_counts: Vec<Vec<Vec<usize>>>,
     /// The levels and stage rates of the lists, as uploaded
     level_host: Vec<u8>,
     rates_host: Vec<Vec<u8>>,
@@ -3242,10 +3292,14 @@ struct Schedule {
 }
 
 impl Schedule {
-    fn empty(gpu: &Gpu) -> Result<Self, String> {
+    /// No lists yet, for the relaxation bands `band_masks`.
+    fn empty(gpu: &Gpu, band_masks: Vec<Vec<bool>>) -> Result<Self, String> {
         let none = || DeviceBuffer::zeroed(&gpu.stream, 0).map_err(|e| e.to_string());
         Ok(Self {
             finest: 0,
+            band_elements: band_masks.iter().map(|_| Vec::new()).collect(),
+            band_counts: band_masks.iter().map(|_| Vec::new()).collect(),
+            band_masks,
             level_host: Vec::new(),
             rates_host: Vec::new(),
             level: none()?,
@@ -3336,6 +3390,31 @@ impl Schedule {
         self.element_counts.resize(keys.len(), Vec::new());
         for (j, key) in keys.iter().enumerate() {
             let (order, counts) = Self::order(|k| key[k], n, finest);
+            // Each band's elements in the same order: a prefix of the
+            // band's list is the band's part of a prefix of the elements
+            for (b, mask) in self.band_masks.iter().enumerate() {
+                let band: Vec<u32> = order
+                    .iter()
+                    .copied()
+                    .filter(|&k| mask[k as usize])
+                    .collect();
+                let mut at_least = vec![0usize; finest + 1];
+                for &k in &band {
+                    at_least[..=key[k as usize] as usize]
+                        .iter_mut()
+                        .for_each(|c| *c += 1);
+                }
+                let lists = &mut self.band_elements[b];
+                lists.resize_with(keys.len(), || {
+                    DeviceBuffer::zeroed(stream, 0).expect("allocation")
+                });
+                // An empty band launches nothing
+                if !band.is_empty() {
+                    upload(&mut lists[j], &band)?;
+                }
+                self.band_counts[b].resize(keys.len(), Vec::new());
+                self.band_counts[b][j] = at_least;
+            }
             upload(&mut self.elements[j], &order)?;
             self.element_counts[j] = counts;
         }
@@ -3522,6 +3601,26 @@ impl<'a> GpuSWE2D<'a> {
         let weather = Weather::new(gpu, atmosphere.map_or(0, |_| mesh.n_elements * NN))?;
         let stream = &gpu.stream;
         let zeroed = |n| DeviceBuffer::zeroed(stream, n).map_err(|e| e.to_string());
+        // Each band's elements: its parent's
+        let band_masks: Vec<Vec<bool>> = relaxations
+            .iter()
+            .map(|&(p, _)| parents[p].band_elements().to_vec())
+            .collect();
+        let mut bands = Vec::with_capacity(band_masks.len());
+        for mask in &band_masks {
+            assert_eq!(mask.len(), mesh.n_elements, "the parent of this mesh");
+            let list: Vec<u32> = (0..mesh.n_elements as u32)
+                .filter(|&k| mask[k as usize])
+                .collect();
+            let n = list.len();
+            let list = if n == 0 {
+                DeviceBuffer::zeroed(stream, 0)
+            } else {
+                DeviceBuffer::from_host(stream, &list)
+            }
+            .map_err(|e| e.to_string())?;
+            bands.push((list, n));
+        }
         Ok(Self {
             gpu: gpu.clone(),
             mesh: mesh.clone(),
@@ -3562,7 +3661,7 @@ impl<'a> GpuSWE2D<'a> {
             }),
             line_local_depth: form.line_local_depth,
             positivity_h_dry: form.positivity_h_dry,
-            schedule: Mutex::new(Schedule::empty(gpu)?),
+            schedule: Mutex::new(Schedule::empty(gpu, band_masks)?),
             line_local: Mutex::new(DeviceBuffer::zeroed(stream, 0).map_err(|e| e.to_string())?),
             breaks: Mutex::new(
                 DeviceBuffer::zeroed(stream, mesh.n_elements).map_err(|e| e.to_string())?,
@@ -3573,6 +3672,7 @@ impl<'a> GpuSWE2D<'a> {
             boundary: Mutex::new(BoundaryUploads::new(gpu, forcing.width)?),
             parents,
             relaxations,
+            bands,
             post,
             atmosphere,
             weather: Mutex::new(weather),
@@ -3658,8 +3758,9 @@ impl<'a> GpuSWE2D<'a> {
     /// list is empty): the F* of the listed edges, then the element
     /// kernels. The boundary data of level `l` are at its stage time
     /// `times[l]`; `level` gives a boundary edge its element's level (empty:
-    /// level 0). With `fluxes`, also what the 3D model's barotropic pass
-    /// takes ([`PassFluxes`]).
+    /// level 0); `bands` are the listed elements of each relaxation band.
+    /// With `fluxes`, also what the 3D model's barotropic pass takes
+    /// ([`PassFluxes`]).
     #[allow(clippy::too_many_arguments)]
     fn rhs_where(
         &self,
@@ -3668,6 +3769,7 @@ impl<'a> GpuSWE2D<'a> {
         level: &DeviceBuffer<u32>,
         [(interior, n_interior), (boundary_list, n_boundary)]: [(&DeviceBuffer<u32>, usize); 2],
         (element_list, n_elements): (&DeviceBuffer<u32>, usize),
+        bands: BandLists<'_>,
         out: &mut DeviceState,
         mut fluxes: Option<PassFluxes<'_>>,
     ) {
@@ -3918,13 +4020,26 @@ impl<'a> GpuSWE2D<'a> {
                     )
                     .expect("element RHS (subcells)");
             }
+            // The bands' volume sources, from zero, as `mass_sources_into`
+            // adds them (the bands that relax the level): the band kernels
+            // below write them with the RHS's sources
+            let mut sources = match fluxes {
+                Some(PassFluxes { sources, .. }) if self.has_mass_sources() => {
+                    for field in sources.fields_mut() {
+                        field.zero_async(&gpu.stream).expect("clear the sources");
+                    }
+                    Some(sources)
+                }
+                _ => None,
+            };
+            let mut no_rows = self.no_rows.lock().expect("empty rows");
             // The relaxation bands and the weather, in the CPU's order, after
             // the Coriolis force of the element kernels
             let f = &self.forcing;
             for post in &self.post {
                 let [out_h, out_hu, out_hv] = out.fields_mut();
-                let (p, relaxation) = match *post {
-                    Post::Relaxation(j) => self.relaxations[j],
+                let (b, (p, relaxation)) = match *post {
+                    Post::Relaxation(j) => (j, self.relaxations[j]),
                     Post::Atmosphere => {
                         let (atmosphere, offset) = self.atmosphere.expect("a weather");
                         let [wind, pressure] = atmosphere.switches();
@@ -3962,25 +4077,42 @@ impl<'a> GpuSWE2D<'a> {
                         continue;
                     }
                 };
+                let (band, n_band) = bands.band(b);
+                if n_band == 0 {
+                    continue;
+                }
+                // The volume source where the band relaxes the level
+                let to_sources = match sources.as_deref_mut() {
+                    Some(sources) if !relaxation.momentum_only => Some(sources),
+                    _ => None,
+                };
+                let has_sources = to_sources.is_some();
+                let [src_h, src_hu, src_hv] = match to_sources {
+                    Some(sources) => sources.fields_mut(),
+                    None => {
+                        let [h, hu, hv] = &mut *no_rows;
+                        [h, hu, hv]
+                    }
+                };
                 gpu.module
                     .nesting_relaxation(
                         &gpu.stream,
-                        gpu.spread(n_pass, 256),
+                        gpu.spread(n_band * NN, 256),
                         p as u32,
                         relaxation.rate,
                         relaxation.wet_depth,
                         u32::from(relaxation.momentum_only),
+                        u32::from(has_sources),
                         &f.parents,
                         &f.series,
                         &f.slots,
                         &f.slot_of_node,
-                        &f.band,
                         self.mesh.n_elements as u32,
                         moments,
                         width as u32,
                         level,
-                        element_list,
-                        n_elements,
+                        band,
+                        n_band as u32,
                         &state.h,
                         &state.hu,
                         &state.hv,
@@ -3988,50 +4120,11 @@ impl<'a> GpuSWE2D<'a> {
                         out_h,
                         out_hu,
                         out_hv,
+                        src_h,
+                        src_hu,
+                        src_hv,
                     )
                     .expect("nesting relaxation");
-            }
-            // The bands' volume sources alone, from zero, as
-            // `mass_sources_into` adds them: the bands that relax the level
-            let Some(PassFluxes { sources, .. }) = fluxes else {
-                return;
-            };
-            if !self.has_mass_sources() {
-                return;
-            }
-            for field in sources.fields_mut() {
-                field.zero_async(&gpu.stream).expect("clear the sources");
-            }
-            for &(p, relaxation) in self.relaxations.iter().filter(|(_, r)| !r.momentum_only) {
-                let [out_h, out_hu, out_hv] = sources.fields_mut();
-                gpu.module
-                    .nesting_relaxation(
-                        &gpu.stream,
-                        gpu.spread(n_pass, 256),
-                        p as u32,
-                        relaxation.rate,
-                        relaxation.wet_depth,
-                        0,
-                        &f.parents,
-                        &f.series,
-                        &f.slots,
-                        &f.slot_of_node,
-                        &f.band,
-                        self.mesh.n_elements as u32,
-                        moments,
-                        width as u32,
-                        level,
-                        element_list,
-                        n_elements,
-                        &state.h,
-                        &state.hu,
-                        &state.hv,
-                        &s.bed,
-                        out_h,
-                        out_hu,
-                        out_hv,
-                    )
-                    .expect("nesting relaxation's volume source");
             }
         }
     }
@@ -4065,6 +4158,7 @@ impl<'a> GpuSWE2D<'a> {
                 (&s.boundary_edges, s.boundary_edges.len()),
             ],
             (&self.no_list, self.mesh.n_elements),
+            BandLists::All(&self.bands),
             out,
             Some(fluxes),
         );
@@ -4108,13 +4202,20 @@ impl<'a> GpuSWE2D<'a> {
         let st = &self.statics;
         // The first n of the schedule's orders (every element, and the
         // static edge lists, with one level)
-        let (list, edges, level, last_rate, rate) = if all {
+        let (list, edges, level, last_rate, rate, bands) = if all {
             let static_edges = [
                 (&st.interior_edges, st.interior_edges.len()),
                 (&st.boundary_edges, st.boundary_edges.len()),
             ];
             let none = &self.no_list;
-            (none, static_edges, none, none, none)
+            (
+                none,
+                static_edges,
+                none,
+                none,
+                none,
+                BandLists::All(&self.bands),
+            )
         } else {
             (
                 &schedule.elements[s],
@@ -4122,6 +4223,11 @@ impl<'a> GpuSWE2D<'a> {
                 &schedule.level,
                 &schedule.last_rate,
                 &schedule.rates[s],
+                BandLists::Pass {
+                    schedule,
+                    key: s,
+                    depth: d,
+                },
             )
         };
         PlanLists {
@@ -4133,6 +4239,7 @@ impl<'a> GpuSWE2D<'a> {
             level,
             last_rate,
             rate,
+            bands,
         }
     }
 
@@ -4163,6 +4270,7 @@ impl<'a> GpuSWE2D<'a> {
             lists.level,
             lists.edges,
             (lists.list, lists.n),
+            lists.bands,
             out,
             Some(PassFluxes {
                 subcell: &mut *subcell,
@@ -4268,6 +4376,7 @@ impl PhysicsModule<DeviceState> for GpuSWE2D<'_> {
                 (&s.boundary_edges, s.boundary_edges.len()),
             ],
             (&self.no_list, self.mesh.n_elements),
+            BandLists::All(&self.bands),
             out,
             None,
         );
@@ -4555,6 +4664,7 @@ impl LocalTimeStepping<DeviceState> for GpuSWE2D<'_> {
             edges,
             level,
             last_rate,
+            bands,
             ..
         } = self.plan_lists(&schedule, elements, plan);
         self.rhs_where(
@@ -4563,6 +4673,7 @@ impl LocalTimeStepping<DeviceState> for GpuSWE2D<'_> {
             level,
             edges,
             (element_list, n_elements),
+            bands,
             out,
             None,
         );
