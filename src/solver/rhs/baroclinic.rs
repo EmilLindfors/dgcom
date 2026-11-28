@@ -470,9 +470,10 @@ const MAX_LEVELS: usize = 128;
 const RESIDUAL_FLOOR: f64 = 1e-12;
 
 /// Whether an element's stratification has a residual about its columns'
-/// lines in `z`: `weight = Σ m H_z g Γ⁺` against `scale = Σ m H_z Γ⁺²`.
+/// lines in `z`: `weight = Σ m H_z g Γ⁺` against `scale = Σ m H_z Γ⁺²`
+/// (public for a device's own form of [`sloping_level_frequency_of`]).
 #[inline]
-fn has_residual(weight: f64, scale: f64) -> bool {
+pub fn has_residual(weight: f64, scale: f64) -> bool {
     weight > RESIDUAL_FLOOR * scale
 }
 
