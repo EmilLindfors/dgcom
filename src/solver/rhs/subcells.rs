@@ -121,6 +121,18 @@ pub fn line_metric(
 /// and its distance from the face in `k`'s reference coordinate: the outer
 /// neighbour of the end subcell's reconstruction in the 2D wet/dry kernel.
 /// `None` at a boundary.
+/// Whether the 2D wet/dry kernel moves an element whose columns are
+/// `depths` deep on its GLL subcells: one of them shallower than its
+/// `subcell_depth` (`SWE2DRhsConfig::subcells`; `f64::NEG_INFINITY` for a
+/// formulation without subcells). A 3D model's layers move through the
+/// subcell interfaces of such an element with their shares of the
+/// barotropic flux (`LayerTransport::subcell_elements`), and the force and
+/// the step's bound treat it as a shore element
+/// ([`crate::solver::rhs::baroclinic`]).
+pub fn on_subcells(depths: impl IntoIterator<Item = f64>, subcell_depth: f64) -> bool {
+    depths.into_iter().any(|depth| depth < subcell_depth)
+}
+
 pub fn outer_neighbour(
     mesh: &Mesh2D,
     ops: &DGOperators2D,

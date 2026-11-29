@@ -4519,6 +4519,25 @@ mod tests {
     }
 
     /// [`pseudo_energy_history`] with the 3D stages of `scheme`.
+    /// How many elements of `rest` have a thin column, and how many are on
+    /// the 2D kernel's subcells without one (a column between the thin
+    /// depth and the subcell depth, `Hydrostatic3D::subcell_depth`).
+    fn shore_elements(physics: &Physics, rest: &Solution3D) -> (usize, usize) {
+        use crate::solver::rhs::subcells::on_subcells;
+        let (nn, bed) = (rest.n_nodes, &physics.bathymetry.data);
+        let (thin, subcell_depth) = (physics.min_column_depth, physics.subcell_depth());
+        let mut counts = (0, 0);
+        for k in 0..rest.n_elements {
+            let depth = |i: usize| rest.eta.data[k * nn + i] - bed[k * nn + i];
+            if (0..nn).any(|i| depth(i) < thin) {
+                counts.0 += 1;
+            } else if on_subcells((0..nn).map(depth), subcell_depth) {
+                counts.1 += 1;
+            }
+        }
+        counts
+    }
+
     fn pseudo_energy_history_with(
         physics: &Physics,
         rest: &Solution3D,
@@ -4526,6 +4545,11 @@ mod tests {
         hours: &[f64],
         scheme: SspScheme,
     ) -> (Vec<f64>, f64) {
+        let (thin, between) = shore_elements(physics, rest);
+        println!(
+            "{} elements: {thin} with a thin column, {between} on the subcells without one",
+            rest.n_elements
+        );
         let reference = physics
             .reference_profile()
             .expect("the fixture's reference");
@@ -5372,7 +5396,8 @@ mod tests {
     /// its layers with their barotropic shares, with no thin column in it.
     /// The force must then take its depth-mean term along the subcell
     /// interfaces there and not the pairs' volume term, which has no
-    /// transport to be the adjoint of (`ShorePairing::on_subcells`).
+    /// transport to be the adjoint of (`subcells::on_subcells`; with the
+    /// switch or without since 2026-11-29).
     ///
     /// [`shore_patch`] has such elements at most thin depths but not at
     /// 0.1 m and 1 m, which is how the independent review found this
@@ -5398,14 +5423,7 @@ mod tests {
             };
             let (physics, rest) = patch_physics(shore_patch(), None, options);
             // The fixture has such an element at this thin depth
-            let (nn, bed) = (rest.n_nodes, &physics.bathymetry.data);
-            let between = (0..rest.n_elements)
-                .filter(|&k| {
-                    let depths = (0..nn).map(|i| rest.eta.data[k * nn + i] - bed[k * nn + i]);
-                    let shallowest = depths.fold(f64::INFINITY, f64::min);
-                    (thin..2.0 * thin).contains(&shallowest)
-                })
-                .count();
+            let (_, between) = shore_elements(&physics, &rest);
             assert!(
                 between > 0,
                 "thin depth {thin} m: no element between it and twice it"
@@ -5679,6 +5697,11 @@ mod tests {
         let scheme = probed_vertical_advection();
         set_curvature_weight();
         let (physics, rest) = terrace_patch_physics(scheme);
+        let (thin, between) = shore_elements(&physics, &rest);
+        println!(
+            "{} elements: {thin} with a thin column, {between} on the subcells without one",
+            rest.n_elements
+        );
         print_spectrum(&physics, &rest, &format!("terrace {scheme:?}"));
     }
 

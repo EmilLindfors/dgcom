@@ -1477,6 +1477,7 @@ where
                 g: p.g,
                 rho0: p.rho0,
                 min_column_depth: thin,
+                subcell_depth: p.subcell_depth(),
             },
         ));
         let viscosity = cuda(Viscosity3D::new(

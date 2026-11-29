@@ -766,19 +766,21 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
     2926 fixture at thin depths of 1.2 m and above, where the 1.1 m column
     in the middle of an element of 19 to 44 m columns becomes thin, and the
     slice of 0.5 m columns beside 150 m at a thin depth of 1 m;
-  - by default, an element whose shallowest column lies between the thin
-    depth and twice it: since 2026-11-27 its layers move on the subcells
-    (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`), but the force still takes the
+  - (closed 2026-11-29) an element whose shallowest column lies between
+    the thin depth and twice it: since 2026-11-27 its layers move on the
+    subcells (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`), but the force took the
     pairs' volume term there, level by level, as for a fully wet element: a
-    force with no transport to answer it. With the switch on, such an
-    element is a shore element for the force and for the step's bound (part
-    3 of the cure below). The 2926 fixture has no such element at a thin
-    depth of 0.1 m or of 1 m (its two columns of 0.12 m, and its ten
-    columns between 1 and 2 m, all lie in elements that also have a thin
-    column). It has two at 0.5 m and nine at 2 m, and with parts 1 and 2
-    alone it grew at rest at every thin depth tried between 0.5 and 3 m
-    (the independent review's runs; here, with part 1 and the columns'
-    force, the 1800 s map's leading eigenvalue at 1.5 m is 3.52).
+    force with no transport to answer it. Now such an element is a shore
+    element for the force and for the step's bound, with the switch or
+    without (part 3 of the cure below). The 2926 fixture has no such
+    element at a thin depth of 0.1 m or of 1 m (its two columns of 0.12 m,
+    and its ten columns between 1 and 2 m, all lie in elements that also
+    have a thin column). It has two at 0.5 m and nine at 2 m, and with
+    parts 1 and 2 alone it grew at rest at every thin depth tried between
+    0.5 and 3 m (the independent review's runs; here, with part 1 and the
+    columns' force, the 1800 s map's leading eigenvalue at 1.5 m is 3.52).
+    The default grew there too: at 2 m a converged pair at 2.84 per
+    1800 s, at 0.5 m a pair at 1.10 besides its own mode.
 - **A discontinuous bed.** Across a face whose two sides are at different
   heights the upwind face value advects the background at a rate set by
   `|F|`, and the force's face term has a `ρ′ Δz` part: neither is covered.
@@ -1035,9 +1037,10 @@ less than that with the limited slopes (gate
 `test_bed_subcells_exchange_is_skew_about_rest`, P1 to P3, smooth and rough
 beds).
 
-**The cure** has three parts, all behind
+**The cure** has three parts. The first two are behind
 `Hydrostatic3D::with_first_order_shore_flux` (off by default; the case
-file's `[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`).
+file's `[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`);
+the third is the default's too.
 
 1. **Subcells that are first order in the departure from rest.** The
    barotropic pass of the 3D model moves the water of its subcell elements
@@ -1098,13 +1101,23 @@ file's `[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`).
    depth-mean term only in an element with a thin column. In one whose
    shallowest column lies between the thin depth and twice it, it took the
    pairs' volume term, level by level: a force with no transport to answer
-   it. With the switch on, the force and the step's bound take the layers'
-   criterion (`ShorePairing::on_subcells`: the 2D kernel's test, a node
-   shallower than its subcell depth, at the state the force is taken of).
-   The independent review found the gap. The 2926 fixture has no such
-   element at the two thin depths in use, and with parts 1 and 2 alone it
-   grew at rest at 0.5 m to 3 m (the table below). By default the gap
-   stays, with the bits.
+   it. The force and the step's bound take the layers' criterion
+   (`subcells::on_subcells`: the 2D kernel's test, a node shallower than
+   its subcell depth, `Hydrostatic3D::subcell_depth`, at the state the
+   force is taken of), with either pairing, on the CPU and on the device.
+   The independent review found the gap with the switch on: the 2926
+   fixture has no such element at the two thin depths in use, and with
+   parts 1 and 2 alone it grew at rest at 0.5 m to 3 m (the table below).
+   The default had the same gap and took the criterion too (2026-11-29):
+   its bits change where an element's shallowest column lies between the
+   thin depth and twice it, and nowhere else. The criterion's gate is the
+   exchange identity with a pass that moves elements on the subcells with
+   no thin column, under either pairing: it holds to 1e-11 of its terms,
+   and with a thin column alone making a shore element it misses by 1e-2.
+   What is left at the layers' side is the flags' source: the force reads
+   the depths at the stage, the layers the pass's flags (an element the
+   pass moved on the subcells throughout), which differ where a column
+   crosses twice the thin depth within a step.
 
 **The statement for a shore element.** With both, linearised about rest in
 the reference, with `𝒫 = Σ_l Δσ_l Δp_l` the mean over the column of the
@@ -1295,7 +1308,9 @@ this work does not cure:
   is not level so that the two sides of an interface carry different
   depths (with the sides' depths swapped the force's work misses the
   potential energy's rate by 5e-4 of it; under a level surface the swap
-  passed, which the review found). Part 3 has a gate that runs: the fixture
+  passed, which the review found). Its cases with a pass that moves
+  elements on the subcells with no thin column are part 3's gate in the
+  identity; part 3 also has one that runs: the fixture
   at thin depths of 0.5 m and 2 m
   (`the_first_order_shore_flux_holds_an_element_between_the_thin_depth_and_twice_it`,
   to 24 h and to 8 h). It fails with the pairs' force back in those
