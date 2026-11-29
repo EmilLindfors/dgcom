@@ -3526,17 +3526,30 @@ mod tests {
         let smooth = TracerReferenceProfile::from_smooth_fn(-130.0, 5.0, 2701, |z| {
             (10.0 + 6.0 * (z / 100.0).exp(), 34.0)
         });
-        for (distort, metric, profile, sharp) in [
-            (0.0, MetricForm::Conservative, thermocline(), true),
-            (0.12, MetricForm::Conservative, thermocline(), true),
-            (0.12, MetricForm::Averaged, thermocline(), true),
-            (0.12, MetricForm::Averaged, smooth, false),
+        // `paired`: the shore element's layers on their shares of the flux
+        // of the 2D kernel's first-order subcells, and the bound with the
+        // interfaces' depths (`ShorePairing::InterfaceDepths`)
+        for (distort, metric, profile, sharp, paired) in [
+            (0.0, MetricForm::Conservative, thermocline(), true, false),
+            (0.12, MetricForm::Conservative, thermocline(), true, false),
+            (0.12, MetricForm::Averaged, thermocline(), true, false),
+            (0.12, MetricForm::Averaged, smooth, false, false),
+            (0.0, MetricForm::Conservative, thermocline(), true, true),
+            (0.12, MetricForm::Averaged, thermocline(), true, true),
         ] {
             let (mesh, ops, geom, bathymetry, sigma, state) = cliff_basin(distort, 0.0);
             let (nn, nl) = (ops.n_nodes, sigma.n_levels());
             let (ne, per_element) = (mesh.n_elements, nn * nl);
             let n = ne * per_element;
-            let mut fields = ReferenceFields::default();
+            let h_min = 1e-3;
+            let mut fields = ReferenceFields {
+                shore: if paired {
+                    ShorePairing::InterfaceDepths { h_min }
+                } else {
+                    ShorePairing::ColumnTransports
+                },
+                ..ReferenceFields::default()
+            };
             fields.fill(
                 &profile,
                 thermocline_density,
@@ -3642,8 +3655,12 @@ mod tests {
                     let field = if y { &mut flow.v } else { &mut flow.u };
                     field[(k * nn + at) * nl..][..nl].fill(unit);
                 }
-                let mut transport =
-                    own_transports(&flow, &mesh, &ops, &geom, &sigma, &bathymetry, metric);
+                let mut transport = if paired {
+                    let (sigma, bed) = (&sigma, &bathymetry);
+                    paired_transports(&flow, &mesh, &ops, &geom, sigma, bed, metric, h_min)
+                } else {
+                    own_transports(&flow, &mesh, &ops, &geom, &sigma, &bathymetry, metric)
+                };
                 transport.omega.fill(0.0);
                 rate_t.fill(0.0);
                 rate_s.fill(0.0);
@@ -3759,8 +3776,8 @@ mod tests {
                         k * per_element * shore_columns..(k + 1) * per_element * shore_columns;
                     let frequency = largest(&shore[rows], shore_columns);
                     println!(
-                        "distortion {distort}, {metric:?}, shore element {k}: frequency \
-                         {frequency:.4e} 1/s, bound {bound:.4e} ({:.2})",
+                        "distortion {distort}, {metric:?}, paired {paired}, shore element {k}: \
+                         frequency {frequency:.4e} 1/s, bound {bound:.4e} ({:.2})",
                         bound / frequency
                     );
                     assert!(
