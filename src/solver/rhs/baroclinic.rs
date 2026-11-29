@@ -1767,11 +1767,15 @@ impl ReferenceFields {
     /// ```
     ///
     /// bounded in the same way (its rows with the largest `√Δσ`, its columns
-    /// with `Σ √Δσ`).
+    /// with `Σ √Δσ`). With the interfaces' depths in the flux
+    /// ([`ShorePairing::InterfaceDepths`]: `Δσ_l w ½ m·(h*_a ū_a + h*_b ū_b)`,
+    /// which needs the `mesh`) each column of `B` has its velocity's share
+    /// `h*/D` of its own depth besides.
     #[allow(clippy::too_many_arguments)]
     pub fn sloping_level_rate(
         &self,
         state: &Solution3D,
+        mesh: &Mesh2D,
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         bathymetry: &Bathymetry2D,
@@ -1783,7 +1787,16 @@ impl ReferenceFields {
         scratch: &mut [f64],
     ) -> f64 {
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
-        let element = CpuElement::new(ops, geom, &state.eta.data, &bathymetry.data, metric, k);
+        let (eta, bed) = (&state.eta.data, &bathymetry.data);
+        let mut element = CpuElement::new(ops, geom, eta, bed, metric, k);
+        // Its interfaces' depths, if it has a thin column and the force is
+        // their flux's adjoint
+        let mut depths = [[0.0; 2]; MAX_INTERFACES];
+        let thin = |i: usize| eta[k * nn + i] - bed[k * nn + i] < min_column_depth;
+        if let (ShorePairing::InterfaceDepths { h_min }, true) = (self.shore, (0..nn).any(thin)) {
+            interface_depths(mesh, ops, geom, k, eta, bed, h_min, &mut depths);
+            element = element.with_interface_depths(&depths);
+        }
         sloping_level_rate_of(
             &element,
             &self.stratification[k * nn * nl..(k + 1) * nn * nl],
@@ -1885,6 +1898,15 @@ pub trait SlopingElement {
     /// interfaces into `out[1..n_1d]` (`telescoped_interfaces` of its
     /// `line_metric`).
     fn line_interfaces(&self, dir: usize, at: usize, out: &mut [(f64, f64)]);
+    /// The water the velocities of the nodes `a` and `a + 1` of line `at`
+    /// (along `dir`) carry through the subcell interface between them, each
+    /// over its own column's depth: one for both where the force is the
+    /// adjoint of the columns' central flux
+    /// ([`ShorePairing::ColumnTransports`]), `h*/D` with the interface's
+    /// depths otherwise ([`ShorePairing::InterfaceDepths`]).
+    fn interface_shares(&self, _dir: usize, _at: usize, _a: usize) -> [f64; 2] {
+        [1.0, 1.0]
+    }
 }
 
 /// Element `k` of `ops` and `geom`, with the free surface `eta` and the bed
@@ -1896,6 +1918,9 @@ pub struct CpuElement<'a> {
     bed: &'a [f64],
     k: usize,
     averaged: bool,
+    /// The depths its subcell interfaces carry
+    /// ([`Self::with_interface_depths`])
+    depths: Option<&'a [[f64; 2]]>,
 }
 
 impl<'a> CpuElement<'a> {
@@ -1914,7 +1939,16 @@ impl<'a> CpuElement<'a> {
             bed,
             k,
             averaged: metric.averaged_on(geom, k),
+            depths: None,
         }
+    }
+
+    /// With the depths `depths` of its subcell interfaces
+    /// ([`interface_depths`], by slot): the force along them is the adjoint
+    /// of the flux of [`ShorePairing::InterfaceDepths`].
+    pub fn with_interface_depths(mut self, depths: &'a [[f64; 2]]) -> Self {
+        self.depths = Some(depths);
+        self
     }
 }
 
@@ -1962,6 +1996,19 @@ impl SlopingElement for CpuElement<'_> {
             affine,
             out,
         );
+    }
+
+    fn interface_shares(&self, dir: usize, at: usize, a: usize) -> [f64; 2] {
+        let Some(depths) = self.depths else {
+            return [1.0, 1.0];
+        };
+        let n1 = self.ops.n_1d;
+        let carried = depths[subcell_slot(n1, dir, at, a)];
+        let depth = |a: usize| {
+            let i = line_node(n1, dir, at, a);
+            self.eta(i) - self.bed(i)
+        };
+        [carried[0] / depth(a), carried[1] / depth(a + 1)]
     }
 }
 
@@ -2032,10 +2079,12 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
                     let ratio = (weight(j) / weight(i)).sqrt();
                     // √(D_b / (m_a m_b D_a)), and with a and b exchanged
                     let (cross_ij, cross_ji) = (ratio / m_j, 1.0 / (ratio * m_i));
-                    row[i] += rise(i) * (mx + my) * (1.0 / m_i + cross_ij);
-                    row[j] += rise(j) * (mx + my) * (1.0 / m_j + cross_ji);
-                    let to_i = rise(i) / m_i + rise(j) * cross_ji;
-                    let to_j = rise(j) / m_j + rise(i) * cross_ij;
+                    // Each velocity's share of its column's depth in the flux
+                    let [share_i, share_j] = e.interface_shares(dir, at, a);
+                    row[i] += rise(i) * (mx + my) * (share_i / m_i + share_j * cross_ij);
+                    row[j] += rise(j) * (mx + my) * (share_j / m_j + share_i * cross_ji);
+                    let to_i = (rise(i) / m_i + rise(j) * cross_ji) * share_i;
+                    let to_j = (rise(j) / m_j + rise(i) * cross_ij) * share_j;
                     column_x[i] += to_i * mx;
                     column_y[i] += to_i * my;
                     column_x[j] += to_j * mx;
@@ -3512,6 +3561,7 @@ mod tests {
             for k in 0..ne {
                 let bound = fields.sloping_level_rate(
                     &state,
+                    &mesh,
                     &ops,
                     &geom,
                     &bathymetry,

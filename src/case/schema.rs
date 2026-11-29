@@ -1059,6 +1059,14 @@ pub struct ThreeDSection {
     /// turbid coastal water).
     #[serde(default = "default_jerlov")]
     pub jerlov: String,
+    /// The shore elements' barotropic exchange made skew about rest, so
+    /// that the stratification at rest holds there over a steep bed
+    /// (`Hydrostatic3D::with_first_order_shore_flux`; default false): the
+    /// barotropic pass moves the water of the elements with a thin column
+    /// on subcells that are first order in the departure from rest. The
+    /// CPU alone runs it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_order_shore_flux: bool,
 }
 
 /// `[three_d] mixing`: the GLS closure (Umlauf & Burchard 2003).

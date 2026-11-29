@@ -292,6 +292,7 @@ impl CaseFile {
         // implicitly: the columns just deeper than the thin depth set the
         // step otherwise
         physics = physics.with_implicit_vertical_advection(ImplicitVerticalAdvection::default());
+        physics = physics.with_first_order_shore_flux(d.first_order_shore_flux);
         physics.update_density(&mut state);
         // The anomalies about the mean profile: its pressure gradient
         // (Mellor et al. 1998) and the advection that is its adjoint

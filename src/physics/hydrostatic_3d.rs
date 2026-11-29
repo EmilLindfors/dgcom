@@ -2216,6 +2216,7 @@ where
         let sloping_levels = reference.map_or(0.0, |fields| {
             fields.sloping_level_rate(
                 state,
+                &self.mesh,
                 &self.ops,
                 &self.geom,
                 &self.bathymetry,

@@ -3934,7 +3934,7 @@ mod tests {
             G,
             RHO0,
         )
-        // Probes (P1.3), as `terrace_patch_physics`
+        // Probes (P1.3), as `terrace_patch_physics`'s
         .with_min_column_depth(env_or("DGRS_THIN", Physics::DEFAULT_MIN_COLUMN_DEPTH));
         let physics = probed_shore_flux(physics);
         // T of the density ρ(z) under the linear equation of state, as the
@@ -4515,6 +4515,17 @@ mod tests {
         dt: f64,
         hours: &[f64],
     ) -> (Vec<f64>, f64) {
+        pseudo_energy_history_with(physics, rest, dt, hours, SspScheme::Rk3)
+    }
+
+    /// [`pseudo_energy_history`] with the 3D stages of `scheme`.
+    fn pseudo_energy_history_with(
+        physics: &Physics,
+        rest: &Solution3D,
+        dt: f64,
+        hours: &[f64],
+        scheme: SspScheme,
+    ) -> (Vec<f64>, f64) {
         let reference = physics
             .reference_profile()
             .expect("the fixture's reference");
@@ -4553,7 +4564,7 @@ mod tests {
                 .sum::<f64>()
         };
         let initial = energy(&state);
-        let mut integrator = ModeSplitIntegrator::new();
+        let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let (mut last, mut largest_rise, mut n) = (initial, 0.0_f64, 0);
         let mut history = Vec::with_capacity(hours.len());
         for &until in hours {
@@ -4603,7 +4614,11 @@ mod tests {
                 (physics, rest, env_or("DGRS_DT", 5.0))
             }
         };
-        pseudo_energy_history(&physics, &rest, dt, &hours);
+        let scheme = match env_or("DGRS_RK", 3.0) as usize {
+            43 => SspScheme::Rk43,
+            _ => SspScheme::Rk3,
+        };
+        pseudo_energy_history_with(&physics, &rest, dt, &hours, scheme);
     }
 
     /// The pycnocline over the 15 → 300 m cliff, over 0.5 m of water beside
@@ -4640,9 +4655,28 @@ mod tests {
         let owned = std::env::var("DGRS_FIXTURE")
             .ok()
             .map(|path| std::fs::read_to_string(path).expect("DGRS_FIXTURE"));
-        let text = owned
-            .as_deref()
-            .unwrap_or(include_str!("../../tests/data/froya_terrace_patch.txt"));
+        patch_fixture(
+            owned
+                .as_deref()
+                .unwrap_or(include_str!("../../tests/data/froya_terrace_patch.txt")),
+        )
+    }
+
+    /// The 52 elements of the Frøya coastline mesh within 1500 m of its
+    /// element 2926 on the bed that is not smoothed
+    /// (`tests/data/froya_shore_patch_2926.txt`, written by
+    /// `froya_real_data … slopes3d=off debug_3d=around=2926:1500,export=…`),
+    /// walls around: steep shore elements, among them its element 17 with
+    /// nodes from 71 m of water to land, where the full mesh grew at rest
+    /// (TODO P1.3; `notes/geometry-mesh.md`, "The shore elements'
+    /// barotropic exchange").
+    fn shore_patch() -> (Mesh2D, Bathymetry2D) {
+        patch_fixture(include_str!("../../tests/data/froya_shore_patch_2926.txt"))
+    }
+
+    /// The mesh and the bed (with its gradient per element node, P2) of a
+    /// patch fixture's text.
+    fn patch_fixture(text: &str) -> (Mesh2D, Bathymetry2D) {
         let mut lines = text.lines().filter(|l| !l.starts_with('#'));
         let count = |lines: &mut dyn Iterator<Item = &str>, name: &str| -> usize {
             let line = lines.next().expect("fixture header");
@@ -4736,7 +4770,13 @@ mod tests {
         probe_2d::SURFACE_SLOPES.store(on("DGRS_SURFACE_SLOPES"), Relaxed);
         PROBE_CENTRAL_SHARES.store(env_or("DGRS_CENTRAL_SHARES", 0.0) != 0.0, Relaxed);
         crate::solver::rhs::baroclinic::PROBE_FORCE.store(env_or("DGRS_FORCE", 0.0) as u8, Relaxed);
-        let shore = env_or("DGRS_SHORE", 0.0) as u8;
+        // (left as the caller set it without DGRS_SHORE)
+        let Some(shore) = std::env::var("DGRS_SHORE")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+        else {
+            return physics;
+        };
         let mut physics = physics.with_first_order_shore_flux(shore != 0);
         match shore {
             2 => physics.shore_pairing = Default::default(),
@@ -4746,20 +4786,69 @@ mod tests {
         physics
     }
 
-    /// [`terrace_patch`] at rest under [`summer_pycnocline`] as
+    /// What [`patch_physics`] is set up with besides the fixture's defaults.
+    #[derive(Clone, Copy, Debug)]
+    struct PatchOptions {
+        /// The polynomial order: 2 (the fixtures'), or 1 (their beds at the
+        /// elements' corners)
+        order: usize,
+        /// The thin depth (m)
+        thin: f64,
+        /// `Hydrostatic3D::with_first_order_shore_flux`
+        first_order_shore_flux: bool,
+    }
+
+    impl Default for PatchOptions {
+        fn default() -> Self {
+            Self {
+                order: 2,
+                thin: Physics::DEFAULT_MIN_COLUMN_DEPTH,
+                first_order_shore_flux: false,
+            }
+        }
+    }
+
+    /// [`terrace_patch`] with the probes' settings from the environment:
+    /// `DGRS_ORDER` (2), `DGRS_THIN` (0.1 m), `DGRS_SHORE` and the other
+    /// switches of [`probed_shore_flux`].
+    fn terrace_patch_physics(scheme: Option<VerticalAdvection>) -> (Physics, Solution3D) {
+        let options = PatchOptions {
+            order: env_or("DGRS_ORDER", 2.0) as usize,
+            thin: env_or("DGRS_THIN", Physics::DEFAULT_MIN_COLUMN_DEPTH),
+            first_order_shore_flux: false,
+        };
+        patch_physics(terrace_patch(), scheme, options)
+    }
+
+    /// A patch fixture at rest under [`summer_pycnocline`] as
     /// `froya_real_data` sets it up (20 stretched levels, P2, constant mixing,
     /// no limiter, the pycnocline as the reference stratification), with the
     /// vertical tracer scheme `scheme` (the default if none): the physics and
     /// the state at rest.
-    fn terrace_patch_physics(scheme: Option<VerticalAdvection>) -> (Physics, Solution3D) {
+    fn patch_physics(
+        (mesh, mut bathymetry): (Mesh2D, Bathymetry2D),
+        scheme: Option<VerticalAdvection>,
+        options: PatchOptions,
+    ) -> (Physics, Solution3D) {
         use crate::solver::{StandardLimiter2D, WetDryConfig};
         use crate::vertical::SongHaidvogelStretching;
-        let (mesh, mut bathymetry) = terrace_patch();
         let mesh = Arc::new(mesh);
-        let ops = Arc::new(DGOperators2D::new(2));
+        let ops = Arc::new(DGOperators2D::new(options.order));
         let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
-        assert_eq!(bathymetry.n_nodes, ops.n_nodes, "the fixture is P2");
+        assert_eq!(bathymetry.n_nodes, 9, "the fixtures are P2");
         bathymetry.n_elements = mesh.n_elements;
+        if options.order == 1 {
+            // The bed at the elements' corners
+            let mut corners = Bathymetry2D::constant(mesh.n_elements, 4, 0.0);
+            for k in 0..mesh.n_elements {
+                for (j, i) in [0, 2, 6, 8].into_iter().enumerate() {
+                    corners.data[k * 4 + j] = bathymetry.data[k * 9 + i];
+                }
+            }
+            corners.compute_gradients(&ops, &geom);
+            bathymetry = corners;
+        }
+        assert_eq!(bathymetry.n_nodes, ops.n_nodes, "the fixture's order");
         let bathymetry = Arc::new(bathymetry);
         // Probes (P1.3): DGRS_F is the Coriolis parameter
         let f = CoriolisSource2D::f_plane(env_or("DGRS_F", 1.31e-4));
@@ -4795,8 +4884,8 @@ mod tests {
         )
         .with_bottom_drag(BottomDrag3D::log_layer(0.003))
         .with_smagorinsky_viscosity(env_or("DGRS_SMAG", 0.1))
-        // Probes (P1.3): DGRS_THIN is the thin depth (m)
-        .with_min_column_depth(env_or("DGRS_THIN", 0.1));
+        .with_min_column_depth(options.thin)
+        .with_first_order_shore_flux(options.first_order_shore_flux);
         let physics = probed_shore_flux(physics);
         let reference = Arc::new(sampled_reference(&bathymetry, |z| {
             summer_pycnocline(&eos, z)
@@ -4814,12 +4903,30 @@ mod tests {
             }
         }
         physics.update_density(&mut state);
+        // Probes (P1.3): DGRS_LIMITER=1 is the runs' tracer limiter
+        // (horizontal Kuzmin about the reference)
+        let physics = if env_or("DGRS_LIMITER", 0.0) != 0.0 {
+            physics.with_tracer_limiter(production_limiter(reference.clone()))
+        } else {
+            physics
+        };
         let physics = physics.with_reference_profile(reference);
         let physics = match scheme {
             Some(scheme) => physics.with_vertical_advection(scheme),
             None => physics,
         };
         (physics, state)
+    }
+
+    /// The tracer limiter of the case runner's 3D runs: horizontal Kuzmin
+    /// about the reference stratification.
+    fn production_limiter(reference: Arc<TracerReferenceProfile>) -> TracerLimiter3DConfig {
+        use crate::solver::TracerLimiterType3D;
+        TracerLimiter3DConfig {
+            limiter_type: TracerLimiterType3D::HorizontalKuzmin { relaxation: 1.0 },
+            ..TracerLimiter3DConfig::default()
+        }
+        .with_reference_profile(reference)
     }
 
     /// [`terrace_patch_physics`] with the vertical tracer scheme `scheme`
@@ -4862,6 +4969,226 @@ mod tests {
             speeds.push(speed);
         }
         speeds
+    }
+
+    /// What [`patch_seiche`] measures at one of its times.
+    #[derive(Clone, Copy, Debug)]
+    struct SeicheReport {
+        #[allow(dead_code)]
+        minutes: f64,
+        /// The largest depth-mean speed in water deeper than 10 m (m/s)
+        current: f64,
+        /// The largest layer speed (m/s)
+        #[allow(dead_code)]
+        speed: f64,
+        /// How far T and S lie outside the initial state's ranges (°C, psu)
+        outside: [f64; 2],
+        /// The volume's, the heat's and the salt's relative change
+        totals: [f64; 3],
+        /// The pseudo-energy of the departure from rest over its start
+        energy: f64,
+        /// Its largest rise over one step so far, relative
+        rise: f64,
+    }
+
+    /// A seiche in the fixture of `physics` (walls around), from `rest`: the
+    /// free surface starts as half a cosine across the patch in `x`, `tilt`
+    /// (m) from end to end, over water at rest in the reference at its
+    /// levels' heights (so the stratification is level and the tilt is the
+    /// whole departure). Steps of `dt` to each of `minutes`.
+    fn patch_seiche(
+        physics: &Physics,
+        rest: &Solution3D,
+        tilt: f64,
+        dt: f64,
+        minutes: &[f64],
+        scheme: SspScheme,
+    ) -> Vec<SeicheReport> {
+        let reference = physics.reference_profile().expect("a reference").clone();
+        let (nn, nl) = (rest.n_nodes, rest.n_levels);
+        let sigma = physics.sigma.clone();
+        let x_of = |idx: usize| {
+            let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+            physics
+                .mesh
+                .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0]
+        };
+        let n2 = rest.n_elements * nn;
+        let (x_min, x_max) = (0..n2).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), idx| {
+            (lo.min(x_of(idx)), hi.max(x_of(idx)))
+        });
+        let mut state = rest.clone();
+        let depth =
+            |state: &Solution3D, idx: usize| state.eta.data[idx] - physics.bathymetry.data[idx];
+        for idx in 0..n2 {
+            let level =
+                0.5 * tilt * (std::f64::consts::PI * (x_of(idx) - x_min) / (x_max - x_min)).cos();
+            let eta = physics.bathymetry.data[idx].max(level);
+            state.eta.data[idx] = eta;
+            for (l, &s) in sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * depth(&state, idx));
+            }
+        }
+        physics.update_density(&mut state);
+        let thin = physics.min_column_depth;
+        let wet = |state: &Solution3D, idx: usize| depth(state, idx) >= thin;
+        let range = |state: &Solution3D, field: &[f64]| {
+            (0..n2).filter(|&idx| wet(state, idx)).fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(lo, hi), idx| {
+                    field[idx * nl..(idx + 1) * nl]
+                        .iter()
+                        .fold((lo, hi), |(lo, hi), &c| (lo.min(c), hi.max(c)))
+                },
+            )
+        };
+        let total = |state: &Solution3D, field: Option<&[f64]>| -> f64 {
+            (0..n2)
+                .map(|idx| {
+                    let mass = physics.geom.node_mass(idx / nn, idx % nn);
+                    let column: f64 = match field {
+                        Some(field) => (0..nl)
+                            .map(|l| sigma.d_sigma()[l] * field[idx * nl + l])
+                            .sum(),
+                        None => 1.0,
+                    };
+                    mass * depth(state, idx) * column
+                })
+                .sum()
+        };
+        let totals = |state: &Solution3D| {
+            [
+                total(state, None),
+                total(state, Some(&state.temp)),
+                total(state, Some(&state.salt)),
+            ]
+        };
+        let coords = EnergyCoordinates::new(physics, rest, &reference);
+        let mut x0 = Vec::new();
+        pack(rest, &mut x0);
+        let mut x = Vec::new();
+        let mut energy = |state: &Solution3D| {
+            pack(state, &mut x);
+            let departure: Vec<f64> = x.iter().zip(&x0).map(|(a, b)| a - b).collect();
+            0.5 * coords
+                .energy_of(&departure)
+                .iter()
+                .map(|y| y * y)
+                .sum::<f64>()
+        };
+        let (t_range, s_range) = (range(&state, &state.temp), range(&state, &state.salt));
+        let start = totals(&state);
+        let initial = energy(&state);
+        let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
+        let (mut last, mut rise, mut n) = (initial, 0.0_f64, 0);
+        let mut reports = Vec::with_capacity(minutes.len());
+        for &until in minutes {
+            while (n as f64) < (until * 60.0 / dt).round() {
+                physics.update_density(&mut state);
+                integrator.step(&mut state, physics, dt, n as f64 * dt);
+                physics.post_process(&mut state);
+                n += 1;
+                let now = energy(&state);
+                rise = rise.max(now / last - 1.0);
+                last = now;
+            }
+            let current = max_or_nan(
+                (0..n2)
+                    .filter(|&idx| depth(&state, idx) > 10.0)
+                    .map(|idx| state.ubar.data[idx].hypot(state.vbar.data[idx])),
+            );
+            let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
+            let outside =
+                |(lo, hi): (f64, f64), (lo0, hi0): (f64, f64)| (lo0 - lo).max(hi - hi0).max(0.0);
+            let now = totals(&state);
+            let report = SeicheReport {
+                minutes: until,
+                current,
+                speed,
+                outside: [
+                    outside(range(&state, &state.temp), t_range),
+                    outside(range(&state, &state.salt), s_range),
+                ],
+                totals: [0, 1, 2].map(|j| now[j] / start[j] - 1.0),
+                energy: last / initial,
+                rise,
+            };
+            // DGRS_DUMP: where T lies furthest outside its start's range
+            if env_or("DGRS_DUMP", 0.0) != 0.0 {
+                let mut worst = (0.0_f64, 0usize);
+                for idx in (0..n2).filter(|&idx| wet(&state, idx)) {
+                    for l in 0..nl {
+                        let t = state.temp[idx * nl + l];
+                        let out = (t_range.0 - t).max(t - t_range.1);
+                        if out > worst.0 {
+                            worst = (out, idx * nl + l);
+                        }
+                    }
+                }
+                let (idx, l) = (worst.1 / nl, worst.1 % nl);
+                let (e, depths) = (idx / nn, |e: usize| {
+                    (0..nn)
+                        .map(|j| format!("{:.1}", depth(&state, e * nn + j)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+                let z = state.eta.data[idx] + sigma.sigma_rho()[l] * depth(&state, idx);
+                println!(
+                    "  furthest out: T {:.3} (range {:.3}..{:.3}; the reference there {:.3}) in                      element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, speed there                      {:.3} m/s; the element's depths {}; thin columns in it: {}",
+                    state.temp[worst.1],
+                    t_range.0,
+                    t_range.1,
+                    reference.at(z).0,
+                    idx % nn,
+                    depth(&state, idx),
+                    state.u[worst.1].hypot(state.v[worst.1]),
+                    depths(e),
+                    (0..nn).filter(|&j| !wet(&state, e * nn + j)).count()
+                );
+            }
+            println!(
+                "seiche, {until:5.1} min: current {current:.3} m/s, layer speed {speed:.3} m/s, \
+                 T {:.2e} °C and S {:.2e} outside their start's ranges, volume {:+.1e}, heat \
+                 {:+.1e}, salt {:+.1e}, energy {:.4} of its start (largest rise over a step {:.1e})",
+                report.outside[0],
+                report.outside[1],
+                report.totals[0],
+                report.totals[1],
+                report.totals[2],
+                report.energy,
+                report.rise
+            );
+            reports.push(report);
+        }
+        reports
+    }
+
+    /// Probe (P1.3): [`patch_seiche`] on the terrace fixture (`DGRS_FIXTURE`
+    /// for another), a tilt of `DGRS_TILT` (0.5 m), steps of `DGRS_DT` (5 s)
+    /// to the minutes `DGRS_MINUTES` ("5,10,20,30,45,60"), with the probes'
+    /// switches (`probed_shore_flux`).
+    #[test]
+    #[ignore = "probe: a seiche in the patch fixture"]
+    fn probe_patch_seiche() {
+        let minutes: Vec<f64> = std::env::var("DGRS_MINUTES")
+            .unwrap_or_else(|_| "5,10,20,30,45,60".into())
+            .split(',')
+            .filter_map(|m| m.parse().ok())
+            .collect();
+        let (physics, rest) = terrace_patch_physics(None);
+        let scheme = match env_or("DGRS_RK", 3.0) as usize {
+            43 => SspScheme::Rk43,
+            _ => SspScheme::Rk3,
+        };
+        patch_seiche(
+            &physics,
+            &rest,
+            env_or("DGRS_TILT", 0.5),
+            env_or("DGRS_DT", 5.0),
+            &minutes,
+            scheme,
+        );
     }
 
     /// The vertical tracer scheme of `DGRS_VADV` (centred, akima, hermite,
@@ -4925,6 +5252,164 @@ mod tests {
         assert!(
             speeds[1] < 2.0 * speeds[0],
             "about its reference the terrace grew: {speeds:?}"
+        );
+    }
+
+    /// TODO P1.3 gate: a steep shore element of the Frøya coastline bed
+    /// that is not smoothed holds at rest about the reference
+    /// ([`shore_patch`]: element 2926's patch, its element 17 with nodes
+    /// from 71 m of water to land) with
+    /// `Hydrostatic3D::with_first_order_shore_flux`. The pseudo-energy of a
+    /// random departure (1e-6 in every field, the volume, the heat and the
+    /// salt kept) falls from 2 h to 8 h and never rises over a step, in 30 s
+    /// steps: measured 0.3212 of its start at 2 h, 0.2473 at 8 h (0.204 at
+    /// 96 h in 5 s steps).
+    ///
+    /// The control is the default, the 2D kernel's subcells with the
+    /// state's limited slopes: there the same departure grows (0.3254 at
+    /// 2 h, 2.50 at 8 h, 1.4e7 at 24 h), a real eigenvalue 1.272 of the
+    /// 1800 s map, e-folding 2.1 h, in the depth-mean flow through element
+    /// 17 and the bed layer of its 18 and 24 m nodes. The subcells' mass
+    /// flux is then not the adjoint of their pressure force about rest, and
+    /// the free surface that answers the stratification's depth-mean force
+    /// does work on the flow (`docs/stratified-rest-over-steep-beds.md`,
+    /// "The shore elements' barotropic exchange"; the full mesh grew there
+    /// from 11 h, ×1.8 per hour).
+    #[test]
+    fn a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux() {
+        let hours = [2.0, 8.0];
+        let on = PatchOptions {
+            first_order_shore_flux: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch(), None, on);
+        let (history, rise) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
+        assert!(
+            history[1] < history[0] && rise <= 1e-9,
+            "with the first-order shore flux the pseudo-energy went {history:?} of its start, \
+             rising by {rise:.2e} over a step"
+        );
+        let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
+        let (history, _) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
+        assert!(
+            history[1] > 2.0 * history[0],
+            "the control (the subcells' limited slopes) no longer grows: {history:?}; if the \
+             default scheme now holds, drop the switch"
+        );
+    }
+
+    /// [`a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux`]
+    /// at the tidal runs' thin depth of 1 m (more of the shore elements'
+    /// nodes are thin there) with the 3D stages of SSP-RK(4,3), and at P1
+    /// (the bed at the elements' corners; no mode grows there with the
+    /// default either): the pseudo-energy falls from 2 h to 6 h and never
+    /// rises over a step. Measured 0.3232 → 0.2578 and 0.3481 → 0.2861.
+    #[test]
+    fn the_first_order_shore_flux_holds_at_a_thin_depth_of_one_metre_and_at_p1() {
+        let hours = [2.0, 6.0];
+        for (options, scheme) in [
+            (
+                PatchOptions {
+                    thin: 1.0,
+                    first_order_shore_flux: true,
+                    ..PatchOptions::default()
+                },
+                SspScheme::Rk43,
+            ),
+            (
+                PatchOptions {
+                    order: 1,
+                    first_order_shore_flux: true,
+                    ..PatchOptions::default()
+                },
+                SspScheme::Rk3,
+            ),
+        ] {
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let (history, rise) = pseudo_energy_history_with(&physics, &rest, 30.0, &hours, scheme);
+            assert!(
+                history[1] < history[0] && rise <= 1e-9,
+                "{options:?}, {scheme:?}: the pseudo-energy went {history:?} of its start, \
+                 rising by {rise:.2e} over a step"
+            );
+        }
+    }
+
+    /// TODO P1.3 gate: flow over the steep shore elements of [`shore_patch`]
+    /// with `Hydrostatic3D::with_first_order_shore_flux`. A seiche (the free
+    /// surface tilted by 0.5 m across the patch, the stratification level)
+    /// runs for 20 min in 5 s steps: about four periods, the depth-mean
+    /// current in water deeper than 10 m 0.19 m/s at 2 min, 0.10 at 5 min and
+    /// 0.07 at 10 min (the layers' 0.5 m/s), at a thin depth of 0.1 m with
+    /// SSP-RK3 and of 1 m with SSP-RK(4,3).
+    ///
+    /// - The volume, the heat and the salt hold to round-off: 1e-11 (measured
+    ///   1e-13 over the 240 steps).
+    /// - The pseudo-energy of the departure from rest never rises over a
+    ///   step, by more than 1e-6 (measured: not at all), and is below 5 % of
+    ///   its start at the end (measured 2.4 and 2.5 %): the Riemann fluxes
+    ///   and the bottom drag take it.
+    /// - The current is that of the test: at least 0.15 m/s at 2 min.
+    ///
+    /// The control is the default (the subcells' limited slopes): its
+    /// pseudo-energy rises over single steps, by 2.3e-3 within 5 min (6.5e-3
+    /// within 10), the work of the free surface on the flow that also grows
+    /// the fixture at rest.
+    ///
+    /// **Not kept: the tracers' range.** T leaves the range of the start by
+    /// 0.20 °C and S by 0.06 (0.70 °C for a tilt of 1 m), with the switch or
+    /// without. It is not the shore elements': the values furthest out are
+    /// warm ones in the bed layer of 3.8 to 13.6 m columns of elements
+    /// without a thin column, beside 50 to 100 m (the central value between
+    /// two nodes of a level that are 4 °C apart; this fixture runs without
+    /// the tracer limiter, and with the runs' horizontal Kuzmin limiter
+    /// about the reference it is 0.33 °C, then in a shore element). The
+    /// gate bounds it where it was measured (0.3 °C, 0.1), so that it does
+    /// not get worse unseen; `TODO.md` P1.3 has it as the open defect of a
+    /// tide over the bed that is not smoothed. A mutant this gate does not
+    /// catch: without the depth-mean force along the subcell interfaces
+    /// (step 5) the seiche is the same to four digits; that force's gate is
+    /// the exchange's identity in `solver::rhs::baroclinic`.
+    #[test]
+    fn a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls() {
+        let minutes = [2.0, 5.0, 20.0];
+        for (thin, scheme) in [(0.1, SspScheme::Rk3), (1.0, SspScheme::Rk43)] {
+            let options = PatchOptions {
+                thin,
+                first_order_shore_flux: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes, scheme);
+            let last = reports[2];
+            assert!(
+                reports[0].current >= 0.15,
+                "thin {thin} m: no flow to speak of, {:?}",
+                reports[0]
+            );
+            assert!(
+                last.totals.iter().all(|t| t.abs() < 1e-11),
+                "thin {thin} m: the volume, the heat or the salt changed: {last:?}"
+            );
+            assert!(
+                last.rise <= 1e-6 && last.energy < 0.05,
+                "thin {thin} m: the pseudo-energy rose over a step or stayed: {last:?}"
+            );
+            for report in &reports {
+                assert!(
+                    report.outside[0] < 0.3 && report.outside[1] < 0.1,
+                    "thin {thin} m: T or S further outside the start's range than measured: \
+                     {report:?}"
+                );
+            }
+        }
+        // The control: the subcells' limited slopes
+        let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
+        let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes[..2], SspScheme::Rk3);
+        assert!(
+            reports[1].rise > 1e-3,
+            "the control's pseudo-energy no longer rises over a step: {:?}",
+            reports[1]
         );
     }
 

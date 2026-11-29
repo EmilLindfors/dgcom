@@ -363,6 +363,9 @@
 //! vertical tracer scheme), `noref` (without the stratification at rest as
 //! the reference profile, `Hydrostatic3D::with_reference_profile`, which 3D
 //! runs take by default: the σ-pairs scheme of the full density),
+//! `shore1` (`Hydrostatic3D::with_first_order_shore_flux`: the shore
+//! elements' barotropic exchange skew about rest, for the unsmoothed bed;
+//! also in the tidal run),
 //! `tadv=none|centred` (the turbulence's advection) and
 //! `export=PATH` (with `around=`: the patch as a test fixture).
 //!
@@ -4124,6 +4127,9 @@ fn tidal_run_3d<'a>(
     )
     .with_bottom_drag(BottomDrag3D::log_layer(0.003))
     .with_min_column_depth(opts.thin_depth())
+    // `debug_3d=shore1`: the shore elements' barotropic exchange skew about
+    // rest (TODO P1.3)
+    .with_first_order_shore_flux(dbg("shore1"))
     // The shear's: Smagorinsky's with C_s = 0.1 unless `nu=`/`cs=` say
     // otherwise (as the depth mean's)
     .with_horizontal_viscosity(opts.nu)
@@ -5336,6 +5342,7 @@ fn cost_3d(domain: &Domain, opts: &Options) {
     )
     .with_bottom_drag(BottomDrag3D::log_layer(0.003))
     .with_min_column_depth(opts.thin_depth())
+    .with_first_order_shore_flux(dbg("shore1"))
     .with_smagorinsky_viscosity(0.1)
     // `tadv=none|centred`: the turbulence's advection (LimitedAkima by default)
     .with_turbulence_advection(match dbg_value("tadv").as_deref() {
