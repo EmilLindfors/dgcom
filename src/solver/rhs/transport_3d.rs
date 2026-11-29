@@ -815,8 +815,10 @@ pub struct LayerTransport {
     /// pass moved between their nodes ([`Self::add_volume_sources`]).
     pub fallback: Vec<bool>,
     /// σ-thickness `Δσ_l` of the layers (uniform until the first
-    /// [`Self::compute`]).
-    pub d_sigma: Vec<f64>,
+    /// [`Self::compute`]; [`Self::d_sigma`]).
+    d_sigma: Vec<f64>,
+    /// [`ColumnCells::inverse_pairs`] of `d_sigma`, set with it.
+    inverse_pairs: Vec<f64>,
     /// Largest `|Ω|` at the surface before the residual was spread over the
     /// column (m/s): round-off where the barotropic pass keeps the nodal
     /// identity `η̄ − ηⁿ = −Δt∇·DU_avg2`.
@@ -845,6 +847,7 @@ impl LayerTransport {
             thin: vec![false; n_elements * nn],
             fallback: vec![false; n_elements],
             d_sigma: vec![1.0 / n_levels as f64; n_levels],
+            inverse_pairs: inverse_pair_sums_of(&vec![1.0 / n_levels as f64; n_levels]),
             surface_residual: 0.0,
             metric: MetricForm::default(),
             neighbourhood: Neighbourhood::default(),
@@ -914,7 +917,7 @@ impl LayerTransport {
         let n1 = ops.n_1d;
         let n_sub = subcell_interfaces(n1);
         let d_sigma = sigma.d_sigma();
-        self.d_sigma.copy_from_slice(d_sigma);
+        self.set_d_sigma(d_sigma);
         let Self {
             hu: layer_hu,
             hv: layer_hv,
@@ -1225,6 +1228,20 @@ impl LayerTransport {
         self.surface_residual = residual.max(0.0);
     }
 
+    /// σ-thickness `Δσ_l` of the layers (uniform until the first
+    /// [`Self::compute`]).
+    pub fn d_sigma(&self) -> &[f64] {
+        &self.d_sigma
+    }
+
+    /// Set the layers' σ-thicknesses (and their reciprocal pair sums, which
+    /// the vertical advection reads: [`ColumnCells`]); [`Self::compute`]
+    /// sets the grid's.
+    pub fn set_d_sigma(&mut self, d_sigma: &[f64]) {
+        self.d_sigma.copy_from_slice(d_sigma);
+        inverse_pair_sums(d_sigma, &mut self.inverse_pairs);
+    }
+
     /// Element `k`'s block of every field the transport kernels read.
     fn element(&self, k: usize) -> ElementTransport<'_> {
         // Every field is `[element][…]`
@@ -1245,6 +1262,7 @@ impl LayerTransport {
             dt_over_depth: &self.dt_over_depth[block(&self.dt_over_depth)],
             thin: &self.thin[block_of(&self.thin, k, n_elements)],
             d_sigma: &self.d_sigma,
+            inverse_pairs: &self.inverse_pairs,
             metric: self.metric,
         }
     }
@@ -1340,6 +1358,39 @@ impl LayerTransport {
             },
         );
     }
+}
+
+/// The reciprocals `1/(Δσ_{c−1} + Δσ_c)` of the summed σ-thicknesses of
+/// neighbouring cells `d_sigma` into `out` (one per cell, entry `c` for the
+/// surface below cell `c`; entry 0, the bed, is 0): [`ColumnCells`]'s table,
+/// once per grid where the vertical advection would divide per column.
+pub fn inverse_pair_sums(d_sigma: &[f64], out: &mut [f64]) {
+    debug_assert_eq!(out.len(), d_sigma.len());
+    if let Some(bed) = out.first_mut() {
+        *bed = 0.0;
+    }
+    for c in 1..d_sigma.len() {
+        out[c] = 1.0 / (d_sigma[c - 1] + d_sigma[c]);
+    }
+}
+
+/// [`inverse_pair_sums`] into a new vector.
+pub fn inverse_pair_sums_of(d_sigma: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; d_sigma.len()];
+    inverse_pair_sums(d_sigma, &mut out);
+    out
+}
+
+/// A column's cells as the vertical advection ([`column_vertical_flux`])
+/// reads them: their σ-thicknesses, and the reciprocals of neighbouring
+/// cells' summed thicknesses tabled once per grid ([`inverse_pair_sums`]):
+/// Akima's gradients and surface values divide by nothing but those.
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnCells<'a> {
+    /// `Δσ_c` of each cell, bed first.
+    pub d_sigma: &'a [f64],
+    /// `1/(Δσ_{c−1} + Δσ_c)` at the surface below cell `c` (`c ≥ 1`).
+    pub inverse_pairs: &'a [f64],
 }
 
 /// σ-thicknesses of the w-cells of layers of σ-thickness `d_sigma` into
@@ -1976,7 +2027,10 @@ fn subtract_vertical_flux(
             column,
             reference.map(|reference| &reference[idx * nl..(idx + 1) * nl]),
             &transport.omega[i * (nl + 1)..(i + 1) * (nl + 1)],
-            transport.d_sigma,
+            ColumnCells {
+                d_sigma: transport.d_sigma,
+                inverse_pairs: transport.inverse_pairs,
+            },
             EndLayerShed::new(range, transport.dt_over_depth[i]),
             scheme,
             ColumnScratch {
@@ -2015,7 +2069,7 @@ pub fn column_vertical_flux(
     column: &[f64],
     reference: Option<&[f64]>,
     omega: &[f64],
-    d_sigma: &[f64],
+    cells: ColumnCells,
     shed: EndLayerShed,
     scheme: VerticalAdvection,
     scratch: ColumnScratch,
@@ -2026,20 +2080,13 @@ pub fn column_vertical_flux(
         surface: flux,
         reference_surface,
     } = scratch;
-    scheme.surface_values(column, omega, d_sigma, shed, slope, flux);
+    scheme.surface_values(column, omega, cells, shed, slope, flux);
     if let Some(reference) = reference {
         let unbounded = EndLayerShed {
             range: UNBOUNDED,
             ..shed
         };
-        scheme.surface_values(
-            reference,
-            omega,
-            d_sigma,
-            unbounded,
-            slope,
-            reference_surface,
-        );
+        scheme.surface_values(reference, omega, cells, unbounded, slope, reference_surface);
         for l in 1..nl {
             let jump = reference[l] - reference[l - 1];
             if jump == 0.0 {
@@ -2177,12 +2224,13 @@ impl VerticalAdvection {
         self,
         column: &[f64],
         omega: &[f64],
-        d_sigma: &[f64],
+        cells: ColumnCells,
         shed: EndLayerShed,
         slope: &mut [f64],
         surface: &mut [f64],
     ) {
         let nl = column.len();
+        let d_sigma = cells.d_sigma;
         surface[0] = 0.0;
         surface[nl] = 0.0;
         match self {
@@ -2200,10 +2248,10 @@ impl VerticalAdvection {
                     };
                 }
             }
-            Self::Akima if nl > 1 => akima_surface_values(column, d_sigma, slope, surface),
+            Self::Akima if nl > 1 => akima_surface_values(column, cells, slope, surface),
             Self::HermiteMean if nl > 1 => {
                 // Akima's slopes are the pressure integral's harmonic means
-                akima_surface_values(column, d_sigma, slope, surface);
+                akima_surface_values(column, cells, slope, surface);
                 let weight = curvature_weight();
                 for l in 1..nl {
                     let h = 0.5 * (d_sigma[l - 1] + d_sigma[l]);
@@ -2212,7 +2260,7 @@ impl VerticalAdvection {
                 }
             }
             Self::LimitedAkima if nl > 1 => {
-                akima_surface_values(column, d_sigma, slope, surface);
+                akima_surface_values(column, cells, slope, surface);
                 for l in 1..nl {
                     let (up, far, down) = upwind_stencil(l, nl, omega[l]);
                     let Some(far) = far else {
@@ -2424,13 +2472,20 @@ fn end_layer_limited(
 /// [`VerticalAdvection::Akima`]'s values at the interior σ-surfaces of
 /// `column` (`nl > 1` layers of σ-thickness `d_sigma`) into `surface`, with
 /// the harmonic-mean slopes in `slope`.
-fn akima_surface_values(column: &[f64], d_sigma: &[f64], slope: &mut [f64], surface: &mut [f64]) {
+fn akima_surface_values(
+    column: &[f64],
+    cells: ColumnCells,
+    slope: &mut [f64],
+    surface: &mut [f64],
+) {
     let nl = column.len();
+    let (d_sigma, inverse_pairs) = (cells.d_sigma, cells.inverse_pairs);
     // The gradient across surface l (between the centres of layers l − 1
-    // and l), repeated at the bed and the surface
+    // and l), repeated at the bed and the surface; the grid's divisions are
+    // its table's
     let gradient = |l: usize| {
         let l = l.clamp(1, nl - 1);
-        2.0 * (column[l] - column[l - 1]) / (d_sigma[l - 1] + d_sigma[l])
+        2.0 * (column[l] - column[l - 1]) * inverse_pairs[l]
     };
     // Each gradient once: the one above a layer is the one below the next (a
     // division per layer less, which a GPU's few FP64 units feel)
@@ -2445,10 +2500,12 @@ fn akima_surface_values(column: &[f64], d_sigma: &[f64], slope: &mut [f64], surf
         };
         below = above;
     }
+    const THIRD: f64 = 1.0 / 3.0;
     for l in 1..nl {
         let (a, b) = (d_sigma[l - 1], d_sigma[l]);
         surface[l] =
-            (b * column[l - 1] + a * column[l] + a * b * (slope[l - 1] - slope[l]) / 3.0) / (a + b);
+            (b * column[l - 1] + a * column[l] + a * b * (slope[l - 1] - slope[l]) * THIRD)
+                * inverse_pairs[l];
     }
 }
 
@@ -2566,6 +2623,8 @@ struct ElementTransport<'a> {
     /// `[node]`: the thin columns
     thin: &'a [bool],
     d_sigma: &'a [f64],
+    /// [`ColumnCells::inverse_pairs`] of `d_sigma`
+    inverse_pairs: &'a [f64],
     metric: MetricForm,
 }
 
@@ -2582,6 +2641,7 @@ struct WCellBlock {
     /// Zero: the end w-cells' outflow is not bounded
     dt_over_depth: Vec<f64>,
     d_sigma: Vec<f64>,
+    inverse_pairs: Vec<f64>,
 }
 
 impl WCellBlock {
@@ -2637,6 +2697,8 @@ impl WCellBlock {
         self.dt_over_depth.resize(element.dt_over_depth.len(), 0.0);
         self.d_sigma.resize(nw, 0.0);
         w_cell_thicknesses(element.d_sigma, &mut self.d_sigma);
+        self.inverse_pairs.resize(nw, 0.0);
+        inverse_pair_sums(&self.d_sigma, &mut self.inverse_pairs);
         ElementTransport {
             n_levels: nw,
             hu: &self.hu,
@@ -2648,6 +2710,7 @@ impl WCellBlock {
             dt_over_depth: &self.dt_over_depth,
             thin: element.thin,
             d_sigma: &self.d_sigma,
+            inverse_pairs: &self.inverse_pairs,
             metric: element.metric,
         }
     }
@@ -3531,7 +3594,7 @@ mod tests {
         let ops = DGOperators2D::new(1);
         let geom = GeometricFactors2D::compute(&mesh, &ops);
         let mut transport = LayerTransport::new(1, &ops, 4);
-        transport.d_sigma.copy_from_slice(&[0.4, 0.3, 0.2, 0.1]);
+        transport.set_d_sigma(&[0.4, 0.3, 0.2, 0.1]);
         for column in transport.omega.as_chunks_mut::<5>().0 {
             column.copy_from_slice(&omega);
         }
@@ -3688,7 +3751,17 @@ mod tests {
         let before: f64 = inventory(&column, &hz);
         let mut history = Vec::new();
         for _ in 0..steps {
-            scheme.surface_values(&column, omega, &d_sigma, shed, &mut slope, &mut surface);
+            scheme.surface_values(
+                &column,
+                omega,
+                ColumnCells {
+                    d_sigma: &d_sigma,
+                    inverse_pairs: &inverse_pair_sums_of(&d_sigma),
+                },
+                shed,
+                &mut slope,
+                &mut surface,
+            );
             for l in 0..nl {
                 let q = column[l] * hz[l]
                     - dt * (omega[l + 1] * surface[l + 1] - omega[l] * surface[l]);
@@ -3873,7 +3946,10 @@ mod tests {
                     scheme.surface_values(
                         &column,
                         &omega,
-                        &d_sigma,
+                        ColumnCells {
+                            d_sigma: &d_sigma,
+                            inverse_pairs: &inverse_pair_sums_of(&d_sigma),
+                        },
                         shed,
                         &mut slope,
                         &mut surface,
@@ -3932,7 +4008,17 @@ mod tests {
         (omega[0], omega[nl]) = (0.0, 0.0);
         let (mut slope, mut surface) = (vec![0.0; nl], vec![f64::NAN; nl + 1]);
         let none = EndLayerShed::NONE;
-        scheme.surface_values(column, &omega, d_sigma, none, &mut slope, &mut surface);
+        scheme.surface_values(
+            column,
+            &omega,
+            ColumnCells {
+                d_sigma,
+                inverse_pairs: &inverse_pair_sums_of(d_sigma),
+            },
+            none,
+            &mut slope,
+            &mut surface,
+        );
         surface
     }
 
@@ -4139,7 +4225,17 @@ mod tests {
         let (mut slope, mut surface) = (vec![0.0; nl], vec![0.0; nl + 1]);
         let mut rate = |c: &[f64]| -> Vec<f64> {
             let none = EndLayerShed::NONE;
-            scheme.surface_values(c, &omega, d_sigma, none, &mut slope, &mut surface);
+            scheme.surface_values(
+                c,
+                &omega,
+                ColumnCells {
+                    d_sigma,
+                    inverse_pairs: &inverse_pair_sums_of(d_sigma),
+                },
+                none,
+                &mut slope,
+                &mut surface,
+            );
             (surface[0], surface[nl]) = (c[0], c[nl - 1]);
             (0..nl)
                 .map(|l| -w * (surface[l + 1] - surface[l]) / d_sigma[l])
@@ -5218,7 +5314,7 @@ mod tests {
                 hu_scale = hu_scale.max(max_abs(w_cells.hu.iter().copied()));
             }
             let mut d_sigma_w = vec![0.0; nw];
-            w_cell_thicknesses(&layers.d_sigma, &mut d_sigma_w);
+            w_cell_thicknesses(layers.d_sigma(), &mut d_sigma_w);
 
             let c = 0.37;
             let n = ne * nn * nw;
@@ -5270,7 +5366,9 @@ mod tests {
                 let mut copy = LayerTransport::new(ne, &case.ops, nw).with_metric(layers.metric);
                 copy.subcell_elements
                     .copy_from_slice(&layers.subcell_elements);
-                w_cell_thicknesses(&layers.d_sigma, &mut copy.d_sigma);
+                let mut d_sigma_w = vec![0.0; nw];
+                w_cell_thicknesses(layers.d_sigma(), &mut d_sigma_w);
+                copy.set_d_sigma(&d_sigma_w);
                 for k in 0..ne {
                     let w_cells = block.stagger(layers, k);
                     for (all, own) in [

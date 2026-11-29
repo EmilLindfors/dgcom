@@ -1925,7 +1925,7 @@ where
             .lock()
             .expect("Failed to lock w_cell_d_sigma");
         d_sigma_w.resize(state.n_levels + 1, 0.0);
-        w_cell_thicknesses(&transport.d_sigma, &mut d_sigma_w);
+        w_cell_thicknesses(transport.d_sigma(), &mut d_sigma_w);
         let (tke, gls) = (&state.tke, &state.gls);
         crate::profiling::scope("turb: kernel", || {
             apply_w_point_transport_3d(

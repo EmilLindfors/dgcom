@@ -74,11 +74,11 @@ pub use merged_cells::{
     CellWater, ElementGroups, MergedCells, MergedTables, StepWater, face_volume_rate, find_element,
 };
 pub use transport_3d::{
-    AdvectedTracer, BarotropicFlux, ColumnScratch, EndLayerShed, LayerTransport, MetricForm,
-    MomentumAdvectionForm, UNBOUNDED, VerticalAdvection, advective_divergence_element,
+    AdvectedTracer, BarotropicFlux, ColumnCells, ColumnScratch, EndLayerShed, LayerTransport,
+    MetricForm, MomentumAdvectionForm, UNBOUNDED, VerticalAdvection, advective_divergence_element,
     apply_momentum_transport_3d, apply_tracer_transport_3d, apply_w_point_transport_3d,
-    column_vertical_flux, from_inventory, subcell_divergence_element, to_inventory,
-    transport_divergence_element, w_cell_thicknesses,
+    column_vertical_flux, from_inventory, inverse_pair_sums, inverse_pair_sums_of,
+    subcell_divergence_element, to_inventory, transport_divergence_element, w_cell_thicknesses,
 };
 
 pub mod viscosity_3d;

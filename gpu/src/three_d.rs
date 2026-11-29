@@ -55,8 +55,9 @@ use dgcom::solver::rhs::subcells::{
     line_metric, line_node, subcell_interfaces, subcell_slot, telescoped_interfaces,
 };
 use dgcom::solver::rhs::{
-    Boundaries3D, ColumnScratch, DeviceTracerBC3D, EndLayerShed, ExteriorField, FaceExterior,
-    MetricForm, UNBOUNDED, VerticalAdvection, column_vertical_flux, w_cell_thicknesses,
+    Boundaries3D, ColumnCells, ColumnScratch, DeviceTracerBC3D, EndLayerShed, ExteriorField,
+    FaceExterior, MetricForm, UNBOUNDED, VerticalAdvection, column_vertical_flux,
+    inverse_pair_sums_of, w_cell_thicknesses,
 };
 use dgcom::source::RiverSources;
 use dgcom::types::ElementIndex;
@@ -995,6 +996,7 @@ pub mod kernels3d {
         reference: &[f64],
         omega: &[f64],
         d_sigma: &[f64],
+        inverse_pairs: &[f64],
         dt_over_depth: &[f64],
         volume_source: &[f64],
         mut rhs: DisjointSlice<f64>,
@@ -1022,7 +1024,10 @@ pub mod kernels3d {
             column,
             reference,
             &omega[idx * (nl + 1)..(idx + 1) * (nl + 1)],
-            &d_sigma[..nl],
+            ColumnCells {
+                d_sigma: &d_sigma[..nl],
+                inverse_pairs: &inverse_pairs[..nl],
+            },
             EndLayerShed::new((range_min, range_max), dt_over_depth[idx]),
             scheme_of(scheme),
             ColumnScratch {
@@ -1060,6 +1065,7 @@ pub mod kernels3d {
         field: &[f64],
         omega: &[f64],
         d_sigma_w: &[f64],
+        inverse_pairs_w: &[f64],
         river_offsets: &[u32],
         river_by_element: &[u32],
         river_q: &[f64],
@@ -1100,7 +1106,10 @@ pub mod kernels3d {
             &own[..nw],
             None,
             &omega_w[..nw + 1],
-            &d_sigma_w[..nw],
+            ColumnCells {
+                d_sigma: &d_sigma_w[..nw],
+                inverse_pairs: &inverse_pairs_w[..nw],
+            },
             EndLayerShed::new(UNBOUNDED, 0.0),
             scheme_of(scheme),
             ColumnScratch {
@@ -1293,6 +1302,9 @@ pub struct Statics3D {
     pub(crate) sigma_rho: DeviceBuffer<f64>,
     /// The w-cells' σ-thicknesses (`w_cell_thicknesses`)
     pub(crate) d_sigma_w: DeviceBuffer<f64>,
+    /// `ColumnCells::inverse_pairs` of the layers and of the w-cells
+    pub(crate) inverse_pairs: DeviceBuffer<f64>,
+    pub(crate) inverse_pairs_w: DeviceBuffer<f64>,
     /// Each face node's open boundary tag (`None` but at open faces), for
     /// [`ExteriorDevice::new`]
     open_tags: Vec<Option<dgcom::mesh::BoundaryTag>>,
@@ -1429,6 +1441,8 @@ impl Statics3D {
             sigma_w: DeviceBuffer::from_host(stream, sigma.sigma_w())?,
             sigma_rho: DeviceBuffer::from_host(stream, sigma.sigma_rho())?,
             d_sigma_w: DeviceBuffer::from_host(stream, &d_sigma_w)?,
+            inverse_pairs: DeviceBuffer::from_host(stream, &inverse_pair_sums_of(sigma.d_sigma()))?,
+            inverse_pairs_w: DeviceBuffer::from_host(stream, &inverse_pair_sums_of(&d_sigma_w))?,
             open_tags,
         })
     }
@@ -2019,6 +2033,7 @@ impl Transport3D {
                     advected.reference.unwrap_or(&self.none),
                     &self.omega,
                     &s.d_sigma,
+                    &s.inverse_pairs,
                     &self.dt_over_depth,
                     if sources {
                         &self.volume_source
@@ -2092,6 +2107,7 @@ impl Transport3D {
                     field,
                     &self.omega,
                     &s.d_sigma_w,
+                    &s.inverse_pairs_w,
                     offsets,
                     by_element,
                     q,
