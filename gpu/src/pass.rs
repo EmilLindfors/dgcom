@@ -53,7 +53,7 @@ use dgcom::solver::rhs::{Boundaries3D, MetricForm};
 use dgcom::solver::{SWESolution2D, wet_dry_element};
 use dgcom::source::RiverSources;
 use dgcom::time::{
-    BarotropicFilter, Combination, LocalTimeStepping, MultiratePass, MultirateStepper,
+    BarotropicFilter, Combination, LocalTimeStepping, MultiratePass, MultirateStepper, PassDrag,
     ShuOsherStage, Slot, SspScheme, barotropic_node_rates, barotropic_stages, element_stage,
     pooled_element,
 };
@@ -289,10 +289,10 @@ pub mod kernels_pass {
                 let h = eh[i];
                 if h > 0.0 {
                     let m = k * NN + i;
-                    let rate = (if has_bottom { bottom[m] / h } else { 0.0 })
-                        + (if has_column { column[m] } else { 0.0 });
-                    if rate > 0.0 {
-                        let factor = 1.0 / (1.0 + step * rate);
+                    let r = if has_bottom { bottom[m] } else { 0.0 };
+                    let lambda = if has_column { column[m] } else { 0.0 };
+                    // dgcom's `PassDrag::factor`: one division
+                    if let Some(factor) = PassDrag::factor(h, r, lambda, step) {
                         ehu[i] *= factor;
                         ehv[i] *= factor;
                     }
@@ -646,10 +646,10 @@ pub mod kernels_pass {
                 let h = eh[i];
                 if h > 0.0 {
                     let m = k * NN + i;
-                    let rate = (if has_bottom { bottom[m] / h } else { 0.0 })
-                        + (if has_column { column[m] } else { 0.0 });
-                    if rate > 0.0 {
-                        let factor = 1.0 / (1.0 + stage.c * rate);
+                    let r = if has_bottom { bottom[m] } else { 0.0 };
+                    let lambda = if has_column { column[m] } else { 0.0 };
+                    // dgcom's `PassDrag::factor`: one division
+                    if let Some(factor) = PassDrag::factor(h, r, lambda, stage.c) {
                         ehu[i] *= factor;
                         ehv[i] *= factor;
                     }

@@ -3678,10 +3678,27 @@ pub struct PassDrag<'a> {
 }
 
 impl PassDrag<'_> {
+    /// The point-implicit factor of `∂(hu, hv)/∂t = −ρ·(hu, hv)`, `ρ = r/h +
+    /// Λ̄`, over `dt` at a node of depth `h > 0`, with the bottom-drag rate
+    /// `bottom` (`r`, m/s; 0 for none) and the column mean `column` (`Λ̄`,
+    /// 1/s; 0 for none): `1/(1 + dt·ρ) = h/(h + dt(r + Λ̄h))`, one division
+    /// where `1/(1 + dt(r/h + Λ̄))` takes two (a GPU's few FP64 units feel
+    /// each). `None` where nothing drags. The CPU's pass and the device's
+    /// (`gpu/src/pass.rs`) both take it.
+    #[inline(always)]
+    pub fn factor(h: f64, bottom: f64, column: f64, dt: f64) -> Option<f64> {
+        let drag = bottom + column * h;
+        if drag > 0.0 {
+            Some(h / (h + dt * drag))
+        } else {
+            None
+        }
+    }
+
     /// `∂(hu, hv)/∂t = −ρ·(hu, hv)` with `ρ = r/h + Λ̄` over `dt`,
     /// point-implicitly with the new depth, on element `k`'s rows (`nn`
-    /// nodes): `(hu, hv) ← (hu, hv)/(1 + dt·ρ)`, which only ever shrinks the
-    /// transport.
+    /// nodes): `(hu, hv) ← (hu, hv)/(1 + dt·ρ)` ([`Self::factor`]), which
+    /// only ever shrinks the transport.
     #[inline]
     fn damp(&self, k: usize, nn: usize, h: &[f64], hu: &mut [f64], hv: &mut [f64], dt: f64) {
         if self.bottom.is_none() && self.column.is_none() {
@@ -3693,10 +3710,9 @@ impl PassDrag<'_> {
                 continue;
             }
             let idx = k * nn + i;
-            let rate =
-                self.bottom.map_or(0.0, |r| r[idx] / h) + self.column.map_or(0.0, |c| c[idx]);
-            if rate > 0.0 {
-                let factor = 1.0 / (1.0 + dt * rate);
+            let bottom = self.bottom.map_or(0.0, |r| r[idx]);
+            let column = self.column.map_or(0.0, |c| c[idx]);
+            if let Some(factor) = Self::factor(h, bottom, column, dt) {
                 *hu *= factor;
                 *hv *= factor;
             }
@@ -4426,6 +4442,28 @@ mod tests {
     use crate::time::Integrable;
     use crate::time::{StageWorkspace, TimeIntegrator};
 
+    /// The pass's drag factor with its one division is the point-implicit
+    /// `1/(1 + dt(r/h + Λ̄))` to round-off, from films to deep columns and
+    /// weak to stiff drags, at most 1 and positive; nothing drags without
+    /// a rate.
+    #[test]
+    fn the_pass_drag_factor_is_the_point_implicit_one() {
+        for h in [1e-6, 0.05, 1.0, 30.0, 400.0] {
+            for (bottom, column) in [(2.5e-3, 0.0), (0.0, 1e-4), (3e-2, 5e-3), (1e-9, 0.0)] {
+                for dt in [0.5, 7.0, 120.0] {
+                    let factor = PassDrag::factor(h, bottom, column, dt).expect("a drag");
+                    let two_divisions = 1.0 / (1.0 + dt * (bottom / h + column));
+                    assert!(
+                        (factor - two_divisions).abs() <= 4.0 * f64::EPSILON * two_divisions,
+                        "h {h}, r {bottom}, Λ {column}, dt {dt}: {factor} against {two_divisions}"
+                    );
+                    assert!(factor > 0.0 && factor <= 1.0);
+                }
+            }
+            assert_eq!(PassDrag::factor(h, 0.0, 0.0, 60.0), None);
+        }
+    }
+
     /// A stage stash puts the columns it is told at rest and gives them
     /// back, on all elements and on a list, the other columns untouched.
     #[test]
@@ -4731,8 +4769,9 @@ mod tests {
             let [h, hu, hv] = &mut s.data;
             for (idx, ((&h, hu), hv)) in h.iter().zip(hu.iter_mut()).zip(hv.iter_mut()).enumerate()
             {
-                if h > 0.0 {
-                    let factor = 1.0 / (1.0 + dt * (bottom[idx] / h + column[idx]));
+                if h > 0.0
+                    && let Some(factor) = PassDrag::factor(h, bottom[idx], column[idx], dt)
+                {
                     *hu *= factor;
                     *hv *= factor;
                 }

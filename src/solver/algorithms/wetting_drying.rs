@@ -156,11 +156,12 @@ impl WetDryConfig {
             *hu = h * u;
             *hv = h * v;
         }
-        // |hu| > h·u_max rather than |hu|/h > u_max: the division only where
-        // the cap acts
-        let momentum = (*hu * *hu + *hv * *hv).sqrt();
-        if momentum > self.max_velocity * h {
-            let scale = self.max_velocity * h / momentum;
+        // |hu|² > (h·u_max)² rather than |hu|/h > u_max: the root and the
+        // division only where the cap acts
+        let squared = *hu * *hu + *hv * *hv;
+        let cap = self.max_velocity * h;
+        if squared > cap * cap {
+            let scale = cap / squared.sqrt();
             *hu *= scale;
             *hv *= scale;
         }

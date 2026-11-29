@@ -763,7 +763,7 @@ fn cpu_sources(fx: &Fixture, layers: &LayerTransport, rhs: &mut [Vec<f64>; 6], p
         layers.add_volume_sources(out, field, fx.sigma.d_sigma(), &fx.geom, pooled, elements);
     }
     let mut d_sigma_w = vec![0.0; LEVELS + 1];
-    w_cell_thicknesses(&layers.d_sigma, &mut d_sigma_w);
+    w_cell_thicknesses(layers.d_sigma(), &mut d_sigma_w);
     for (out, field) in rhs[4..].iter_mut().zip([&s.tke, &s.gls]) {
         if let Some(rivers) = fx.inflow() {
             rivers.add_w_point_sources_at_own_value(out, field, NN, elements);
