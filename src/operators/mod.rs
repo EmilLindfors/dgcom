@@ -62,7 +62,7 @@ impl DGOperators1D {
         let vandermonde = Vandermonde::new(order, &nodes);
 
         // Build operators
-        let dr = differentiation_matrix(&vandermonde);
+        let dr = differentiation_matrix(&nodes);
         let d_strong = strong_differentiation_matrix(&dr, &weights);
         let mass = mass_matrix(&weights);
         let mass_inv = mass_matrix_inv(&weights);

@@ -63,7 +63,7 @@ use dgcom::types::ElementIndex;
 use dgcom::vertical::SigmaGrid;
 
 use crate::listed::{On, listed_index};
-use crate::swe2d::{Gpu, N1, NN, ORDER, face_node};
+use crate::swe2d::{Gpu, N1, NN, ORDER, check_tensor_product, face_node, on_r_line, on_s_line};
 
 /// Most σ-levels a column kernel takes (its scratch is local arrays).
 pub const MAX_LEVELS: usize = 64;
@@ -549,6 +549,8 @@ pub mod kernels3d {
                 k, &q_u, &q_v, &interface, &f_star, line_ends, jinv, w, fnode, lift,
             );
         } else {
+            // The pairs on a GLL line alone, each sum in the CPU's order of
+            // `j` (`on_r_line`)
             if averaged[k] != 0 {
                 #[unroll]
                 for i in 0..NN {
@@ -557,12 +559,15 @@ pub mod kernels3d {
                     #[unroll]
                     for j in 0..NN {
                         let cj = contra[k * NN + j];
-                        let (rx, ry) = (ci[0] + cj[0], ci[1] + cj[1]);
-                        let (sx, sy) = (ci[2] + cj[2], ci[3] + cj[3]);
-                        let (dr, ds) = (dr[i * NN + j], ds[i * NN + j]);
                         let (qx, qy) = (q_u[i] + q_u[j], q_v[i] + q_v[j]);
-                        a += dr * (rx * qx + ry * qy);
-                        acc += ds * (sx * qx + sy * qy);
+                        if on_r_line(i, j) {
+                            let (rx, ry) = (ci[0] + cj[0], ci[1] + cj[1]);
+                            a += dr[i * NN + j] * (rx * qx + ry * qy);
+                        }
+                        if on_s_line(i, j) {
+                            let (sx, sy) = (ci[2] + cj[2], ci[3] + cj[3]);
+                            acc += ds[i * NN + j] * (sx * qx + sy * qy);
+                        }
                     }
                     let scale = 0.5 * jinv[k * NN + i];
                     d[i] = scale * (a + acc);
@@ -581,8 +586,12 @@ pub mod kernels3d {
                     let (mut a, mut acc) = (0.0, 0.0);
                     #[unroll]
                     for j in 0..NN {
-                        a += dr[i * NN + j] * fr[j];
-                        acc += ds[i * NN + j] * fs[j];
+                        if on_r_line(i, j) {
+                            a += dr[i * NN + j] * fr[j];
+                        }
+                        if on_s_line(i, j) {
+                            acc += ds[i * NN + j] * fs[j];
+                        }
                     }
                     let scale = jinv[k * NN + i];
                     d[i] = scale * (a + acc);
@@ -848,6 +857,9 @@ pub mod kernels3d {
                 }
             }
         } else {
+            // The pairs on a GLL line alone, in the CPU's order of `j`; along
+            // a line but at `i` itself one of `D_r`, `D_s` is zero, and its
+            // term is left out (`on_r_line`)
             if averaged[k] != 0 {
                 // 2{{Ja}}·{{q}} = ½(Ja_i + Ja_j)·(q_i + q_j)
                 #[unroll]
@@ -855,14 +867,28 @@ pub mod kernels3d {
                     let ci = contra[k * NN + i];
                     #[unroll]
                     for j in 0..NN {
-                        let cj = contra[k * NN + j];
-                        let (rx, ry) = (ci[0] + cj[0], ci[1] + cj[1]);
-                        let (sx, sy) = (ci[2] + cj[2], ci[3] + cj[3]);
-                        let (dr, ds) = (dr[i * NN + j], ds[i * NN + j]);
-                        let (qx, qy) = (q_u[i] + q_u[j], q_v[i] + q_v[j]);
-                        let flux = 0.5 * (dr * (rx * qx + ry * qy) + ds * (sx * qx + sy * qy));
-                        da[i] += flux * (pa[i] + pa[j]);
-                        db[i] += flux * (pb[i] + pb[j]);
+                        let (along_r, along_s) = (on_r_line(i, j), on_s_line(i, j));
+                        if along_r || along_s {
+                            let cj = contra[k * NN + j];
+                            let (qx, qy) = (q_u[i] + q_u[j], q_v[i] + q_v[j]);
+                            let r = || {
+                                let (rx, ry) = (ci[0] + cj[0], ci[1] + cj[1]);
+                                dr[i * NN + j] * (rx * qx + ry * qy)
+                            };
+                            let s = || {
+                                let (sx, sy) = (ci[2] + cj[2], ci[3] + cj[3]);
+                                ds[i * NN + j] * (sx * qx + sy * qy)
+                            };
+                            let flux = if !along_s {
+                                0.5 * r()
+                            } else if !along_r {
+                                0.5 * s()
+                            } else {
+                                0.5 * (r() + s())
+                            };
+                            da[i] += flux * (pa[i] + pa[j]);
+                            db[i] += flux * (pb[i] + pb[j]);
+                        }
                     }
                     let scale = 0.5 * jinv[k * NN + i];
                     da[i] *= scale;
@@ -881,10 +907,20 @@ pub mod kernels3d {
                 for i in 0..NN {
                     #[unroll]
                     for j in 0..NN {
-                        let flux =
-                            dr[i * NN + j] * (fr[i] + fr[j]) + ds[i * NN + j] * (fs[i] + fs[j]);
-                        da[i] += flux * (pa[i] + pa[j]);
-                        db[i] += flux * (pb[i] + pb[j]);
+                        let (along_r, along_s) = (on_r_line(i, j), on_s_line(i, j));
+                        if along_r || along_s {
+                            let r = || dr[i * NN + j] * (fr[i] + fr[j]);
+                            let s = || ds[i * NN + j] * (fs[i] + fs[j]);
+                            let flux = if !along_s {
+                                r()
+                            } else if !along_r {
+                                s()
+                            } else {
+                                r() + s()
+                            };
+                            da[i] += flux * (pa[i] + pa[j]);
+                            db[i] += flux * (pb[i] + pb[j]);
+                        }
                     }
                     let scale = 0.5 * jinv[k * NN + i];
                     da[i] *= scale;
@@ -1306,6 +1342,8 @@ impl Statics3D {
                 }
             }
         }
+        // The pair kernels take the GLL lines' pairs alone
+        check_tensor_product(ops);
         let mut averaged = Vec::with_capacity(n_el);
         let mut contra = Vec::with_capacity(n_el * NN);
         let mut jinv = Vec::with_capacity(n_el * NN);

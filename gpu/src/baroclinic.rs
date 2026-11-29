@@ -49,7 +49,7 @@ use dgcom::types::ElementIndex;
 use dgcom::vertical::SigmaGrid;
 
 use crate::listed::{On, listed_index};
-use crate::swe2d::{Gpu, N1, NN, face_node};
+use crate::swe2d::{Gpu, N1, NN, face_node, on_r_line, on_s_line};
 use crate::three_d::{
     COLUMN_BLOCK, LEVEL_BLOCK, MAX_LEVELS, NSUB, OPEN, POOLING, SUBCELL, Statics3D, Transport3D,
     WALL, launch,
@@ -492,8 +492,8 @@ pub mod kernels_baroclinic {
         let mut py = [0.0; NN];
         if all_wet {
             // `dg_volume_term`: every pair once, `Δp_ji = −Δp_ij`, in the
-            // CPU's order (all of them: P2's `D_r`, `D_s` carry round-off off
-            // the GLL lines)
+            // CPU's order; the pairs on a GLL line alone (18 of P2's 36: off
+            // the lines `D_r` and `D_s` are zero, `on_r_line`)
             let kappa = if reference { displacement[k] } else { 0.0 };
             let avg = averaged[k] != 0;
             let mut ends = [end(k * NN); NN];
@@ -507,7 +507,7 @@ pub mod kernels_baroclinic {
             for i in 0..NN {
                 #[unroll]
                 for j in 0..NN {
-                    if j > i {
+                    if j > i && (on_r_line(i, j) || on_s_line(i, j)) {
                         let [(dx_ij, dy_ij), (dx_ji, dy_ji)] =
                             pair_at(k, i, j, avg, contra, jinv, dr, ds);
                         let dp = sigma_pair_difference(ends[i], ends[j], kappa);
@@ -684,12 +684,9 @@ pub mod kernels_baroclinic {
             for i in 0..NN {
                 #[unroll]
                 for j in 0..NN {
-                    // Only nodes on one GLL line are a pair (the CPU's test:
-                    // P2's `D_r`, `D_s` carry round-off off the lines, so
-                    // few pairs are apart)
-                    let apart_ij = dr[i * NN + j] == 0.0 && ds[i * NN + j] == 0.0;
-                    let apart_ji = dr[j * NN + i] == 0.0 && ds[j * NN + i] == 0.0;
-                    if j > i && !(apart_ij && apart_ji) {
+                    // Only nodes on one GLL line are a pair: the CPU's test
+                    // (`D_r` and `D_s` zero both ways) at compile time
+                    if j > i && (on_r_line(i, j) || on_s_line(i, j)) {
                         let [(dx_ij, dy_ij), (dx_ji, dy_ji)] =
                             pair_at(k, i, j, avg, contra, jinv, dr, ds);
                         let (m_i, m_j) = (mass[k * NN + i], mass[k * NN + j]);

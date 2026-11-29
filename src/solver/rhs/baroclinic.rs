@@ -1368,7 +1368,9 @@ fn dg_volume_term(
     let averaged = metric.averaged_on(geom, k);
     for i in 0..nn {
         let a = own.view(i);
-        for j in i + 1..nn {
+        // The pairs on a GLL line alone: off the lines `D_r` and `D_s` are
+        // zero (`DGOperators2D::line_nodes`)
+        for j in ops.line_nodes(i).filter(|&j| j > i) {
             let b = own.view(j);
             let [(dx_ij, dy_ij), (dx_ji, dy_ji)] = pair_derivatives(ops, geom, k, i, j, averaged);
             pressure_differences(&a, &b, form, displacement, dp);
@@ -2465,6 +2467,45 @@ mod tests {
 
     const G: f64 = 9.81;
     const RHO0: f64 = 1025.0;
+
+    /// The pairs the pressure gradient and the reference's advection leave
+    /// out, the nodes on no common GLL line, have coefficients of exactly
+    /// zero both ways in either metric form, on a general quadrilateral: their
+    /// terms are `±0`, and the sums from `+0` they would join are the same
+    /// without them, to the bit. The pairs kept are the nodes of one line.
+    #[test]
+    fn pairs_off_the_gll_lines_have_zero_coefficients() {
+        let mut mesh = Mesh2D::uniform_rectangle(0.0, 3000.0, 0.0, 2000.0, 3, 2);
+        for v in &mut mesh.vertices {
+            let [x, y] = *v;
+            let bump = 60.0
+                * (std::f64::consts::PI * x / 3000.0).sin()
+                * (std::f64::consts::PI * y / 2000.0).sin();
+            *v = [x + bump, y - 0.7 * bump];
+        }
+        for order in 1..=4 {
+            let ops = DGOperators2D::new(order);
+            let geom = GeometricFactors2D::compute(&mesh, &ops);
+            for k in 0..mesh.n_elements {
+                for i in 0..ops.n_nodes {
+                    let lines: Vec<usize> = ops.line_nodes(i).collect();
+                    for j in (0..ops.n_nodes).filter(|&j| j != i) {
+                        let apart = ops.dr[(i, j)] == 0.0 && ops.ds[(i, j)] == 0.0;
+                        assert_eq!(apart, !lines.contains(&j), "order {order}, ({i}, {j})");
+                        for averaged in [false, true] {
+                            let coefficients = pair_derivatives(&ops, &geom, k, i, j, averaged);
+                            if apart {
+                                assert!(
+                                    coefficients.iter().all(|&(x, y)| x == 0.0 && y == 0.0),
+                                    "order {order}, element {k}, ({i}, {j})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// A channel `[0, length] × [0, width]` with the bed `bed(x, y)`, the
     /// density `rho(x, z)` at every node and level, and `η = eta(x)`.
