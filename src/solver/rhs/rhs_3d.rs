@@ -187,7 +187,12 @@ pub fn compute_transport_rhs_3d(
         config.vertical_advection,
         config.elements,
     );
-    if let Some(reference) = config.reference {
+    // (probes: bit 3 of `PROBE_FORCE` leaves the reference to the conservative
+    // advection alone)
+    if let Some(reference) = config
+        .reference
+        .filter(|_| !super::baroclinic::probe_no_tangent())
+    {
         let start = crate::profiling::start();
         add_reference_advection(
             [&mut rhs.temp, &mut rhs.salt],

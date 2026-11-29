@@ -3943,6 +3943,9 @@ fn tidal_run_3d<'a>(
     // `still` (no initial shear from the parent), `explicit` (no implicit
     // part of the vertical advection)
     let dbg = |flag: &str| opts.debug_3d.split(',').any(|f| f == flag);
+    if dbg("shore1") {
+        println!("  3D shore elements: the first-order shore flux is on (debug_3d=shore1)");
+    }
     let mut covered = vec![false; ne * nn];
     // The parent's columns at every wet node at the start
     let sample = |columns: &Option<Arc<dyn ParentColumns3D>>,
@@ -5282,6 +5285,9 @@ fn cost_3d(domain: &Domain, opts: &Options) {
     .build();
     let eos = LinearEOS::default();
     let dbg = |flag: &str| opts.debug_3d.split(',').any(|f| f == flag);
+    if dbg("shore1") {
+        println!("  3D shore elements: the first-order shore flux is on (debug_3d=shore1)");
+    }
     // `debug_3d=key=value`
     let dbg_value = |key: &str| {
         opts.debug_3d

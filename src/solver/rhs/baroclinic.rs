@@ -192,7 +192,14 @@
 //! ([`ShorePairing::InterfaceDepths`]): the central exchange between the
 //! depth-mean flow, the free surface and the stratification then cancels
 //! term by term (`docs/stratified-rest-over-steep-beds.md`, "The shore
-//! elements' barotropic exchange").
+//! elements' barotropic exchange"). With that pairing an element counts as
+//! a shore element here wherever the 2D kernel moves it on the subcells,
+//! with a thin column or without ([`ShorePairing::on_subcells`]: a column
+//! shallower than the kernel's subcell depth, twice the thin depth). Its
+//! layers carry their barotropic shares through the subcell interfaces
+//! either way, and the pairs' volume term of the force had no transport to
+//! answer it there: the same patch grew at rest at every thin depth that
+//! left it an element between the thin depth and twice it.
 //!
 //! **The tracers.** The conservative advection moves a tracer along an
 //! edge by `−½ F_ab (C_b − C_a)/m_a`. In a fluid at rest in the reference
@@ -377,7 +384,8 @@ use crate::vertical::SigmaGrid;
 const MAX_INTERFACES: usize = 2 * MAX_N_1D * (MAX_N_1D - 1);
 
 /// The barotropic flux through a subcell interface of a shore element (one
-/// with a thin column) that the depth-mean force of the anomaly is the
+/// with a thin column; with [`Self::InterfaceDepths`], one on the 2D
+/// kernel's subcells) that the depth-mean force of the anomaly is the
 /// adjoint of (see "An element with a thin column" in the module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ShorePairing {
@@ -391,7 +399,31 @@ pub enum ShorePairing {
     /// velocity with the depth the kernel's hydrostatic reconstruction
     /// leaves at the interface ([`interface_depths`]; `h_min` is the 2D
     /// equation's, below which a side carries no water).
-    InterfaceDepths { h_min: f64 },
+    ///
+    /// `subcell_depth` is the depth below which a column puts its element
+    /// on the 2D kernel's subcells (twice the thin depth in a 3D model,
+    /// [`crate::physics::Hydrostatic3D::SUBCELL_DEPTH_RATIO`]). The layers
+    /// of such an element move through the subcell interfaces with their
+    /// barotropic shares whether or not one of its columns is thin, so with
+    /// this pairing the force takes its depth-mean term there too, and not
+    /// the pairs' ([`Self::on_subcells`]): a force along pairs that carry
+    /// no transport has no partner, and the Frøya coastline's shore patch
+    /// grew at rest at every thin depth that left it such an element.
+    InterfaceDepths { h_min: f64, subcell_depth: f64 },
+}
+
+impl ShorePairing {
+    /// Whether an element whose columns are `depths` deep counts as a shore
+    /// element for the force and the step's bound although none of them
+    /// need be thin: with [`Self::InterfaceDepths`], one shallower than the
+    /// 2D kernel's subcell depth. (With [`Self::ColumnTransports`] only a
+    /// thin column makes a shore element, as before.)
+    pub fn on_subcells(self, mut depths: impl Iterator<Item = f64>) -> bool {
+        match self {
+            Self::ColumnTransports => false,
+            Self::InterfaceDepths { subcell_depth, .. } => depths.any(|d| d < subcell_depth),
+        }
+    }
 }
 
 /// Probes (P1.3): bit 0 takes the depth-mean force along a shore element's
@@ -405,6 +437,13 @@ fn probe_force() -> u8 {
     return PROBE_FORCE.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
     0
+}
+
+/// Probes (P1.3): bit 3 of `PROBE_FORCE` takes the reference's own advection
+/// ([`add_reference_advection`]) out: the tracers by the conservative scheme
+/// alone, under the anomaly's force.
+pub(crate) fn probe_no_tangent() -> bool {
+    probe_force() & 8 != 0
 }
 
 /// How [`compute_pressure_gradient`] differences the pressures of two columns
@@ -1284,8 +1323,13 @@ fn pressure_gradient_element(
 
     // An element with a thin column moves its layers on the GLL subcells
     // with their barotropic shares only (`LayerTransport`): no baroclinic
-    // exchange within it, so no force within it either
-    if own.wet[..nn].iter().all(|&w| w) {
+    // exchange within it, so no force within it either. With the interfaces'
+    // depths in the force, so does every element on the 2D kernel's subcells
+    let on_subcells = reference.is_some_and(|fields| {
+        let depth = |i: usize| state.eta.get(k, i) - bathymetry.get(el, i);
+        fields.shore.on_subcells((0..nn).map(depth))
+    });
+    if own.wet[..nn].iter().all(|&w| w) && !on_subcells {
         // The element's displacement about its reference, if any
         let displacement = reference.map_or(0.0, |fields| fields.displacement[k]);
         dg_volume_term(k, ops, geom, form, metric, displacement, own, px, py, dp);
@@ -1313,7 +1357,7 @@ fn pressure_gradient_element(
 
     // Face terms: LIFT (n·(p* − p⁻)), p* − p⁻ = ½ Δp at a common depth
     let (nfn, nl) = (ops.n_face_nodes, own.n_levels);
-    let shore = !own.wet[..nn].iter().all(|&w| w);
+    let shore = on_subcells || !own.wet[..nn].iter().all(|&w| w);
     if shore && probe_force() & 2 != 0 {
         return;
     }
@@ -1495,7 +1539,7 @@ fn subcell_mean_term(
     // The depths each side's velocity carries through the interfaces
     let depths = match shore {
         ShorePairing::ColumnTransports => None,
-        ShorePairing::InterfaceDepths { h_min } => {
+        ShorePairing::InterfaceDepths { h_min, .. } => {
             let mut depths = [[0.0; 2]; MAX_INTERFACES];
             interface_depths(mesh, ops, geom, k, eta, bed, h_min, &mut depths);
             Some(depths)
@@ -1822,11 +1866,14 @@ impl ReferenceFields {
                 scratch,
             )
         };
-        // With its interfaces' depths, if it has a thin column and the force
-        // is their flux's adjoint
-        let thin = |i: usize| eta[k * nn + i] - bed[k * nn + i] < min_column_depth;
+        // With its interfaces' depths, if it is a shore element (a thin
+        // column, or on the subcells) and the force is their flux's adjoint
+        let depth = |i: usize| eta[k * nn + i] - bed[k * nn + i];
+        let thin = (0..nn).any(|i| depth(i) < min_column_depth);
         match self.shore {
-            ShorePairing::InterfaceDepths { h_min } if (0..nn).any(thin) => {
+            ShorePairing::InterfaceDepths { h_min, .. }
+                if thin || self.shore.on_subcells((0..nn).map(depth)) =>
+            {
                 let mut depths = [[0.0; 2]; MAX_INTERFACES];
                 interface_depths(mesh, ops, geom, k, eta, bed, h_min, &mut depths);
                 rate(&element.with_interface_depths(&depths))
@@ -1883,6 +1930,11 @@ impl ReferenceFields {
     ) -> Option<f64> {
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
         assert!(nl <= MAX_LEVELS, "at most {MAX_LEVELS} levels, not {nl}");
+        // An element on the subcells has no pairs to measure
+        let depth = |i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
+        if self.shore.on_subcells((0..nn).map(depth)) {
+            return None;
+        }
         let element = CpuElement::new(ops, geom, &state.eta.data, &bathymetry.data, metric, k);
         let block = k * nn * nl..(k + 1) * nn * nl;
         sloping_level_frequency_of(
@@ -1933,6 +1985,12 @@ pub trait SlopingElement {
     /// depths otherwise ([`ShorePairing::InterfaceDepths`]).
     fn interface_shares(&self, _dir: usize, _at: usize, _a: usize) -> [f64; 2] {
         [1.0, 1.0]
+    }
+    /// Whether the element's flow along its sloping levels is the subcell
+    /// interfaces' although none of its columns need be thin
+    /// ([`ShorePairing::on_subcells`]).
+    fn on_subcells(&self) -> bool {
+        false
     }
 }
 
@@ -2025,6 +2083,10 @@ impl SlopingElement for CpuElement<'_> {
         );
     }
 
+    fn on_subcells(&self) -> bool {
+        self.depths.is_some()
+    }
+
     fn interface_shares(&self, dir: usize, at: usize, a: usize) -> [f64; 2] {
         let Some(depths) = self.depths else {
             return [1.0, 1.0];
@@ -2075,7 +2137,7 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
         return 0.0;
     }
     let weight = |i: usize| e.node_mass(i) * (e.eta(i) - e.bed(i));
-    if !(0..nn).all(wet) {
+    if !(0..nn).all(wet) || e.on_subcells() {
         // The subcell interfaces between two columns that are not thin
         let n1 = e.n_1d();
         let (row, columns) = sums.split_at_mut(nn);
@@ -3094,8 +3156,11 @@ mod tests {
         let mut subcell = vec![f64::NAN; ne * n_sub];
         let mut depths = vec![[0.0; 2]; n_sub];
         let (mut line, mut interfaces) = (vec![(0.0, 0.0); n1], vec![(0.0, 0.0); n1 + 1]);
+        let on_subcells: Vec<bool> = (0..ne)
+            .map(|k| (0..nn).any(|i| depth(k * nn + i) < SUBCELL_DEPTH))
+            .collect();
         let mut shore = 0;
-        for k in (0..ne).filter(|&k| own.subcell_elements[k]) {
+        for k in (0..ne).filter(|&k| on_subcells[k]) {
             shore += 1;
             let (eta, bed) = (&state.eta.data, &bathymetry.data);
             interface_depths(mesh, ops, geom, k, eta, bed, h_min, &mut depths);
@@ -3135,7 +3200,7 @@ mod tests {
             let (hu, hv) = (&hu[nodes.clone()], &hv[nodes.clone()]);
             let face = &face[k * 4 * nfn..(k + 1) * 4 * nfn];
             let div = &mut eta_rate[nodes];
-            if own.subcell_elements[k] {
+            if on_subcells[k] {
                 let sub = &subcell[k * n_sub..(k + 1) * n_sub];
                 subcell_divergence_element(ops, geom, k, hu, hv, sub, face, div);
             } else {
@@ -3176,6 +3241,10 @@ mod tests {
         );
         transport
     }
+
+    /// The depth below which a column puts its element on the subcells in
+    /// the gates' basins: twice their thin depth of 0.1 m.
+    const SUBCELL_DEPTH: f64 = 0.2;
 
     fn own_transports(
         state: &Solution3D,
@@ -3295,6 +3364,19 @@ mod tests {
             let (nn, nl) = (ops.n_nodes, sigma.n_levels());
             let n = mesh.n_elements * nn * nl;
             let all = Blocks::All(mesh.n_elements);
+            if paired {
+                // A free surface that is not level (continuous across the
+                // faces; the shallows are left alone), so that the two
+                // sides of a subcell interface carry different depths and
+                // the force must give each node its own side's
+                for idx in 0..mesh.n_elements * nn {
+                    let depth = state.eta.data[idx] - bathymetry.data[idx];
+                    let (r, s) = (ops.nodes_r[idx % nn], ops.nodes_s[idx % nn]);
+                    let [x, y] = mesh.reference_to_physical(ElementIndex::new(idx / nn), r, s);
+                    let ramp = ((depth - 1.0) / 5.0).clamp(0.0, 1.0);
+                    state.eta.data[idx] += 0.3 * ramp * (x / 150.0).sin() * (y / 100.0).cos();
+                }
+            }
             let (profile, density, partials) =
                 (thermocline(), thermocline_density, thermocline_partials);
             let mut fields = ReferenceFields::default();
@@ -3323,7 +3405,10 @@ mod tests {
             fields.set_displacements(&state, &geom, &bathymetry, &sigma, 0.1, all);
             let transport = if paired {
                 let h_min = 1e-3;
-                fields.shore = ShorePairing::InterfaceDepths { h_min };
+                fields.shore = ShorePairing::InterfaceDepths {
+                    h_min,
+                    subcell_depth: SUBCELL_DEPTH,
+                };
                 paired_transports(
                     &state,
                     &mesh,
@@ -3544,7 +3629,10 @@ mod tests {
             let h_min = 1e-3;
             let mut fields = ReferenceFields {
                 shore: if paired {
-                    ShorePairing::InterfaceDepths { h_min }
+                    ShorePairing::InterfaceDepths {
+                        h_min,
+                        subcell_depth: SUBCELL_DEPTH,
+                    }
                 } else {
                     ShorePairing::ColumnTransports
                 },

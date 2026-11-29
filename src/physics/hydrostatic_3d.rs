@@ -627,11 +627,13 @@ where
         }
     }
 
-    /// The barotropic exchange of the shore elements (those with a thin
-    /// column) made skew about rest, so that a stratification at rest in its
-    /// reference ([`Self::with_reference_profile`]) holds there over a steep
-    /// bed (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
-    /// barotropic exchange"). Off by default. Two things change:
+    /// The barotropic exchange of the shore elements (those on the 2D
+    /// kernel's subcells: a column shallower than
+    /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths) made skew about rest, so
+    /// that a stratification at rest in its reference
+    /// ([`Self::with_reference_profile`]) holds there over a steep bed
+    /// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
+    /// barotropic exchange"). Off by default. Three things change:
     ///
     /// - the barotropic pass moves the water of the subcell elements with
     ///   subcells that are first order in the departure from rest: the
@@ -648,30 +650,64 @@ where
     /// - the stratification's depth-mean force along a subcell interface is
     ///   the adjoint of that flux, each column's velocity with the depth the
     ///   2D kernel's hydrostatic reconstruction leaves at the interface
-    ///   ([`ShorePairing::InterfaceDepths`]), not with its own depth.
+    ///   ([`ShorePairing::InterfaceDepths`]), not with its own depth;
+    /// - the force takes that term, and no force between the pairs of its
+    ///   nodes, in every element on the subcells, not only in those with a
+    ///   thin column ([`ShorePairing::on_subcells`]): the layers of an
+    ///   element whose shallowest column is between the thin depth and
+    ///   twice it move through the subcell interfaces too, and the pairs'
+    ///   force had no transport to answer it there.
     ///
     /// A 2D model run on its own is not touched (its subcells reconstruct
     /// the state unless it is told otherwise). The price is the accuracy of
     /// the depth-mean flow in the subcell elements of a 3D run: first order
     /// there, with the Riemann flux's dissipation on the nodes' own
     /// differences.
+    ///
+    /// Not covered: an interface to a thin column that holds water beside
+    /// deep ones, which the scheme leaves without tangent or force. The
+    /// rest state grows slowly there with this switch too (measured from a
+    /// thin depth of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m
+    /// columns beside 150 m at 1 m; the doc's section has the numbers).
+    ///
+    /// `false` takes back what `true` set and leaves a model it was never on
+    /// in as it is (its 2D module's reconstruction included).
     pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
         use crate::solver::SubcellReconstruction;
-        (self.swe_physics.subcell_reconstruction, self.shore_pairing) = if on {
+        if on {
             let h_min = self.swe_physics.equation.h_min.meters();
-            (
-                SubcellReconstruction::Bed,
-                ShorePairing::InterfaceDepths { h_min },
-            )
-        } else {
-            (SubcellReconstruction::State, ShorePairing::ColumnTransports)
-        };
+            self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
+            // (the subcell depth is read where the pairing is used,
+            // `Self::shore`: the thin depth may still be set after this)
+            self.shore_pairing = ShorePairing::InterfaceDepths {
+                h_min,
+                subcell_depth: 0.0,
+            };
+        } else if self.first_order_shore_flux() {
+            self.swe_physics.subcell_reconstruction = SubcellReconstruction::State;
+            self.shore_pairing = ShorePairing::ColumnTransports;
+        }
         self
     }
 
     /// Whether [`Self::with_first_order_shore_flux`] is on.
     pub fn first_order_shore_flux(&self) -> bool {
         self.shore_pairing != ShorePairing::ColumnTransports
+    }
+
+    /// [`Self::shore_pairing`] with the 2D module's subcell depth as it is
+    /// now: what the reference's fields are given
+    /// ([`ReferenceFields::shore`]).
+    fn shore(&self) -> ShorePairing {
+        match self.shore_pairing {
+            ShorePairing::InterfaceDepths { h_min, .. } => ShorePairing::InterfaceDepths {
+                h_min,
+                // (always set in a 3D model; unset, the 2D kernel's own is its
+                // dry depth, under which a column is thin anyway)
+                subcell_depth: self.swe_physics.subcell_depth.unwrap_or(0.0),
+            },
+            pairing => pairing,
+        }
     }
 
     /// The reference stratification `profile`: a horizontally uniform
@@ -1016,7 +1052,7 @@ where
         state: &Solution3D,
         elements: Blocks,
     ) {
-        fields.shore = self.shore_pairing;
+        fields.shore = self.shore();
         fields.fill(
             profile,
             |t, s| self.eos.compute_density(t, s, 0.0),
@@ -1050,7 +1086,7 @@ where
             .expect("Failed to lock reference_fields");
         let reference = self.active_reference().map(|profile| {
             let (fields, _) = &mut *guard;
-            fields.shore = self.shore_pairing;
+            fields.shore = self.shore();
             crate::profiling::scope("3d: reference", || {
                 fields.fill(
                     profile,
@@ -1870,7 +1906,7 @@ where
                 .expect("Failed to lock reference_fields");
             let reference = self.active_reference().map(|profile| {
                 let (fields, _) = &mut *fields;
-                fields.shore = self.shore_pairing;
+                fields.shore = self.shore();
                 crate::profiling::scope("3d: reference", || {
                     fields.fill(
                         profile,
@@ -2145,7 +2181,10 @@ where
     ) -> f64 {
         // A thin column: the barotropic pass's flow, on the bound
         let nn = state.n_nodes;
-        let any_thin = (0..nn).any(|i| self.is_thin(state, k * nn + i));
+        // (or, with the first-order shore flux, any element on the subcells)
+        let depth = |i: usize| state.eta.data[k * nn + i] - self.bathymetry.data[k * nn + i];
+        let any_thin = (0..nn).any(|i| self.is_thin(state, k * nn + i))
+            || reference.shore.on_subcells((0..nn).map(depth));
         let limit = sloping_level_limit(scheme);
         if let Some(dt) = sloping_level_step_unmeasured(rate, any_thin, limit, needed) {
             return dt;

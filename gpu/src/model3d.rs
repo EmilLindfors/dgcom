@@ -47,7 +47,8 @@
 //! the conservative momentum form, the constant-depth pressure gradient, the
 //! first-order shore flux (`Hydrostatic3D::with_first_order_shore_flux`: the
 //! 2D kernel's subcells that reconstruct the bed alone, and the depth-mean
-//! force with the interfaces' depths; `notes/gpu.md`, Parked);
+//! force with the interfaces' depths in every element on the subcells;
+//! `notes/gpu.md`, Parked);
 //! [`Model3D::new`] refuses them by name.
 //!
 //! As `Simulation3D`'s model ([`RunModel3D`], 4.5c) it runs the step's

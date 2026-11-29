@@ -4753,23 +4753,44 @@ mod tests {
     ///   central flux of the column transports, not of the pass's flux;
     /// - `DGRS_FORCE`: bit 0 no depth-mean force along a shore element's
     ///   interfaces (step 5), bit 1 no pressure face terms of a shore
-    ///   element, bit 2 those without their depth mean.
+    ///   element, bit 2 those without their depth mean, bit 3 (8) no
+    ///   advection of the reference by the tangent anywhere (the tracers by
+    ///   the conservative scheme alone).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
         use crate::solver::rhs::transport_3d::PROBE_CENTRAL_SHARES;
         use std::sync::atomic::Ordering::Relaxed;
-        let share = |key: &str| env_or(key, 1.0).to_bits();
-        let on = |key: &str| env_or(key, 1.0) != 0.0;
-        probe_2d::SUBCELL_DISSIPATION.store(share("DGRS_SUBCELL_DISSIPATION"), Relaxed);
-        probe_2d::FACE_DISSIPATION.store(share("DGRS_FACE_DISSIPATION"), Relaxed);
-        probe_2d::SUBCELL_MOMENTUM_DISSIPATION.store(share("DGRS_MOMENTUM_DISSIPATION"), Relaxed);
-        probe_2d::VELOCITY_SLOPES.store(on("DGRS_VELOCITY_SLOPES"), Relaxed);
-        probe_2d::MASS_VELOCITY_SLOPES.store(on("DGRS_MASS_SLOPES"), Relaxed);
-        probe_2d::MOMENTUM_VELOCITY_SLOPES.store(on("DGRS_MOMENTUM_SLOPES"), Relaxed);
-        probe_2d::SURFACE_SLOPES.store(on("DGRS_SURFACE_SLOPES"), Relaxed);
-        PROBE_CENTRAL_SHARES.store(env_or("DGRS_CENTRAL_SHARES", 0.0) != 0.0, Relaxed);
-        crate::solver::rhs::baroclinic::PROBE_FORCE.store(env_or("DGRS_FORCE", 0.0) as u8, Relaxed);
+        // (the kernels' statics are the process's: written only for a
+        // variable that is set, so the gates that share this fixture, run
+        // side by side without one, never touch them)
+        let asked = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<f64>().ok());
+        for (key, share) in [
+            ("DGRS_SUBCELL_DISSIPATION", &probe_2d::SUBCELL_DISSIPATION),
+            ("DGRS_FACE_DISSIPATION", &probe_2d::FACE_DISSIPATION),
+            (
+                "DGRS_MOMENTUM_DISSIPATION",
+                &probe_2d::SUBCELL_MOMENTUM_DISSIPATION,
+            ),
+        ] {
+            if let Some(value) = asked(key) {
+                share.store(value.to_bits(), Relaxed);
+            }
+        }
+        for (key, switch) in [
+            ("DGRS_VELOCITY_SLOPES", &probe_2d::VELOCITY_SLOPES),
+            ("DGRS_MASS_SLOPES", &probe_2d::MASS_VELOCITY_SLOPES),
+            ("DGRS_MOMENTUM_SLOPES", &probe_2d::MOMENTUM_VELOCITY_SLOPES),
+            ("DGRS_SURFACE_SLOPES", &probe_2d::SURFACE_SLOPES),
+            ("DGRS_CENTRAL_SHARES", &PROBE_CENTRAL_SHARES),
+        ] {
+            if let Some(value) = asked(key) {
+                switch.store(value != 0.0, Relaxed);
+            }
+        }
+        if let Some(bits) = asked("DGRS_FORCE") {
+            crate::solver::rhs::baroclinic::PROBE_FORCE.store(bits as u8, Relaxed);
+        }
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
             .ok()
@@ -4995,7 +5016,10 @@ mod tests {
     /// free surface starts as half a cosine across the patch in `x`, `tilt`
     /// (m) from end to end, over water at rest in the reference at its
     /// levels' heights (so the stratification is level and the tilt is the
-    /// whole departure). Steps of `dt` to each of `minutes`.
+    /// whole departure), or, with `uniform`, over water of the reference's
+    /// surface T and S everywhere (a mixed state under a stratified
+    /// reference: what a tracer's constancy has to survive). Steps of `dt`
+    /// to each of `minutes`.
     fn patch_seiche(
         physics: &Physics,
         rest: &Solution3D,
@@ -5003,6 +5027,7 @@ mod tests {
         dt: f64,
         minutes: &[f64],
         scheme: SspScheme,
+        uniform: bool,
     ) -> Vec<SeicheReport> {
         let reference = physics.reference_profile().expect("a reference").clone();
         let (nn, nl) = (rest.n_nodes, rest.n_levels);
@@ -5026,8 +5051,12 @@ mod tests {
             let eta = physics.bathymetry.data[idx].max(level);
             state.eta.data[idx] = eta;
             for (l, &s) in sigma.sigma_rho().iter().enumerate() {
-                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
-                    reference.at(eta + s * depth(&state, idx));
+                let z = if uniform {
+                    0.0
+                } else {
+                    eta + s * depth(&state, idx)
+                };
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) = reference.at(z);
             }
         }
         physics.update_density(&mut state);
@@ -5167,7 +5196,8 @@ mod tests {
     /// Probe (P1.3): [`patch_seiche`] on the terrace fixture (`DGRS_FIXTURE`
     /// for another), a tilt of `DGRS_TILT` (0.5 m), steps of `DGRS_DT` (5 s)
     /// to the minutes `DGRS_MINUTES` ("5,10,20,30,45,60"), with the probes'
-    /// switches (`probed_shore_flux`).
+    /// switches (`probed_shore_flux`); `DGRS_UNIFORM=1` starts from one T
+    /// and S everywhere (`DGRS_DUMP=1` says where T is furthest out).
     #[test]
     #[ignore = "probe: a seiche in the patch fixture"]
     fn probe_patch_seiche() {
@@ -5188,6 +5218,7 @@ mod tests {
             env_or("DGRS_DT", 5.0),
             &minutes,
             scheme,
+            env_or("DGRS_UNIFORM", 0.0) != 0.0,
         );
     }
 
@@ -5335,6 +5366,63 @@ mod tests {
         }
     }
 
+    /// The first-order shore flux where an element's shallowest column lies
+    /// between the thin depth and twice it. Such an element is on the 2D
+    /// kernel's subcells (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`) and moves
+    /// its layers with their barotropic shares, with no thin column in it.
+    /// The force must then take its depth-mean term along the subcell
+    /// interfaces there and not the pairs' volume term, which has no
+    /// transport to be the adjoint of (`ShorePairing::on_subcells`).
+    ///
+    /// [`shore_patch`] has such elements at most thin depths but not at
+    /// 0.1 m and 1 m, which is how the independent review found this
+    /// (2026-11-29): at 0.5 m two elements share a 0.89 m node, at 2 m there
+    /// are nine. The pseudo-energy of a random departure, in 30 s steps:
+    /// at 0.5 m 0.2486 of its start at 8 h and 0.2213 at 24 h, at 2 m 0.3314
+    /// at 2 h and 0.2606 at 8 h, never rising over a step. With the pairs'
+    /// force in those elements (the switch as it first was) it went 0.277 →
+    /// 4.10 at 0.5 m, and to 51.8 at 2 h and NaN by 16 h at 2 m.
+    ///
+    /// The horizons are that failure's. From a thin depth of 1.2 m the
+    /// fixture also has a slow mode (a 1.1 m column between deep ones is
+    /// then thin: a real eigenvalue 1.0196 of the 1800 s map), which 8 h at
+    /// 2 m do not see and which is open (`notes/geometry-mesh.md`, "48 h is
+    /// too short for a slow mode").
+    #[test]
+    fn the_first_order_shore_flux_holds_an_element_between_the_thin_depth_and_twice_it() {
+        for (thin, hours) in [(0.5, [8.0, 24.0]), (2.0, [2.0, 8.0])] {
+            let options = PatchOptions {
+                thin,
+                first_order_shore_flux: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            // The fixture has such an element at this thin depth
+            let (nn, bed) = (rest.n_nodes, &physics.bathymetry.data);
+            let between = (0..rest.n_elements)
+                .filter(|&k| {
+                    let depths = (0..nn).map(|i| rest.eta.data[k * nn + i] - bed[k * nn + i]);
+                    let shallowest = depths.fold(f64::INFINITY, f64::min);
+                    (thin..2.0 * thin).contains(&shallowest)
+                })
+                .count();
+            assert!(
+                between > 0,
+                "thin depth {thin} m: no element between it and twice it"
+            );
+            let (history, rise) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
+            println!(
+                "thin depth {thin} m: {between} elements between it and twice it, the \
+                 pseudo-energy {history:?} of its start"
+            );
+            assert!(
+                history[1] < history[0] && rise <= 1e-9,
+                "thin depth {thin} m ({between} elements between it and twice it): the \
+                 pseudo-energy went {history:?} of its start, rising by {rise:.2e} over a step"
+            );
+        }
+    }
+
     /// TODO P1.3 gate: flow over the steep shore elements of [`shore_patch`]
     /// with `Hydrostatic3D::with_first_order_shore_flux`. A seiche (the free
     /// surface tilted by 0.5 m across the patch, the stratification level)
@@ -5380,7 +5468,7 @@ mod tests {
                 ..PatchOptions::default()
             };
             let (physics, rest) = patch_physics(shore_patch(), None, options);
-            let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes, scheme);
+            let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes, scheme, false);
             let last = reports[2];
             assert!(
                 reports[0].current >= 0.15,
@@ -5405,7 +5493,15 @@ mod tests {
         }
         // The control: the subcells' limited slopes
         let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
-        let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes[..2], SspScheme::Rk3);
+        let reports = patch_seiche(
+            &physics,
+            &rest,
+            0.5,
+            5.0,
+            &minutes[..2],
+            SspScheme::Rk3,
+            false,
+        );
         assert!(
             reports[1].rise > 1e-3,
             "the control's pseudo-energy no longer rises over a step: {:?}",

@@ -1062,9 +1062,10 @@ pub struct ThreeDSection {
     /// The shore elements' barotropic exchange made skew about rest, so
     /// that the stratification at rest holds there over a steep bed
     /// (`Hydrostatic3D::with_first_order_shore_flux`; default false): the
-    /// barotropic pass moves the water of the elements with a thin column
-    /// on subcells that are first order in the departure from rest. The
-    /// CPU alone runs it.
+    /// barotropic pass moves the water of its subcell elements (a column
+    /// shallower than twice the thin depth) on subcells that are first
+    /// order in the departure from rest, and the stratification's force
+    /// there is that flux's adjoint. The CPU alone runs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_order_shore_flux: bool,
 }
