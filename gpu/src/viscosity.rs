@@ -33,7 +33,7 @@ use dgcom::source::swe_2d::viscosity::strain_rate_magnitude;
 use dgcom::vertical::depth_average;
 
 use crate::listed::{On, listed_index};
-use crate::swe2d::{Gpu, N1, NN, face_node};
+use crate::swe2d::{Gpu, N1, NN, face_node, on_r_line, on_s_line};
 use crate::three_d::{COLUMN_BLOCK, LEVEL_BLOCK, OPEN, Statics3D, WALL, launch};
 
 /// The BR1 gradients of a pair `(u, v)` at the nodes of element `k`
@@ -60,13 +60,17 @@ fn pair_gradients<F: Fn(usize, usize) -> [f64; 2]>(
     #[unroll]
     for i in 0..NN {
         let (mut du_dr, mut du_ds) = ([0.0; 2], [0.0; 2]);
+        // The nodes on `i`'s GLL lines alone (`on_r_line`)
         #[unroll]
         for j in 0..NN {
-            let (r, s) = (dr[i * NN + j], ds[i * NN + j]);
             #[unroll]
             for c in 0..2 {
-                du_dr[c] += r * own[j][c];
-                du_ds[c] += s * own[j][c];
+                if on_r_line(i, j) {
+                    du_dr[c] += dr[i * NN + j] * own[j][c];
+                }
+                if on_s_line(i, j) {
+                    du_ds[c] += ds[i * NN + j] * own[j][c];
+                }
             }
         }
         // `GeometricFactors2D::transform_derivatives`
@@ -417,13 +421,17 @@ pub mod kernels_viscosity {
         #[unroll]
         for i in 0..NN {
             let (mut dfr_dr, mut dfs_ds) = ([0.0; 2], [0.0; 2]);
+            // The nodes on `i`'s GLL lines alone (`on_r_line`)
             #[unroll]
             for j in 0..NN {
-                let (r, s) = (dr[i * NN + j], ds[i * NN + j]);
                 #[unroll]
                 for c in 0..2 {
-                    dfr_dr[c] += r * fr[j][c];
-                    dfs_ds[c] += s * fs[j][c];
+                    if on_r_line(i, j) {
+                        dfr_dr[c] += dr[i * NN + j] * fr[j][c];
+                    }
+                    if on_s_line(i, j) {
+                        dfs_ds[c] += ds[i * NN + j] * fs[j][c];
+                    }
                 }
             }
             let j_inv = jinv[k * NN + i];

@@ -12,73 +12,42 @@ use std::f64::consts::PI;
 
 /// Compute Gauss-Lobatto-Legendre nodes for polynomial order N.
 ///
-/// Returns N+1 nodes in [-1, 1], including the endpoints.
-/// Uses Newton iteration starting from Chebyshev-Lobatto nodes.
+/// Returns N+1 nodes in [-1, 1], including the endpoints, symmetric to the
+/// bit (`x_{N−j} = −x_j`, and the middle node exactly 0 for even N): the
+/// lower half by Newton iteration from the Chebyshev–Lobatto nodes, the
+/// upper half by reflection. The differentiation matrix's exact entries at
+/// P1 and P2 and its zeros off the tensor product's lines rely on it
+/// ([`crate::operators::differentiation_matrix`]).
 pub fn gauss_lobatto_nodes(order: usize) -> Vec<f64> {
     let n = order;
-    let n_nodes = n + 1;
-
     if n == 0 {
         return vec![0.0];
     }
-    if n == 1 {
-        return vec![-1.0, 1.0];
-    }
-
-    let mut nodes = Vec::with_capacity(n_nodes);
-
-    // Initial guess: Chebyshev-Lobatto nodes
-    // x_j = -cos(π j / N) for j = 0, ..., N
-    for j in 0..=n {
-        nodes.push(-(PI * j as f64 / n as f64).cos());
-    }
-
-    // Newton iteration to find roots of (1-x²)P'_N(x)
-    // The roots are: x = ±1 (trivial) and zeros of P'_N(x) (interior)
-    // For interior nodes, we solve P'_N(x) = 0
-
+    let mut nodes = vec![0.0; n + 1];
     // Endpoints are exact
     nodes[0] = -1.0;
     nodes[n] = 1.0;
-
-    // Newton iteration for interior nodes
-    for j in 1..n {
-        let mut x = nodes[j];
-
+    // Newton iteration for the interior nodes of the lower half, the roots
+    // of L_N(x) = (1 − x²) P'_N(x). With P''_N = (n(n+1) P_N − 2x P'_N) /
+    // (x² − 1), L'_N = −n(n+1) P_N, so the Newton update is
+    //     x ← x + (1 − x²) P'_N / (n(n+1) P_N),
+    // from the Chebyshev–Lobatto guess x_j = −cos(π j / N). The update is
+    // applied before the stopping test: the last one is the round-off
+    // digit.
+    for j in 1..n.div_ceil(2) {
+        let mut x = -(PI * j as f64 / n as f64).cos();
         for _ in 0..100 {
             let (p_n, dp_n) = legendre_and_derivative(n, x);
-
-            // We want to find roots of (1-x²)P'_N(x)
-            // Taking derivative: -2x P'_N + (1-x²) P''_N
-            // Using P''_N = (2x P'_N - n(n+1) P_N) / (1-x²) for |x| < 1
-            // Simplifies to: the update for finding zeros of P'_N is:
-            // x_new = x - P'_N(x) / P''_N(x)
-            //
-            // But it's easier to use: for GLL nodes, we find zeros of
-            // L_N(x) = (1-x²) P'_N(x)
-            // L'_N(x) = -2x P'_N(x) + (1-x²) P''_N(x)
-            //
-            // Using the identity: P''_N = (n(n+1) P_N - 2x P'_N) / (x² - 1)
-            // We get: L'_N = -2x P'_N + (1-x²) * (n(n+1) P_N - 2x P'_N) / (x² - 1)
-            //              = -2x P'_N - (n(n+1) P_N - 2x P'_N)
-            //              = -n(n+1) P_N
-            //
-            // So the Newton update is:
-            // x_new = x - (1-x²) P'_N / (-n(n+1) P_N)
-            //       = x + (1-x²) P'_N / (n(n+1) P_N)
-
             let update = (1.0 - x * x) * dp_n / (n as f64 * (n + 1) as f64 * p_n);
-
+            x += update;
             if update.abs() < 1e-15 {
                 break;
             }
-
-            x += update;
         }
-
         nodes[j] = x;
+        nodes[n - j] = -x;
     }
-
+    // The middle node of an even order (P'_N is odd): exactly 0, set above
     nodes
 }
 
@@ -162,14 +131,11 @@ mod tests {
 
     #[test]
     fn test_nodes_symmetry() {
-        for order in 1..=6 {
+        for order in 1..=9 {
             let nodes = gauss_lobatto_nodes(order);
             let n = nodes.len();
             for i in 0..n / 2 {
-                assert!(
-                    (nodes[i] + nodes[n - 1 - i]).abs() < 1e-14,
-                    "Nodes should be symmetric"
-                );
+                assert_eq!(nodes[i], -nodes[n - 1 - i], "symmetric to the bit");
             }
         }
     }
@@ -264,9 +230,14 @@ mod tests {
     fn test_known_nodes() {
         // Order 2: nodes at -1, 0, 1
         let nodes = gauss_lobatto_nodes(2);
-        assert!((nodes[0] - (-1.0)).abs() < 1e-14);
-        assert!((nodes[1] - 0.0).abs() < 1e-14);
-        assert!((nodes[2] - 1.0).abs() < 1e-14);
+        assert_eq!(nodes, [-1.0, 0.0, 1.0]);
+        // Even orders: the middle node exactly 0
+        for order in [4, 6, 8] {
+            assert_eq!(gauss_lobatto_nodes(order)[order / 2].to_bits(), 0);
+        }
+        // Order 3: ±1/√5, to the last bit
+        let p3 = gauss_lobatto_nodes(3);
+        assert!((p3[2] - 1.0 / 5f64.sqrt()).abs() <= f64::EPSILON * 0.5);
 
         // Weights: 1/3, 4/3, 1/3
         let weights = gauss_lobatto_weights(2, &nodes);

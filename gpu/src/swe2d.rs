@@ -409,6 +409,42 @@ pub(crate) const fn face_node(face: usize, fi: usize) -> usize {
     }
 }
 
+/// Whether nodes `i` and `j` lie on one r-line (the same s index): `D_r` is
+/// zero between nodes that do not (dgcom's `DGOperators2D` builds it as a
+/// tensor product; [`check_tensor_product`] holds an upload to it). A
+/// formula, so that with the loops unrolled the pair loops drop the pairs
+/// off the lines at compile time; the terms they drop are `±0`, and a sum
+/// from `+0` is never `−0`, so the sums are the dense loops' to the bit.
+#[inline]
+pub(crate) const fn on_r_line(i: usize, j: usize) -> bool {
+    i / N1 == j / N1
+}
+
+/// Whether nodes `i` and `j` lie on one s-line (the same r index), where
+/// `D_s` may be nonzero (see [`on_r_line`]).
+#[inline]
+pub(crate) const fn on_s_line(i: usize, j: usize) -> bool {
+    i % N1 == j % N1
+}
+
+/// Panics unless `ops`' `D_r` and `D_s` are zero off the GLL lines
+/// ([`on_r_line`], [`on_s_line`]), as the pair kernels take them.
+pub(crate) fn check_tensor_product(ops: &DGOperators2D) {
+    for i in 0..NN {
+        for j in 0..NN {
+            let (dr, ds) = (ops.dr_row_major[i * NN + j], ops.ds_row_major[i * NN + j]);
+            assert!(
+                on_r_line(i, j) || dr == 0.0,
+                "D_r[{i},{j}] = {dr:e} off its lines"
+            );
+            assert!(
+                on_s_line(i, j) || ds == 0.0,
+                "D_s[{i},{j}] = {ds:e} off its lines"
+            );
+        }
+    }
+}
+
 // =============================================================================
 // Device helpers: dgcom's pointwise physics, arranged as SplitFormSWE2D does
 // =============================================================================

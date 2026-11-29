@@ -4,6 +4,17 @@
 //! - Dr = I_s ⊗ Dr_1d (differentiate in r, identity in s)
 //! - Ds = Ds_1d ⊗ I_r (identity in r, differentiate in s)
 //!
+//! and `D_r`, `D_s` are built so, from the 1D matrix
+//! ([`crate::operators::differentiation_matrix`]): their entries are exactly
+//! zero between nodes on no common GLL line (`D_r` couples the nodes of an
+//! r-line, `j = s_i·(N+1) + c`, `D_s` those of an s-line, `j = c·(N+1) +
+//! r_i`), and on a line they are the 1D matrix's to the bit. A pair loop may
+//! therefore take the lines' nodes alone ([`DGOperators2D::line_nodes`]):
+//! the terms it leaves out are `±0`, and a sum from `+0` is never `−0`, so
+//! the result is the dense loop's to the bit. (Built from the 2D
+//! Vandermonde matrices, `V_r V⁻¹` carried round-off of up to 4.4e-16 at
+//! P2 off the lines, and the 1D one 1.2e-16 on its diagonal.)
+//!
 //! The mass matrix remains diagonal for GLL collocation.
 //!
 //! Face convention (counter-clockwise):
@@ -12,7 +23,8 @@
 //! - Face 2 (top):    s = +1, r varies from +1 to -1 (reversed)
 //! - Face 3 (left):   r = -1, s varies from +1 to -1 (reversed)
 
-use crate::basis::{Vandermonde, Vandermonde2D};
+use crate::basis::Vandermonde2D;
+use crate::operators::differentiation_matrix;
 use crate::polynomial::{
     gauss_lobatto_nodes, gauss_lobatto_weights, lagrange_basis, lagrange_basis_derivative,
     node_index_1d_to_2d, tensor_product_gll_nodes, tensor_product_gll_weights,
@@ -65,7 +77,8 @@ pub struct DGOperators2D {
     /// Shape: (n_nodes, n_nodes)
     pub ds: Mat<f64>,
 
-    /// 1D differentiation matrix for sum-factorization
+    /// 1D differentiation matrix for sum-factorization: `D_r` and `D_s` are
+    /// its Kronecker products (see the module docs)
     /// Shape: (n_1d, n_1d)
     pub dr_1d: Mat<f64>,
 
@@ -126,18 +139,15 @@ impl DGOperators2D {
         let nodes_r: Vec<f64> = nodes_2d.iter().map(|(r, _)| *r).collect();
         let nodes_s: Vec<f64> = nodes_2d.iter().map(|(_, s)| *s).collect();
 
-        // Build 1D Vandermonde for differentiation matrix
-        let vander_1d = Vandermonde::new(order, &nodes_1d);
-
         // Build 1D differentiation matrix
-        let dr_1d = differentiation_matrix_1d(&vander_1d);
+        let dr_1d = differentiation_matrix(&nodes_1d);
 
         // Build 2D Vandermonde
         let vandermonde = Vandermonde2D::new(order);
 
-        // Build 2D differentiation matrices: Dr = Vr * V^{-1}, Ds = Vs * V^{-1}
-        let dr = differentiation_matrix_2d(&vandermonde.vr, &vandermonde.v_inv);
-        let ds = differentiation_matrix_2d(&vandermonde.vs, &vandermonde.v_inv);
+        // Build 2D differentiation matrices as the tensor products
+        // Dr = I_s ⊗ Dr_1d, Ds = Dr_1d ⊗ I_r (exact zeros off the lines)
+        let (dr, ds) = tensor_product_derivatives(&dr_1d);
 
         // Build mass matrices (diagonal for GLL)
         let mass = mass_matrix_2d(&weights);
@@ -187,6 +197,36 @@ impl DGOperators2D {
             lift_row_major,
             dr_1d_row_major,
         }
+    }
+
+    /// The nodes `j` that `D_r` or `D_s` couple to node `i` (on its r-line
+    /// or its s-line), in increasing order: the s-line's below the r-line,
+    /// the r-line (node `i` among them), the s-line's above. A loop over
+    /// these alone sums the dense loop's nonzero terms in the dense loop's
+    /// order (see the module docs). `2(N+1) − 1` nodes: 5 of P2's 9.
+    pub fn line_nodes(&self, i: usize) -> impl Iterator<Item = usize> + use<> {
+        let n = self.n_1d;
+        let (r, s) = (i % n, i / n);
+        (0..s)
+            .map(move |c| c * n + r)
+            .chain(s * n..(s + 1) * n)
+            .chain((s + 1..n).map(move |c| c * n + r))
+    }
+
+    /// The nodes of node `i`'s r-line (its s index), in increasing order:
+    /// where `D_r[i, ·]` may be nonzero (see [`Self::line_nodes`]).
+    #[inline]
+    pub fn r_line(&self, i: usize) -> std::ops::Range<usize> {
+        let n = self.n_1d;
+        let s = i / n;
+        s * n..(s + 1) * n
+    }
+
+    /// The nodes of node `i`'s s-line (its r index), in increasing order:
+    /// where `D_s[i, ·]` may be nonzero (see [`Self::line_nodes`]).
+    #[inline]
+    pub fn s_line(&self, i: usize) -> std::iter::StepBy<std::ops::Range<usize>> {
+        (i % self.n_1d..self.n_nodes).step_by(self.n_1d)
     }
 
     /// Get the outward unit normal for a face.
@@ -308,40 +348,23 @@ impl DGOperators2D {
     }
 }
 
-/// Compute 1D differentiation matrix Dr = Vr * V^{-1}.
-fn differentiation_matrix_1d(vander: &Vandermonde) -> Mat<f64> {
-    let n = vander.order + 1;
-    let mut dr = Mat::zeros(n, n);
-
-    for i in 0..n {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for k in 0..n {
-                sum += vander.vr[(i, k)] * vander.v_inv[(k, j)];
+/// The 2D differentiation matrices `(D_r, D_s)` of the node order
+/// `k = s·n + r` as the Kronecker products of the 1D matrix `d1`:
+/// `D_r[s·n + a, s·n + c] = d1[a, c]`, `D_s[a·n + r, c·n + r] = d1[a, c]`,
+/// and zero between nodes on no common line.
+fn tensor_product_derivatives(d1: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
+    let n = d1.nrows();
+    let nn = n * n;
+    let (mut dr, mut ds) = (Mat::zeros(nn, nn), Mat::zeros(nn, nn));
+    for line in 0..n {
+        for a in 0..n {
+            for c in 0..n {
+                dr[(line * n + a, line * n + c)] = d1[(a, c)];
+                ds[(a * n + line, c * n + line)] = d1[(a, c)];
             }
-            dr[(i, j)] = sum;
         }
     }
-
-    dr
-}
-
-/// Compute 2D differentiation matrix from derivative Vandermonde and inverse Vandermonde.
-fn differentiation_matrix_2d(vd: &Mat<f64>, v_inv: &Mat<f64>) -> Mat<f64> {
-    let n = vd.nrows();
-    let mut d = Mat::zeros(n, n);
-
-    for i in 0..n {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for k in 0..n {
-                sum += vd[(i, k)] * v_inv[(k, j)];
-            }
-            d[(i, j)] = sum;
-        }
-    }
-
-    d
+    (dr, ds)
 }
 
 /// Convert a faer matrix to row-major Vec<f64> for SIMD kernels.
@@ -488,6 +511,96 @@ fn compute_lift_matrices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `D_r`, `D_s` are the tensor products of the 1D matrix: its entries on
+    /// every line to the bit, exact zeros off them, the lines' nodes as
+    /// `line_nodes` lists them, and P2's whole matrix exact in binary.
+    #[test]
+    fn derivatives_are_exact_tensor_products() {
+        for order in 1..=6 {
+            let ops = DGOperators2D::new(order);
+            let n = ops.n_1d;
+            for i in 0..ops.n_nodes {
+                let (ri, si) = (i % n, i / n);
+                let lines: Vec<usize> = ops.line_nodes(i).collect();
+                assert_eq!(lines.len(), 2 * n - 1);
+                assert!(lines.windows(2).all(|w| w[0] < w[1]), "increasing");
+                let (r_line, s_line): (Vec<usize>, Vec<usize>) =
+                    (ops.r_line(i).collect(), ops.s_line(i).collect());
+                assert_eq!(
+                    r_line,
+                    (0..ops.n_nodes).filter(|j| j / n == si).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    s_line,
+                    (0..ops.n_nodes).filter(|j| j % n == ri).collect::<Vec<_>>()
+                );
+                for j in 0..ops.n_nodes {
+                    let (rj, sj) = (j % n, j / n);
+                    let dr = if si == sj { ops.dr_1d[(ri, rj)] } else { 0.0 };
+                    let ds = if ri == rj { ops.dr_1d[(si, sj)] } else { 0.0 };
+                    assert_eq!(ops.dr[(i, j)].to_bits(), dr.to_bits(), "D_r[{i},{j}]");
+                    assert_eq!(ops.ds[(i, j)].to_bits(), ds.to_bits(), "D_s[{i},{j}]");
+                    assert_eq!(ops.dr_row_major[i * ops.n_nodes + j], ops.dr[(i, j)]);
+                    assert_eq!(ops.ds_row_major[i * ops.n_nodes + j], ops.ds[(i, j)]);
+                    assert_eq!(lines.contains(&j), si == sj || ri == rj);
+                }
+            }
+        }
+        let ops = DGOperators2D::new(2);
+        assert_eq!(ops.nodes_1d, [-1.0, 0.0, 1.0]);
+        let exact = [-1.5, 2.0, -0.5, -0.5, 0.0, 0.5, 0.5, -2.0, 1.5];
+        assert_eq!(ops.dr_1d_row_major, exact);
+    }
+
+    /// Q_N's derivatives exactly (to round-off) at every node, along r and s.
+    #[test]
+    fn derivatives_are_exact_on_q_n() {
+        for order in 1..=5 {
+            let ops = DGOperators2D::new(order);
+            let coefficient = |a: usize, b: usize| 1.0 + a as f64 - 0.3 * b as f64;
+            let terms = || (0..=order).flat_map(|a| (0..=order).map(move |b| (a, b)));
+            let p = |r: f64, s: f64| {
+                terms()
+                    .map(|(a, b)| coefficient(a, b) * r.powi(a as i32) * s.powi(b as i32))
+                    .sum::<f64>()
+            };
+            let dp = |r: f64, s: f64| {
+                terms()
+                    .map(|(a, b)| {
+                        let c = coefficient(a, b);
+                        let along_r = if a == 0 {
+                            0.0
+                        } else {
+                            a as f64 * r.powi(a as i32 - 1) * s.powi(b as i32)
+                        };
+                        let along_s = if b == 0 {
+                            0.0
+                        } else {
+                            b as f64 * r.powi(a as i32) * s.powi(b as i32 - 1)
+                        };
+                        (c * along_r, c * along_s)
+                    })
+                    .fold((0.0, 0.0), |acc, t| (acc.0 + t.0, acc.1 + t.1))
+            };
+            let values: Vec<f64> = (0..ops.n_nodes)
+                .map(|k| p(ops.nodes_r[k], ops.nodes_s[k]))
+                .collect();
+            let (du_dr, du_ds) = (ops.apply_dr(&values), ops.apply_ds(&values));
+            for k in 0..ops.n_nodes {
+                let (er, es) = dp(ops.nodes_r[k], ops.nodes_s[k]);
+                let scale = 1.0 + er.abs().max(es.abs());
+                assert!(
+                    (du_dr[k] - er).abs() < 1e-12 * scale,
+                    "order {order}, node {k}"
+                );
+                assert!(
+                    (du_ds[k] - es).abs() < 1e-12 * scale,
+                    "order {order}, node {k}"
+                );
+            }
+        }
+    }
 
     /// The point weights reproduce every polynomial of degree ≤ N in r and in
     /// s (Q_N) at arbitrary points, and are the identity at the nodes.

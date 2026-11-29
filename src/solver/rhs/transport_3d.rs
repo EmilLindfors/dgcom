@@ -221,26 +221,37 @@ pub fn transport_divergence_element(
 ) {
     let nn = ops.n_nodes;
     if metric.averaged_on(geom, k) {
-        // ½ Σ_j D_ij (Ja_i + Ja_j)·(q_i + q_j)
+        // ½ Σ_j D_ij (Ja_i + Ja_j)·(q_i + q_j), each sum over the nodes of
+        // its GLL line alone (`DGOperators2D::line_nodes`)
         for (i, d) in div.iter_mut().enumerate() {
             let (ar_i, as_i) = geom.contravariant(k, i);
             let (mut dr, mut ds) = (0.0, 0.0);
-            for j in 0..nn {
-                let (ar_j, as_j) = geom.contravariant(k, j);
+            for j in ops.r_line(i) {
+                let (ar_j, _) = geom.contravariant(k, j);
                 let (qx, qy) = (hu[i] + hu[j], hv[i] + hv[j]);
                 dr += ops.dr[(i, j)] * ((ar_i.0 + ar_j.0) * qx + (ar_i.1 + ar_j.1) * qy);
+            }
+            for j in ops.s_line(i) {
+                let (_, as_j) = geom.contravariant(k, j);
+                let (qx, qy) = (hu[i] + hu[j], hv[i] + hv[j]);
                 ds += ops.ds[(i, j)] * ((as_i.0 + as_j.0) * qx + (as_i.1 + as_j.1) * qy);
             }
             *d = 0.5 * geom.jacobian_inv(k, i) * (dr + ds);
         }
     } else {
+        let (mut fr, mut fs) = ([0.0; MAX_NODES], [0.0; MAX_NODES]);
+        for j in 0..nn {
+            let ((ar_x, ar_y), (as_x, as_y)) = geom.contravariant(k, j);
+            fr[j] = ar_x * hu[j] + ar_y * hv[j];
+            fs[j] = as_x * hu[j] + as_y * hv[j];
+        }
         for (i, d) in div.iter_mut().enumerate() {
             let (mut dr, mut ds) = (0.0, 0.0);
-            for j in 0..nn {
-                let ((ar_x, ar_y), (as_x, as_y)) = geom.contravariant(k, j);
-                let (fr, fs) = (ar_x * hu[j] + ar_y * hv[j], as_x * hu[j] + as_y * hv[j]);
-                dr += ops.dr[(i, j)] * fr;
-                ds += ops.ds[(i, j)] * fs;
+            for j in ops.r_line(i) {
+                dr += ops.dr[(i, j)] * fr[j];
+            }
+            for j in ops.s_line(i) {
+                ds += ops.ds[(i, j)] * fs[j];
             }
             *d = geom.jacobian_inv(k, i) * (dr + ds);
         }
@@ -333,6 +344,10 @@ pub fn subcell_divergence_element(
 /// buffers (polynomial order 15).
 pub(crate) const MAX_N_1D: usize = 16;
 
+/// Largest number of nodes per element of the element kernels' stack
+/// buffers (polynomial order 15).
+const MAX_NODES: usize = MAX_N_1D * MAX_N_1D;
+
 /// The DG divergence of the advective flux `q φ` of a field `φ` carried by
 /// the transport `q = (hu, hv)` on element `k`, with the volume term in
 /// split (flux-differencing) form:
@@ -387,7 +402,8 @@ pub fn advective_divergence_element(
         for (i, d) in div.iter_mut().enumerate() {
             let (ar_i, as_i) = geom.contravariant(k, i);
             let mut sum = 0.0;
-            for j in 0..nn {
+            // The nodes on i's GLL lines alone (`DGOperators2D::line_nodes`)
+            for j in ops.line_nodes(i) {
                 let (ar_j, as_j) = geom.contravariant(k, j);
                 let (qx, qy) = (hu[i] + hu[j], hv[i] + hv[j]);
                 let flux = 0.5
@@ -405,7 +421,7 @@ pub fn advective_divergence_element(
         }
         for (i, d) in div.iter_mut().enumerate() {
             let mut sum = 0.0;
-            for j in 0..nn {
+            for j in ops.line_nodes(i) {
                 let flux = ops.dr[(i, j)] * (fr[i] + fr[j]) + ops.ds[(i, j)] * (fs[i] + fs[j]);
                 sum += flux * (phi[i] + phi[j]);
             }
@@ -485,16 +501,28 @@ pub fn transport_divergence_levels(
             let d = &mut div[i * nl..(i + 1) * nl];
             d.fill(0.0);
             acc.fill(0.0);
-            for j in 0..nn {
-                let (ar_j, as_j) = geom.contravariant(k, j);
+            let (hu_i, hv_i) = (&hu_i[..nl], &hv_i[..nl]);
+            // Each sum over the nodes of its GLL line alone
+            // (`DGOperators2D::line_nodes`)
+            for j in ops.r_line(i) {
+                let (ar_j, _) = geom.contravariant(k, j);
                 let (rx, ry) = (ar_i.0 + ar_j.0, ar_i.1 + ar_j.1);
-                let (sx, sy) = (as_i.0 + as_j.0, as_i.1 + as_j.1);
-                let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
+                let dr = ops.dr[(i, j)];
                 let (hu_j, hv_j) = (level_row(hu, j, nl), level_row(hv, j, nl));
-                let (hu_i, hv_i, d, acc) = (&hu_i[..nl], &hv_i[..nl], &mut d[..nl], &mut acc[..nl]);
+                let d = &mut d[..nl];
                 for l in 0..nl {
                     let (qx, qy) = (hu_i[l] + hu_j[l], hv_i[l] + hv_j[l]);
                     d[l] += dr * (rx * qx + ry * qy);
+                }
+            }
+            for j in ops.s_line(i) {
+                let (_, as_j) = geom.contravariant(k, j);
+                let (sx, sy) = (as_i.0 + as_j.0, as_i.1 + as_j.1);
+                let ds = ops.ds[(i, j)];
+                let (hu_j, hv_j) = (level_row(hu, j, nl), level_row(hv, j, nl));
+                let acc = &mut acc[..nl];
+                for l in 0..nl {
+                    let (qx, qy) = (hu_i[l] + hu_j[l], hv_i[l] + hv_j[l]);
                     acc[l] += ds * (sx * qx + sy * qy);
                 }
             }
@@ -509,12 +537,15 @@ pub fn transport_divergence_levels(
             let d = &mut div[i * nl..(i + 1) * nl];
             d.fill(0.0);
             acc.fill(0.0);
-            for j in 0..nn {
-                let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
-                let (fr_j, fs_j) = (level_row(fr, j, nl), level_row(fs, j, nl));
-                let (d, acc) = (&mut d[..nl], &mut acc[..nl]);
+            for j in ops.r_line(i) {
+                let (dr, fr_j, d) = (ops.dr[(i, j)], level_row(fr, j, nl), &mut d[..nl]);
                 for l in 0..nl {
                     d[l] += dr * fr_j[l];
+                }
+            }
+            for j in ops.s_line(i) {
+                let (ds, fs_j, acc) = (ops.ds[(i, j)], level_row(fs, j, nl), &mut acc[..nl]);
+                for l in 0..nl {
                     acc[l] += ds * fs_j[l];
                 }
             }
@@ -558,7 +589,8 @@ pub fn advective_divergence_levels<const N: usize>(
             let phi_i = phi.map(|phi| level_row(phi, i, nl));
             let mut d = div.each_mut().map(|div| &mut div[i * nl..][..nl]);
             d.iter_mut().for_each(|d| d.fill(0.0));
-            for j in 0..nn {
+            // The nodes on i's GLL lines alone (`DGOperators2D::line_nodes`)
+            for j in ops.line_nodes(i) {
                 let (ar_j, as_j) = geom.contravariant(k, j);
                 let (rx, ry) = (ar_i.0 + ar_j.0, ar_i.1 + ar_j.1);
                 let (sx, sy) = (as_i.0 + as_j.0, as_i.1 + as_j.1);
@@ -585,7 +617,7 @@ pub fn advective_divergence_levels<const N: usize>(
             let phi_i = phi.map(|phi| level_row(phi, i, nl));
             let mut d = div.each_mut().map(|div| &mut div[i * nl..][..nl]);
             d.iter_mut().for_each(|d| d.fill(0.0));
-            for j in 0..nn {
+            for j in ops.line_nodes(i) {
                 let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
                 let (fr_j, fs_j) = (level_row(fr, j, nl), level_row(fs, j, nl));
                 let phi_j = phi.map(|phi| level_row(phi, j, nl));
@@ -5363,6 +5395,16 @@ mod tests {
                         transport_divergence_element(
                             &ops, &geom, metric, k, &hu_l, &hv_l, &face_l, &mut div,
                         );
+                        // The line loops are the dense loops to the bit
+                        let mut dense = vec![0.0; nn];
+                        dense_transport_divergence(
+                            &ops, &geom, metric, k, &hu_l, &hv_l, &face_l, &mut dense,
+                        );
+                        assert_eq!(
+                            div.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                            dense.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                            "dense transport divergence, element {k}, level {l}, {metric:?}"
+                        );
                         assert_eq!(
                             level(&transport, l)
                                 .iter()
@@ -5376,6 +5418,15 @@ mod tests {
                             advective_divergence_element(
                                 &ops, &geom, metric, k, &hu_l, &hv_l, &phi_l, &face_l, &mut fr,
                                 &mut fs, &mut div,
+                            );
+                            let mut dense = vec![0.0; nn];
+                            dense_advective_divergence(
+                                &ops, &geom, metric, k, &hu_l, &hv_l, &phi_l, &face_l, &mut dense,
+                            );
+                            assert_eq!(
+                                div.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                                dense.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                                "dense advective divergence, element {k}, level {l}, {metric:?}"
                             );
                             assert_eq!(
                                 level(&advective[t], l)
@@ -5394,5 +5445,92 @@ mod tests {
             checked_averaged,
             "the distorted mesh takes the averaged pair terms"
         );
+    }
+
+    /// [`transport_divergence_element`] with its volume term summed over
+    /// every node pair (the form before the line loops).
+    #[allow(clippy::too_many_arguments)]
+    fn dense_transport_divergence(
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        metric: MetricForm,
+        k: usize,
+        hu: &[f64],
+        hv: &[f64],
+        face: &[f64],
+        div: &mut [f64],
+    ) {
+        let nn = ops.n_nodes;
+        for (i, d) in div.iter_mut().enumerate() {
+            let (ar_i, as_i) = geom.contravariant(k, i);
+            let (mut dr, mut ds) = (0.0, 0.0);
+            for j in 0..nn {
+                let (ar_j, as_j) = geom.contravariant(k, j);
+                if metric.averaged_on(geom, k) {
+                    let (qx, qy) = (hu[i] + hu[j], hv[i] + hv[j]);
+                    dr += ops.dr[(i, j)] * ((ar_i.0 + ar_j.0) * qx + (ar_i.1 + ar_j.1) * qy);
+                    ds += ops.ds[(i, j)] * ((as_i.0 + as_j.0) * qx + (as_i.1 + as_j.1) * qy);
+                } else {
+                    dr += ops.dr[(i, j)] * (ar_j.0 * hu[j] + ar_j.1 * hv[j]);
+                    ds += ops.ds[(i, j)] * (as_j.0 * hu[j] + as_j.1 * hv[j]);
+                }
+            }
+            let half = if metric.averaged_on(geom, k) {
+                0.5
+            } else {
+                1.0
+            };
+            *d = half * geom.jacobian_inv(k, i) * (dr + ds);
+        }
+        subtract_face_lift(ops, geom, k, hu, hv, face, div);
+    }
+
+    /// [`advective_divergence_element`] with its volume term summed over
+    /// every node pair (the form before the line loops).
+    #[allow(clippy::too_many_arguments)]
+    fn dense_advective_divergence(
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        metric: MetricForm,
+        k: usize,
+        hu: &[f64],
+        hv: &[f64],
+        phi: &[f64],
+        face: &[f64],
+        div: &mut [f64],
+    ) {
+        let (nn, nfn) = (ops.n_nodes, ops.n_face_nodes);
+        let contravariant = |j: usize| {
+            let ((ar_x, ar_y), (as_x, as_y)) = geom.contravariant(k, j);
+            (ar_x * hu[j] + ar_y * hv[j], as_x * hu[j] + as_y * hv[j])
+        };
+        for (i, d) in div.iter_mut().enumerate() {
+            let (ar_i, as_i) = geom.contravariant(k, i);
+            let mut sum = 0.0;
+            for j in 0..nn {
+                let flux = if metric.averaged_on(geom, k) {
+                    let (ar_j, as_j) = geom.contravariant(k, j);
+                    let (qx, qy) = (hu[i] + hu[j], hv[i] + hv[j]);
+                    0.5 * (ops.dr[(i, j)] * ((ar_i.0 + ar_j.0) * qx + (ar_i.1 + ar_j.1) * qy)
+                        + ops.ds[(i, j)] * ((as_i.0 + as_j.0) * qx + (as_i.1 + as_j.1) * qy))
+                } else {
+                    let ((fr_i, fs_i), (fr_j, fs_j)) = (contravariant(i), contravariant(j));
+                    ops.dr[(i, j)] * (fr_i + fr_j) + ops.ds[(i, j)] * (fs_i + fs_j)
+                };
+                sum += flux * (phi[i] + phi[j]);
+            }
+            *d = 0.5 * geom.jacobian_inv(k, i) * sum;
+        }
+        for f in 0..4 {
+            let f_star = &face[f * nfn..(f + 1) * nfn];
+            for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
+                let (nx, ny) = geom.normal(k, f, fi);
+                let scale = geom.lift_scale(k, f, fi, node);
+                let jump = (nx * hu[node] + ny * hv[node]) * phi[node] - f_star[fi];
+                for (i, d) in div.iter_mut().enumerate() {
+                    *d -= scale * ops.lift[f][(i, fi)] * jump;
+                }
+            }
+        }
     }
 }
