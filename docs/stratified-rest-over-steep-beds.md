@@ -996,8 +996,9 @@ flow, the term above, is then of the size of the force's own. So the
 exchange between the stratification and the depth-mean flow, which the
 scheme pairs, is undone by the 2D kernel's between the flow and the free
 surface. That reading is an argument, not a proof; what is measured is that
-the mode goes when the kernel's exchange is made skew and nothing else is
-changed, and comes back without step 5. In the kernel alone:
+the mode goes when the kernel's exchange is made skew with its momentum
+jump term switched off, so that nothing new damps the flow (0.9992), and
+comes back when step 5 is taken out as well (1.0886). In the kernel alone:
 about lake at rest with shorelines, the energy `½ Σ m (h|u|² + g δη²)` of a
 small departure changes by minus the Riemann fluxes' jump terms to seven
 digits with subcells that reconstruct the bed alone, and by 0.2 to 2.7 %
