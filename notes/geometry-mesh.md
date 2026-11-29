@@ -413,7 +413,7 @@ Measured with it (`DGRS_SHORE=1`; largest growth of the norm / leading Ritz valu
 | 2926, 100 vectors | 1.276699 / 1.272056 | 0.999845 / 0.999745 |
 | 2926, thin depth 1 m (`DGRS_THIN=1`), 30 vectors | 1.274558 / 1.271971 | 0.998542 / 0.997604 |
 | 2926, thin depth 1 m, 100 vectors | | 0.999840 / 0.999736 |
-| 2926, SSP-RK(4,3) (`DGRS_RK=43`), 30 vectors | | 0.998611 / 0.997729 |
+| 2926, SSP-RK(4,3) (`DGRS_RK=43`), 30 and 100 vectors | | 0.998611 / 0.997729; 0.999846 / 0.999746 |
 | terrace fixture, 100 vectors | 1.000348 / 0.999811 | 0.999675 / 0.999384 |
 
 With the subcells alone (`DGRS_SHORE=2`, step 5's force still the columns') the 2926 map gives 0.998598 / 0.997719 at 30 vectors and 0.999817 / 0.999724 at 100: the fixture does not tell the two forces apart. The force is taken with the subcells because it is then the exact adjoint of the flux the layers carry, which is what the argument needs; alone, without the subcells (`DGRS_SHORE=3`), it changes nothing (1.2821 / 1.2800).

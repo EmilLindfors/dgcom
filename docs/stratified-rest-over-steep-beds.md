@@ -964,28 +964,40 @@ through the interface between the nodes `a` and `b` of a line is
 
 with the *face* values of the velocity and the free surface (`m` the
 interface's metric, `h*` the smaller of the two face depths). The force on
-the nodes' transports comes from the same face states: the face values of
-`η` and of `u` are taken from different three-node stencils through
-limiters that are at their kink at rest (`u = 0`, `η` flat), and the bed at
-a face, `η_face − h_face`, moves with the free surface wherever the two
-limiters take different branches. So the mass flux, as a map from the
-nodes' velocities, is not the adjoint of the pressure force, as a map from
-the nodes' free surfaces: with `A` the divergence of the fluxes, `P` the
-pressure force, `W = diag(m D)` and `M = diag(m)`,
+the nodes' transports comes from the same face states. Write the kernel
+about rest as `∂η/∂t = −A ū`, `∂ū/∂t = −g P η + f`, with `A` the divergence
+of the fluxes as a map from the nodes' velocities, `P` the pressure force
+as a map from the nodes' free surfaces, and `W = diag(m D)`,
+`M = diag(m)`. Then
 
 ```text
-    d/dt [½ ūᵀW ū + ½ g ηᵀM η] = −g ηᵀ(M A + Pᵀ W) ū − (jump terms) + ūᵀW f,
+    d/dt [½ ūᵀW ū + ½ g ηᵀM η] = −g ηᵀ(M A + Pᵀ W) ū + ūᵀW f,
 ```
 
-and the first term does not vanish. In a 2D run nothing asks it to: a flow
-without divergence leaves `η` alone, and the gravity waves are damped by the
-jump terms. In a 3D run the force `f` is the stratification's depth-mean
-one. The free surface answers it within a barotropic time, so that the flow
-stays without divergence in the kernel's own sense (`A ū = 0`), and `η` is
-then of the size of `f`: the first term is of the size of the force's own
-work on the flow. The exchange between the stratification and the
-depth-mean flow, which the scheme pairs exactly, is undone by the 2D
-kernel's between the flow and the free surface. In the kernel alone:
+and the exchange is skew, up to the fluxes' jump terms, only if the mass
+flux is the adjoint of the pressure force. With the limited slopes it is
+not (measured: the gate below). Reading the kernel, three things stand in
+the way: the face values of `η` and of `u` come from three-node stencils
+through limiters that are at their kink at rest (`u = 0`, `η` flat), so
+they are not linear in the nodes' values; the stencil of the flux's
+velocity is not that of the force's free surface; and the bed at a face,
+`η_face − h_face`, moves with the free surface where the limiters of `η`
+and of `h` take different branches. Which of them matters most was not
+separated beyond the switches above (the velocity in the mass flux, then
+the free surface).
+
+In a 2D run nothing drives that term: a flow without divergence leaves `η`
+alone, and the gravity waves are damped by the jump terms. In a 3D run the
+force `f` is the stratification's depth-mean one. The free surface answers
+it within a barotropic time, so that the flow stays without divergence in
+the kernel's own sense (`A ū ≈ 0`: the mode has almost no `η`), and the
+pressure force of that free surface is of the size of `f`. Its work on the
+flow, the term above, is then of the size of the force's own. So the
+exchange between the stratification and the depth-mean flow, which the
+scheme pairs, is undone by the 2D kernel's between the flow and the free
+surface. That reading is an argument, not a proof; what is measured is that
+the mode goes when the kernel's exchange is made skew and nothing else is
+changed, and comes back without step 5. In the kernel alone:
 about lake at rest with shorelines, the energy `½ Σ m (h|u|² + g δη²)` of a
 small departure changes by minus the Riemann fluxes' jump terms to seven
 digits with subcells that reconstruct the bed alone, and by 0.2 to 2.7 %
@@ -1103,7 +1115,7 @@ norm over the 1800 s horizon / leading Ritz value; "off" is the scheme of
 | 2926 fixture, 30 vectors | 1.274601 / 1.272052 | 0.998611 / 0.997729 |
 | 2926 fixture, 100 vectors | 1.276699 / 1.272056 (residual 1.6e-11) | 0.999845 / 0.999745 |
 | the same at a thin depth of 1 m, 30 and 100 vectors | 1.274558 / 1.271971 | 0.998542 / 0.997604; 0.999840 / 0.999736 |
-| the same with SSP-RK(4,3), 30 vectors | | 0.998611 / 0.997729 |
+| the same with SSP-RK(4,3), 30 and 100 vectors | | 0.998611 / 0.997729; 0.999846 / 0.999746 |
 | terrace fixture, 100 vectors | 1.000348 / 0.999811 | 0.999675 / 0.999384 |
 | pseudo-energy of a random departure on the 2926 fixture, of its start (5 s steps) | 0.365 at 1 h, 2.45 at 8 h, 112.6 at 12 h, 1.4e7 at 24 h | 0.364 at 1 h, 0.259 at 6 h, 0.235 at 12 h, 0.221 at 24 h, 0.211 at 48 h, 0.204 at 96 h; it falls at every one of 69,120 steps |
 | the same at a thin depth of 1 m | 116.7 at 12 h, 1.4e7 at 24 h | 0.368, 0.258, 0.233, 0.218, 0.208 and 0.200 at 96 h; at every step |
