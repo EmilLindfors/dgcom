@@ -418,6 +418,139 @@ Measured with it (`DGRS_SHORE=1`; largest growth of the norm / leading Ritz valu
 
 With the subcells alone (`DGRS_SHORE=2`, step 5's force still the columns') the 2926 map gives 0.998598 / 0.997719 at 30 vectors and 0.999817 / 0.999724 at 100: the fixture does not tell the two forces apart. The force is taken with the subcells because it is then the exact adjoint of the flux the layers carry, which is what the argument needs; alone, without the subcells (`DGRS_SHORE=3`), it changes nothing (1.2821 / 1.2800).
 
+**Over 96 h** (`probe_pseudo_energy`, 5 s steps, the pseudo-energy of a random departure over its start; `output/p13_shore_rest/r8/`):
+
+| hours | 1 | 6 | 12 | 24 | 48 | 72 | 96 |
+|---|---|---|---|---|---|---|---|
+| 2926, on | 0.364 | 0.259 | 0.235 | 0.221 | 0.211 | 0.207 | 0.204 |
+| 2926, on, thin depth 1 m | 0.368 | 0.258 | 0.233 | 0.218 | 0.208 | 0.203 | 0.200 |
+| 2926, off, thin depth 1 m | 0.369 | 0.567 | 116.7 | 1.4e7 | | | |
+| terrace, on | | 0.2333 | | 0.1680 | 0.1537 | | 0.1461 |
+| terrace, off | | 0.2331 | | 0.1680 | 0.1537 | | 0.1464 |
+
+With the switch on it falls at every step (69,120 of them on the 2926 fixture, at both thin depths).
+
+**The slices** (`probe_slice_spectrum`, `DGRS_SLICE_DX=1000 DGRS_SPECTRUM_SECONDS=3600 DGRS_DT=36`; largest growth of the norm / leading Ritz value, off → on): 
+
+| | off | on |
+|---|---|---|
+| 15 → 300 m cliff, 100 vectors (no thin column: the switch has nothing to do) | 0.999724 / 0.999079 | the same |
+| 15 → 60 m, 100 vectors (the same) | 0.999743 / 0.999611 | the same |
+| 0.5 m beside 150 m, 100 vectors (no column is thin at 0.1 m) | 1.001942 / 0.999645 | the same |
+| land beside 300 m, 30 vectors | 0.999480 / 0.989572 | 0.999487 / 0.989665 |
+| land beside 300 m, 100 vectors | 1.002415 / 0.998064 | 1.002304 / 0.998094 |
+| 0.5 m beside 150 m at a thin depth of 1 m (the 0.5 m columns are thin), 100 vectors | 1.016865 / 1.002102 (residual 5.6e-2) | 1.017230 / 1.003940 (residual 6.6e-2) |
+
+The "off" column is the table of 2026-11-21 again (0.99972 / 0.99908, 0.99974 / 0.99961, 1.00195 / 0.99964, 0.99948 / 0.98958, 1.00242 / 0.99807). The last row was not in it, and its leading values are not converged, so its pseudo-energy over days decides (`probe_pseudo_energy` with `DGRS_SLICE`, 36 s steps, of its start):
+
+| hours | 1 | 6 | 24 | 48 | 96 | 192 | largest rise over a step |
+|---|---|---|---|---|---|---|---|
+| 0.5 m beside 150 m, thin depth 1 m, off | 0.6364 | 0.4649 | 0.3146 | 0.2502 | 0.2144 | **0.2413** | 3.4e-5 |
+| the same, on | 0.6364 | 0.4650 | 0.3147 | 0.2496 | 0.2079 | 0.1879 | none |
+| land beside 300 m, off (thin depth 0.1 m and 1 m: the same) | 0.7225 | 0.5462 | 0.3658 | 0.2723 | 0.2061 | | none |
+| the same, on | 0.7225 | 0.5463 | 0.3662 | 0.2729 | 0.2070 | | none |
+
+So at the tidal runs' thin depth the default grows slowly on that slice too (it turns around after 96 h), and the switch holds it.
+
+**P1.** The same patch with its bed at the elements' corners (`DGRS_ORDER=1`): no mode grows with the default either (the pseudo-energy of a random departure 0.348 of its start at 2 h, 0.274 at 8 h, 0.242 at 24 h, in 30 s steps, never rising over a step), and with the switch the numbers are the same to four digits. So P1 is a check that nothing regresses, not of the cure.
+
+**Columns between the thin depth and twice it** (the prompt asked to check, not assume): the fixture has 50 thin nodes in 21 of its 52 elements at a thin depth of 0.1 m and 72 in 23 at 1 m. Two columns lie between 0.1 and 0.2 m (0.123 m, elements 47 and 50) and ten between 1 and 2 m; every one is in an element that also has a thin column, so no element of the fixture is on the subcells without one, at either depth. In elements 17, 18, 11 and 9 the only dry node is element 17's land node (+3.59 m), and none of their columns lies in either band.
+
+**Under flow** (`probe_patch_seiche`, `patch_seiche`: the free surface starts as half a cosine across the patch, 0.5 m end to end, the stratification level; 5 s steps; `output/p13_shore_rest/r10`–`r14`):
+
+| | current > 10 m at 2 / 5 / 10 / 20 min (m/s) | pseudo-energy at 5 / 10 / 20 min | largest rise over a step | T, S outside the start's range | volume, heat, salt at 20 min |
+|---|---|---|---|---|---|
+| off | 0.196 / 0.113 / 0.133 / 0.026 | 0.384 / 0.105 / 0.029 | 2.3e-3 by 5 min, 6.5e-3 by 10 | 0.19 °C, 0.06 | −8e-14 each |
+| on | 0.194 / 0.096 / 0.068 / 0.012 | 0.310 / 0.071 / 0.024 | none | 0.20 °C, 0.06 | −8e-14, −9e-14, −1e-13 |
+| on, thin depth 1 m, SSP-RK(4,3) | 0.194 / 0.095 / 0.068 / 0.012 | 0.320 / 0.074 / 0.025 | none (5.8e-6 once at 45 min with SSP-RK3) | 0.20 °C, 0.06 | the same |
+| on, without step 5 (`DGRS_FORCE=1`) | the same | 0.310 / 0.071 / 0.024 | none | the same | the same |
+| on, tilt 1 m | – / 0.190 / 0.131 / 0.024 | 0.308 / 0.072 / 0.025 | none | 0.70 °C, 0.26 | −8e-14 … −1e-13 |
+| on, with the runs' limiter (`DGRS_LIMITER=1`: horizontal Kuzmin about the reference) | 0.194 / 0.097 / 0.070 / 0.011 | 0.561 / 0.234 / 0.126 | 2.3e-3 by 5 min, 1.9e-2 by 20 | 0.33 °C, 0.12 | −8e-14 … −1e-13 |
+| off, with the limiter | 0.196 / 0.115 / 0.137 / 0.030 | 0.646 / 0.285 / 0.124 | 3.7e-3 by 5 min, 2.5e-2 by 20 | 0.33 °C, 0.13 | the same |
+| on, P1 | 0.175 / 0.085 / 0.068 / 0.004 | 0.249 / 0.043 / 0.008 | none | 0.04 °C, 0.01 | −3e-14 … −5e-14 |
+
+What it says:
+
+- The seiche is gone within four periods (the Riemann fluxes, the drag), so "several periods at 0.1–0.5 m/s" is two to three here. A forced flow (an open face with a tide, or a wind) would hold the current; the walled fixture has neither.
+- **The tracers leave their range, and the switch does not change that.** Where (`DGRS_DUMP=1`): warm values in the bed layer of shallow columns of elements *without* a thin column that also hold deep columns: element 9 (3.8 m beside 51 to 96 m), element 7 (3.8 and 2.1 m beside 45 to 88 m), element 42 (7.2 and 13.6 m beside 35 to 101 m): T 14.04 to 14.20 °C where the warmest water of the start is 13.998 (the reference there 13.93 to 13.98). The bed layers of two nodes of one level are 4 °C apart there, and the pairs' central value overshoots. With the runs' limiter the largest is 0.33 °C, in shore elements 0 and 15 (a 3.6 m column, level 6), and the pseudo-energy rises over single steps with the switch or without: the limiter's bounds are not the scheme's under flow there.
+- This is the defect the coastline day showed on the bed that is not smoothed (a basin's bed layer cooled by 1.4 °C in an hour). It is outside what this work cures; it is the open item of `TODO.md` P1.3 now, with this seiche as its probe. Candidates, not tried: the limiter's bounds at a straddle (it bounds a node by its neighbours' layer means at the node's height, which a 4 °C jump along a level defeats); the tangent's share `θ` under flow (a state that has left the reference is advected at the tangent's rate, "Where the proof stops"); an upwind share of the pairs' value across a straddle.
+- **Step 5's force is not seen by the seiche** (the same to four digits without it), nor by the 30-vector map with the first-order subcells (0.998664 / 0.997766 without it). It is seen where those subcells' momentum jump term is switched off (1.0886 / 1.0565 without step 5, 0.9992 / 0.9981 with), and by the exchange identity (the gate's `paired` cases).
+
+**Bits with the switch off.** `probe_state_bits` (a hash of u, v, T, S, η, ū, v̄ after 200 to 300 steps from a tilted free surface, and of the 2D module's RHS of that state) built from `main` at 060e551 (a worktree, `../roms-rs-p13-before`) and from this branch: the same in all five configurations (the terrace fixture; the 2926 fixture; the same with SSP-RK(4,3); with a 0.6 m tilt over 300 steps; the terrace with SSP-RK(4,3) at 10 s steps). `output/p13_shore_rest/bits_*`.
+
+**The price in the 2D kernel** (Thacker's planar oscillation, P2, one period, `tests/wet_dry_2d_test.rs`): L1 depth error 10.4 % at 16² and 2.75 % at 32² with the bed-only subcells (rate 1.9; the largest speed where h > 1 cm 0.83 m/s, exact 0.70), against 5.75 % and 1.75 % with the state's limited slopes (rate 1.7; 0.98 m/s). No depth is negative or clipped, the mass holds to 4e-14. With no reconstruction at all it was 22.6 % and 7.3 % (the test's note of P1.2): the bed's slope within the subcells is most of what the reconstruction gave. Gate `thacker_planar_oscillation_with_bed_only_subcells`. So in a 3D run with the switch, where the shoreline moves the depth's error is about 1.6 times the default's; a 2D run is not touched.
+
+**Cost** (release build, thin LTO, this laptop; minima of alternating runs): 
+
+| | off | on |
+|---|---|---|
+| `profile_3d nx=64 ny=16 order=2 levels=20` (1024 elements; `shore=1` for the switch), one thread | 216.4 ms | 220.0 ms (+1.7 %) |
+| the same, four threads | 130.8 ms | 132.5 ms (+1.3 %) |
+| 2926 fixture (52 elements, 21 with a thin column; `probe_state_bits`, 300 steps), one thread | 8.18 ms | 8.14 ms |
+| the same, four threads | 8.19 ms | 8.07 ms |
+| terrace fixture (22 elements), one thread | 5.77 ms | 5.79 ms |
+
+Four runs each, alternating; the single-thread runs of `profile_3d` scatter between 216 and 323 ms on this laptop, so the differences are noise. That basin has no thin column and its 2D module is `EntropyStable`: the switch has nothing to do there and the state's checksum is the same with it. In an element with a thin column the bed-only subcells take one limited slope per subcell where the state's take four, and the force reads the interfaces' depths (one reconstruction per subcell again). `output/p13_shore_rest/cost.txt`.
+
+**The model's step.** On the 2926 fixture 63.08 s with and without (advection, element 32; the sloping levels 81.3 s in element 42, which has no thin column). Where a shore element's interfaces set the sloping-level bound it is longer with the switch, since the deep columns' velocities carry the interface's depth and not their own: the terrace 57.7 → 72.4 s, land beside 300 m 617 → 664 s, 0.5 m beside 150 m at a thin depth of 1 m 645 → 689 s (`probe_step_bounds`).
+
+**Gates added** (all in the `pr` tier but the four marked slow): `test_bed_subcells_exchange_is_skew_about_rest`, `test_bed_subcells_keep_lake_at_rest_mass_and_flood_dry_nodes`, `test_batched_kernels_are_bit_for_bit` with both reconstructions, the `paired` cases of `the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly` (potential-energy rate −8.342664e5 against the force's work +8.342664e5), `a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux` (slow; on 0.3212 → 0.2473 between 2 h and 8 h in 30 s steps, the control 0.3254 → 2.50), `the_first_order_shore_flux_holds_at_a_thin_depth_of_one_metre_and_at_p1` (slow), `a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls` (slow; its control, the default, rises by 2.3e-3 over a step), `thacker_planar_oscillation_with_bed_only_subcells` (slow). The three 3D gates take 76 s together in the `ci` profile on this laptop.
+
+**The independent review.** {REVIEW}
+
+**The checks that need the mesh and the data** (not in the repository; `slopes_3d` stays the 3D default and the switch stays off until they have passed):
+
+```bash
+# (a) At rest, seeded. First the 2926 patch alone (minutes): the bed that is not smoothed, the
+# switch on, then off as the control. `steps_3d=` takes steps: read the step the run prints
+# ("… bound the step at … s", "advection and internal waves at … s") and take 48 h of them
+# (172800 / dt; the patch's own step was 63 s on its fixture, so ≈ 2,800).
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh levels=20 \
+    steps_3d=2800 slopes3d=off debug_3d=trace,constant,nolimiter,perturb=1e-6,every=100,around=2926:1500,shore1
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh levels=20 \
+    steps_3d=2800 slopes3d=off debug_3d=trace,constant,nolimiter,perturb=1e-6,every=100,around=2926:1500
+# Then the full mesh: unsmoothed with the switch, unsmoothed without (the control: element 2926
+# grew from 11 h, ×1.8 per hour), smoothed with the switch. The steps were 6.26 s (unsmoothed:
+# 27,600 for 48 h) and 24.95 s (smoothed: 6,930) on 2026-11-21; the bound has changed since
+# (0.85 of the scheme's reach over the measured frequency), so take the printed step.
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh levels=20 \
+    steps_3d=<48 h of steps> slopes3d=off debug_3d=trace,constant,nolimiter,perturb=1e-6,every=600,shore1
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh levels=20 \
+    steps_3d=<48 h of steps> slopes3d=off debug_3d=trace,constant,nolimiter,perturb=1e-6,every=600
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh levels=20 \
+    steps_3d=<48 h of steps> slopes3d=on debug_3d=trace,constant,nolimiter,perturb=1e-6,every=600,shore1
+```
+
+Pass: the largest speed stays at the seed's level (≈ 7e-7 m/s on the patch, 1.1–1.8e-6 m/s on the full mesh, as the smoothed bed held on 2026-11-21) and `pert t … KE` does not grow, over the 48 h, on both beds. The control should grow as before (the patch from 12 h, 1.1e-5 m/s at 24 h). If another element grows with the switch: `around=<element>:1500,export=<path>` and `probe_terrace_spectrum` with `DGRS_FIXTURE=<path> DGRS_SHORE=1`.
+
+```bash
+# (b) The coastline day's tide on the bed that is not smoothed, the switch on and off.
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh norkyst=data/froya_norkyst_3d.nc \
+    levels=20 tide3d=1 slopes3d=off hours=24 ramp_hours=3 spinup_hours=3 snapshot_minutes=30 \
+    debug_3d=shore1 output=output/p13_shore/day_unsmoothed_on
+#   … and the same without `debug_3d=shore1`, output=output/p13_shore/day_unsmoothed_off
+cargo run --release --example norkyst_profiles_3d -- output/p13_shore/day_unsmoothed_on/froya.dgsnap \
+    data/froya_norkyst_3d.nc points=basin:xy:-1.6,-8.1 spinup_hours=3
+```
+
+Look at the bed layer's T of the 41–56 m basin at (−1.6, −8.1) km against NorKyst's minimum (7.51 °C on the day of 2026-10-15), and at the run's printed T range. Expect this check to fail still, with the switch or without: the seiche above leaves the range in elements the switch does not touch. What the switch should change is whether a shore element grows through the day.
+
+```bash
+# (c) The 72 h nested run on today's default bed, the switch on and off (from the reference
+# run's restart, as that run was made).
+cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh norkyst=data/froya_norkyst_3d.nc \
+    met=data/froya_met_heat.nc levels=20 tide3d=1 slopes3d=on hours=71.99 ramp_hours=3 spinup_hours=3 \
+    output_minutes=30 snapshot_minutes=60 restart_hours=2 jerlov=II rk_3d=43 cfl_3d=4 \
+    debug_3d=shore1 output=output/p13_shore/nest_on
+#   … and the same without `debug_3d=shore1`, output=output/p13_shore/nest_off (or take 3d_thin)
+cargo run --release --example norkyst_profiles_3d -- output/p13_shore/nest_on/froya.dgsnap data/froya_norkyst_3d.nc
+cargo run --release --example norkyst_profiles_3d -- output/p13_shore/nest_off/froya.dgsnap data/froya_norkyst_3d.nc
+cargo run --release --example snapshot_compare_3d -- output/p13_shore/nest_off/froya.dgsnap \
+    output/p13_shore/nest_on/froya.dgsnap min_depth=10
+```
+
+Look at: the profile scores at the NorKyst point, Kattholmen and Frohavet (T and S RMSE per depth, the depth-mean speed) within the run-to-run spread of the earlier 72 h runs (±0.01–0.02 °C, 2 mm/s); and the node-by-node differences in water deeper than 10 m: the depth-mean velocity is where the first-order subcells would show (a smoother depth-mean flow in the elements at the shore). The wall time per model hour should be the same (the step's bound is not shorter).
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -436,6 +569,10 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **P1.3** The Riemann flux's jump in the total pressure on a shore element's subcell interfaces (2026-11-29, "The shore elements' barotropic exchange"). With the first-order shore flux the one term of the pseudo-energy's rate there that has no sign is `−½ w |m| c ρ₀ g Δη (Δη + 𝒫/ρ₀)`: the dissipative mass flux `−½ |m| c Δη` moves the stratification against the anomaly's own pressure difference `𝒫` (at most `⅛ c g 𝒫²/ρ₀`). A jump of `Δη + 𝒫/ρ₀` makes it a square: the 2D kernel's subcell mass flux would take a slow, per-interface head from the 3D model (as it takes the slow forcing per node), through the scalar, batched and device kernels, and its positivity argument needs the extra flux bounded by the side's water. Nothing measured asks for it: no Ritz value above one at 100 vectors and the pseudo-energy falls at every step for 96 h, on the 2926 fixture at both thin depths. The same term at the faces (the face flux's dissipation lifts the layers against the anomaly's mean pressure jump) would go with it.
+- **P1.3** Second-order subcells with a skew exchange (2026-11-29). The bed-only subcells (`SubcellReconstruction::Bed`) pay first order in the free surface and the velocity for a mass flux that is the adjoint of the pressure force (Thacker: 2.75 % against 1.75 % at 32²). The central part must be the nodes' (that is what makes it skew); the jump terms need not be: `F = F_central(nodes) − ½ c θ ΔU` with `θ = clamp(ΔU_reconstructed/ΔU_nodes, 0, 1)` keeps the sign of every jump term, is the first-order flux where the limiter flattens (shorelines: positivity as now) and has the reconstruction's small jumps on smooth flow. Probed halfway (the nodes' velocity in the mass flux and no reconstruction of the free surface, the limited velocity jump in the momentum flux: 1.0061 / 1.0003 on the 2926 fixture at 30 vectors, marginal, because the limited jump can have the other sign than the nodes' difference, which `θ ≥ 0` removes). A new wet/dry scheme: lake at rest, positivity, Thacker and the 2926 fixture before anything else.
+- **P1.3** An element whose shallowest column lies between the thin depth and twice it has a force without its transport (2026-11-29; since the subcells reach twice the thin depth, 2026-11-27). Its layers move on the subcells with their barotropic shares (`LayerTransport::subcell_elements`, by the pass), but `pressure_gradient_element` decides by `own.wet` (the thin depth) and gives it the pairs' volume term, level by level, and `sloping_level_rate_of` the pairs' bound. Not exercised by the 2926 fixture (every column in the band is in an element with a thin column, at 0.1 m and at 1 m). Give the force and the bound the layers' criterion (a column under `SUBCELL_DEPTH_RATIO` thin depths at the stage, or the pass's flags once the stage has them: the older parked line below), then gate it on a slice with a 1.5 m column at a thin depth of 1 m.
+- **P1.3** `froya_real_data`'s and the case runner's notes do not say how many elements take the subcells in a 3D run. With `first_order_shore_flux` that is the share of the mesh whose depth-mean flow is first order: print it at the start (the coastline mesh at a thin depth of 1 m).
 - **P1.3** Baroclinic exchange inside shore elements again (2026-11-20; the barotropic part done 2026-11-21): since 2026-10-04 an element with a thin column moves only the layers' barotropic shares through its subcell interfaces, because baroclinic exchange with the central-difference force grew (e-folding 38 min). That was the chord, too. The barotropic shares now have the tangent and the force's depth-mean partner on the interfaces between two columns that are not thin (`subcell_mean_term`, step 5 of the doc). The layers' own exchange is still off: with the tangent along those interfaces for the layers' baroclinic fluxes and the level-by-level force as its adjoint the pair would be skew by construction, and the one-element coastal band would get its internal dynamics back (the parked line on estuarine and wind-driven shore currents). Check with `probe_slice_spectrum DGRS_SLICE=-300:5` at 100 vectors and the 2D shore probes.
 - **P1.3** The reference is one profile for the whole domain, fixed in `z` (2026-11-20). Where the stratification drifts from it (GLS mixing, rivers, a parent's other water masses, the season over a long run) only the share `θ` it still holds is covered by the proof. The structure is local to an element, so a reference per element (or a few regional profiles, blended) would cost nothing in the theory: `ReferenceFields::fill` takes the profile per column. Before that: refresh the profile from the state's `MeanProfile` at intervals (`Hydrostatic3D::set_reference_profile`; a restart carries it) and measure `θ`'s distribution in the coastline day.
 - **P1.3** Pairs by depth (z-pairs, shaved cells) are no longer needed for rest; they would still remove the σ form's error of anomalies that are not a displacement of the reference (a plume over a cliff), which the element's mean-displacement term does not, and the frequency `N |∇_σ z|` along levels that do not resolve the stratification they cross, which bounds the step on unsmoothed cliffs (60 s against 240 s on the 15 → 300 m slice; `docs/stratified-rest-over-steep-beds.md`, "The frequency along sloping levels" and "Where the proof stops").
@@ -443,7 +580,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.3** The measured frequency is recomputed every step in every element within a factor 1.5 of setting the step (2026-11-21): 20–40 power iterations over the element's pairs and levels, an eighth of the element's step. Few elements in the runs so far; if a run has many, keep each element's frequency and refresh it when its `η` has moved by a set fraction of its depth (the bed and the reference do not change), or warm-start the iteration from the last vector. The margin 0.85 is a choice (the cliff holds to 1.15 of the reach): raise it only with a fixture that fails between.
 - **P1.3** The element's take-back in the shape of the stratification's residual (`ReferenceFields::residual`, 2026-11-21) does not shrink with the error it returns under a smooth reference, has both signs (a new extremum can come of it), and changes to the uniform one at once under `RESIDUAL_FLOOR`. A ramp between the two shapes by the residual's share of the stratification would make it continuous, at the price of a force for a state offset from its reference in the ramp (≤ √share of the anomaly's own term); a limiter on the take-back would need its partner in the force. Measure first whether the coastline day shows either (`θ`, new extrema in the bed layers).
 - **P1.3** The layers' rise with the free surface is paired at the reference's gradient over the layer; the model's reference at the layer centre rises at its gradient there (2026-11-21, the review). Taking the reference's layer means as the layers' reference values would make the rigid part of the rise exact (the stretching is left, half a layer's thickness over its height above the bed); it changes what "at rest in the reference" is for every fixture and run.
-- **P1.3** What still has no partner in the pseudo-energy's exchange (2026-11-21): the dissipative part of the 2D Riemann flux (at faces and on the subcell interfaces it moves the stratification with a flux proportional to the jump of `η`), an interface to a thin column, and the splitting in time. The 100-vector hour maps show it as a transient growth of the norm of 3e-4 (terrace) to 2.4e-3 (land beside 300 m) with no Ritz value above 1. If a run shows growth at a shore: give the layers the central part of the 2D flux only where the reference is advected, or pair the dissipative part with a term in the slow forcing.
+- **P1.3** What still has no partner in the pseudo-energy's exchange (2026-11-21): the dissipative part of the 2D Riemann flux (at faces and on the subcell interfaces it moves the stratification with a flux proportional to the jump of `η`), an interface to a thin column, and the splitting in time. The 100-vector hour maps show it as a transient growth of the norm of 3e-4 (terrace) to 2.4e-3 (land beside 300 m) with no Ritz value above 1. If a run shows growth at a shore: give the layers the central part of the 2D flux only where the reference is advected, or pair the dissipative part with a term in the slow forcing. *(2026-11-29: a run did, element 2926, and it was neither of these: the 2D kernel's subcell flux of limited states is not the adjoint of its own pressure force. Both routes named here were tried and do not cure it (the layers' reference advected with an exactly paired flux and the rest by the chord or not at all: 1.286 and 1.276 against 1.275). The cure and what is still without a partner are in "The shore elements' barotropic exchange" above and in the three lines at the top of this list.)*
 - **P1.3** The cost of the reference (2026-11-20, numbers above): `ReferenceFields::fill` looks the profile up at every layer centre and σ-surface of every column whose `η` moved (2 × 41 per column at 20 levels, a search each; cubic profiles cost more than linear ones) and calls the equation of state and its partials there; `add_reference_advection`'s pair loop divides once per edge and tracer for `θ`. Walk the profile up each column with a cursor, vectorise the pair loop over levels (`types::Lane`), and take `θ` without the division where the tracer is in its reference.
 - **P1.3** The force decides whether an element has its volume term or its subcell term by the stage's depths, the layers by the barotropic pass of the step (`LayerTransport::subcell_elements`): an element whose column crosses the thin depth within a step has one without the other for that step (before 2026-11-20 too). Give the force the pass's flags once the step's first evaluation can have them.
 - **P1.3** The automatic reference is the initial state's mean profile on a 1 m grid (`Hydrostatic3D::ensure_reference_profile`): exact for a stratification linear in `z`, a smoothed copy of a curved one (each column interpolated between its layer centres), so a run started from an analytic pycnocline without giving its profile is not exactly at rest in its reference (the anomaly is the interpolation error; the force of the scheme before, with no reference, was the σ form's whole error). Weight the mean by each column's resolution at the height, or take the knots at the columns' own levels where they agree.

@@ -238,6 +238,9 @@ its adjoint.
 | A pycnocline at rest about its reference profile over steps of the bed that are not smoothed, each inside one 1 km element, 48 h (15 → 300 m, 0.5 m beside 150 m, land beside 300 m, 15 → 60 m) | ≤ 1e-11 m/s (`docs/stratified-rest-over-steep-beds.md`) |
 | The pseudo-energy's exchange about a reference: the force's work against the available potential energy's rate, any transports, distorted elements, a shore element | 1e-11 of its terms |
 | The pseudo-energy of a random departure from rest over the 15 → 300 m cliff | falls at every step (96 h) |
+| The 2D wet/dry subcells that reconstruct the bed alone, about lake at rest with shorelines: the rate of `½ Σ wJ (h|u|² + g δη²)` against minus the Riemann fluxes' jump terms (P1 to P3, smooth and rough beds) | 7 digits (0.2 to 2.7 % off with the state's limited slopes) |
+| A steep shore element of the Frøya coastline bed that is not smoothed (the 2926 patch) with `with_first_order_shore_flux`: the pseudo-energy of a random departure | falls at every step (96 h; a thin depth of 0.1 m and of 1 m); without the switch it grows, e-folding 2.1 h |
+| A 0.5 m seiche in that patch, 0.19 m/s over its straddles, 20 min: volume, heat and salt; the pseudo-energy | 1e-13; falls at every step (T leaves its start's range by 0.20 °C in elements without a thin column, with the switch or without: open, `TODO.md` P1.3) |
 | A state 0.5 °C off its reference everywhere, at rest over the 15 → 300 m cliff, 1 h | 1.2e-12 m/s |
 | Tracer inventories and volume under a 0.5 m seiche with a 6 °C thermocline in the reference | 2.2e-14 / 1.9e-14 relative |
 | Uniform T, S under a 0.5 m seiche over a sloping bed | 7.0e-13; Ω surface residual 3.5e-18 of Ω 7.3e-3 m/s |

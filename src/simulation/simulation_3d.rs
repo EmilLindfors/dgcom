@@ -5413,6 +5413,78 @@ mod tests {
         );
     }
 
+    /// Probe: a hash of the fixture's state (`DGRS_FIXTURE` for another
+    /// patch) after `DGRS_STEPS` (200) steps of `DGRS_DT` (5 s) from a
+    /// tilted free surface (`DGRS_TILT`, 0.3 m), with the 3D stages of
+    /// `DGRS_RK`, and of the 2D module's RHS of that state: two builds give
+    /// the same bits or they do not.
+    #[test]
+    #[ignore = "probe: the bits of the fixture's state after steps"]
+    fn probe_state_bits() {
+        use crate::physics::PhysicsModule;
+        let (physics, mut state) = terrace_patch_physics(None);
+        let (nn, nl) = (state.n_nodes, state.n_levels);
+        let reference = physics.reference_profile().expect("a reference").clone();
+        let sigma = physics.sigma.clone();
+        let tilt = std::env::var("DGRS_TILT")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.3);
+        for idx in 0..state.n_elements * nn {
+            let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+            let [x, _] = physics
+                .mesh
+                .reference_to_physical(ElementIndex::new(idx / nn), r, s);
+            let eta = physics.bathymetry.data[idx].max(tilt * (x / 1500.0).sin());
+            state.eta.data[idx] = eta;
+            let depth = eta - physics.bathymetry.data[idx];
+            for (l, &s) in sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * depth);
+            }
+        }
+        let hash = |values: &[f64]| {
+            values.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, v| {
+                (h ^ v.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+        };
+        let number = |key: &str, default: f64| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(default)
+        };
+        let scheme = match number("DGRS_RK", 3.0) as usize {
+            43 => SspScheme::Rk43,
+            _ => SspScheme::Rk3,
+        };
+        let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
+        let dt = number("DGRS_DT", 5.0);
+        let steps = number("DGRS_STEPS", 200.0) as usize;
+        let start = std::time::Instant::now();
+        for n in 0..steps {
+            physics.update_density(&mut state);
+            integrator.step(&mut state, &physics, dt, n as f64 * dt);
+            physics.post_process(&mut state);
+        }
+        println!(
+            "{:.3} ms per step",
+            1e3 * start.elapsed().as_secs_f64() / steps as f64
+        );
+        let mut x = Vec::new();
+        pack(&state, &mut x);
+        println!("state bits {:016x}", hash(&x));
+        let mut q = SWESolution2D::new(state.n_elements, nn);
+        crate::time::to_transport(&state, &physics.bathymetry, &mut q);
+        let rhs = physics.swe_physics.compute_rhs(&q, 0.0);
+        println!(
+            "2D RHS bits {:016x} {:016x} {:016x}",
+            hash(&rhs.data[0]),
+            hash(&rhs.data[1]),
+            hash(&rhs.data[2])
+        );
+    }
+
     /// The state's u, v, T, S, η, ū and v̄ as one vector, or back.
     fn pack(state: &Solution3D, out: &mut Vec<f64>) {
         out.clear();

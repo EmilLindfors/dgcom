@@ -390,7 +390,13 @@ one (step 5), and the σ-surfaces of the columns that are not thin.
    the anomaly it makes. The layers there still get no baroclinic force and
    exchange no baroclinic transport, and an interface with a thin column on
    one side stays outside (the wet/dry front; the 2D kernel's hydrostatic
-   reconstruction decides its flux).
+   reconstruction decides its flux). The flux written here is the central
+   one of the two columns' transports, `½ m·(Q̄_a + Q̄_b)`; the 2D kernel's
+   own is not that, and with
+   `Hydrostatic3D::with_first_order_shore_flux` the force is the adjoint of
+   the flux that kernel then carries, `½ m·(h*_a ū_a + h*_b ū_b)` with its
+   depths at the interface: `h*/D` times the term above at each node ("The
+   shore elements' barotropic exchange" below).
 
 In a fluid at rest in the reference `θ = 1`, the chord of (chord) cancels, and
 what is left of the advection is
@@ -502,7 +508,9 @@ anomaly's rate has `Γ (1 + σ) ∂η/∂t` more, which gives the potential ener
 `g Σ_i m_i ∂η_i/∂t Σ_l Δσ_l ρ′_l (z_l − B_i)`. Step 4 makes the two equal,
 column by column. (vi) A subcell interface carries `F_l = Δσ_l w ½ m·(Q̄_a +
 Q̄_b)`, `Q̄` the columns' transports; `Σ_l F_l Δp_l` is the work of step 5's
-force on them. ∎
+force on them. (With the first-order shore flux it carries
+`Δσ_l w ½ m·(h*_a ū_a + h*_b ū_b)` and the force has `h*/D` at each node:
+the same sum.) ∎
 
 The quantity is positive definite on the dynamic variables, with the weights
 of the available potential energy of Holliday & McIntyre (1981); the operator
@@ -719,16 +727,29 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
 - **The barotropic mode.** The exchange is exact for the central layer
   fluxes, whatever their depth mean (steps 4 and 5, with the limit above).
   The depth mean of the force reaches the 2D module as the slow forcing, and
-  the layers carry their shares of the 2D mass flux. That flux is not the
+  the layers carry their shares of the 2D mass flux. By default
+  (`Hydrostatic3D::with_first_order_shore_flux` off) that flux is not the
   central one of step 5: on a shore element's subcell interfaces it is the
-  2D kernel's Riemann flux of hydrostatically reconstructed, limited states
-  (a depth at the interface, not the two columns' mean transport, where the
-  bed changes between two nodes; and a flux into a thin column), and at
-  faces it has the Riemann flux's dissipation. Step 5's force is the partner
-  of the central part only, and its gate runs without a barotropic pass. The
-  rest couples the two modes with no partner; the step maps below, which
-  include the barotropic variables and the pass's fluxes, are the evidence
-  that it does not grow on the fixtures.
+  2D kernel's Riemann flux of hydrostatically reconstructed, limited states,
+  with a depth at the interface and not the two columns' mean transport.
+  Worse, with the limited slopes that flux is not the adjoint of the 2D
+  kernel's own pressure force, and the free surface that answers the
+  stratification's depth-mean force does work on the flow: the growing mode
+  of the Frøya coastline's element 2926 ("The shore elements' barotropic
+  exchange" below, which has the cure and its statement). With the switch
+  on, what is left without a partner there is the dissipative part of the
+  mass flux moving the stratification against the anomaly's own pressure
+  difference (bounded, not signed; the same at the faces, where it moves no
+  reference along a level but lifts the layers), and:
+  - an interface to a thin column, which the 2D kernel moves water through
+    and the scheme leaves outside (no tangent, no force);
+  - an element whose shallowest column lies between the thin depth and
+    twice it: since 2026-11-27 its layers move on the subcells
+    (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`), but the force still takes the
+    pairs' volume term there, level by level, as for a fully wet element
+    (Parked, P1.3). The 2926 fixture has no such element at either thin
+    depth: at 0.1 m its two columns of 0.12 m, and at 1 m its ten columns
+    between 1 and 2 m, all lie in elements that also have a thin column.
 - **A discontinuous bed.** Across a face whose two sides are at different
   heights the upwind face value advects the background at a rate set by
   `|F|`, and the force's face term has a `ρ′ Δz` part: neither is covered.
@@ -896,6 +917,239 @@ quadratic reference), the take-back that does not shrink with its error and
 the bound that a smooth reference can exceed by 3 % (both stated above, the
 second in its gate), and three sentences still too strong, which are
 corrected.
+
+### The shore elements' barotropic exchange (2026-11-29)
+
+The check on real data (`notes/geometry-mesh.md`) left one failure: on the
+Frøya coastline bed that is not smoothed, element 2926 grew at rest from
+11 h. Its fixture (`tests/data/froya_shore_patch_2926.txt`, 52 elements) has
+a converged real eigenvalue of the 1800 s step map, 1.272056 (e-folding
+2.1 h, residual 1.6e-11 at 100 vectors), the same at half the step: a nearly
+uniform depth-mean flow through a shore element whose nodes go from 71 m of
+water to land, with almost no `η`, and an anomaly in the bed layer of its
+18 and 24 m nodes. "Where the proof stops" named two suspects for a shore
+element: the Riemann flux's dissipation, which moves the stratification
+with no partner, and an interface to a thin column. Neither is the cause.
+
+**What the mode needs** was found with switches in the probes (the table is
+in `notes/geometry-mesh.md`, "The shore elements' barotropic exchange";
+largest growth of the norm / leading Ritz value at 30 vectors, 1.2746 /
+1.2721 with none):
+
+- not the step (the same at 2.5 s), Coriolis (1.3132 without) or pooled
+  volume sources (none in the run); and it is a shore element's (the water
+  raised by 4 m, so that no column is thin: 0.9986);
+- not the dissipation of the 2D mass flux, on the subcell interfaces
+  (1.2438 without) or at the faces (1.2685);
+- not step 5's weights: with the force made the exact adjoint of the flux
+  the reference is advected with, and the rest of the flux advecting the
+  reference by the chord or not at all, 1.2861 and 1.2757; step 5 damps the
+  mode (1.4486 without it);
+- **the limited slopes of the 2D kernel's subcells.** With the nodes'
+  velocities in the mass flux 1.0954; with the free surface not
+  reconstructed 1.0963; with both 1.0061; and with subcells that are first
+  order in the departure from rest, *and their momentum flux's dissipation
+  switched off* so that nothing new damps the flow, 0.9992 (1.0886 without
+  step 5).
+
+**The cause.** In a subcell element the 2D wet/dry kernel reconstructs the
+depth, the free surface and the velocity in every subcell with limited
+slopes and takes the hydrostatic HLL flux of the two face states at each
+interface. For a small departure `(δη, u)` from lake at rest its mass flux
+through the interface between the nodes `a` and `b` of a line is
+
+```text
+    F̂ = ½ h* m·(u⁻ + u⁺) − ½ |m| √(g h*) (η⁺ − η⁻),
+```
+
+with the *face* values of the velocity and the free surface (`m` the
+interface's metric, `h*` the smaller of the two face depths). The force on
+the nodes' transports comes from the same face states: the face values of
+`η` and of `u` are taken from different three-node stencils through
+limiters that are at their kink at rest (`u = 0`, `η` flat), and the bed at
+a face, `η_face − h_face`, moves with the free surface wherever the two
+limiters take different branches. So the mass flux, as a map from the
+nodes' velocities, is not the adjoint of the pressure force, as a map from
+the nodes' free surfaces: with `A` the divergence of the fluxes, `P` the
+pressure force, `W = diag(m D)` and `M = diag(m)`,
+
+```text
+    d/dt [½ ūᵀW ū + ½ g ηᵀM η] = −g ηᵀ(M A + Pᵀ W) ū − (jump terms) + ūᵀW f,
+```
+
+and the first term does not vanish. In a 2D run nothing asks it to: a flow
+without divergence leaves `η` alone, and the gravity waves are damped by the
+jump terms. In a 3D run the force `f` is the stratification's depth-mean
+one. The free surface answers it within a barotropic time, so that the flow
+stays without divergence in the kernel's own sense (`A ū = 0`), and `η` is
+then of the size of `f`: the first term is of the size of the force's own
+work on the flow. The exchange between the stratification and the
+depth-mean flow, which the scheme pairs exactly, is undone by the 2D
+kernel's between the flow and the free surface. In the kernel alone:
+about lake at rest with shorelines, the energy `½ Σ m (h|u|² + g δη²)` of a
+small departure changes by minus the Riemann fluxes' jump terms to seven
+digits with subcells that reconstruct the bed alone, and by 0.2 to 2.7 %
+less than that with the limited slopes (gate
+`test_bed_subcells_exchange_is_skew_about_rest`, P1 to P3, smooth and rough
+beds).
+
+**The cure** has two parts, both behind
+`Hydrostatic3D::with_first_order_shore_flux` (off by default; the case
+file's `[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`).
+
+1. **Subcells that are first order in the departure from rest.** The
+   barotropic pass of the 3D model moves the water of its subcell elements
+   with `SubcellReconstruction::Bed` (`reconstruct_subcell_bed`): every
+   subcell has its node's free surface and velocity, over a bed with the
+   limited slope of the depths under the node's own level,
+   `max(0, η_c − B)` at the three nodes. That is the first-order scheme of
+   Audusse et al. (2004) on a piecewise linear bed. Lake at rest, the
+   flooding of a dry node below the water beside it and the mass are kept
+   as before (gate
+   `test_bed_subcells_keep_lake_at_rest_mass_and_flood_dry_nodes`), and the
+   mass flux is an HLL flux of one pair of states, so its positivity is
+   that scheme's. About rest, with `Δ` the difference from `a` to `b`,
+
+   ```text
+       F̂ = ½ h* m·(u_a + u_b) − ½ |m| c Δη,                c = √(g h*),
+       w J ∂(D u)_a/∂t = Σ over the two interfaces of a:  −½ g h* Δη m  ±  ½ |m| c h* Δu,
+   ```
+
+   each interface with its own `h*`, `m` and differences (`+` for the
+   interface towards `b`, `−` for the one before `a`). The first term is
+   what the fluxes' pressure parts, the hydrostatic corrections
+   `½g(h² − h*²)` and the subcell's bed term add up to: the face beds do
+   not move, and `δh = δη_a` at both faces of the subcell. So the force on
+   `D u` is the adjoint of the first part of the flux, and
+
+   ```text
+       d/dt ½ Σ m (D |u|² + g δη²) = −Σ_interfaces w |m| ½ c (g Δη² + h* |Δu|²),
+   ```
+
+   with the faces' and the walls' jump terms besides. A 2D model run on its
+   own keeps the limited slopes (`SubcellReconstruction::State`, the
+   default of `SWEPhysics2D`).
+2. **Step 5's force as that flux's adjoint.** The layers carry their shares
+   `Δσ_l F̂` and the reference is advected by the tangent along the
+   interface, as before. The depth-mean force is now the adjoint of
+   `½ h* m·(u_a + u_b)`, each column's velocity with the interface's depth
+   and not with its own (`ShorePairing::InterfaceDepths`,
+   `subcells::interface_depths`): `∂p/∂x` at the nodes `a` and `b`, every
+   level, gets `½ w m (Σ_l Δσ_l Δp_l) (h*/D_node) / m_node`. Across a
+   71 m to 4 m interface that is a seventeenth of the force the deep column
+   got before, and several times the shallow one's. The step's bound in a
+   shore element takes the same weights (`SlopingElement::interface_shares`).
+
+**The statement for a shore element.** With both, linearised about rest in
+the reference, with `𝒫 = Σ_l Δσ_l Δp_l` the mean over the column of the
+pair's pressure differences that step 5 takes (per `g`, the element's
+displacement term in it), the pseudo-energy's rate from the subcell
+interfaces between two columns that are not thin is
+
+```text
+    −Σ_interfaces w |m| ½ c [ ρ₀ g Δη (Δη + 𝒫/ρ₀)  +  ρ₀ h* |Δū|² ].
+```
+
+*Proof.* The free surface's energy changes at `ρ₀ g Σ F̂ Δη` (each interface
+moves `w F̂` from `a` to `b`); the barotropic pressure's work on the flow is
+`−ρ₀ g Σ F̂_c Δη` with `F̂_c = ½ h* m·(ū_a + ū_b)`, by part 1, and the
+momentum's jump term takes `ρ₀ ½ c h* |Δū|²`. The layers' shares advect the
+reference by the tangent, so the available potential energy changes at
+`g Σ F̂ 𝒫` (part (vi) of the proof above, with the flux the layers carry),
+and the depth-mean force's work is `−g Σ F̂_c 𝒫` by part 2. What is left is
+`(F̂ − F̂_c)(ρ₀ g Δη + g 𝒫)` per interface, with `F̂ − F̂_c = −½ |m| c Δη`. ∎
+
+So the central exchange cancels exactly (gate
+`the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly`,
+its `paired` cases: the potential energy's rate and the force's work agree
+to 1e-11 of their terms with the layers on shares of that flux). The
+velocity's jump term only removes energy. The free surface's does where
+`Δη` and `Δη + 𝒫/ρ₀` have one sign. Where the anomaly's pressure difference
+opposes the free surface's and is the larger of the two, the dissipative
+mass flux moves the stratification against it and the term has the other
+sign: at most `⅛ c g 𝒫²/ρ₀` per unit of `w |m|`. That is not a proof that
+the pseudo-energy never rises. It would be one if the Riemann flux's jump
+were that of the total pressure, `−½ |m| c (Δη + 𝒫/ρ₀)`, a square; that
+needs the anomaly's pressure in the 2D kernel's mass flux (Parked, P1.3).
+In a slow mode the free surface balances the force and the two nearly
+cancel; in a gravity wave `Δη` is the larger. The spectra below show no
+growth from it.
+
+**The price.** In the subcell elements of a 3D run the depth-mean flow is
+first order, and the Riemann flux's dissipation acts on the nodes' own
+differences of `η` and `ū` (a numerical viscosity of `½ c Δx` between two
+subcells). Those are the elements with a column thinner than twice the thin
+depth: one band along the shore and the tidal flats. In the 2D model's
+convergence case for wetting and drying (Thacker's planar oscillation, P2,
+one period) the bed-only subcells give an L1 depth error of 10.4 % at 16²
+and 2.75 % at 32² (rate 1.9), against 5.75 % and 1.75 % with the limited
+slopes; with no reconstruction at all it was 22.6 % and 7.3 %, so the
+bed's slope within the subcells is most of what the reconstruction gave
+(gate `thacker_planar_oscillation_with_bed_only_subcells`). The 3D model's
+own step is not shorter (the 2926 fixture: 63.1 s, set by advection, with
+and without; where a shore element's interfaces bound it the bound is
+longer: 57.7 → 72.4 s on the terrace), and a step costs the same within the
+noise (`profile_3d`, 1024 elements without a thin column: 216.4 → 220.0 ms
+on one thread, 130.8 → 132.5 ms on four; the 2926 fixture 8.18 → 8.14 ms).
+Whether the price shows at farm depths is the check of the 72 h nested run
+with the switch on and off (`notes/geometry-mesh.md` has the commands).
+
+**Measured** (the probes of "Measurements" below; largest growth of the
+norm over the 1800 s horizon / leading Ritz value; "off" is the scheme of
+2026-11-21):
+
+| | off | on |
+|---|---|---|
+| 2926 fixture, 30 vectors | 1.274601 / 1.272052 | 0.998611 / 0.997729 |
+| 2926 fixture, 100 vectors | 1.276699 / 1.272056 (residual 1.6e-11) | 0.999845 / 0.999745 |
+| the same at a thin depth of 1 m, 30 and 100 vectors | 1.274558 / 1.271971 | 0.998542 / 0.997604; 0.999840 / 0.999736 |
+| the same with SSP-RK(4,3), 30 vectors | | 0.998611 / 0.997729 |
+| terrace fixture, 100 vectors | 1.000348 / 0.999811 | 0.999675 / 0.999384 |
+| pseudo-energy of a random departure on the 2926 fixture, of its start (5 s steps) | 0.365 at 1 h, 2.45 at 8 h, 112.6 at 12 h, 1.4e7 at 24 h | 0.364 at 1 h, 0.259 at 6 h, 0.235 at 12 h, 0.221 at 24 h, 0.211 at 48 h, 0.204 at 96 h; it falls at every one of 69,120 steps |
+| the same at a thin depth of 1 m | 116.7 at 12 h, 1.4e7 at 24 h | 0.368, 0.258, 0.233, 0.218, 0.208 and 0.200 at 96 h; at every step |
+| the same on the terrace fixture, 96 h | 0.1464 | 0.1461 |
+| the same on the slice of 0.5 m beside 150 m at a thin depth of 1 m (36 s steps) | 0.2144 at 96 h, **0.2413 at 192 h** (rises by up to 3.4e-5 over a step) | 0.2079 at 96 h, 0.1879 at 192 h; at every step |
+| land beside 300 m, hour map at 100 vectors; its pseudo-energy at 96 h | 1.002415 / 0.998064; 0.2061 | 1.002304 / 0.998094; 0.2070 |
+
+The terrace's transient growth of the norm (3e-4 at 100 vectors, "in the
+parts that have no partner" until now) was this exchange too.
+
+Which of the two parts does it: the subcells. With them and step 5's force
+still the columns' the 2926 map gives 0.998598 / 0.997719 at 30 vectors and
+0.999817 / 0.999724 at 100; with the force alone and the limited slopes,
+1.2821 / 1.2800. The force is changed with the subcells because the
+statement above needs the flux and its adjoint, not because this fixture
+tells them apart.
+
+**Under flow** (gate
+`a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls`: the
+2926 patch between its walls, the free surface tilted by 0.5 m, 20 min in
+5 s steps; a depth-mean current of 0.19 m/s in water deeper than 10 m at
+2 min, 0.10 at 5 min, 0.07 at 10 min): the volume, the heat and the salt
+hold to 1e-13, and the pseudo-energy of the departure from rest falls at
+every step, to 2.4 % of its start at 20 min (2.5 % at a thin depth of 1 m
+with SSP-RK(4,3)). With the limited slopes it rises over single steps, by
+2.3e-3 within 5 min and 6.5e-3 within 10. Two things the seiche shows that
+this work does not cure:
+
+- **The tracers leave their range.** T ends up to 0.20 °C above the
+  warmest water of the start and S 0.06 outside its range (0.70 °C for a
+  tilt of 1 m), with the switch or without. It is not at the shore
+  elements: the values furthest out are in the bed layer of 3.8 to 13.6 m
+  columns of elements without a thin column that also hold 50 to 100 m
+  columns, where the central value between two nodes of one level joins
+  water 4 °C apart. The fixture runs without the tracer limiter; with the
+  runs' horizontal Kuzmin limiter about the reference it is 0.33 °C, then
+  in a shore element, and the pseudo-energy rises over single steps (1e-2)
+  with the switch or without. This is the item "A state that is not the
+  reference" below, measured: a tide over the bed that is not smoothed is
+  not held in range, and the bed smoothing stays the 3D default.
+- **Step 5 is not seen by a seiche.** Without the depth-mean force along
+  the interfaces the seiche is the same to four digits, and at rest the
+  30-vector map of the 2926 fixture is 0.998664 / 0.997766 with the
+  first-order subcells: their jump terms damp what the missing force would
+  feed (with those jump terms off and no step 5, 1.0886 / 1.0565). The
+  force's gate is the exchange's identity.
 
 ### Measurements
 

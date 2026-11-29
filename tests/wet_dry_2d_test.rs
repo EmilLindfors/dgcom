@@ -26,8 +26,8 @@ use dgcom::physics::{PhysicsBuilder, PhysicsModule, SWEPhysics2DBuilder};
 use dgcom::simulation::Simulation;
 use dgcom::solver::{
     KuzminParameter2D, LINEAR_CFL_SAFETY, POSITIVITY_RELAXATION_SAFETY, PositivityBound,
-    SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig,
-    element_dt_swe_2d, linear_cfl_subcells_swe_2d, positivity_cfl_swe_2d,
+    SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, SubcellReconstruction,
+    WetDryConfig, element_dt_swe_2d, linear_cfl_subcells_swe_2d, positivity_cfl_swe_2d,
 };
 use dgcom::source::{BathymetrySource2D, ManningFriction2D, SpatiallyVaryingManning2D};
 use dgcom::time::{SSPRK3, SspScheme};
@@ -265,12 +265,22 @@ impl Thacker {
 /// field-scale default is 1 % of this laboratory case and dominates its
 /// error (7.4 % instead of 4.5 % for Standard at 20²).
 fn thacker_one_period(formulation: SWEFormulation2D, n: usize) -> (f64, f64) {
+    thacker_one_period_with(formulation, n, SubcellReconstruction::State)
+}
+
+/// [`thacker_one_period`] with the wet/dry subcells' `reconstruction`.
+fn thacker_one_period_with(
+    formulation: SWEFormulation2D,
+    n: usize,
+    reconstruction: SubcellReconstruction,
+) -> (f64, f64) {
     let case = Thacker::SWASHES;
     let period = 2.0 * PI / case.omega();
     let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, case.l, 0.0, case.l, n, n), 2);
-    let physics = setup
+    let mut physics = setup
         .wet_dry_over(formulation, 1e-5, |x, y| case.bed(x, y))
         .build();
+    physics.subcell_reconstruction = reconstruction;
 
     let mut q = setup.fill(|x, y| case.exact(x, y, 0.0));
     let mass0 = setup.mass(&q);
@@ -323,6 +333,28 @@ fn thacker_planar_oscillation_converges_wet_dry() {
     // finite volumes; with first-order subcells (no reconstruction) this was
     // 22.6 % / 7.3 %, about 3× Standard. Max |u| where h > 1 cm: 0.87 m/s at 32².
     check_thacker(SWEFormulation2D::WetDry, 0.02);
+}
+
+/// The subcells that reconstruct the bed alone (`SubcellReconstruction::Bed`,
+/// which the barotropic pass of a 3D model takes with
+/// `Hydrostatic3D::with_first_order_shore_flux`) on the same case: every
+/// element the moving shoreline crosses is first order in the free surface
+/// and the velocity there. No depth is negative or clipped and the mass
+/// holds (asserted in `thacker_one_period_with`); the error is what the
+/// first order costs. Measured: 10.4 % / 2.75 % at 16² / 32² (rate 1.9)
+/// against the state's 5.75 % / 1.75 % (with no reconstruction at all it was
+/// 22.6 % / 7.3 %: the bed is still reconstructed here), and a largest speed
+/// of 0.83 m/s where h > 1 cm (exact 0.70; the state's 0.98).
+#[test]
+fn thacker_planar_oscillation_with_bed_only_subcells() {
+    let bed = SubcellReconstruction::Bed;
+    let (coarse, _) = thacker_one_period_with(SWEFormulation2D::WetDry, 16, bed);
+    let (fine, speed) = thacker_one_period_with(SWEFormulation2D::WetDry, 32, bed);
+    let rate = (coarse / fine).log2();
+    println!("bed-only subcells: L1 depth error {coarse:.3e} → {fine:.3e}, rate {rate:.2}");
+    assert!(fine < 0.035, "L1 depth error {fine:.3e}");
+    assert!(rate > 1.5, "rate {rate:.2}");
+    assert!(speed < 1.0, "max |u| {speed:.2} m/s");
 }
 
 // ---------------------------------------------------------------------------

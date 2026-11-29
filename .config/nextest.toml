@@ -56,5 +56,6 @@ not (
   | test(=implicit_frequency_shifting_steps_past_the_shifting_limit)
   | test(=thacker_planar_oscillation_converges_standard)
   | test(=thacker_planar_oscillation_converges_wet_dry)
+  | test(=thacker_planar_oscillation_with_bed_only_subcells)
 )
 '''

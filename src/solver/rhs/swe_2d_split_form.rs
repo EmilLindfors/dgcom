@@ -84,6 +84,13 @@
 //!   made `WetDry` about 3× less accurate than `Standard` on Thacker's
 //!   paraboloid at P2).
 //!
+//!   What the subcells reconstruct is [`SubcellReconstruction`]'s: the state
+//!   as above by default, or the bed alone ([`reconstruct_subcell_bed`]:
+//!   first order in the departure from rest, with a mass flux that is the
+//!   adjoint of the pressure force about rest), which the barotropic pass of
+//!   a 3D model takes where the stratification's exchange with the
+//!   depth-mean flow must not grow.
+//!
 //! Fully wet elements keep the flux-differencing volume term. The positivity
 //! limiter and wet/dry correction (`SWEPhysics2D`) still run after every stage.
 
@@ -1785,6 +1792,133 @@ mod tests {
     }
 
     /// The subcells that reconstruct the bed alone
+    /// ([`SubcellReconstruction::Bed`]) keep what the wet/dry scheme's gates
+    /// ask of the state's ([`test_wet_dry_lake_at_rest_with_shorelines`],
+    /// `…_with_films_below_h_min`, `…_mass_conservation_with_dry_regions`,
+    /// `…_floods_a_dry_node_below_the_water`): lake at rest across
+    /// shorelines to round-off on smooth and rough beds, on parallelograms
+    /// and with films under `h_min`; the mass under flow; and a dry node
+    /// below the water beside it floods.
+    #[test]
+    fn test_bed_subcells_keep_lake_at_rest_mass_and_flood_dry_nodes() {
+        use crate::solver::rhs::SubcellReconstruction;
+        let bc = Reflective2D::new();
+        let equation = ShallowWater2D::new(G);
+        fn bed_only<'a>(
+            config: SWE2DRhsConfig<'a, Reflective2D>,
+        ) -> SWE2DRhsConfig<'a, Reflective2D> {
+            config
+                .with_coriolis(false)
+                .with_formulation(SWEFormulation2D::WetDry)
+                .with_subcell_reconstruction(SubcellReconstruction::Bed)
+        }
+        for order in 1..=4 {
+            for periodic in [true, false] {
+                for rough in [false, true] {
+                    let (mesh, ops, geom, bathymetry) = shoreline_setup(order, periodic, rough);
+                    let case = format!("p={order}, periodic={periodic}, rough={rough}");
+                    let config =
+                        bed_only(SWE2DRhsConfig::new(&equation, &bc)).with_bathymetry(&bathymetry);
+                    // At rest
+                    let q = shoreline_state(&mesh, &ops, &bathymetry, 0.0);
+                    assert!(q.h_data().contains(&0.0), "no dry nodes");
+                    let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
+                    let max_h = rhs.data[0].iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                    let max_mom = max_momentum_rate(&rhs);
+                    assert!(
+                        max_h < 1e-14 && max_mom < 1e-13,
+                        "{case}: max |dh/dt| = {max_h:.3e}, max |d(hu)/dt| = {max_mom:.3e}"
+                    );
+                    // Under flow: the mass
+                    let q = shoreline_state(&mesh, &ops, &bathymetry, 1.0);
+                    let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
+                    let rate = integrate(&mesh, &ops, &geom, |k, i| rhs.get_var(k, i, 0));
+                    let scale = integrate(&mesh, &ops, &geom, |k, i| rhs.get_var(k, i, 0).abs());
+                    assert!(
+                        rate.abs() < 1e-14 * scale,
+                        "{case}: d(mass)/dt = {rate:.3e} (scale {scale:.3e})"
+                    );
+                }
+            }
+        }
+        // Films of 5 mm under h_min = 1 cm
+        let shallow = ShallowWater2D::with_h_min(G, Depth::new(1e-2));
+        for order in 1..=3 {
+            let (mesh, ops, geom, mut bathymetry) = shoreline_setup(order, true, false);
+            for b in bathymetry.data.iter_mut() {
+                if (0.25..0.3).contains(b) {
+                    *b = 0.3 - 5e-3;
+                }
+            }
+            bathymetry.compute_gradients(&ops, &geom);
+            let q = shoreline_state(&mesh, &ops, &bathymetry, 0.0);
+            let config = bed_only(SWE2DRhsConfig::new(&shallow, &bc)).with_bathymetry(&bathymetry);
+            let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
+            let max_mom = max_momentum_rate(&rhs);
+            assert!(max_mom < 1e-13, "p={order}: max |d(hu)/dt| = {max_mom:.3e}");
+        }
+        // A dry node below the water beside it floods: (bed, surface) at the
+        // GLL nodes along x
+        let ops = DGOperators2D::new(2);
+        let cases: [(&str, &[(f64, f64)]); 2] = [
+            (
+                "bank | strip | sill | strip | bank",
+                &[
+                    (4.0, 0.0),
+                    (-3.8, 0.8),
+                    (0.35, 0.0),
+                    (-3.8, 0.8),
+                    (4.0, 0.0),
+                ],
+            ),
+            (
+                "high water | dry | low water",
+                &[(-3.0, 0.8), (0.5, 0.0), (-3.0, -0.2)],
+            ),
+        ];
+        for (name, nodes) in cases {
+            let nx = (nodes.len() - 1) / (ops.n_1d - 1);
+            let width = 100.0 * nx as f64;
+            let mesh = Mesh2D::uniform_rectangle(0.0, width, 0.0, 100.0, nx, 1);
+            let geom = GeometricFactors2D::compute(&mesh, &ops);
+            let mut bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |_, _| 0.0);
+            let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+            let position = |k: ElementIndex, i: usize| {
+                let [x, _] = mesh.reference_to_physical(k, ops.nodes_r[i], ops.nodes_s[i]);
+                (x / width * (nodes.len() - 1) as f64).round() as usize
+            };
+            for k in ElementIndex::iter(mesh.n_elements) {
+                for i in 0..ops.n_nodes {
+                    let (b, eta) = nodes[position(k, i)];
+                    bathymetry.data[k.as_usize() * ops.n_nodes + i] = b;
+                    q.set_state(k, i, SWEState2D::new((eta - b).max(0.0), 0.0, 0.0));
+                }
+            }
+            bathymetry.compute_gradients(&ops, &geom);
+            let config = bed_only(SWE2DRhsConfig::new(&equation, &bc)).with_bathymetry(&bathymetry);
+            let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
+            let mut flooded = 0;
+            for k in ElementIndex::iter(mesh.n_elements) {
+                for i in 0..ops.n_nodes {
+                    let at = position(k, i);
+                    let (b, eta) = nodes[at];
+                    let below_water = nodes
+                        .iter()
+                        .skip(at.saturating_sub(1))
+                        .take(if at == 0 { 2 } else { 3 })
+                        .any(|&(nb, n_eta)| n_eta > nb && n_eta > b);
+                    if eta <= b && below_water {
+                        let dh = rhs.get_var(k, i, 0);
+                        assert!(dh > 1e-3, "{name}: dry node {i} of {k:?}: dh/dt = {dh:.3e}");
+                        flooded += 1;
+                    }
+                }
+            }
+            assert!(flooded > 0, "{name}: no dry node below the water");
+        }
+    }
+
+    /// The subcells that reconstruct the bed alone
     /// ([`SubcellReconstruction::Bed`]) about lake at rest with shorelines,
     /// under a small departure of the free surface and the velocity at the
     /// wet nodes, on smooth and rough beds:
@@ -2349,18 +2483,22 @@ mod tests {
                 let q = shoreline_state(&mesh, &ops, &bathymetry, 1.0);
                 let deep = state(&mesh, &ops, &bathymetry, 1.0);
 
-                for (formulation, q, with_bed) in [
-                    (SWEFormulation2D::WetDry, &q, true),
-                    (SWEFormulation2D::EntropyStable, &deep, true),
-                    (SWEFormulation2D::EntropyConservative, &deep, false),
+                use crate::solver::rhs::SubcellReconstruction::{Bed, State};
+                for (formulation, q, with_bed, subcells) in [
+                    (SWEFormulation2D::WetDry, &q, true, State),
+                    (SWEFormulation2D::WetDry, &q, true, Bed),
+                    (SWEFormulation2D::EntropyStable, &deep, true, State),
+                    (SWEFormulation2D::EntropyConservative, &deep, false, State),
                 ] {
                     let mut config = SWE2DRhsConfig::new(&equation, &bc)
                         .with_coriolis(false)
-                        .with_formulation(formulation);
+                        .with_formulation(formulation)
+                        .with_subcell_reconstruction(subcells);
                     if with_bed {
                         config = config.with_bathymetry(&bathymetry);
                     }
-                    let case = format!("P{order}, distortion {distortion}, {formulation:?}");
+                    let case =
+                        format!("P{order}, distortion {distortion}, {formulation:?}, {subcells:?}");
                     let batched = compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, 0.0);
                     let reference =
                         unbatched(&|| compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, 0.0));
