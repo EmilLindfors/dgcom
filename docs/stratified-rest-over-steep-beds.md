@@ -329,8 +329,11 @@ one (step 5), and the σ-surfaces of the columns that are not thin.
    `γ_a` the reference's mean gradient over the layer of `a` (between the
    σ-surfaces that bound it, so a column's gradients add up to the
    reference's change over it whatever its levels resolve),
-   `θ_ab = clamp(ΔC_ab/ΔC̄_ab, 0, 1)` the share of the reference's jump that
-   the tracer's own jump along the edge holds.
+   `θ_ab = s(r_ab)` the share of the reference's jump that the tracer's own
+   jump along the edge holds: `r = clamp(ΔC_ab/ΔC̄_ab, 0, 1)` and the smooth
+   step `s(r) = r²(3 − 2r)`, flat at `r = 0` and `r = 1` (until 2026-11-29
+   `θ = r`; "The tangent's share" below), and none where `|ΔC̄_ab|` is under
+   a millionth of the reference's range (its flat tails).
 3. **The element's displacement.** The two ends' terms of an edge do not
    cancel: they add up to `F_ab τ_ab`,
    `τ_ab = (C̄_b − C̄_a) − ½(γ_a + γ_b)(z_b − z_a)`, the trapezoid rule's error
@@ -670,8 +673,9 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
 - **A state that is not the reference.** Only the share `θ` of the
   reference's stratification that the tracers hold along an edge is advected
   by the tangent; the rest of their jump is advected conservatively, as
-  before. A column at a fraction `b` of the reference's strength is exact
-  (`θ = b`); a mixed column gets nothing (constancy, gate
+  before. A column at a fraction `b` of the reference's strength takes
+  `θ = s(b)` (exact for `θ = r`, which the share was until 2026-11-29); a
+  mixed column gets nothing (constancy, gate
   `the_reference_advection_keeps_constancy_a_linear_reference_and_the_elements_inventories`);
   another shape of profile is in between, and has no proof. The reference is
   fixed in `z`: under a tide the levels move through it, and the anomaly is
@@ -683,8 +687,9 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   times the trapezoid error of the reference along the edge, with `κ` the
   anomaly's regression on the stratification within the columns: of the size
   of the σ form's own error of that anomaly at a straddle. Under flow with
-  `0 < θ < 1` at a straddle the tracer's own jump is advected at the
-  tangent's rate over the chord's (up to 34 on the cliff slice). `θ ≤ 1`
+  `0 < r < 1` at a straddle the tracer's own jump is advected at up to 1.5
+  times the tangent's rate over the chord's (up to 34 on the cliff slice),
+  and with no extra rate where `r` is 0 or 1 ("The tangent's share"). `θ ≤ 1`
   bounds the jump that is treated so, not its rate, and the step's bound has
   no velocity in it: by the same estimate as for `B`, the rate over the
   bound's `ω` is about `u N ρ₀/(2 g Δρ̄)`, 0.7 at 0.3 m/s on the cliff. No
@@ -697,21 +702,26 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   **Measured under flow (2026-11-29): a mixed tracer does not stay
   constant.** One T and S everywhere under the stratified reference, in a
   0.5 m seiche between the walls of the Frøya coastline's 2926 patch
-  (`probe_patch_seiche` with `DGRS_UNIFORM=1`): T is constant to 1e-13 for
-  five minutes, then leaves by 1e-11 °C at 8 min, 6e-10 at 10 min, 4e-8 at
-  12 min, 3e-5 at 15 min and 0.6 °C at 20 min, an e-folding of 28 s, the
-  same at 1 s steps as at 5 s, and with the first-order shore flux or
-  without. It starts in the bed layer of a 13.6 m column of an element
-  with no thin column that goes from 7 m to 101 m of water, where the
-  reference is 0.8 °C colder than the water. Without the tangent's
-  advection of the reference (the tracers by the conservative scheme alone,
-  `DGRS_FORCE=8`) T stays constant to 2e-13 for 15 min (and is 2e-4 °C
-  out at 20 min, which was not looked into). So the gate's constancy is
-  that of an exactly uniform tracer. A reading, not shown: a jump of
-  round-off size that has the reference's sign gets a share `θ` of its own
-  size, and is then advected at the tangent's rate over the chord's, which
-  is the rate named above. This is what a tide over a bed that is not
-  smoothed has to survive, and it does not (TODO P1.3).
+  (`probe_patch_seiche` with `DGRS_FRACTION=0`): with the linear share T
+  was constant to 1e-13 for five minutes, then left by 1e-11 °C at 8 min,
+  6e-10 at 10 min, 4e-8 at 12 min, 3e-5 at 15 min and 0.6 °C at 20 min,
+  an e-folding of 28 s, the same at 1 s steps as at 5 s, and with the
+  first-order shore flux or without. It started in the bed layer of a
+  13.6 m column of an element with no thin column that goes from 7 m to
+  101 m of water. Without the tangent's advection of the reference it
+  stayed constant. Cured by the share's form ("The tangent's share" below:
+  6e-12 °C after 90 minutes, gate
+  `a_mixed_column_stays_mixed_in_a_seiche_over_a_steep_shore`). What the
+  same runs show besides, and what is not cured: such water is not at rest
+  under the reference. Its anomaly is the reference negated, whose σ-form
+  error drives layer speeds of 0.5 to 1.4 m/s over the patch's straddles
+  (with or without the reference's advection; none without a reference,
+  where its density is uniform). A stratification at half the reference's
+  strength leaves its range by 1.4 to 5 °C within two hours whatever the
+  share (2 to 4 °C with the runs' limiter, 2 to 9 °C with no reference at
+  all). The reference cures the σ form for itself and its displacements;
+  water that is neither, over a bed that is not smoothed, keeps the σ
+  form's error of its anomaly (TODO P1.3).
 - **The layers' rise at the centre.** Step 4 pairs the layers' rise with the
   reference's gradient over the layer, `Γ (1 + σ) ∂η/∂t`, as the tangent and
   the potential energy's weight take it. The model's reference is taken at
@@ -1322,6 +1332,82 @@ this work does not cure:
   "A state that is not the reference" under "Where the proof stops" has
   the measurement. The tangent's advection of the reference is what does
   it, in elements this work does not touch.
+
+### The tangent's share (2026-11-29)
+
+Step 2 replaces the share `θ` of the reference's chord along an edge that
+the tracer's own jump holds by the tangent. With `θ = r = clamp(ΔC/ΔC̄, 0,
+1)`, the edge's terms at its ends were, for `0 < r < 1`,
+
+```text
+    −½ F ΔC + ½ F r e_a  =  −½ F ΔC (γ_a dz / ΔC̄),      e_a = ΔC̄ − γ_a dz,
+```
+
+at `a`, and the same with `γ_b` at `b`: the tracer's jump advected at the
+tangent's rate over the chord's, a different gain at each end. Linearised
+about a state with `0 ≤ r < 1` along the edge, under a given flow, the
+edge's production of tracer variance (`Σ m H δC ∂δC/∂t`) gets
+
+```text
+    (½ F/ΔC̄) [ τ (δC_b² − δC_a²)  −  ε (δC_b − δC_a)² ],
+    τ = ½(e_a + e_b),   ε = ½(e_a − e_b) = ½(γ_b − γ_a) dz,
+```
+
+and the second term has the sign of `−F ε/ΔC̄`, so it produces variance in
+one direction of the flow at a rate `|F ε/ΔC̄|`: the two ends' tangents
+over the chord, up to tens at a straddle. The conservative part is skew
+and produces none. At rest the share does not enter (the flow is the
+perturbation, the background has `r = 1`), so this is not in the proof; it
+is the tracers' stability under flow. A uniform tracer under flow sits at
+`r = 0` on every edge, and a round-off jump of the reference's sign starts
+it: the mixed column of the 2926 patch left its value with an e-folding of
+28 s in a 0.5 m seiche ("Where the proof stops").
+
+**The share's form.** Any share that goes from 0 to 1 as `r` does has an
+average slope of one, and a slope is the gain above. What can be chosen is
+where the slope sits. `θ = s(r) = r²(3 − 2r)` puts none at `r = 0` (a
+tracer mixed along the edge, or stratified the other way) and none at
+`r = 1` (stratified like the reference, more, or offset from it), and
+1.5 at `r = ½`. About those two states a perturbation is advected by the
+conservative scheme alone, and the tangent's correction is a function of
+the background. The price: a column stratified at a fraction `b` of the
+reference takes `s(b)` of the tangent, not `b` (exact before). Tried as
+well, by probe switches (`PROBE_SHARE`): `r²` (flat at 0, a slope of 2 at
+1), one (constancy lost at once: 3.3 °C within 5 min), the share of each
+end's own column in the vertical (the vertical difference over the levels
+around the node, against the reference's: non-finite within 15 min, the
+gain then being the edge's height over twice a layer's), and the edge's
+ratio with one gradient at both ends (stable for T, not for S).
+
+**The floor.** With `s(r)` alone the fixture's salinity still drifted
+under flow: from a twin's 1e-9 to 1.3e-3 in 90 minutes. Its reference is a
+`tanh` step, flat to 1e-8 above and below the pycnocline: there the chords
+are tiny, a round-off perturbation is not small against them, `r` sits in
+the middle where `s` has its slope, and a tail's tangent is many times its
+chord. So an edge whose reference jump is under `CHORD_FLOOR` (a millionth)
+of the reference's range takes no share (rising smoothly to all at twice
+that). At rest those edges take the chord, not the tangent: the identity
+misses by at most 3.2e-8 of its terms on the gate's cliff (exact without
+the floor; the gate checks both). The rest spectra do not see it (below).
+
+**Measured** (the 2926 patch, walls, a 0.5 m seiche; `probe_patch_seiche`,
+`DGRS_TWIN` a twin started 1e-9 apart):
+
+| | the linear share (before) | `s(r)` | `s(r)` and the floor (the scheme) |
+|---|---|---|---|
+| mixed water, 1 s steps: T, S off their value at 20 / 90 min | 8.6 °C, 1.2e-3 / 33 °C, 11 | 1.4e-12 °C, 1.9e-11 / 6.2e-12, 4.6e-8 | 1.4e-12, 3.8e-12 / 6.4e-12, 1.4e-11 |
+| the same, the twin's distance in S at 10 / 30 / 90 min | 3.1e-4 / 1.9 / 11 | 1.9e-8 / 2.1e-7 / 1.3e-3 | 1.8e-9 / 4.3e-9 / 4.0e-9 |
+| mixed water, 2.5 s steps, T off at 15 / 20 / 30 min | 6.1e-4 / 8.5 / 6.4 °C | 4.4e-13 / 5.9e-13 / 9.5e-9 | 4.4e-13 / 6.0e-13 / 1.8e-11 (no tangent at all: 4.4e-13 / 6.0e-13 / 1.4e-11) |
+| the reference itself (first-order shore flux): T, S outside the range at 10 / 20 min; the pseudo-energy at 20 min | 0.20 / 0.16 °C, 0.06; 0.0237 | | 0.20 / 0.17 °C, 0.06; 0.0240 |
+| 2926 fixture at rest, 100 vectors (first-order shore flux) | 0.999845 / 0.999745 | 0.999845 / 0.999745 | 0.999845 / 0.999745 |
+| terrace fixture at rest, 100 vectors | 1.000348 / 0.999811 | 1.000350 / 0.999812 | 1.000348 / 0.999811 |
+
+Left: a perturbation larger than the floor (a twin started 1e-6 apart) is
+still amplified in S, to 7.4e-3 at 30 min, then decays (3.2e-3 at 90): the
+tails' chords above the floor, in the middle of `s`. Not seen in T. And the
+states that are not the reference keep the σ form's error of their anomaly
+(above): that, not the share, is what still blocks dropping the bed's
+smoothing for 3D.
 
 ### Measurements
 

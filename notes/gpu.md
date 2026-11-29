@@ -322,6 +322,8 @@ Measured on the RTX 3090 with Nsight Systems' per-launch durations against each 
 
 - **The shore elements by the subcell criterion (2026-11-29, branch `p13-shore-element-rest`).** The force's (`subcell_means`, `pressure_gradient`) and the step bound's (`bound_rates`, `sloping_steps`) shore element is the CPU's now: an element with a node shallower than the 2D kernel's subcell depth (`subcells::on_subcells`, `Hydrostatic3D::subcell_depth`, twice the thin depth), not only one with a thin column; `BaroclinicSetup::subcell_depth`, `DeviceElement::subcells`. The gates' beach fixtures have 22 and 23 such elements: `momentum3d` holds its 9 fixtures and `step3d` its 4 bit for bit (`--no-fmad`), the bound of 699 and 438 measured frequencies included. Why: `notes/geometry-mesh.md`, "The shore elements' barotropic exchange".
 
+- **The tangent's share (2026-11-29, branch `p13-tangent-share`).** The device's `reference_edges` runs the shared `reference_edge`, now the smooth step of the ratio with each tracer's floor (`Baroclinic3D::inverse_chord_floor` from the profile's ranges, passed per tracer; a comparison of slice pointers does not lower to PTX, so the floor is an argument of the edge closure). `transport3d` (7 fixtures) and `step3d` (4) bit for bit with the CPU.
+
 ## Phase 4.2b: the shear's viscosity on the device (2026-11-23)
 
 - **What runs** (`gpu/src/viscosity.rs`, a fourth module `kernels_viscosity`; `Viscosity3D`): `apply_horizontal_viscosity_3d`'s passes.

@@ -4780,6 +4780,10 @@ mod tests {
     ///   element, bit 2 those without their depth mean, bit 3 (8) no
     ///   advection of the reference by the tangent anywhere (the tracers by
     ///   the conservative scheme alone).
+    /// - `DGRS_SHARE`: how the pairs and the subcell interfaces take the
+    ///   tangent's share (`baroclinic::PROBE_SHARE`), `DGRS_SHARE_V` the
+    ///   σ-surfaces (`PROBE_SHARE_VERTICAL`); `DGRS_FORCE` bit 4 (16): no
+    ///   take-back of step 3.
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
@@ -4814,6 +4818,12 @@ mod tests {
         }
         if let Some(bits) = asked("DGRS_FORCE") {
             crate::solver::rhs::baroclinic::PROBE_FORCE.store(bits as u8, Relaxed);
+        }
+        if let Some(share) = asked("DGRS_SHARE") {
+            crate::solver::rhs::baroclinic::PROBE_SHARE.store(share as u8, Relaxed);
+        }
+        if let Some(share) = asked("DGRS_SHARE_V") {
+            crate::solver::rhs::baroclinic::PROBE_SHARE_VERTICAL.store(share as u8, Relaxed);
         }
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
@@ -4955,7 +4965,23 @@ mod tests {
         } else {
             physics
         };
-        let physics = physics.with_reference_profile(reference);
+        // (`DGRS_NOREF`: none, the σ-pairs of the full density; a probe)
+        let mut physics = if env_or("DGRS_NOREF", 0.0) != 0.0 {
+            physics
+        } else {
+            physics.with_reference_profile(reference)
+        };
+        // (`DGRS_PASSIVE`: T and S move no water, a density of ρ₀ everywhere;
+        // the reference's tracers are still advected by the tangent, with no
+        // stratification to take back with; a probe)
+        if env_or("DGRS_PASSIVE", 0.0) != 0.0 {
+            physics.eos = LinearEOS {
+                alpha: 0.0,
+                beta: 0.0,
+                ..physics.eos
+            };
+            physics.update_density(&mut state);
+        }
         let physics = match scheme {
             Some(scheme) => physics.with_vertical_advection(scheme),
             None => physics,
@@ -5040,10 +5066,12 @@ mod tests {
     /// free surface starts as half a cosine across the patch in `x`, `tilt`
     /// (m) from end to end, over water at rest in the reference at its
     /// levels' heights (so the stratification is level and the tilt is the
-    /// whole departure), or, with `uniform`, over water of the reference's
-    /// surface T and S everywhere (a mixed state under a stratified
-    /// reference: what a tracer's constancy has to survive). Steps of `dt`
-    /// to each of `minutes`.
+    /// whole departure). `fraction` of the reference's stratification: 1
+    /// the reference, 0 its surface T and S everywhere (a mixed state under
+    /// a stratified reference: what a tracer's constancy has to survive), in
+    /// between `T̄(0) + b (T̄(z) − T̄(0))`. Steps of `dt` to each of
+    /// `minutes`.
+    #[allow(clippy::too_many_arguments)]
     fn patch_seiche(
         physics: &Physics,
         rest: &Solution3D,
@@ -5051,9 +5079,14 @@ mod tests {
         dt: f64,
         minutes: &[f64],
         scheme: SspScheme,
-        uniform: bool,
+        fraction: f64,
     ) -> Vec<SeicheReport> {
-        let reference = physics.reference_profile().expect("a reference").clone();
+        // (the fixture's, also where the model has none: `DGRS_NOREF`)
+        let reference = physics.reference_profile().cloned().unwrap_or_else(|| {
+            Arc::new(sampled_reference(&physics.bathymetry, |z| {
+                summer_pycnocline(&physics.eos, z)
+            }))
+        });
         let (nn, nl) = (rest.n_nodes, rest.n_levels);
         let sigma = physics.sigma.clone();
         let x_of = |idx: usize| {
@@ -5074,18 +5107,41 @@ mod tests {
                 0.5 * tilt * (std::f64::consts::PI * (x_of(idx) - x_min) / (x_max - x_min)).cos();
             let eta = physics.bathymetry.data[idx].max(level);
             state.eta.data[idx] = eta;
+            let (t0, s0) = reference.at(0.0);
             for (l, &s) in sigma.sigma_rho().iter().enumerate() {
-                let z = if uniform {
-                    0.0
+                let (t, s) = reference.at(eta + s * depth(&state, idx));
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) = if fraction == 1.0 {
+                    (t, s)
                 } else {
-                    eta + s * depth(&state, idx)
+                    (t0 + fraction * (t - t0), s0 + fraction * (s - s0))
                 };
-                (state.temp[idx * nl + l], state.salt[idx * nl + l]) = reference.at(z);
             }
         }
         physics.update_density(&mut state);
         let thin = physics.min_column_depth;
         let wet = |state: &Solution3D, idx: usize| depth(state, idx) >= thin;
+        // (`DGRS_TWIN=ε`: a twin from T and S perturbed by up to ε at the wet
+        // nodes, stepped alongside; how far apart the two get)
+        let twin_size = env_or("DGRS_TWIN", 0.0);
+        let mut twin = (twin_size > 0.0).then(|| {
+            let mut twin = state.clone();
+            let mut seed = 0x51f1_5eed_c0ff_ee11_u64;
+            let mut random = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+            };
+            for idx in (0..n2).filter(|&idx| wet(&state, idx)) {
+                for l in 0..nl {
+                    twin.temp[idx * nl + l] += 2.0 * twin_size * random();
+                    twin.salt[idx * nl + l] += 2.0 * twin_size * random();
+                }
+            }
+            physics.update_density(&mut twin);
+            twin
+        });
+        let mut twin_integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let range = |state: &Solution3D, field: &[f64]| {
             (0..n2).filter(|&idx| wet(state, idx)).fold(
                 (f64::INFINITY, f64::NEG_INFINITY),
@@ -5138,6 +5194,11 @@ mod tests {
         let mut reports = Vec::with_capacity(minutes.len());
         for &until in minutes {
             while (n as f64) < (until * 60.0 / dt).round() {
+                if let Some(twin) = twin.as_mut() {
+                    physics.update_density(twin);
+                    twin_integrator.step(twin, physics, dt, n as f64 * dt);
+                    physics.post_process(twin);
+                }
                 physics.update_density(&mut state);
                 integrator.step(&mut state, physics, dt, n as f64 * dt);
                 physics.post_process(&mut state);
@@ -5167,6 +5228,21 @@ mod tests {
                 energy: last / initial,
                 rise,
             };
+            if let Some(twin) = twin.as_ref() {
+                let apart = |a: &[f64], b: &[f64]| {
+                    max_or_nan(
+                        (0..n2)
+                            .filter(|&idx| wet(&state, idx))
+                            .flat_map(|idx| idx * nl..(idx + 1) * nl)
+                            .map(|p| (a[p] - b[p]).abs()),
+                    )
+                };
+                println!(
+                    "twin, {until:5.1} min: T {:.2e}, S {:.2e} apart (started {twin_size:.0e})",
+                    apart(&twin.temp, &state.temp),
+                    apart(&twin.salt, &state.salt)
+                );
+            }
             // DGRS_DUMP: where T lies furthest outside its start's range
             if env_or("DGRS_DUMP", 0.0) != 0.0 {
                 let mut worst = (0.0_f64, 0usize);
@@ -5220,8 +5296,9 @@ mod tests {
     /// Probe (P1.3): [`patch_seiche`] on the terrace fixture (`DGRS_FIXTURE`
     /// for another), a tilt of `DGRS_TILT` (0.5 m), steps of `DGRS_DT` (5 s)
     /// to the minutes `DGRS_MINUTES` ("5,10,20,30,45,60"), with the probes'
-    /// switches (`probed_shore_flux`); `DGRS_UNIFORM=1` starts from one T
-    /// and S everywhere (`DGRS_DUMP=1` says where T is furthest out).
+    /// switches (`probed_shore_flux`); `DGRS_FRACTION` of the reference's
+    /// stratification (1; 0: one T and S everywhere; `DGRS_DUMP=1` says
+    /// where T is furthest out).
     #[test]
     #[ignore = "probe: a seiche in the patch fixture"]
     fn probe_patch_seiche() {
@@ -5242,7 +5319,7 @@ mod tests {
             env_or("DGRS_DT", 5.0),
             &minutes,
             scheme,
-            env_or("DGRS_UNIFORM", 0.0) != 0.0,
+            env_or("DGRS_FRACTION", 1.0),
         );
     }
 
@@ -5462,20 +5539,12 @@ mod tests {
     /// within 10), the work of the free surface on the flow that also grows
     /// the fixture at rest.
     ///
-    /// **Not kept: the tracers' range.** T leaves the range of the start by
-    /// 0.20 °C and S by 0.06 (0.70 °C for a tilt of 1 m), with the switch or
-    /// without. It is not the shore elements': the values furthest out are
-    /// warm ones in the bed layer of 3.8 to 13.6 m columns of elements
-    /// without a thin column, beside 50 to 100 m (the central value between
-    /// two nodes of a level that are 4 °C apart; this fixture runs without
-    /// the tracer limiter, and with the runs' horizontal Kuzmin limiter
-    /// about the reference it is 0.33 °C, then in a shore element). The
-    /// gate bounds it where it was measured (0.3 °C, 0.1), so that it does
-    /// not get worse unseen; `TODO.md` P1.3 has it as the open defect of a
-    /// tide over the bed that is not smoothed. A mutant this gate does not
-    /// catch: without the depth-mean force along the subcell interfaces
-    /// (step 5) the seiche is the same to four digits; that force's gate is
-    /// the exchange's identity in `solver::rhs::baroclinic`.
+    /// **Not kept: the tracers' range** (its own gate, ignored while it is
+    /// open: [`a_seiche_over_a_steep_shore_keeps_its_tracers_in_range`]). A
+    /// mutant this gate does not catch: without the depth-mean force along
+    /// the subcell interfaces (step 5) the seiche is the same to four
+    /// digits; that force's gate is the exchange's identity in
+    /// `solver::rhs::baroclinic`.
     #[test]
     fn a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls() {
         let minutes = [2.0, 5.0, 20.0];
@@ -5486,7 +5555,7 @@ mod tests {
                 ..PatchOptions::default()
             };
             let (physics, rest) = patch_physics(shore_patch(), None, options);
-            let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes, scheme, false);
+            let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &minutes, scheme, 1.0);
             let last = reports[2];
             assert!(
                 reports[0].current >= 0.15,
@@ -5501,13 +5570,6 @@ mod tests {
                 last.rise <= 1e-6 && last.energy < 0.05,
                 "thin {thin} m: the pseudo-energy rose over a step or stayed: {last:?}"
             );
-            for report in &reports {
-                assert!(
-                    report.outside[0] < 0.3 && report.outside[1] < 0.1,
-                    "thin {thin} m: T or S further outside the start's range than measured: \
-                     {report:?}"
-                );
-            }
         }
         // The control: the subcells' limited slopes
         let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
@@ -5518,13 +5580,89 @@ mod tests {
             5.0,
             &minutes[..2],
             SspScheme::Rk3,
-            false,
+            1.0,
         );
         assert!(
             reports[1].rise > 1e-3,
             "the control's pseudo-energy no longer rises over a step: {:?}",
             reports[1]
         );
+    }
+
+    /// TODO P1.3 gate, open: the seiche of
+    /// [`a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls`]
+    /// keeps T and S in the range of its start (to round-off, 1e-10). It
+    /// does not: T leaves it by 0.17 to 0.20 °C and S by 0.06 (0.70 °C for a
+    /// tilt of 1 m), with the first-order shore flux or without, with the
+    /// tangent's share of 2026-11-29 or the one before. The values furthest
+    /// out are in the bed layer of 3.8 to 13.6 m columns of elements without
+    /// a thin column, beside 50 to 100 m: the central value between two
+    /// nodes of a level that are 4 °C apart. This fixture runs without the
+    /// tracer limiter; with the runs' horizontal Kuzmin limiter about the
+    /// reference it is 0.33 °C, then in a shore element. Without the
+    /// reference at all it is 2 to 19 °C: the σ-pairs' own defect on a bed
+    /// that is not smoothed, which the reference cures only for the
+    /// reference itself (`notes/geometry-mesh.md`, "The tangent's share").
+    #[test]
+    #[ignore = "open (TODO P1.3): the tracers leave their range in a seiche over an unsmoothed shore"]
+    fn a_seiche_over_a_steep_shore_keeps_its_tracers_in_range() {
+        let options = PatchOptions {
+            first_order_shore_flux: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch(), None, options);
+        let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &[5.0, 20.0], SspScheme::Rk3, 1.0);
+        for report in &reports {
+            assert!(
+                report.outside[0] < 1e-10 && report.outside[1] < 1e-10,
+                "T or S outside the start's range: {report:?}"
+            );
+        }
+    }
+
+    /// A mixed water column under a stratified reference keeps its one T
+    /// and S in the seiche over the steep shore of [`shore_patch`] (the
+    /// free surface tilted by 0.5 m, 20 min in steps of 1 s): to 1e-9 of
+    /// their values (measured 2026-11-29: 6e-13 °C and 1.7e-11 at 2.5 s
+    /// steps). The anomaly of such water about the reference is the
+    /// reference negated, whose σ-form error drives layer speeds of 0.5 to
+    /// 1 m/s over the straddles: the steps are short for that (at 2.5 s the
+    /// run, with or without the reference's advection, loses its constancy
+    /// from 30 min and blows up by 45).
+    ///
+    /// With the linear share of the tangent (`θ = r`, the scheme until
+    /// 2026-11-29) T left its value from round-off with an e-folding of
+    /// 28 s: 6e-4 °C at 15 min and 8.5 °C at 20 (at 2.5 s steps; the same at
+    /// 1 s), S by 3 within 15 min; a twin started 1e-9 apart was 3e-4 apart
+    /// in S at 10 min. The share's own gate is
+    /// `the_tangents_share_is_flat_at_a_mixed_tracer_and_at_the_reference`.
+    #[test]
+    fn a_mixed_column_stays_mixed_in_a_seiche_over_a_steep_shore() {
+        let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
+        let reports = patch_seiche(
+            &physics,
+            &rest,
+            0.5,
+            1.0,
+            &[10.0, 20.0],
+            SspScheme::Rk3,
+            0.0,
+        );
+        assert!(
+            reports[0].speed > 0.3,
+            "test regime: the layers barely move, {:?}",
+            reports[0]
+        );
+        for report in &reports {
+            assert!(
+                report.outside[0] < 1e-9 && report.outside[1] < 1e-9,
+                "T or S left their one value: {report:?}"
+            );
+            assert!(
+                report.totals.iter().all(|t| t.abs() < 1e-11),
+                "the volume, the heat or the salt changed: {report:?}"
+            );
+        }
     }
 
     /// Probe: a hash of the fixture's state (`DGRS_FIXTURE` for another

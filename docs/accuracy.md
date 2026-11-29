@@ -244,7 +244,8 @@ its adjoint.
 | The same from a thin depth of 1.2 m (a 1.1 m column between 19 to 44 m ones is thin) | **open**: a real eigenvalue 1.0194 to 1.0197 at 1.2, 1.5 and 2 m, 1.0332 at 3 m (e-folding 26 h; the pseudo-energy of a random departure does not follow it: flat at 250 to 300 h) |
 | A slice of thin 0.5 m columns beside 150 m at a thin depth of 1 m: the pseudo-energy | **open**: falls to 0.188 of its start at 192 h, then grows (0.80 at 1000 h, e-folding about 300 h); without the switch 62 at 1000 h |
 | A 0.5 m seiche in that patch, 0.19 m/s over its straddles, 20 min: volume, heat and salt; the pseudo-energy | 1e-13; falls at every step (T leaves its start's range by 0.20 °C in elements without a thin column, with the switch or without: open, `TODO.md` P1.3) |
-| A uniform tracer under the stratified reference in that seiche | **open**: constant to 1e-13 for 5 min, then grows from round-off, e-folding 28 s (0.6 °C at 20 min), with the switch or without; constant to 2e-13 for 15 min without the tangent's advection of the reference |
+| A uniform tracer under the stratified reference in that seiche (0.5 to 1.4 m/s of layer flow, 1 s steps) | constant to 1.4e-11 for 90 min (since 2026-11-29; before, from round-off to 0.6 °C in 20 min) |
+| Half the reference's stratification in that seiche | **open**: leaves its range by 1.4 to 5 °C within two hours (2 to 4 °C with the runs' limiter): the σ form's error of an anomaly that is not the reference |
 | A state 0.5 °C off its reference everywhere, at rest over the 15 → 300 m cliff, 1 h | 1.2e-12 m/s |
 | Tracer inventories and volume under a 0.5 m seiche with a 6 °C thermocline in the reference | 2.2e-14 / 1.9e-14 relative |
 | Uniform T, S under a 0.5 m seiche over a sloping bed | 7.0e-13; Ω surface residual 3.5e-18 of Ω 7.3e-3 m/s |
