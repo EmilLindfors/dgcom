@@ -303,6 +303,18 @@ pub fn reconstruct_subcell<T: Lane>(
     let s_eta = T::select(flooding, zero, limited_slope(eta, &inv));
     let s_u = limited_slope([m.u, c.u, p.u], &inv);
     let s_v = limited_slope([m.v, c.v, p.v], &inv);
+    #[cfg(test)]
+    let (s_u, s_v) = if probe::VELOCITY_SLOPES.load(std::sync::atomic::Ordering::Relaxed) {
+        (s_u, s_v)
+    } else {
+        (zero, zero)
+    };
+    #[cfg(test)]
+    let (s_h, s_eta) = if probe::SURFACE_SLOPES.load(std::sync::atomic::Ordering::Relaxed) {
+        (s_h, s_eta)
+    } else {
+        (bed_slope(&nodes, &inv), zero)
+    };
     let at = |x: T| {
         let d = x - xi[1];
         let h = (c.h + s_h * d).max(zero);
@@ -311,6 +323,90 @@ pub fn reconstruct_subcell<T: Lane>(
             u: c.u + s_u * d,
             v: c.v + s_v * d,
             b: eta[1] + s_eta * d - h,
+        }
+    };
+    (at(subcell.0), at(subcell.1))
+}
+
+/// What the wet/dry subcells reconstruct between the nodes
+/// ([`crate::solver::SWE2DRhsConfig::subcell_reconstruction`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubcellReconstruction {
+    /// The depth, the free surface and the velocity, each with its limited
+    /// slope ([`reconstruct_subcell`]): second order on smooth flow.
+    #[default]
+    State,
+    /// The bed alone ([`reconstruct_subcell_bed`]): first order in the
+    /// departure from rest, with a mass flux that is the adjoint of the
+    /// pressure force about rest. The barotropic pass of a 3D model takes it
+    /// where the stratification's exchange with the depth-mean flow must
+    /// not grow ([`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
+    Bed,
+}
+
+/// The limited slope of the depth under the centre node's free surface,
+/// `max(0, η_c − B)` at the three nodes: the slope of the bed alone,
+/// whatever the neighbours' water levels.
+#[inline(always)]
+fn bed_slope<T: Lane>(nodes: &[SWESide2D<T>; 3], inv: &SlopeDistances<T>) -> T {
+    let [m, c, p] = nodes;
+    let zero = c.h.constant(0.0);
+    let eta = c.eta();
+    limited_slope([(eta - m.b).max(zero), c.h, (eta - p.b).max(zero)], inv)
+}
+
+/// Face states `(q_L, q_R)` of the subcell `[x_l, x_r]` around node `ξ` that
+/// are first order in the departure from rest: the node's free surface and
+/// velocity at both faces, over a bed with the limited slope of the three
+/// nodes' beds ([`SubcellReconstruction::Bed`]; the first-order scheme of
+/// Audusse et al. 2004 on a piecewise linear bed).
+///
+/// The depth at a face is the node's plus the limited slope of the depths
+/// under the node's own free surface, `max(0, η_c − B)` at the three nodes,
+/// so it lies between those and is not negative, and the face's bed is
+/// `η_c − h`. At lake at rest that is [`reconstruct_subcell`]'s state at a
+/// wet node (the depths under its level are its neighbours'), and a dry
+/// node's subcell is flat at its own bed (its depth is a minimum of the
+/// three): the hydrostatic reconstruction closes its interface to a wet
+/// side below it, and opens it to one above (the node floods). Each side of
+/// an interface sees `½g h_face² (0, m)`, which the bed term of its subcell
+/// balances as in [`reconstruct_subcell`].
+///
+/// **About rest the subcells' exchange is skew.** With the free surface and
+/// the velocity those of the nodes, the hydrostatic HLL flux through the
+/// interface between the nodes `a` and `b` is, to first order in a
+/// departure `(δη, u)` from lake at rest,
+///
+/// ```text
+///     F̂_h = ½ h* m·(u_a + u_b) − ½ |m| √(g h*) (δη_b − δη_a),
+/// ```
+///
+/// with `h*` the smaller of the two face depths, and the fluxes and bed
+/// terms of the momentum of node `a` add up to
+/// `−½ g h* (δη_b − δη_a) m` from each of its interfaces, less
+/// `½ |m| √(g h*) h* (u_b − u_a)`: the force is the mass flux's adjoint in
+/// `½ Σ w J (h |u|² + g δη²)`, which the two jump terms only lower. The
+/// limited slopes of [`reconstruct_subcell`] have no such pair (the face
+/// values of `η` and of `u` come from different stencils, and the face's
+/// bed moves with the free surface), and under a force that the free
+/// surface must answer (a 3D model's baroclinic one) their exchange can
+/// feed a mode (`docs/stratified-rest-over-steep-beds.md`).
+#[inline(always)]
+pub fn reconstruct_subcell_bed<T: Lane>(
+    nodes: [SWESide2D<T>; 3],
+    xi: [T; 3],
+    subcell: (T, T),
+) -> (SWESide2D<T>, SWESide2D<T>) {
+    let c = nodes[1];
+    let zero = c.h.constant(0.0);
+    let s_h = bed_slope(&nodes, &SlopeDistances::new(xi, subcell));
+    let at = |x: T| {
+        let h = (c.h + s_h * (x - xi[1])).max(zero);
+        SWESide2D {
+            h,
+            u: c.u,
+            v: c.v,
+            b: c.eta() - h,
         }
     };
     (at(subcell.0), at(subcell.1))
@@ -401,6 +497,148 @@ pub fn hydrostatic_hll<T: Lane>(
     )
 }
 
+/// Switches of the P1.3 probes (`simulation_3d`'s tests; nothing outside the
+/// tests is built with them): which piece of the 2D wet/dry kernel's mass
+/// flux a mode of the 3D rest state needs.
+#[cfg(test)]
+pub(crate) mod probe {
+    use super::SWESide2D;
+    use crate::types::Lane;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    const ONE: u64 = 0x3FF0_0000_0000_0000;
+    /// The share kept of the dissipative part of the mass flux (the
+    /// hydrostatic HLL flux less the central flux of its two reconstructed
+    /// sides) on the subcell interfaces.
+    pub(crate) static SUBCELL_DISSIPATION: AtomicU64 = AtomicU64::new(ONE);
+    /// The same at the faces between elements.
+    pub(crate) static FACE_DISSIPATION: AtomicU64 = AtomicU64::new(ONE);
+    /// Whether the subcells reconstruct the velocity (else its node value
+    /// at both faces of a subcell).
+    pub(crate) static VELOCITY_SLOPES: AtomicBool = AtomicBool::new(true);
+    /// Whether the subcell interfaces' mass flux, and their momentum flux,
+    /// take the reconstructed velocity (else the two nodes').
+    pub(crate) static MASS_VELOCITY_SLOPES: AtomicBool = AtomicBool::new(true);
+    pub(crate) static MOMENTUM_VELOCITY_SLOPES: AtomicBool = AtomicBool::new(true);
+
+    /// The interface fluxes `(f_a, f_b)` of the reconstructed sides, with
+    /// the mass or the momentum part replaced by that of `nodal` (the same
+    /// sides with the two nodes' velocities) where its switch is off.
+    #[inline(always)]
+    pub(crate) fn node_velocities<T: Lane>(
+        fluxes: (crate::solver::SWEState2D<T>, crate::solver::SWEState2D<T>),
+        sides: (&SWESide2D<T>, &SWESide2D<T>),
+        velocities: ((T, T), (T, T)),
+        m: (T, T),
+        g: f64,
+        h_min: f64,
+    ) -> (crate::solver::SWEState2D<T>, crate::solver::SWEState2D<T>) {
+        let (mass, momentum) = (
+            MASS_VELOCITY_SLOPES.load(Ordering::Relaxed),
+            MOMENTUM_VELOCITY_SLOPES.load(Ordering::Relaxed),
+        );
+        if mass && momentum {
+            return fluxes;
+        }
+        let (mut q_a, mut q_b) = (*sides.0, *sides.1);
+        ((q_a.u, q_a.v), (q_b.u, q_b.v)) = velocities;
+        let (n_a, n_b) = super::hydrostatic_hll(&q_a, &q_b, m, g, h_min);
+        let (mut f_a, mut f_b) = fluxes;
+        if !mass {
+            (f_a.h, f_b.h) = (n_a.h, n_b.h);
+        }
+        if !momentum {
+            (f_a.hu, f_a.hv, f_b.hu, f_b.hv) = (n_a.hu, n_a.hv, n_b.hu, n_b.hv);
+        }
+        (f_a, f_b)
+    }
+
+    /// The share kept of the dissipative part of the momentum flux on the
+    /// subcell interfaces (about rest: `−½ √(g h*) |m| (h*_b u_b − h*_a u_a)`).
+    pub(crate) static SUBCELL_MOMENTUM_DISSIPATION: AtomicU64 = AtomicU64::new(ONE);
+    /// Whether the subcells reconstruct the free surface (else the depth's
+    /// slope is that of the bed alone and the free surface the node's at
+    /// both faces, as [`super::reconstruct_subcell_bed`]'s; the velocity is
+    /// still reconstructed).
+    pub(crate) static SURFACE_SLOPES: AtomicBool = AtomicBool::new(true);
+
+    /// The momentum fluxes `f_a`, `f_b` of [`super::hydrostatic_hll`] with
+    /// `share` of their dissipative part, as it is about rest.
+    #[inline(always)]
+    pub(crate) fn momentum_dissipation<T: Lane>(
+        share: f64,
+        q_a: &SWESide2D<T>,
+        q_b: &SWESide2D<T>,
+        m: (T, T),
+        g: f64,
+        h_min: f64,
+        f_a: &mut crate::solver::SWEState2D<T>,
+        f_b: &mut crate::solver::SWEState2D<T>,
+    ) {
+        if share == 1.0 {
+            return;
+        }
+        let zero = m.0.constant(0.0);
+        let h_min = m.0.constant(h_min);
+        let b_face = q_a.b.max(q_b.b);
+        let side = |q: &SWESide2D<T>| {
+            let h_star = (q.h + q.b - b_face).max(zero);
+            let wet = q.h.greater_than(h_min) & h_star.greater_than(h_min);
+            (
+                h_star,
+                h_star * T::select(wet, q.u, zero),
+                h_star * T::select(wet, q.v, zero),
+            )
+        };
+        let ((h_a, hu_a, hv_a), (h_b, hu_b, hv_b)) = (side(q_a), side(q_b));
+        let dry = h_a.at_most(h_min) & h_b.at_most(h_min);
+        let norm = (m.0 * m.0 + m.1 * m.1).sqrt();
+        let c = (m.0.constant(g) * h_a.max(h_b)).sqrt();
+        // The flux has −½ c |m| (U_b − U_a): give (1 − share) of it back
+        let back = T::select(dry, zero, m.0.constant(0.5 * (1.0 - share)) * c * norm);
+        let (du, dv) = (back * (hu_b - hu_a), back * (hv_b - hv_a));
+        f_a.hu = f_a.hu + du;
+        f_a.hv = f_a.hv + dv;
+        f_b.hu = f_b.hu + du;
+        f_b.hv = f_b.hv + dv;
+    }
+
+    /// The switch as a number.
+    pub(crate) fn share(switch: &AtomicU64) -> f64 {
+        f64::from_bits(switch.load(Ordering::Relaxed))
+    }
+
+    /// The mass flux `hll` of [`super::hydrostatic_hll`] between `q_a` and
+    /// `q_b` along `m`, with `share` of its dissipative part: the central
+    /// part is `|m| ½(h*_a uₙ_a + h*_b uₙ_b)` of the hydrostatically
+    /// reconstructed sides.
+    #[inline(always)]
+    pub(crate) fn mass_flux<T: Lane>(
+        share: f64,
+        q_a: &SWESide2D<T>,
+        q_b: &SWESide2D<T>,
+        m: (T, T),
+        h_min: f64,
+        hll: T,
+    ) -> T {
+        if share == 1.0 {
+            return hll;
+        }
+        let zero = m.0.constant(0.0);
+        let h_min = m.0.constant(h_min);
+        let b_face = q_a.b.max(q_b.b);
+        let side = |q: &SWESide2D<T>| {
+            let h_star = (q.h + q.b - b_face).max(zero);
+            let wet = q.h.greater_than(h_min) & h_star.greater_than(h_min);
+            (h_star, h_star * T::select(wet, q.u * m.0 + q.v * m.1, zero))
+        };
+        let ((h_a, flux_a), (h_b, flux_b)) = (side(q_a), side(q_b));
+        let dry = h_a.at_most(h_min) & h_b.at_most(h_min);
+        let central = T::select(dry, zero, m.0.constant(0.5) * (flux_a + flux_b));
+        central + m.0.constant(share) * (hll - central)
+    }
+}
+
 /// Interface flux of a split form.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SurfaceFlux {
@@ -488,6 +726,8 @@ pub(super) struct SplitFormSWE2D<'a, 'c, BC: SWEBoundaryCondition2D> {
     /// shallower than `.0` (`subcell_depth`), and the dry-node depth `.1`
     /// (`h_dry`) of their reconstruction
     subcells: Option<(f64, f64)>,
+    /// What the subcells reconstruct between the nodes
+    subcell_reconstruction: SubcellReconstruction,
     reconstruction: HydrostaticReconstruction2D,
 }
 
@@ -529,6 +769,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             time,
             surface,
             subcells,
+            subcell_reconstruction: config.subcell_reconstruction,
             reconstruction: HydrostaticReconstruction2D::new(
                 config.equation.g,
                 config.equation.h_min.meters(),
@@ -632,8 +873,16 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
     ) -> (SWEState2D, SWEState2D) {
         match self.surface {
             SurfaceFlux::HydrostaticHll => {
-                let (f_a, f_b) =
+                #[allow(unused_mut)]
+                let (mut f_a, mut f_b) =
                     hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, self.reconstruction.h_min);
+                #[cfg(test)]
+                {
+                    let share = probe::share(&probe::FACE_DISSIPATION);
+                    let h_min = self.reconstruction.h_min;
+                    f_a.h = probe::mass_flux(share, &q_a.into(), &q_b.into(), n, h_min, f_a.h);
+                    f_b.h = f_a.h;
+                }
                 (f_a, -f_b)
             }
             surface => {
@@ -986,7 +1235,13 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             };
             ws.faces[a] = match (left, right) {
                 (Some((l, x_l)), Some((r, x_r))) => {
-                    reconstruct_subcell([l, q, r], [x_l, xi[a], x_r], (x_left, x_right), h_dry)
+                    let (nodes, at, faces) = ([l, q, r], [x_l, xi[a], x_r], (x_left, x_right));
+                    match self.subcell_reconstruction {
+                        SubcellReconstruction::State => {
+                            reconstruct_subcell(nodes, at, faces, h_dry)
+                        }
+                        SubcellReconstruction::Bed => reconstruct_subcell_bed(nodes, at, faces),
+                    }
                 }
                 _ => (q, q),
             };
@@ -996,13 +1251,28 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         for a in 0..n1 - 1 {
             let (ia, ib) = (idx(a), idx(a + 1));
             let m = ws.interfaces[a + 1];
-            let (f_a, f_b) = hydrostatic_hll(
+            #[allow(unused_mut)]
+            let (mut f_a, mut f_b) = hydrostatic_hll(
                 &ws.faces[a].1,
                 &ws.faces[a + 1].0,
                 m,
                 g,
                 self.reconstruction.h_min,
             );
+            #[cfg(test)]
+            {
+                let h_min = self.reconstruction.h_min;
+                let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
+                let (n_a, n_b) = (&ws.nodes[ia], &ws.nodes[ib]);
+                let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
+                (f_a, f_b) =
+                    probe::node_velocities((f_a, f_b), (q_a, q_b), velocities, m, g, h_min);
+                let share = probe::share(&probe::SUBCELL_MOMENTUM_DISSIPATION);
+                probe::momentum_dissipation(share, q_a, q_b, m, g, h_min, &mut f_a, &mut f_b);
+                let share = probe::share(&probe::SUBCELL_DISSIPATION);
+                f_a.h = probe::mass_flux(share, q_a, q_b, m, h_min, f_a.h);
+                f_b.h = f_a.h;
+            }
             if let Some(mass) = mass.as_deref_mut() {
                 mass[a] = f_a.h;
             }
@@ -1510,6 +1780,254 @@ mod tests {
                         assert!(max_momentum_rate(&rhs) > 1e-6, "p={order}: balanced?");
                     }
                 }
+            }
+        }
+    }
+
+    /// The subcells that reconstruct the bed alone
+    /// ([`SubcellReconstruction::Bed`]) about lake at rest with shorelines,
+    /// under a small departure of the free surface and the velocity at the
+    /// wet nodes, on smooth and rough beds:
+    /// - the mass flux through every subcell interface is
+    ///   `½ m·(h*_a u_a + h*_b u_b) − ½ |m| √(g h*) (h*_b − h*_a)` with the
+    ///   depths of [`crate::solver::rhs::subcells::interface_depths`] (their
+    ///   difference is the free surface's);
+    /// - the energy `½ Σ w J (h |u|² + g δη²)` changes by minus the Riemann
+    ///   fluxes' jump terms and nothing else: `½ √(g h*) (g Δη² + h* |Δu|²)`
+    ///   on every subcell interface and face, `√(g h) h uₙ²` at a wall. So
+    ///   the exchange between the velocity and the free surface is skew.
+    ///
+    /// With the state's limited slopes ([`SubcellReconstruction::State`]) the
+    /// energy's rate is not that: the control.
+    #[test]
+    fn test_bed_subcells_exchange_is_skew_about_rest() {
+        use crate::flux::node_velocity;
+        use crate::solver::rhs::SubcellReconstruction;
+        use crate::solver::rhs::subcells::{
+            interface_depths, line_metric, line_node, subcell_interfaces, subcell_slot,
+            telescoped_interfaces,
+        };
+        use crate::solver::rhs::swe_2d::{compute_rhs_swe_2d_mass_fluxes_into, face_mass_len};
+        let equation = ShallowWater2D::new(G);
+        let bc = Reflective2D::new();
+        let h_min = equation.h_min.meters();
+        for order in 1..=3 {
+            for rough in [false, true] {
+                let (mesh, ops, geom, bathymetry) = shoreline_setup(order, false, rough);
+                let rest = shoreline_state(&mesh, &ops, &bathymetry, 0.0);
+                let (nn, n1) = (ops.n_nodes, ops.n_1d);
+                let n = mesh.n_elements * nn;
+                let n_sub = subcell_interfaces(n1);
+                // The departure: 1e-8 m at the nodes deeper than 5 cm, and
+                // 1e-8 m/s at those whose neighbours along their GLL lines
+                // and across their faces are that deep too (a flow towards
+                // a closed interface meets the wall's ram pressure, a
+                // one-sided jump term of its own)
+                let deep = |idx: usize| rest.data[0][idx] > 0.05;
+                let mut calm: Vec<bool> = (0..n).map(deep).collect();
+                for k in 0..mesh.n_elements {
+                    for dir in 0..2 {
+                        for line in 0..n1 {
+                            for a in 0..n1 - 1 {
+                                let (i, j) = (
+                                    k * nn + line_node(n1, dir, line, a),
+                                    k * nn + line_node(n1, dir, line, a + 1),
+                                );
+                                (calm[i], calm[j]) = (calm[i] && deep(j), calm[j] && deep(i));
+                            }
+                        }
+                    }
+                }
+                for edge in &mesh.edges {
+                    let Some(right) = edge.right else { continue };
+                    for (fi, &node) in ops.face_nodes[edge.left.face].iter().enumerate() {
+                        let other = ops.face_nodes[right.face][ops.n_face_nodes - 1 - fi];
+                        let (i, j) = (edge.left.element * nn + node, right.element * nn + other);
+                        (calm[i], calm[j]) = (calm[i] && deep(j), calm[j] && deep(i));
+                    }
+                }
+                let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+                let mut random = || {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+                };
+                let mut q = SWESolution2D::new(mesh.n_elements, nn);
+                let (mut d_eta, mut u, mut v) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+                for idx in 0..n {
+                    let h = rest.data[0][idx];
+                    if h > 0.05 {
+                        d_eta[idx] = 1e-8 * random();
+                    }
+                    if calm[idx] {
+                        (u[idx], v[idx]) = (1e-8 * random(), 1e-8 * random());
+                    }
+                    let h = h + d_eta[idx];
+                    (q.data[0][idx], q.data[1][idx], q.data[2][idx]) = (h, h * u[idx], h * v[idx]);
+                }
+                let eta: Vec<f64> = (0..n).map(|i| q.data[0][i] + bathymetry.data[i]).collect();
+                let mut depths = vec![[0.0; 2]; n_sub];
+                let mut rates = [0.0; 2];
+                let mut jumps = 0.0;
+                for (r, reconstruction) in
+                    [SubcellReconstruction::Bed, SubcellReconstruction::State]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let config = SWE2DRhsConfig::new(&equation, &bc)
+                        .with_coriolis(false)
+                        .with_formulation(SWEFormulation2D::WetDry)
+                        .with_bathymetry(&bathymetry)
+                        .with_subcell_reconstruction(reconstruction);
+                    let rhs_of = |q: &SWESolution2D| {
+                        let mut out = SWESolution2D::new(mesh.n_elements, nn);
+                        let mut face = vec![0.0; face_mass_len(&mesh, &ops)];
+                        let mut mass = vec![0.0; mesh.n_elements * n_sub];
+                        compute_rhs_swe_2d_mass_fluxes_into(
+                            q, &mesh, &ops, &geom, &config, 0.0, &mut out, &mut face, &mut mass,
+                        );
+                        (out, mass)
+                    };
+                    let (at_rest, _) = rhs_of(&rest);
+                    let (rhs, mass) = rhs_of(&q);
+                    // The energy's rate, to second order in the departure
+                    rates[r] = (0..n)
+                        .map(|idx| {
+                            let d = |f: usize| rhs.data[f][idx] - at_rest.data[f][idx];
+                            geom.node_mass(idx / nn, idx % nn)
+                                * (u[idx] * d(1) + v[idx] * d(2) + G * d_eta[idx] * d(0))
+                        })
+                        .sum();
+                    if reconstruction != SubcellReconstruction::Bed {
+                        continue;
+                    }
+                    // The subcell interfaces: the flux, and its jump terms
+                    let velocity = |idx: usize| {
+                        node_velocity(q.data[0][idx], q.data[1][idx], q.data[2][idx], h_min)
+                    };
+                    let (mut open, mut closed) = (0, 0);
+                    for k in 0..mesh.n_elements {
+                        if mass[k * n_sub].is_nan() {
+                            continue;
+                        }
+                        interface_depths(
+                            &mesh,
+                            &ops,
+                            &geom,
+                            k,
+                            &eta,
+                            &bathymetry.data,
+                            h_min,
+                            &mut depths,
+                        );
+                        let mut metric = vec![(0.0, 0.0); n1];
+                        let mut interfaces = vec![(0.0, 0.0); n1 + 1];
+                        for dir in 0..2 {
+                            for line in 0..n1 {
+                                let affine = line_metric(&ops, &geom, k, dir, line, &mut metric);
+                                telescoped_interfaces(
+                                    &ops.weights_1d,
+                                    &ops.dr_1d_row_major,
+                                    &metric,
+                                    affine,
+                                    &mut interfaces,
+                                );
+                                for a in 0..n1 - 1 {
+                                    let slot = subcell_slot(n1, dir, line, a);
+                                    let (mx, my) = interfaces[a + 1];
+                                    let norm = mx.hypot(my);
+                                    let (i, j) = (
+                                        k * nn + line_node(n1, dir, line, a),
+                                        k * nn + line_node(n1, dir, line, a + 1),
+                                    );
+                                    let ((u_a, v_a), (u_b, v_b)) = (velocity(i), velocity(j));
+                                    let [h_a, h_b] = depths[slot];
+                                    let c = (G * h_a.max(h_b)).sqrt();
+                                    let expected = 0.5
+                                        * (h_a * (mx * u_a + my * v_a)
+                                            + h_b * (mx * u_b + my * v_b))
+                                        - 0.5 * norm * c * (h_b - h_a);
+                                    let got = mass[k * n_sub + slot];
+                                    let scale = norm * 1e-8 * (h_a.max(h_b) + c).max(1.0);
+                                    assert!(
+                                        (got - expected).abs() < 1e-4 * scale,
+                                        "p={order}, rough={rough}, element {k} slot {slot}: the \
+                                         kernel's flux {got:.6e}, the depths' {expected:.6e} \
+                                         ({h_a}, {h_b})"
+                                    );
+                                    if h_a.max(h_b) == 0.0 {
+                                        closed += 1;
+                                        continue;
+                                    }
+                                    open += 1;
+                                    let momentum = (h_b * u_b - h_a * u_a) * (u_b - u_a)
+                                        + (h_b * v_b - h_a * v_a) * (v_b - v_a);
+                                    jumps += ops.weights_1d[line]
+                                        * norm
+                                        * 0.5
+                                        * c
+                                        * (G * (h_b - h_a).powi(2) + momentum);
+                                }
+                            }
+                        }
+                    }
+                    assert!(
+                        open >= 8 && closed > 0,
+                        "p={order}: {open} open, {closed} closed"
+                    );
+                    // The faces between elements, and the walls
+                    let bed = &bathymetry.data;
+                    for edge in &mesh.edges {
+                        let (k, f) = (edge.left.element, edge.left.face);
+                        for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
+                            let weight = geom.node_mass(k, node)
+                                * geom.lift_scale(k, f, fi, node)
+                                * ops.lift[f][(node, fi)];
+                            let left = k * nn + node;
+                            let (u_l, v_l) = velocity(left);
+                            let Some(right) = edge.right else {
+                                let (nx, ny) = geom.normal(k, f, fi);
+                                let h = q.data[0][left];
+                                let un = u_l * nx + v_l * ny;
+                                jumps += weight * (G * h).sqrt() * h * un * un;
+                                continue;
+                            };
+                            let other = ops.face_nodes[right.face][ops.n_face_nodes - 1 - fi];
+                            let right = right.element * nn + other;
+                            let (u_r, v_r) = velocity(right);
+                            let b_face = bed[left].max(bed[right]);
+                            let star = |idx: usize| (eta[idx] - b_face).max(0.0);
+                            let (h_l, h_r) = (star(left), star(right));
+                            if h_l <= h_min && h_r <= h_min {
+                                continue;
+                            }
+                            let c = (G * 0.5 * (h_l + h_r)).sqrt();
+                            let momentum = (h_r * u_r - h_l * u_l) * (u_r - u_l)
+                                + (h_r * v_r - h_l * v_l) * (v_r - v_l);
+                            jumps += weight * 0.5 * c * (G * (h_r - h_l).powi(2) + momentum);
+                        }
+                    }
+                }
+                let [bed_rate, state_rate] = rates;
+                println!(
+                    "p={order}, rough={rough}: the energy's rate {bed_rate:.6e} (bed), \
+                     {state_rate:.6e} (state), the jump terms {:.6e}",
+                    -jumps
+                );
+                assert!(jumps > 0.0);
+                assert!(
+                    (bed_rate + jumps).abs() < 1e-5 * jumps,
+                    "p={order}, rough={rough}: the energy's rate {bed_rate:.6e} is not minus \
+                     the jump terms {jumps:.6e}"
+                );
+                // (the faces and the walls, which both share, are most of the
+                // sum: the control misses by far more than the identity does)
+                let missed = (bed_rate + jumps).abs().max(1e-7 * jumps);
+                assert!(
+                    (state_rate + jumps).abs() > 100.0 * missed,
+                    "p={order}, rough={rough}: the control has the same rate {state_rate:.6e}"
+                );
             }
         }
     }

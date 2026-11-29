@@ -89,7 +89,7 @@ use crate::solver::core::blocks::{
 use crate::solver::rhs::{
     AdvectedTracer, BalancedReference, BarotropicFlux, Boundaries3D, Exterior3D,
     ExtrapolationTracerBC3D, HorizontalViscosity3D, LayerTransport, MetricForm,
-    MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig,
+    MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig, ShorePairing,
     TracerBoundaryCondition3D, VerticalAdvection, ViscosityScratch3D, apply_coriolis_3d,
     apply_horizontal_viscosity_3d, apply_momentum_transport_3d, apply_w_point_transport_3d,
     compute_momentum_rhs_3d, compute_transport_rhs_3d, element_dt_viscous_swe_2d,
@@ -237,6 +237,10 @@ where
     /// The reference at the levels of the last stage's kernel (allocated on
     /// first use), and the elements the pressure gradient needs it on.
     reference_fields: Mutex<(ReferenceFields, Neighbourhood)>,
+    /// The flux through a shore element's subcell interfaces that the
+    /// anomaly's depth-mean force is the adjoint of (see
+    /// [`Self::with_first_order_shore_flux`]).
+    pub shore_pairing: ShorePairing,
 }
 
 /// The implicit part of `Ω` of [`Hydrostatic3D`]'s last 3D stage (see
@@ -619,7 +623,55 @@ where
             reference_profile: None,
             automatic_reference_profile: true,
             reference_fields: Mutex::new((ReferenceFields::default(), Neighbourhood::default())),
+            shore_pairing: ShorePairing::default(),
         }
+    }
+
+    /// The barotropic exchange of the shore elements (those with a thin
+    /// column) made skew about rest, so that a stratification at rest in its
+    /// reference ([`Self::with_reference_profile`]) holds there over a steep
+    /// bed (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
+    /// barotropic exchange"). Off by default. Two things change:
+    ///
+    /// - the barotropic pass moves the water of the subcell elements with
+    ///   subcells that are first order in the departure from rest: the
+    ///   node's free surface and velocity over a bed with the limited slope
+    ///   of the nodes' beds
+    ///   ([`crate::solver::SubcellReconstruction::Bed`], set on the 2D
+    ///   module: its mass flux through a subcell interface is then the
+    ///   adjoint of its pressure force, less the Riemann flux's
+    ///   dissipation). With the limited slopes of the free surface and the
+    ///   velocity (the default, second order on smooth flow) it is not, and
+    ///   the free surface that answers the stratification's depth-mean force
+    ///   does work on the flow: a shore element of the unsmoothed Frøya
+    ///   coastline grew at rest, e-folding 2.1 h;
+    /// - the stratification's depth-mean force along a subcell interface is
+    ///   the adjoint of that flux, each column's velocity with the depth the
+    ///   2D kernel's hydrostatic reconstruction leaves at the interface
+    ///   ([`ShorePairing::InterfaceDepths`]), not with its own depth.
+    ///
+    /// A 2D model run on its own is not touched (its subcells reconstruct
+    /// the state unless it is told otherwise). The price is the accuracy of
+    /// the depth-mean flow in the subcell elements of a 3D run: first order
+    /// there, with the Riemann flux's dissipation on the nodes' own
+    /// differences.
+    pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
+        use crate::solver::SubcellReconstruction;
+        (self.swe_physics.subcell_reconstruction, self.shore_pairing) = if on {
+            let h_min = self.swe_physics.equation.h_min.meters();
+            (
+                SubcellReconstruction::Bed,
+                ShorePairing::InterfaceDepths { h_min },
+            )
+        } else {
+            (SubcellReconstruction::State, ShorePairing::ColumnTransports)
+        };
+        self
+    }
+
+    /// Whether [`Self::with_first_order_shore_flux`] is on.
+    pub fn first_order_shore_flux(&self) -> bool {
+        self.shore_pairing != ShorePairing::ColumnTransports
     }
 
     /// The reference stratification `profile`: a horizontally uniform
@@ -964,6 +1016,7 @@ where
         state: &Solution3D,
         elements: Blocks,
     ) {
+        fields.shore = self.shore_pairing;
         fields.fill(
             profile,
             |t, s| self.eos.compute_density(t, s, 0.0),
@@ -997,6 +1050,7 @@ where
             .expect("Failed to lock reference_fields");
         let reference = self.active_reference().map(|profile| {
             let (fields, _) = &mut *guard;
+            fields.shore = self.shore_pairing;
             crate::profiling::scope("3d: reference", || {
                 fields.fill(
                     profile,
@@ -1816,6 +1870,7 @@ where
                 .expect("Failed to lock reference_fields");
             let reference = self.active_reference().map(|profile| {
                 let (fields, _) = &mut *fields;
+                fields.shore = self.shore_pairing;
                 crate::profiling::scope("3d: reference", || {
                     fields.fill(
                         profile,

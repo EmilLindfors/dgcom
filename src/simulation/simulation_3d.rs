@@ -3933,7 +3933,10 @@ mod tests {
             no_stress(),
             G,
             RHO0,
-        );
+        )
+        // Probes (P1.3), as `terrace_patch_physics`
+        .with_min_column_depth(env_or("DGRS_THIN", Physics::DEFAULT_MIN_COLUMN_DEPTH));
+        let physics = probed_shore_flux(physics);
         // T of the density ρ(z) under the linear equation of state, as the
         // reference stratification, and the state at rest in it
         let temp = |z: f64| eos.t0 - (rho(z) / eos.rho0 - 1.0) / eos.alpha;
@@ -3942,7 +3945,8 @@ mod tests {
         let mut state = Solution3D::new(mesh.n_elements, nn, nl);
         for idx in 0..mesh.n_elements * nn {
             let b = bathymetry.data[idx];
-            let eta = b.max(0.0);
+            // Probes (P1.3): DGRS_LIFT is the level of the water at rest (m)
+            let eta = b.max(env_or("DGRS_LIFT", 0.0));
             state.eta.data[idx] = eta;
             for (l, &s) in sigma.sigma_rho().iter().enumerate() {
                 (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
@@ -4696,6 +4700,52 @@ mod tests {
             .unwrap_or(default)
     }
 
+    /// The probes' switches on the shore elements' barotropic exchange
+    /// (P1.3), from the environment. `DGRS_SHORE`: 1 is
+    /// `Hydrostatic3D::with_first_order_shore_flux`, 2 its subcells alone
+    /// (the force still the adjoint of the columns' central flux), 3 its
+    /// force alone. The others take the 2D wet/dry kernel and the force
+    /// apart, to see which piece a mode needs:
+    /// - `DGRS_SUBCELL_DISSIPATION`, `DGRS_FACE_DISSIPATION` (1): the share
+    ///   kept of the dissipative part of the 2D mass flux on the subcell
+    ///   interfaces and at the faces; `DGRS_MOMENTUM_DISSIPATION` (1): of
+    ///   the subcell interfaces' momentum flux;
+    /// - `DGRS_VELOCITY_SLOPES=0`: the subcells do not reconstruct the
+    ///   velocity; `DGRS_MASS_SLOPES=0`, `DGRS_MOMENTUM_SLOPES=0`: the
+    ///   subcell interfaces' mass flux, or their momentum flux, with the
+    ///   nodes' velocities; `DGRS_SURFACE_SLOPES=0`: the subcells do not
+    ///   reconstruct the free surface (the depth's slope is the bed's);
+    /// - `DGRS_CENTRAL_SHARES=1`: the layers take their shares of the
+    ///   central flux of the column transports, not of the pass's flux;
+    /// - `DGRS_FORCE`: bit 0 no depth-mean force along a shore element's
+    ///   interfaces (step 5), bit 1 no pressure face terms of a shore
+    ///   element, bit 2 those without their depth mean.
+    fn probed_shore_flux(physics: Physics) -> Physics {
+        use crate::solver::SubcellReconstruction;
+        use crate::solver::rhs::probe_2d;
+        use crate::solver::rhs::transport_3d::PROBE_CENTRAL_SHARES;
+        use std::sync::atomic::Ordering::Relaxed;
+        let share = |key: &str| env_or(key, 1.0).to_bits();
+        let on = |key: &str| env_or(key, 1.0) != 0.0;
+        probe_2d::SUBCELL_DISSIPATION.store(share("DGRS_SUBCELL_DISSIPATION"), Relaxed);
+        probe_2d::FACE_DISSIPATION.store(share("DGRS_FACE_DISSIPATION"), Relaxed);
+        probe_2d::SUBCELL_MOMENTUM_DISSIPATION.store(share("DGRS_MOMENTUM_DISSIPATION"), Relaxed);
+        probe_2d::VELOCITY_SLOPES.store(on("DGRS_VELOCITY_SLOPES"), Relaxed);
+        probe_2d::MASS_VELOCITY_SLOPES.store(on("DGRS_MASS_SLOPES"), Relaxed);
+        probe_2d::MOMENTUM_VELOCITY_SLOPES.store(on("DGRS_MOMENTUM_SLOPES"), Relaxed);
+        probe_2d::SURFACE_SLOPES.store(on("DGRS_SURFACE_SLOPES"), Relaxed);
+        PROBE_CENTRAL_SHARES.store(env_or("DGRS_CENTRAL_SHARES", 0.0) != 0.0, Relaxed);
+        crate::solver::rhs::baroclinic::PROBE_FORCE.store(env_or("DGRS_FORCE", 0.0) as u8, Relaxed);
+        let shore = env_or("DGRS_SHORE", 0.0) as u8;
+        let mut physics = physics.with_first_order_shore_flux(shore != 0);
+        match shore {
+            2 => physics.shore_pairing = Default::default(),
+            3 => physics.swe_physics.subcell_reconstruction = SubcellReconstruction::State,
+            _ => {}
+        }
+        physics
+    }
+
     /// [`terrace_patch`] at rest under [`summer_pycnocline`] as
     /// `froya_real_data` sets it up (20 stretched levels, P2, constant mixing,
     /// no limiter, the pycnocline as the reference stratification), with the
@@ -4711,7 +4761,8 @@ mod tests {
         assert_eq!(bathymetry.n_nodes, ops.n_nodes, "the fixture is P2");
         bathymetry.n_elements = mesh.n_elements;
         let bathymetry = Arc::new(bathymetry);
-        let f = CoriolisSource2D::f_plane(1.31e-4);
+        // Probes (P1.3): DGRS_F is the Coriolis parameter
+        let f = CoriolisSource2D::f_plane(env_or("DGRS_F", 1.31e-4));
         let swe = PhysicsBuilder::swe_2d(
             mesh.clone(),
             ops.clone(),
@@ -4743,7 +4794,10 @@ mod tests {
             RHO0,
         )
         .with_bottom_drag(BottomDrag3D::log_layer(0.003))
-        .with_smagorinsky_viscosity(env_or("DGRS_SMAG", 0.1));
+        .with_smagorinsky_viscosity(env_or("DGRS_SMAG", 0.1))
+        // Probes (P1.3): DGRS_THIN is the thin depth (m)
+        .with_min_column_depth(env_or("DGRS_THIN", 0.1));
+        let physics = probed_shore_flux(physics);
         let reference = Arc::new(sampled_reference(&bathymetry, |z| {
             summer_pycnocline(&eos, z)
         }));
@@ -4751,7 +4805,8 @@ mod tests {
         let mut state = Solution3D::new(mesh.n_elements, nn, nl);
         for idx in 0..mesh.n_elements * nn {
             let b = bathymetry.data[idx];
-            let eta = b.max(0.0);
+            // Probes (P1.3): DGRS_LIFT is the level of the water at rest (m)
+            let eta = b.max(env_or("DGRS_LIFT", 0.0));
             state.eta.data[idx] = eta;
             for (l, &s) in sigma.sigma_rho().iter().enumerate() {
                 (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
@@ -5455,6 +5510,61 @@ mod tests {
                 let levels: Vec<String> = by_level.iter().map(|p| format!("{p:.2}")).collect();
                 println!("    {name}: {}", line.join(", "));
                 println!("    {name} by level (bed first): {}", levels.join(" "));
+            }
+            // DGRS_DUMP=n: the leading mode at the nodes of its n strongest
+            // elements, in the state's units (the real part): depth, η, ū,
+            // v̄, then the shear and δT of the four layers above the bed
+            let dump = env_or("DGRS_DUMP", 0.0) as usize;
+            let (Some(coords), true) = (&coords, dump > 0 && rank == 0) else {
+                continue;
+            };
+            let real: Vec<f64> = x.iter().map(|c| c.0).collect();
+            let d = coords.departure_of(&real);
+            let mut strongest: Vec<(f64, usize)> = (0..ne)
+                .map(|e| {
+                    let layers: f64 = (0..nl)
+                        .map(|l| velocity[e * nl + l] + tracer[e * nl + l])
+                        .sum();
+                    (layers + by_element[e].iter().sum::<f64>(), e)
+                })
+                .collect();
+            strongest.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for &(power, e) in strongest.iter().take(dump) {
+                let faces: Vec<String> = (0..4)
+                    .map(|f| match physics.mesh.neighbor(ElementIndex::new(e), f) {
+                        Some(nb) => format!("e{}", nb.element),
+                        None => "wall".into(),
+                    })
+                    .collect();
+                println!(
+                    "    element {e} ({:.3} of |x|²), across its faces: {}",
+                    power / total,
+                    faces.join(" ")
+                );
+                for j in 0..nn {
+                    let idx = e * nn + j;
+                    let depth = rest.eta.data[idx] - bathymetry.data[idx];
+                    let (eta, ubar, vbar) = (
+                        d[4 * field + idx],
+                        d[4 * field + per + idx],
+                        d[4 * field + 2 * per + idx],
+                    );
+                    let layers: Vec<String> = (0..4.min(nl))
+                        .map(|l| {
+                            let i = idx * nl + l;
+                            format!(
+                                "({:+.1e},{:+.1e}) {:+.1e}",
+                                d[i] - ubar,
+                                d[field + i] - vbar,
+                                d[2 * field + i]
+                            )
+                        })
+                        .collect();
+                    println!(
+                        "      n{j} D {depth:6.1}: η {eta:+.1e} ū ({ubar:+.1e},{vbar:+.1e}) | {}",
+                        layers.join(" | ")
+                    );
+                }
             }
         }
     }

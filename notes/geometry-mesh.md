@@ -368,6 +368,56 @@ Measured (test profile, this container):
 
 **Not run on real data.** For the nested tide's element 11512 the first rule gave 11.76 s; if it has no thin column the new one gives 1.83 × 11.76 × (1.07 to 1.54) = 23 to 33 s, against the 26.5 s advection took before, so advection should set most steps again. `froya_real_data` prints the binding element's shallowest column: under the thin depth it is a shore element on the first rule. **At rest the smoothed full mesh was held at 24.95 s by the first rule** (element 8804); with a longer step it can meet the gap of `notes/3d-numerics.md` (P4.5: the smoothed terrace patch grows at its own 40.5 s, before #259 and after), which the first rule hid. `TODO.md` has the rerun.
 
+### The shore elements' barotropic exchange (2026-11-29, branch `p13-shore-element-rest`)
+
+The second P1.3 line: the unsmoothed coastline did not hold at rest about the reference, element 2926, fixture `tests/data/froya_shore_patch_2926.txt` (52 elements, P2, 20 levels, walls). This section is the working record: what was measured, in the order it was tried. The derivation is in `docs/stratified-rest-over-steep-beds.md`, "The shore elements' barotropic exchange".
+
+**Before** (`main` at 060e551, `probe_terrace_spectrum` with `DGRS_FIXTURE`, 1800 s map of 5 s steps, pseudo-energy coordinates, the totals deflated; release-fast build, this laptop): 30 vectors: largest growth of the norm 1.274601, leading Ritz value 1.272052 (real, residual 2.8e-3); 100 vectors: 1.276699 and 1.272056 (residual 1.6e-11: converged). `probe_pseudo_energy`: 0.365 of its start at 1 h, 0.316 at 4 h, 2.45 at 8 h, 112.6 at 12 h, 1.4e7 at 24 h. `probe_terrace_run` (seeded 1e-6 °C): 6.9e-7 m/s at 1 h, 7.2e-7 at 12 h, 2.85e-6 at 18 h, 1.14e-5 at 24 h. Outputs: `output/p13_shore_rest/before/`.
+
+**The mode** (`DGRS_DUMP=4` prints the leading Ritz vector at the nodes of its strongest elements): a nearly uniform depth-mean flow of 1–4e-6 m/s through shore element 17 (nodes 71.1, 23.7, 17.9 / 41.9, 37.6, 1.5 / 2.2, land, 1.2 m) and its neighbours 18 and 11, almost no η, and a bed-layer anomaly at element 17's 23.7 m and 17.9 m nodes, which lie on its face with element 18 (δT −1.1e-4 °C beside −7.6e-6 °C across the face, alternating in sign up the column).
+
+**Which piece the mode needs** (probe switches, tests only: `probed_shore_flux` in `simulation_3d.rs` lists them; 30 vectors unless said; largest growth of the norm / leading Ritz value):
+
+| switch | result | reads as |
+|---|---|---|
+| none | 1.2746 / 1.2721 | the mode |
+| half the step (`DGRS_DT=2.5`) | 1.2746 / 1.2721 | not the step (nor the number of barotropic substeps) |
+| no Coriolis (`DGRS_F=0`) | 1.3132 / 1.3112 | not Coriolis |
+| water level raised 4 m, no element has a thin column (`DGRS_LIFT=4`) | 0.9986 / 0.9977 | a shore element's |
+| pooled volume sources | none in the run (counted) | not the pooling |
+| the mass flux's dissipation off on the subcell interfaces (`DGRS_SUBCELL_DISSIPATION=0`) | 1.2438 / 1.2414 | not the Riemann flux's dissipation there |
+| the same at the faces (`DGRS_FACE_DISSIPATION=0`) | 1.2685 / 1.2657 | nor at the faces |
+| the layers' shares from the central flux of the column transports (`DGRS_CENTRAL_SHARES=1`) | 3.40 / 3.14, 3.02 (converged) | worse: the pass's nodal residual is then pooled level by level between nodes at different heights (the chord again); says nothing of the pairing |
+| step 5's force off (`DGRS_FORCE=1`) | 1.4486 / 1.4431 | step 5 damps the mode, it does not drive it |
+| the pressure's face terms of shore elements off (`DGRS_FORCE=2`) | 1.1875 / 1.1628 | part of the loop, not the cause |
+| step 5's force with the 2D kernel's interface depths in place of the columns' (`DGRS_SHORE=3`) | 1.2821 / 1.2800 | not step 5's weights |
+| the same, the reference advected by the tangent with that paired flux only, the rest of the flux by the chord, or not at all (dropped probe `DGRS_UNPAIRED=1`, `2`) | 1.2861 / 1.2839, 1.2757 / 1.2735 | an exactly paired interface flux does not cure it |
+| the reference not advected along the interfaces at all, with step 5 and without (`DGRS_UNPAIRED=3`) | 1.4045 / 1.4024, 1.4598 / 1.4561 | cancelling is worse |
+| the subcells do not reconstruct the velocity (`DGRS_VELOCITY_SLOPES=0`) | 0.9986 / 0.9977 | gone, but the first-order momentum flux also damps the depth-mean flow |
+| nodal velocities in the momentum flux alone (`DGRS_MOMENTUM_SLOPES=0`) | 0.9986 / 0.9977 | the same damping |
+| nodal velocities in the mass flux alone (`DGRS_MASS_SLOPES=0`) | 1.0954 / 1.0894; 60 vectors 1.0993 / 1.0961 (residual 2e-3) | the reconstructed velocity in the mass flux is most of it |
+| the free surface not reconstructed (`DGRS_SURFACE_SLOPES=0`) | 1.0963 / 1.0827 | the reconstructed free surface is the rest |
+| both (`DGRS_SURFACE_SLOPES=0 DGRS_MASS_SLOPES=0`) | 1.0061 / 1.0003 | marginal: the momentum flux's jump of the limited velocity is left |
+| subcells first order in the departure from rest, **and the momentum flux's dissipation off** (`DGRS_SHORE=2 DGRS_MOMENTUM_DISSIPATION=0`) | 0.9992 / 0.9981 | gone without the damping: the cause is the exchange, not missing dissipation |
+| the same without step 5 | 1.0886 / 1.0565 | step 5 is needed |
+
+So the cause is not what "Where the proof stops" suspected (the Riemann flux's dissipation moving the stratification, an interface to a thin column). It is the 2D wet/dry kernel's own exchange between the depth-mean flow and the free surface in a subcell element. With the limited linear reconstruction of the depth, the free surface and the velocity, the subcell mass flux is not the adjoint of the pressure force about rest. In a 2D run nothing drives that. In a 3D run the stratification's depth-mean force does: the free surface answers it within a barotropic time (the flow stays without divergence in the kernel's own sense), and the pressure of that free surface does work on the flow. `test_bed_subcells_exchange_is_skew_about_rest` (`swe_2d_split_form.rs`) shows it in the 2D kernel alone: about lake at rest with shorelines, the energy `½ Σ wJ (h|u|² + g δη²)` of a small departure changes by exactly minus the Riemann fluxes' jump terms with subcells that reconstruct the bed alone (7 digits, P1–P3, smooth and rough beds), and by 0.2–2.7 % less with the state's limited slopes.
+
+**The cure** (`Hydrostatic3D::with_first_order_shore_flux`, off by default): (1) the barotropic pass of a 3D model moves the water of its subcell elements with subcells that are first order in the departure from rest (`SubcellReconstruction::Bed`, `reconstruct_subcell_bed`: the node's free surface and velocity over a bed with the limited slope of the nodes' beds; the first-order scheme of Audusse et al. 2004 on a piecewise linear bed); (2) step 5's force is the adjoint of that flux, each column's velocity with the kernel's depth at the interface (`ShorePairing::InterfaceDepths`, `subcells::interface_depths`). A 2D run is not touched.
+
+Measured with it (`DGRS_SHORE=1`; largest growth of the norm / leading Ritz value):
+
+| | off | on |
+|---|---|---|
+| 2926, 30 vectors | 1.274601 / 1.272052 | 0.998611 / 0.997729 |
+| 2926, 100 vectors | 1.276699 / 1.272056 | 0.999845 / 0.999745 |
+| 2926, thin depth 1 m (`DGRS_THIN=1`), 30 vectors | 1.274558 / 1.271971 | 0.998542 / 0.997604 |
+| 2926, thin depth 1 m, 100 vectors | | 0.999840 / 0.999736 |
+| 2926, SSP-RK(4,3) (`DGRS_RK=43`), 30 vectors | | 0.998611 / 0.997729 |
+| terrace fixture, 100 vectors | 1.000348 / 0.999811 | 0.999675 / 0.999384 |
+
+With the subcells alone (`DGRS_SHORE=2`, step 5's force still the columns') the 2926 map gives 0.998598 / 0.997719 at 30 vectors and 0.999817 / 0.999724 at 100: the fixture does not tell the two forces apart. The force is taken with the subcells because it is then the exact adjoint of the flux the layers carry, which is what the argument needs; alone, without the subcells (`DGRS_SHORE=3`), it changes nothing (1.2821 / 1.2800).
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.

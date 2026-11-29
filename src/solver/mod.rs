@@ -64,6 +64,7 @@ pub use rhs::{
     SWEFormulation2D,
     SWERhsConfig,
     SWESide2D,
+    SubcellReconstruction,
     TracerBCContext3D,
     TracerBoundaryCondition3D,
     UpwindTracerBC3D,
