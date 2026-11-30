@@ -44,8 +44,10 @@ The measurements below are from 2026-11-30 (`notes/farm.md`, F.5).
    interval_minutes = 2.0
    ```
 
-   Start it early enough for what the box needs to have spun up (the
-   Kattholmen parent: 12 h before the box).
+   The steps land on the regions' frames; `output.interval_minutes` must
+   be a whole multiple of every region's interval, and each of the finest
+   region's. Start the parent early enough for what the box needs to have
+   spun up (the Kattholmen parent: 12 h before the box).
 
 2. **The box, nested in the parent's file.**
 
@@ -60,8 +62,10 @@ The measurements below are from 2026-11-30 (`notes/farm.md`, F.5).
    ```
 
    Both runs must be placed (`mesh.origin` or `mesh.geographic`), or
-   neither (the same coordinates); both with `run.start`, or the same
-   model time. A path in a case is relative to its file.
+   neither (the same coordinates); both with `run.start`, or neither (the
+   same model time). A 3D case nests every `[[boundary]]` in the run (its
+   band takes one parent's columns). A path in a case is relative to its
+   file.
 
 3. **Check it.** `nest_check` puts the box beside its parent, frame by
    frame: the level's spread across the box, the largest speeds, and the
@@ -116,7 +120,7 @@ bit what they were before the two were one type.
 | | what the box takes |
 |---|---|
 | a node outside the parent's mesh (the coastlines differ) | the nearest point of the parent's mesh; farther than `max_gap_km` (default 1) is an error |
-| a parent element with a dry node (shallower than 5 cm in that frame) | that element's nearest wet node, not its polynomial, which runs from the water's level to the bed's |
+| a parent element with a dry node (shallower than 5 cm in that frame) | that element's nearest wet node (its level, its current, its columns over its own depth), not its polynomial, which runs from the water's level to the bed's |
 | a dry parent element | the level of the nearest nested node that has water, no current, no columns (the 3D band leaves the node alone) |
 | water below the parent's bed, a box column deeper than the parent's | the parent's bottom layer, held |
 | a box layer above the parent's top layer centre | the parent's top layer, held |
@@ -152,7 +156,14 @@ polygon of the island is another than the parent's.
 - **Frames.** Between frames the parent is linear in time. With frames
   every 2 minutes of the 30-minute current the box is as close as with
   every minute (0.051 against 0.048 m/s in the north passage); with the
-  frames held instead of interpolated it is 0.164 m/s off.
+  frames held instead of interpolated it is 0.164 m/s off. For a tide a
+  frame every 10 minutes is enough: at Kattholmen's peak ebb the current
+  at the box's faces is 1–3 mm/s (4-minute frames), 3–8 mm/s (10), 4–5
+  cm/s (30) and 8–12 cm/s (60) off the run on 2-minute frames
+  (`examples/snapshot_thin.rs` thins a parent's file). Inside the box two
+  runs that differ by so little part by 0.03–0.04 m/s RMS within the hour
+  (0.1 m/s at the pen): the eddies' own variability, which bounds how
+  closely any two runs agree point by point.
 - **A region's file is the whole run's** inside the region: the box
   nested in `<name>_<region>.dgsnap` ends on the same bits.
 - **Columns.** 72 band columns of a 10-level box over a 30 m bed take a

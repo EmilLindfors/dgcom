@@ -15,6 +15,15 @@
 //! then the 6 km around the channel's middle nested in it. Mutant (the
 //! device's input): the GPU's patch nested in another whole run, its M2 1 cm
 //! higher at the mouth.
+//!
+//! Then a box on a mesh of its own nested in the same whole run
+//! (`[boundary.run]`, `docs/nesting-in-a-run.md`): the channel's 13.5 to
+//! 26.5 km on 17 × 5 elements (765 × 800 m against the run's 1 km), open at
+//! both ends, started half an hour later from the run's state, in 3D on 12
+//! σ-levels against the run's 20. Its faces and 2D band are the same series
+//! per node on the device, now the run's polynomial at the box's nodes with
+//! the frames' times moved to the box's clock; its 3D band's columns, taken
+//! at the box's layer depths, are the host's. The same mutant.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -107,6 +116,41 @@ pub fn run(_gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         println!("  mutant{words}");
         let verdict = gate::verdict(&format!("{label} patch"), same && caught);
         println!("  the GPU's patch is the CPU's {verdict}");
+        all &= same && caught;
+
+        // A box on its own mesh, clock and σ-grid, nested in the whole run
+        let nested_box = |snapshot: &Path| {
+            format!(
+                "boundary=[{{ tag = \"open\", run = {{ file = {:?}, band_km = 2.0, band_minutes \
+                 = 30.0, start = \"run\" }} }}]",
+                snapshot.display().to_string()
+            )
+        };
+        let mut boxed: Vec<String> = vec![
+            "run.start=\"2025-06-15T00:30:00Z\"".into(),
+            format!(
+                "run.duration_hours={}",
+                if label == "2D" { 2.5 } else { 1.0 }
+            ),
+            window[1].clone(),
+            "mesh.rectangle.x_m=[13500.0, 26500.0]".into(),
+            "mesh.rectangle.nx=17".into(),
+            "mesh.rectangle.ny=5".into(),
+            "mesh.rectangle.east=\"open\"".into(),
+            "output.station=[{ name = \"middle\", x_m = 20000.0, y_m = 2000.0 }]".into(),
+        ];
+        if label == "3D" {
+            boxed.push("three_d.levels=12".into());
+        }
+        boxed.push(nested_box(&whole));
+        println!("{label}, a box on another mesh nested in the whole run:");
+        let (same, _) = case::compare(path, &boxed, &[])?;
+        println!("{label}, mutant: the GPU's box nested in the whole run with M2 1 cm higher:");
+        let (held, differs) = case::compare(path, &boxed, &[nested_box(&other)])?;
+        let (caught, words) = gate::mutant(!held, differs);
+        println!("  mutant{words}");
+        let verdict = gate::verdict(&format!("{label} nested box"), same && caught);
+        println!("  the GPU's nested box is the CPU's {verdict}");
         all &= same && caught;
     }
     if all {
