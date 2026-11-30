@@ -19,7 +19,7 @@ h1{font:800 clamp(30px,4vw,46px)/1.05 Archivo,sans-serif;letter-spacing:-.02em;m
 h2{font:800 26px/1.1 Archivo,sans-serif;letter-spacing:-.01em;margin:0 0 10px}
 .lede{color:var(--mute);margin:0;max-width:70ch}
 .top{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:18px;margin-top:16px}
-.scene{position:relative;background:#021017;border:1px solid var(--line);border-radius:10px;overflow:hidden;min-height:520px}
+.scene{position:relative;background:#021017;border:1px solid var(--line);border-radius:10px;overflow:hidden;min-height:clamp(520px,62vw,880px)}
 .scene canvas{display:block;width:100%;height:100%;position:absolute;inset:0}
 .legend{position:absolute;left:12px;bottom:12px;font-size:13px;color:var(--mute);background:rgba(4,20,28,.75);padding:8px 10px;border-radius:8px;pointer-events:none}
 .bar{height:10px;width:180px;border-radius:3px;margin:4px 0 2px}
@@ -87,8 +87,12 @@ input[type=range]{accent-color:var(--lead);width:min(100%,320px)}
         </div>
       </div>
       <div class="panel">
-        <h2 style="font-size:18px">Flushing time over the tide</h2>
+        <h2 style="font-size:18px">Flushing time over the tide (min, cut at 60)</h2>
         <div class="chart" id="chF"></div>
+      </div>
+      <div class="panel">
+        <h2 style="font-size:18px">Speed with depth, now</h2>
+        <div class="chart" id="chP" style="height:230px"></div>
       </div>
       <div class="panel">
         <h2 style="font-size:18px">Speed inside, around and offshore</h2>
@@ -176,7 +180,7 @@ function start(M, B) {
     const v = (bx.ny - 1 - j) * bx.nx + i, b = boxBed[j * bx.nx + i];
     bp.setXYZ(v, bx.x0 + i * bx.dx, isFinite(b) ? Math.min(b, 0) : 0, -(bx.y0 + j * bx.dx)); }
   bedGeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(bedGeo, new THREE.MeshLambertMaterial({ color: 0x5b5a46, side: THREE.DoubleSide })));
+  scene.add(new THREE.Mesh(bedGeo, new THREE.MeshLambertMaterial({ color: 0x3a3c30, side: THREE.DoubleSide })));
   // Water surface
   const surf = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshBasicMaterial({ color: 0x3aa6b9, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false }));
   surf.rotation.x = -Math.PI / 2; scene.add(surf);
@@ -235,9 +239,9 @@ function start(M, B) {
       if (age[p] > 600 || !sample(x, n, d, vel)) { spawn(p); continue; }
       const [u, v, w] = vel; x += u * h; n += v * h; d = Math.max(0, d - w * h); age[p] += dt * 60;
       P[3 * p] = x; P[3 * p + 1] = n; P[3 * p + 2] = d;
-      const s = Math.hypot(u, v), c = cmap(s), k = 2.5 / Math.max(s, 0.02) * Math.min(s, 0.4);
-      pos.set([x - u * k * 4, -d + w * k * 4, -(n - v * k * 4), x, -d, -n], 6 * p);
-      col.set([c[0] / 400, c[1] / 400, c[2] / 400, c[0] / 255, c[1] / 255, c[2] / 255], 6 * p); }
+      const s = Math.hypot(u, v), c = cmap(s), k = Math.max(40, 0.6 / Math.max(s, 1e-3));
+      pos.set([x - u * k, -d + w * k, -(n - v * k), x, -d, -n], 6 * p);
+      col.set([c[0] / 600, c[1] / 600, c[2] / 600, Math.min(1, c[0] / 200), Math.min(1, c[1] / 200), Math.min(1, c[2] / 200)], 6 * p); }
     trGeo.attributes.position.needsUpdate = true; trGeo.attributes.color.needsUpdate = true;
   }
 
@@ -284,7 +288,7 @@ function start(M, B) {
   const nice = v => { const m = Math.pow(10, Math.floor(Math.log10(v))); return [1, 2, 4, 6, 8, 10].map(k => k * m).find(k => k >= v); };
   function chart(el, lines, cap, unit) {
     const top = Math.max(...lines.flatMap(([v]) => (v || []).filter(x => x != null && isFinite(x))));
-    const yMax = nice(Math.min(cap, isFinite(top) && top > 0 ? top * 1.05 : cap));
+    const yMax = Math.min(cap, nice(isFinite(top) && top > 0 ? top * 1.05 : cap));
     const draw = () => {
       const W = el.clientWidth, H = el.clientHeight, ml = 34, mr = 10, mt = 10, mb = 24;
       const X = t => ml + (W - ml - mr) * (t - tH[0]) / (tH[nT - 1] - tH[0] || 1), Y = v => mt + (H - mt - mb) * (1 - Math.min(v, yMax) / yMax);
@@ -302,9 +306,31 @@ function start(M, B) {
     new ResizeObserver(draw).observe(el);
   }
   const parSpeed = S.parent_u_m_s ? S.parent_u_m_s.map((u, i) => Math.hypot(u, S.parent_v_m_s[i])) : null;
-  chart($('chF'), [[S.flushing_min, '#2fc6a8', 'minutes']], 120, 'Flushing time');
+  chart($('chF'), [[S.flushing_min, '#2fc6a8', '']], 60, 'Flushing time (minutes)');
   chart($('chS'), [[parSpeed, '#9bb9c2', 'open water'], [S.speed_ring_m_s, '#58a6ff', 'around'], [S.speed_inside_m_s, '#ffb547', 'inside']], 0.5, 'Speeds');
   function cursor() { for (const id of ['chF', 'chS']) { const el = $(id), l = $(id + 'c'); if (l && el._X) { const x = el._X(tH[cur]); l.setAttribute('x1', x); l.setAttribute('x2', x); } } }
+
+  // Speed with depth inside the net and around it (1.5–2.5 R), this frame
+  const ring = [], inside = [];
+  for (let j = 0; j < bx.ny; j++) for (let i = 0; i < bx.nx; i++) { const r = Math.hypot(bx.x0 + i * bx.dx, bx.y0 + j * bx.dx), c = j * bx.nx + i;
+    if (r < R) inside.push(c); else if (r >= 1.5 * R && r < 2.5 * R) ring.push(c); }
+  const prof = cells => { const out = []; for (let k = 0; k < bx.nz; k++) { let s = 0, n = 0;
+      for (const c of cells) { const p = k * bx.nx * bx.ny + c, u = A.u[p] + fw * (Bf.u[p] - A.u[p]), v = A.v[p] + fw * (Bf.v[p] - A.v[p]); if (u === u) { s += Math.hypot(u, v); n++; } }
+      out.push(n > cells.length / 4 ? s / n : null); } return out; };
+  const chP = $('chP');
+  function drawProfile() {
+    const W = chP.clientWidth, H = chP.clientHeight, ml = 40, mr = 12, mt = 8, mb = 26, pin = prof(inside), pout = prof(ring);
+    const top = Math.max(0.05, ...pin.concat(pout).filter(v => v != null)), xMax = nice(top * 1.1), dMax = (bx.nz - 1) * bx.dz;
+    const X = v => ml + (W - ml - mr) * v / xMax, Y = d => mt + (H - mt - mb) * d / dMax;
+    let s = `<rect x="${ml}" y="${Y(0)}" width="${W - ml - mr}" height="${Y(ND) - Y(0)}" fill="#ffb547" opacity=".07"/><text x="${ml + 6}" y="${Y(ND) - 5}" style="fill:#ffb547">net bottom ${ND} m</text>`;
+    for (let g = 0; g <= 4; g++) { const v = xMax * g / 4; s += `<line x1="${X(v)}" x2="${X(v)}" y1="${mt}" y2="${H - mb}" stroke="#1d4152"/><text x="${X(v)}" y="${H - 8}" text-anchor="middle">${+v.toPrecision(2)}</text>`; }
+    for (let d = 0; d <= dMax; d += 10) s += `<text x="${ml - 6}" y="${Y(d) + 4}" text-anchor="end">${d} m</text>`;
+    [[pout, '#58a6ff', 'around'], [pin, '#ffb547', 'inside']].forEach(([vals, col, name], n) => { let p = '';
+      vals.forEach((v, k) => { if (v == null) return; p += (p ? 'L' : 'M') + X(v).toFixed(1) + ',' + Y(k * bx.dz).toFixed(1); });
+      s += `<path d="${p}" fill="none" stroke="${col}" stroke-width="2.5"/><text x="${W - mr}" y="${H - mb - 8 - 16 * n}" text-anchor="end" style="fill:${col}">${name}</text>`; });
+    chP.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-label="Speed with depth (m/s)">${s}</svg>`;
+  }
+  new ResizeObserver(drawProfile).observe(chP);
 
   // Farm map
   const mapEl = $('map'), mc = document.createElement('canvas'); mapEl.appendChild(mc);
@@ -338,7 +364,7 @@ function start(M, B) {
   $('time').max = nT - 1;
   function seek(f) { cur = Math.max(0, Math.min(nT - 1, f)); frac = 0; $('time').value = cur; setFrame(); }
   function setFrame() { fA = cur; fB = Math.min(nT - 1, cur + 1); A = decode(fA); Bf = decode(fB); fw = frac;
-    setFigures(cur); paintSlice(); paintSection(); drawMap(); cursor(); }
+    setFigures(cur); paintSlice(); paintSection(); drawMap(); drawProfile(); cursor(); }
   $('time').oninput = e => seek(+e.target.value);
   $('play').onclick = () => { playing = !playing; $('play').textContent = playing ? 'Pause' : 'Play'; };
   $('depth').max = Math.floor(maxD); $('depth').oninput = paintSlice;
