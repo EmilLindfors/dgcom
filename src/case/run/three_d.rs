@@ -164,27 +164,47 @@ impl CaseFile {
                     .into(),
             ));
         }
+        let thin = d.thin_depth_m;
+        let eta0 = state.eta.data.clone();
+        let n_sheared =
+            state.keep_shear(&sigma, |idx| covered[idx] && eta0[idx] - bed[idx] >= thin);
+        // Started from the parent run's state (`boundary.run.start = "run"`):
+        // the mean of its columns is then the reference, as a parent
+        // model's is
+        let from_run = domain
+            .run_start
+            .as_ref()
+            .map(|start| start_from_run(start, mesh, ops, &sigma, bed, thin, &mut state));
+        let in_run =
+            |idx: usize| from_run.as_ref().is_some_and(|(_, columns)| columns[idx]);
+        let mean = match &from_run {
+            Some((_, columns)) if columns.contains(&true) => MeanProfile::of(
+                &state,
+                bed,
+                &sigma,
+                |idx| columns[idx],
+                |t, s| eos.compute_density(t, s, 0.0),
+            )
+            .or(mean),
+            _ => mean,
+        };
         // The reference stratification: the parent's mean profile, or the
         // case's. The nodes no parent covers start exactly in it
         let reference = Arc::new(match &mean {
             Some(mean) => TracerReferenceProfile::from_mean(mean),
             None => d.reference_profile().expect("checked: a profile"),
         });
-        state.fill_tracers(&sigma, bed, |idx| !covered[idx], |z| reference.at(z));
-        let thin = d.thin_depth_m;
-        let eta0 = state.eta.data.clone();
-        let n_sheared =
-            state.keep_shear(&sigma, |idx| covered[idx] && eta0[idx] - bed[idx] >= thin);
+        state.fill_tracers(
+            &sigma,
+            bed,
+            |idx| !covered[idx] && !in_run(idx),
+            |z| reference.at(z),
+        );
         let wet = bed.iter().filter(|&&b| b < 0.0).count();
         notes.push(format!(
             "3D: {ne} elements × {nn} nodes × {nl} levels = {:.2} M points",
             (ne * nn * nl) as f64 / 1e6
         ));
-        // Started from the parent run's state (`boundary.run.start = "run"`)
-        let from_run = domain
-            .run_start
-            .as_ref()
-            .map(|start| start_from_run(start, mesh, ops, &sigma, bed, thin, &mut state));
         notes.push(match &columns {
             Some(_) => format!(
                 "initial T, S from the parent at {n_covered} of {wet} wet nodes (the others its \
@@ -192,19 +212,24 @@ impl CaseFile {
             ),
             None => "initial T, S from three_d.profile".into(),
         });
-        if let Some((started, with_columns)) = from_run {
+        if let Some((started, columns)) = &from_run {
+            let with_columns = columns.iter().filter(|&&c| c).count();
             notes.push(format!(
                 "started from the parent run's η, ū, v̄ at {started} nodes, and from its u, v, \
-                 T, S at this grid's layer depths at {with_columns} of them (the others keep \
-                 the start's T, S under a depth-uniform current)"
+                 T, S at this grid's layer depths at {with_columns} of them{}",
+                match with_columns {
+                    0 => " (a depth-uniform current under the start's T, S)",
+                    _ => " (their mean profile the reference; the others a depth-uniform \
+                          current under it)",
+                }
             ));
         }
 
-        // 3. The open faces' band: to the parent's columns, or the start; a
-        // patch nested in the whole run to the whole run's
-        // ... or nested in another run's (`[boundary.run]`), at this grid's
-        // layer depths; a 2D run has no columns, and the band then relaxes
-        // as without a parent
+        // 3. The open faces' band: to the parent's columns, or the start. A
+        // patch nested in its whole run: to the whole run's columns; a box
+        // nested in a run on another mesh (`[boundary.run]`): to that
+        // run's, at this grid's layer depths. A 2D run has no columns, and
+        // the band then relaxes as without a parent
         let nest = case.run_nesting();
         let in_run = domain
             .run_parent
@@ -657,7 +682,7 @@ impl CaseFile {
 /// moved to ū, v̄: the profile is taken at another grid's depths); without
 /// columns there (a 2D run, or dry in it) a depth-uniform current under the
 /// tracers `state` has. A thinner column takes the level, at rest. Returns
-/// the nodes started and those with columns.
+/// the number of nodes started and, per node, whether it took columns.
 fn start_from_run(
     start: &RunParent,
     mesh: &crate::mesh::Mesh2D,
@@ -666,11 +691,11 @@ fn start_from_run(
     bed: &[f64],
     thin: f64,
     state: &mut Solution3D,
-) -> (usize, usize) {
+) -> (usize, Vec<bool>) {
     let (nn, nl) = (ops.n_nodes, sigma.n_levels());
     let (mut u, mut v, mut temp, mut salt) =
         (vec![0.0; nl], vec![0.0; nl], vec![0.0; nl], vec![0.0; nl]);
-    let (mut started, mut with_columns) = (0, 0);
+    let (mut started, mut with_columns) = (0, vec![false; bed.len()]);
     for (idx, &b) in bed.iter().enumerate() {
         let Some((eta, (ubar, vbar))) = start.state_at(idx, 0.0, b) else {
             continue;
@@ -704,7 +729,7 @@ fn start_from_run(
             salt: &mut salt,
         };
         if start.column(&ctx, sigma, out) {
-            with_columns += 1;
+            with_columns[idx] = true;
             let (du, dv) = (
                 ubar - sigma.depth_average(&u),
                 vbar - sigma.depth_average(&v),

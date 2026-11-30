@@ -21,11 +21,14 @@
 //!   viscosity, wetting and drying;
 //! - still-water, harmonic-tide and tidal-atlas open boundaries, a level
 //!   and current from a time series (a parent's cell or a current meter,
-//!   `[boundary.series]`), and nesting in a parent ocean model (NetCDF, with
-//!   the `netcdf` feature);
+//!   `[boundary.series]`), nesting in a parent ocean model (NetCDF, with
+//!   the `netcdf` feature), and nesting in another dgcom run on any mesh
+//!   (`[boundary.run]`, started from its state if asked);
 //! - a weather model's wind and pressure, with the inverse-barometer level
 //!   at the open boundaries (NetCDF);
-//! - snapshot, VTK, NetCDF and station output, the stations scored
+//! - snapshot (the whole state, and regions of it in files of their own
+//!   at their own interval, `[[output.region]]`), VTK, NetCDF and station
+//!   output, the stations scored
 //!   against tide gauges, and scored again from a finished run's records
 //!   without the run (`dgcom score`, [`CaseFile::score`]);
 //! - a 3D run (`[three_d]`): σ-layers under the depth mean, started from

@@ -138,7 +138,8 @@ result, with the bed L2-projected from the same model:
 uv run scripts/gmsh_coastline_mesh.py [coast=200] [far=1500] [dist=6000] \
     [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat] \
     [farm_size=50] [farm_radius=1000] [rivers=<file>] [river_size=50] \
-    [river_radius=1000] [river_min_water=2·river_size] [out=data/froya_coast.msh]
+    [river_radius=1000] [river_min_water=2·river_size] [keep=lon,lat] \
+    [keep_size=25] [keep_radius=1000] [out=data/froya_coast.msh]
 cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh lts=8
 ```
 
@@ -172,6 +173,21 @@ cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh lts=8
     `river_min_water` is filled, so estuaries and fjord heads stay open.
   - **Coastline:** resampled at the local size, equally spaced in
     `∫ ds / size`.
+- **The coast kept as it is around a point.** `keep=lon,lat` (several:
+  `;` between them): within `keep_radius` of it, land down to
+  `keep_min_land` wide stays (default `2·keep_size`), water down to
+  `keep_min_water` stays open, islands of `keep_min_island` or more are
+  kept (default `keep_min_land²`), and the size is `keep_size`, growing
+  beyond the radius as from a river mouth. Land that reaches out of the
+  radius is kept whole to twice the radius, so an island is not cut at the
+  circle. For the parent of a nested box (`docs/nesting-in-a-run.md`): the
+  islands that shape the flow at the box's faces must be in the parent's
+  mesh. The Mausund box's default mesh has open water where the tip of
+  Kattholmen's island is, 150–300 m wide and 100 m from the farm's frame;
+  `keep=8.6790,63.8710 keep_radius=1300 keep_size=40 keep_min_land=50
+  keep_min_water=50 keep_min_island=2000` keeps it and the islets around
+  the farm (19 islands in the box against 9; 8,135 quads with
+  `farm_size=20 farm_radius=220`).
 - **Check.** Every quad must be convex and oriented like the rest (Laplace
   smoothing can fold elements). The script prints the shortest edges and
   the largest corner angle.

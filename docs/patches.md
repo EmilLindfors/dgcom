@@ -9,6 +9,10 @@ Nested in the whole run's own output, it replays that run inside the cut.
 So one whole run gives a reference, and every variant after it costs a
 patch's run.
 
+A patch keeps the whole run's elements. A box on a mesh of its own (finer,
+another order, another σ-grid) nests in a run the same way, with the run's
+state interpolated at its nodes: `docs/nesting-in-a-run.md`.
+
 The measurements below are from 2026-11-28 (`notes/case-files.md`, P8.14),
 on the laptop's CPU with 24 threads.
 
