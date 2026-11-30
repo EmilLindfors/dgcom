@@ -80,6 +80,7 @@ fn balanced(fx: &Fixture, metric: MetricForm) -> BalancedReference {
         RHO0,
         RHO0,
         fx.min_column_depth,
+        fx.subcell_depth,
         metric,
         fx.fields.as_ref(),
     )
@@ -111,6 +112,7 @@ fn cpu_momentum(
         g: G,
         rho0: RHO0,
         min_column_depth: fx.min_column_depth,
+        subcell_depth: fx.subcell_depth,
         vertical_advection: VerticalAdvection::LimitedAkima,
         momentum_advection_form: MomentumAdvectionForm::Split,
         momentum_vertical_advection: VerticalAdvection::Centred,
@@ -248,16 +250,20 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
     let fx = Fixture::new(case.shape);
     let ne = fx.n_elements();
     let coriolis = case.coriolis();
-    let thin = (0..ne)
-        .filter(|&k| {
-            (k * NN..(k + 1) * NN)
-                .any(|idx| fx.state.eta.data[idx] - fx.bathymetry.data[idx] < fx.min_column_depth)
-        })
-        .count();
+    let below = |depth: f64| {
+        (0..ne)
+            .filter(|&k| {
+                (k * NN..(k + 1) * NN)
+                    .any(|idx| fx.state.eta.data[idx] - fx.bathymetry.data[idx] < depth)
+            })
+            .count()
+    };
+    let (thin, subcells) = (below(fx.min_column_depth), below(fx.subcell_depth));
     println!(
-        "{}: {ne} P{ORDER} elements ({thin} with a thin column) × {LEVELS} levels, {:?} metric, \
-         {}{}",
+        "{}: {ne} P{ORDER} elements ({thin} with a thin column, {} on the subcells without one) \
+         × {LEVELS} levels, {:?} metric, {}{}",
         case.label,
+        subcells - thin,
         case.metric,
         match (&fx.profile, case.balanced) {
             (Some(_), _) => "about a reference profile",

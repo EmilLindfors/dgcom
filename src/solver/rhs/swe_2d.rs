@@ -145,6 +145,9 @@ pub struct SWE2DRhsConfig<'a, BC: SWEBoundaryCondition2D> {
     /// too, e.g. to measure their accuracy on wet flow; which nodes are dry
     /// is still decided by `h_dry` alone.
     pub subcell_depth: Option<f64>,
+    /// `WetDry`: what the subcells reconstruct between the nodes (the state,
+    /// by default).
+    pub subcell_reconstruction: super::SubcellReconstruction,
 }
 
 impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
@@ -162,6 +165,7 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
             viscosity: None,
             h_dry: crate::solver::WetDryConfig::DEFAULT_H_DRY,
             subcell_depth: None,
+            subcell_reconstruction: super::SubcellReconstruction::State,
         }
     }
 
@@ -285,6 +289,16 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     pub fn with_subcell_depth(mut self, depth: f64) -> Self {
         assert!(depth >= 0.0, "subcell depth must be non-negative");
         self.subcell_depth = Some(depth);
+        self
+    }
+
+    /// What the `WetDry` subcells reconstruct between the nodes (see
+    /// [`super::SubcellReconstruction`]).
+    pub fn with_subcell_reconstruction(
+        mut self,
+        reconstruction: super::SubcellReconstruction,
+    ) -> Self {
+        self.subcell_reconstruction = reconstruction;
         self
     }
 

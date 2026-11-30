@@ -44,7 +44,11 @@
 //! viscosity once per step keeps the step start's tendency on the device and
 //! adds it at every stage (4.5j; global steps only, as on the CPU). Not yet
 //! on the device:
-//! the conservative momentum form, the constant-depth pressure gradient;
+//! the conservative momentum form, the constant-depth pressure gradient, the
+//! first-order shore flux (`Hydrostatic3D::with_first_order_shore_flux`: the
+//! 2D kernel's subcells that reconstruct the bed alone, and the depth-mean
+//! force with the interfaces' depths in every element on the subcells;
+//! `notes/gpu.md`, Parked);
 //! [`Model3D::new`] refuses them by name.
 //!
 //! As `Simulation3D`'s model ([`RunModel3D`], 4.5c) it runs the step's
@@ -1090,6 +1094,9 @@ where
         if physics.pressure_gradient != PressureGradientForm::SigmaPairs {
             return refuse("the constant-depth pressure gradient");
         }
+        if physics.first_order_shore_flux() {
+            return refuse("the first-order shore flux (`with_first_order_shore_flux`)");
+        }
         for (name, bc) in [("T", &physics.temp_bc), ("S", &physics.salt_bc)] {
             if bc.device_form().is_none() {
                 return Err(format!("{name}'s boundary condition has no device form"));
@@ -1470,6 +1477,7 @@ where
                 g: p.g,
                 rho0: p.rho0,
                 min_column_depth: thin,
+                subcell_depth: p.subcell_depth(),
             },
         ));
         let viscosity = cuda(Viscosity3D::new(

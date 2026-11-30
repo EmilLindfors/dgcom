@@ -730,6 +730,19 @@ fn subtract_face_lift_levels(
     }
 }
 
+/// Probe (P1.3): the layers of a subcell element take their shares of the
+/// central flux of the column transports, not of the pass's interface flux.
+#[cfg(test)]
+pub(crate) static PROBE_CENTRAL_SHARES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn central_shares() -> bool {
+    #[cfg(test)]
+    return PROBE_CENTRAL_SHARES.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
 /// The barotropic side of one baroclinic step, as the layer transports need
 /// it: `DU_avg2` and the rate of the free surface over the step.
 #[derive(Clone, Copy)]
@@ -954,7 +967,7 @@ impl LayerTransport {
                     .all(|f| f.is_finite())
             });
             subcell_elements[k] = pass || (k * nn..(k + 1) * nn).any(thin);
-            fallback[k] = subcell_elements[k] && !pass;
+            fallback[k] = subcell_elements[k] && (!pass || central_shares());
         }
         let subcell_elements: &[bool] = subcell_elements;
         for k in elements.iter().filter(|&k| subcell_elements[k]) {
@@ -1087,7 +1100,7 @@ impl LayerTransport {
                     sub_k.fill(0.0);
                     return;
                 }
-                let pass = barotropic.and_then(|b| {
+                let pass = barotropic.filter(|_| !central_shares()).and_then(|b| {
                     let fluxes = &b.subcell[k * n_sub..(k + 1) * n_sub];
                     fluxes.iter().all(|f| f.is_finite()).then_some(fluxes)
                 });

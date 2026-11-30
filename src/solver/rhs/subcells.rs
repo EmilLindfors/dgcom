@@ -25,7 +25,10 @@
 //! direction `dir` (0: r-lines, nodes `line · n₁ + a`; 1: s-lines, nodes
 //! `a · n₁ + line`).
 
+use crate::mesh::Mesh2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
+use crate::solver::rhs::swe_2d_split_form::{SWESide2D, reconstruct_subcell_bed};
+use crate::types::ElementIndex;
 
 /// Number of interior subcell interfaces of an element with `n_1d` nodes per
 /// direction: `n₁ − 1` per line, `n₁` lines, two directions.
@@ -113,10 +116,158 @@ pub fn line_metric(
     false
 }
 
+/// The first interior node of the neighbour across `face` of element `k` on
+/// the GLL line through its face node `fi`, as `(element · n_nodes + node)`,
+/// and its distance from the face in `k`'s reference coordinate: the outer
+/// neighbour of the end subcell's reconstruction in the 2D wet/dry kernel.
+/// `None` at a boundary.
+/// Whether the 2D wet/dry kernel moves an element whose columns are
+/// `depths` deep on its GLL subcells: one of them shallower than its
+/// `subcell_depth` (`SWE2DRhsConfig::subcells`; `f64::NEG_INFINITY` for a
+/// formulation without subcells). A 3D model's layers move through the
+/// subcell interfaces of such an element with their shares of the
+/// barotropic flux (`LayerTransport::subcell_elements`), and the force and
+/// the step's bound treat it as a shore element
+/// ([`crate::solver::rhs::baroclinic`]).
+pub fn on_subcells(depths: impl IntoIterator<Item = f64>, subcell_depth: f64) -> bool {
+    depths.into_iter().any(|depth| depth < subcell_depth)
+}
+
+pub fn outer_neighbour(
+    mesh: &Mesh2D,
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    face: usize,
+    fi: usize,
+) -> Option<(usize, f64)> {
+    let n1 = ops.n_1d;
+    // Element height normal to a face at a face node, in physical units / 2
+    let height = |e: usize, f: usize, fi: usize, node: usize| {
+        let element = geom.element_geometry(e);
+        if element.affine {
+            element.metric.det_j / element.faces[f].1
+        } else {
+            geom.jacobian(e, node) / geom.surface_jacobian(e, f, fi)
+        }
+    };
+    mesh.neighbor(ElementIndex::new(k), face).map(|nb| {
+        let nb_node = ops.face_nodes[nb.face][n1 - 1 - fi];
+        // One node into the neighbour, normal to its face
+        let inner = match nb.face {
+            0 => nb_node + n1,
+            1 => nb_node - 1,
+            2 => nb_node - n1,
+            _ => nb_node + 1,
+        };
+        let own_node = ops.face_nodes[face][fi];
+        let distance = (ops.nodes_1d[1] - ops.nodes_1d[0])
+            * height(nb.element, nb.face, n1 - 1 - fi, nb_node)
+            / height(k, face, fi, own_node);
+        (nb.element * ops.n_nodes + inner, distance)
+    })
+}
+
+/// The depth of water on each side of every interior subcell interface of
+/// element `k` that the 2D wet/dry kernel's mass flux moves with that
+/// side's velocity where its subcells are first order in the departure from
+/// rest ([`crate::solver::rhs::SubcellReconstruction::Bed`]):
+/// `out[slot] = [h*_a, h*_b]` for the interface between the line's nodes `a`
+/// and `a + 1`.
+///
+/// The kernel gives every subcell its node's free surface and velocity over
+/// a bed with the limited slope of the nodes' beds
+/// ([`reconstruct_subcell_bed`]), and takes the hydrostatic reconstruction
+/// of the two face states at the interface (Audusse et al. 2004),
+/// `h* = max(0, η − max(B_a, B_b))` with the two face beds. Its HLL mass
+/// flux is then, for a small departure from rest,
+///
+/// ```text
+///     F̂ = m·½(h*_a u_a + h*_b u_b) − ½ |m| √(g h*) (η_b − η_a),
+/// ```
+///
+/// linear in the two nodes' velocities and free surfaces. The depths here
+/// are the `h*` of that flux, at the free surface `eta` over the bed `bed`
+/// (`[element][node]`, the whole mesh: an end subcell's slope reads the
+/// neighbour element's first node), zero for a side the kernel takes as dry
+/// (at or below `h_min`). At rest the two sides' are equal: the smaller of
+/// the two face depths, zero beside a dry node.
+#[allow(clippy::too_many_arguments)]
+pub fn interface_depths(
+    mesh: &Mesh2D,
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    eta: &[f64],
+    bed: &[f64],
+    h_min: f64,
+    out: &mut [[f64; 2]],
+) {
+    let (n1, nn) = (ops.n_1d, ops.n_nodes);
+    let (w, xi) = (&ops.weights_1d, &ops.nodes_1d);
+    let side = |flat: usize| SWESide2D {
+        h: eta[flat] - bed[flat],
+        u: 0.0,
+        v: 0.0,
+        b: bed[flat],
+    };
+    let mut faces = [(SWESide2D::default(), SWESide2D::default()); 16];
+    for dir in 0..2 {
+        for line in 0..n1 {
+            // Line ends on faces 3/1 (r-lines) and 0/2 (s-lines); faces 2
+            // and 3 list their nodes in reverse
+            let (rev, fwd) = (n1 - 1 - line, line);
+            let ends = if dir == 0 {
+                [(3, rev), (1, fwd)]
+            } else {
+                [(0, fwd), (2, rev)]
+            }
+            .map(|(face, fi)| outer_neighbour(mesh, ops, geom, k, face, fi));
+            let node = |a: usize| k * nn + line_node(n1, dir, line, a);
+            let mut x_left = -1.0;
+            for a in 0..n1 {
+                let q = side(node(a));
+                let x_right = x_left + w[a];
+                let left = if a > 0 {
+                    Some((side(node(a - 1)), xi[a - 1]))
+                } else {
+                    ends[0].map(|(flat, d)| (side(flat), -1.0 - d))
+                };
+                let right = if a + 1 < n1 {
+                    Some((side(node(a + 1)), xi[a + 1]))
+                } else {
+                    ends[1].map(|(flat, d)| (side(flat), 1.0 + d))
+                };
+                faces[a] = match (left, right) {
+                    (Some((l, x_l)), Some((r, x_r))) => {
+                        reconstruct_subcell_bed([l, q, r], [x_l, xi[a], x_r], (x_left, x_right))
+                    }
+                    _ => (q, q),
+                };
+                x_left = x_right;
+            }
+            for a in 0..n1 - 1 {
+                let (q_a, q_b) = (faces[a].1, faces[a + 1].0);
+                let b_face = q_a.b.max(q_b.b);
+                let star = |q: SWESide2D| (q.h + q.b - b_face).max(0.0);
+                let (h_a, h_b) = (star(q_a), star(q_b));
+                let closed = h_a <= h_min && h_b <= h_min;
+                let carried = |q: SWESide2D, h_star: f64| {
+                    if closed || q.h <= h_min || h_star <= h_min {
+                        0.0
+                    } else {
+                        h_star
+                    }
+                };
+                out[subcell_slot(n1, dir, line, a)] = [carried(q_a, h_a), carried(q_b, h_b)];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::Mesh2D;
 
     #[test]
     fn slots_cover_every_interface_once() {

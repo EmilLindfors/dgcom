@@ -226,6 +226,7 @@ impl Case {
             RHO0,
             rho_ref,
             0.0,
+            f64::NEG_INFINITY, // no subcells
             form,
             metric,
             None,

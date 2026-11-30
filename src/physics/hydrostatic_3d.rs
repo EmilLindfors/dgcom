@@ -86,10 +86,11 @@ use crate::solver::SWESolution2D;
 use crate::solver::core::blocks::{
     Blocks, Neighbourhood, for_each_block, reduce_blocks, update_with,
 };
+use crate::solver::rhs::subcells::on_subcells;
 use crate::solver::rhs::{
     AdvectedTracer, BalancedReference, BarotropicFlux, Boundaries3D, Exterior3D,
     ExtrapolationTracerBC3D, HorizontalViscosity3D, LayerTransport, MetricForm,
-    MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig,
+    MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig, ShorePairing,
     TracerBoundaryCondition3D, VerticalAdvection, ViscosityScratch3D, apply_coriolis_3d,
     apply_horizontal_viscosity_3d, apply_momentum_transport_3d, apply_w_point_transport_3d,
     compute_momentum_rhs_3d, compute_transport_rhs_3d, element_dt_viscous_swe_2d,
@@ -237,6 +238,10 @@ where
     /// The reference at the levels of the last stage's kernel (allocated on
     /// first use), and the elements the pressure gradient needs it on.
     reference_fields: Mutex<(ReferenceFields, Neighbourhood)>,
+    /// The flux through a shore element's subcell interfaces that the
+    /// anomaly's depth-mean force is the adjoint of (see
+    /// [`Self::with_first_order_shore_flux`]).
+    pub shore_pairing: ShorePairing,
 }
 
 /// The implicit part of `Ω` of [`Hydrostatic3D`]'s last 3D stage (see
@@ -391,6 +396,10 @@ impl TimeStepLimits {
 /// takes of the reference's waves along sloping levels
 /// ([`Hydrostatic3D::SLOPING_LEVEL_MARGIN`]).
 const SLOPING_LEVEL_MARGIN: f64 = 0.85;
+
+/// [`Hydrostatic3D::SUBCELL_DEPTH_RATIO`], for code that does not name a
+/// model's type: the 2D kernel's subcell depth over the thin depth.
+pub const SUBCELL_DEPTH_RATIO: f64 = 2.0;
 
 /// How far from setting the step an element's bound on its sloping levels'
 /// frequency has to be for the frequency not to be measured: the bound is
@@ -619,7 +628,68 @@ where
             reference_profile: None,
             automatic_reference_profile: true,
             reference_fields: Mutex::new((ReferenceFields::default(), Neighbourhood::default())),
+            shore_pairing: ShorePairing::default(),
         }
+    }
+
+    /// The barotropic exchange of the shore elements (those on the 2D
+    /// kernel's subcells: a column shallower than
+    /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths) made skew about rest, so
+    /// that a stratification at rest in its reference
+    /// ([`Self::with_reference_profile`]) holds there over a steep bed
+    /// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
+    /// barotropic exchange"). Off by default. Two things change:
+    ///
+    /// - the barotropic pass moves the water of the subcell elements with
+    ///   subcells that are first order in the departure from rest: the
+    ///   node's free surface and velocity over a bed with the limited slope
+    ///   of the nodes' beds
+    ///   ([`crate::solver::SubcellReconstruction::Bed`], set on the 2D
+    ///   module: its mass flux through a subcell interface is then the
+    ///   adjoint of its pressure force, less the Riemann flux's
+    ///   dissipation). With the limited slopes of the free surface and the
+    ///   velocity (the default, second order on smooth flow) it is not, and
+    ///   the free surface that answers the stratification's depth-mean force
+    ///   does work on the flow: a shore element of the unsmoothed Frøya
+    ///   coastline grew at rest, e-folding 2.1 h;
+    /// - the stratification's depth-mean force along a subcell interface is
+    ///   the adjoint of that flux, each column's velocity with the depth the
+    ///   2D kernel's hydrostatic reconstruction leaves at the interface
+    ///   ([`ShorePairing::InterfaceDepths`]), not with its own depth.
+    ///
+    /// The shore elements are those on the 2D kernel's subcells, with this
+    /// switch or without ([`Self::subcell_depth`]).
+    ///
+    /// A 2D model run on its own is not touched (its subcells reconstruct
+    /// the state unless it is told otherwise). The price is the accuracy of
+    /// the depth-mean flow in the subcell elements of a 3D run: first order
+    /// there, with the Riemann flux's dissipation on the nodes' own
+    /// differences.
+    ///
+    /// Not covered: an interface to a thin column that holds water beside
+    /// deep ones, which the scheme leaves without tangent or force. The
+    /// rest state grows slowly there with this switch too (measured from a
+    /// thin depth of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m
+    /// columns beside 150 m at 1 m; the doc's section has the numbers).
+    ///
+    /// `false` takes back what `true` set and leaves a model it was never on
+    /// in as it is (its 2D module's reconstruction included).
+    pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
+        use crate::solver::SubcellReconstruction;
+        if on {
+            let h_min = self.swe_physics.equation.h_min.meters();
+            self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
+            self.shore_pairing = ShorePairing::InterfaceDepths { h_min };
+        } else if self.first_order_shore_flux() {
+            self.swe_physics.subcell_reconstruction = SubcellReconstruction::State;
+            self.shore_pairing = ShorePairing::ColumnTransports;
+        }
+        self
+    }
+
+    /// Whether [`Self::with_first_order_shore_flux`] is on.
+    pub fn first_order_shore_flux(&self) -> bool {
+        self.shore_pairing != ShorePairing::ColumnTransports
     }
 
     /// The reference stratification `profile`: a horizontally uniform
@@ -834,7 +904,7 @@ where
     /// subcells up to twice the thin depth the column rebuilds its shear in
     /// the element's finite-volume transport, and the DG terms meet it with
     /// half the contrast and a profile of its own.
-    pub const SUBCELL_DEPTH_RATIO: f64 = 2.0;
+    pub const SUBCELL_DEPTH_RATIO: f64 = SUBCELL_DEPTH_RATIO;
 
     /// 3D wetting and drying: columns shallower than `depth` (m), down to dry
     /// nodes, are thin (Warner et al. 2013, ROMS's `Dcrit` masks):
@@ -949,6 +1019,7 @@ where
             self.rho0,
             self.rho0,
             self.min_column_depth,
+            self.subcell_depth(),
             self.metric_form(),
             reference.as_ref(),
         )));
@@ -964,6 +1035,7 @@ where
         state: &Solution3D,
         elements: Blocks,
     ) {
+        fields.shore = self.shore_pairing;
         fields.fill(
             profile,
             |t, s| self.eos.compute_density(t, s, 0.0),
@@ -997,6 +1069,7 @@ where
             .expect("Failed to lock reference_fields");
         let reference = self.active_reference().map(|profile| {
             let (fields, _) = &mut *guard;
+            fields.shore = self.shore_pairing;
             crate::profiling::scope("3d: reference", || {
                 fields.fill(
                     profile,
@@ -1603,6 +1676,7 @@ where
             g: self.g,
             rho0: self.rho0,
             min_column_depth: self.min_column_depth,
+            subcell_depth: self.subcell_depth(),
             vertical_advection: self.vertical_advection,
             momentum_advection_form: self.momentum_advection_form,
             momentum_vertical_advection: self.momentum_vertical_advection,
@@ -1816,6 +1890,7 @@ where
                 .expect("Failed to lock reference_fields");
             let reference = self.active_reference().map(|profile| {
                 let (fields, _) = &mut *fields;
+                fields.shore = self.shore_pairing;
                 crate::profiling::scope("3d: reference", || {
                     fields.fill(
                         profile,
@@ -2088,9 +2163,12 @@ where
         needed: f64,
         scratch: &mut [f64],
     ) -> f64 {
-        // A thin column: the barotropic pass's flow, on the bound
+        // An element on the subcells (a thin column, or one under twice the
+        // thin depth): the barotropic pass's flow, on the bound
         let nn = state.n_nodes;
-        let any_thin = (0..nn).any(|i| self.is_thin(state, k * nn + i));
+        let depth = |i: usize| state.eta.data[k * nn + i] - self.bathymetry.data[k * nn + i];
+        let any_thin = (0..nn).any(|i| self.is_thin(state, k * nn + i))
+            || on_subcells((0..nn).map(depth), self.subcell_depth());
         let limit = sloping_level_limit(scheme);
         if let Some(dt) = sloping_level_step_unmeasured(rate, any_thin, limit, needed) {
             return dt;
@@ -2104,11 +2182,12 @@ where
                 &self.sigma,
                 self.g / self.rho0,
                 self.min_column_depth,
+                self.subcell_depth(),
                 self.metric_form(),
                 k,
                 scratch,
             )
-            .expect("no thin column");
+            .expect("not on the subcells");
         limit / frequency
     }
 
@@ -2161,12 +2240,14 @@ where
         let sloping_levels = reference.map_or(0.0, |fields| {
             fields.sloping_level_rate(
                 state,
+                &self.mesh,
                 &self.ops,
                 &self.geom,
                 &self.bathymetry,
                 &self.sigma,
                 self.g / self.rho0,
                 self.min_column_depth,
+                self.subcell_depth(),
                 self.metric_form(),
                 k,
                 scratch,
@@ -2582,6 +2663,28 @@ where
             );
         });
         *advection_of = Some(flow_fingerprint(state));
+    }
+}
+
+impl<EOS, MIX, BC> Hydrostatic3D<EOS, MIX, BC>
+where
+    EOS: EquationOfState,
+    MIX: VerticalMixing,
+    BC: SWEBoundaryCondition2D,
+{
+    /// The depth (m) below which a column puts its element on the 2D
+    /// kernel's subcells (`SWE2DRhsConfig::subcells`: in a 3D model
+    /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths; `f64::NEG_INFINITY` if the
+    /// 2D module has no subcells). Such an element moves its layers through
+    /// the subcell interfaces with their barotropic shares, thin or not, so
+    /// the force has no term between the pairs of its nodes and the step's
+    /// bound is the subcell interfaces' there
+    /// ([`crate::solver::rhs::subcells::on_subcells`]).
+    pub fn subcell_depth(&self) -> f64 {
+        self.swe_physics
+            .rhs_config()
+            .subcells()
+            .map_or(f64::NEG_INFINITY, |(depth, _)| depth)
     }
 }
 

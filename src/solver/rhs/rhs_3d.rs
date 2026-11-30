@@ -53,6 +53,10 @@ pub struct Rhs3DConfig<'a> {
     pub rho0: f64,
     /// Columns shallower than this (m) are thin (3D wetting and drying).
     pub min_column_depth: f64,
+    /// An element with a column shallower than this (m) is on the 2D
+    /// kernel's subcells (`Hydrostatic3D::subcell_depth`): no pressure
+    /// gradient between the pairs of its nodes.
+    pub subcell_depth: f64,
     /// Reconstruction of the tracers at the σ-surfaces.
     pub vertical_advection: VerticalAdvection,
     /// Form of the horizontal momentum advection within the elements.
@@ -110,6 +114,7 @@ pub fn compute_momentum_rhs_3d(rhs: &mut Solution3D, state: &Solution3D, config:
         config.rho0,
         config.rho0, // baroclinic-only PGF
         config.min_column_depth,
+        config.subcell_depth,
         config.pressure_gradient,
         config.metric,
         config.reference,
@@ -187,7 +192,12 @@ pub fn compute_transport_rhs_3d(
         config.vertical_advection,
         config.elements,
     );
-    if let Some(reference) = config.reference {
+    // (probes: bit 3 of `PROBE_FORCE` leaves the reference to the conservative
+    // advection alone)
+    if let Some(reference) = config
+        .reference
+        .filter(|_| !super::baroclinic::probe_no_tangent())
+    {
         let start = crate::profiling::start();
         add_reference_advection(
             [&mut rhs.temp, &mut rhs.salt],
