@@ -1155,6 +1155,110 @@ file = \"parent.nc\"
         }
     }
 
+    /// `[boundary.run]`: nested in a dgcom run. One of the external states;
+    /// its defaults; a start from the run needs no ramp; every entry names
+    /// the same run. A patch in its whole run is the same nesting on every
+    /// open face.
+    #[test]
+    fn a_run_is_one_external_state() {
+        let with = |b: &str| format!("{MINIMAL}\n[[boundary]]\ntag = \"open\"\n{b}\n");
+        let case = parse(&with("[boundary.run]\nfile = \"parent.dgsnap\"")).unwrap();
+        case.validate().unwrap();
+        let run = case.boundaries[0].run.as_ref().unwrap();
+        assert_eq!((run.band_km, run.band_minutes), (1.0, 30.0));
+        assert_eq!((run.transport_scaling, run.max_gap_km), (1.0, 1.0));
+        assert_eq!((run.start, run.ramp()), (RunStart::Rest, 1.0));
+        assert_eq!(case.spinup_hours(), 1.0);
+        assert_eq!(case.boundaries[0].inverse_barometer_fraction(), 0.0);
+        let nest = case.run_nesting().unwrap();
+        assert_eq!(nest.tags, Some(vec![SideTag::Open]));
+        assert!(!nest.from_run);
+
+        let from_run = "[boundary.run]\nfile = \"parent.dgsnap\"\nstart = \"run\"";
+        let case = parse(&with(from_run)).unwrap();
+        let nest = case.run_nesting().unwrap();
+        assert!(nest.from_run);
+        assert_eq!(nest.ramp_hours, 0.0);
+        assert_eq!(case.spinup_hours(), 0.0);
+
+        // A patch in its whole run: every open face, on the run's own mesh
+        let patch = format!(
+            "{MINIMAL}\n[mesh.patch]\nelement = 1\nradius_km = 0.3\nwhole_run = \"whole.dgsnap\"\n"
+        );
+        let nest = parse(&patch).unwrap().run_nesting().unwrap();
+        assert_eq!((nest.tags, nest.band_km), (None, 1.0));
+        assert_eq!(parse(MINIMAL).unwrap().run_nesting(), None);
+
+        let other = "\n[[boundary]]\ntag = \"tidal\"\n[boundary.run]\nfile = \"other.dgsnap\"";
+        for (text, says) in [
+            (
+                with("still = {}\n[boundary.run]\nfile = \"parent.dgsnap\""),
+                "exactly one",
+            ),
+            (
+                with("[boundary.run]\nfile = \"parent.dgsnap\"\ntransport_scaling = 0.5"),
+                "transport_scaling",
+            ),
+            (
+                with("[boundary.run]\nfile = \"parent.dgsnap\"\nramp_hours = -1.0"),
+                "ramp_hours",
+            ),
+            (
+                with(&format!("[boundary.run]\nfile = \"parent.dgsnap\"{other}")),
+                "must be the same",
+            ),
+        ] {
+            let err = match parse(&text) {
+                Err(e) => e,
+                Ok(case) => case.validate().unwrap_err().to_string(),
+            };
+            assert!(err.contains(says), "{says}: {err}");
+        }
+    }
+
+    /// `[[output.region]]`: a named box with an interval that divides the
+    /// fields', on a placed mesh; the run lands on the finest interval.
+    #[test]
+    fn a_region_has_a_name_a_box_and_an_interval_that_divides_the_fields() {
+        let placed = MINIMAL.replace(
+            "[mesh.rectangle]",
+            "[mesh]\norigin = { lat = 63.0, lon = 8.0 }\n[mesh.rectangle]",
+        );
+        let with = |name: &str, interval: f64| {
+            format!(
+                "{placed}\n[output]\ninterval_minutes = 60.0\nstation_interval_minutes = 10.0\n\
+                 [[output.region]]\nname = {name:?}\nbbox = [7.9, 62.9, 8.1, 63.1]\n\
+                 interval_minutes = {interval:?}\n"
+            )
+        };
+        let case = parse(&with("pen", 2.0)).unwrap();
+        case.validate().unwrap();
+        assert_eq!(case.output.frame_interval(), 2.0);
+        assert_eq!(case.output.landing_interval(), 2.0);
+        assert_eq!(parse(MINIMAL).unwrap().output.landing_interval(), 60.0);
+        for (text, says) in [
+            (with("a pen", 2.0), "letters, digits"),
+            (with("pen", 7.0), "whole multiple"),
+            (with("pen", 120.0), "whole multiple"),
+            (with("pen", 4.0), "of one another"),
+            (
+                with("pen", 2.0).replace("[7.9, 62.9, 8.1, 63.1]", "[8.1, 62.9, 7.9, 63.1]"),
+                "west, south, east, north",
+            ),
+            (
+                with("pen", 2.0).replace("[mesh]\norigin = { lat = 63.0, lon = 8.0 }\n", ""),
+                "placed mesh",
+            ),
+        ] {
+            let err = parse(&text)
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(says), "{says}: {err}");
+        }
+    }
+
     #[test]
     fn local_time_stepping_has_at_most_sixteen_levels() {
         let ok = format!(
