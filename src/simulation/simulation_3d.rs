@@ -4568,9 +4568,21 @@ mod tests {
             .collect();
         // DGRS_SEED_STATE=1: the departure in the state's own coordinates,
         // the thin columns' unknowns included (which the pseudo-energy does
-        // not weigh)
+        // not weigh), with ū, v̄ the layers' depth means (a state the mode
+        // splitter takes as it is)
         let mut departure = if env_or("DGRS_SEED_STATE", 0.0) != 0.0 {
-            random
+            let mut departure = random;
+            let (nl, n2) = (rest.n_levels, rest.n_elements * rest.n_nodes);
+            let field = n2 * nl;
+            let d_sigma = physics.sigma.d_sigma();
+            for f in 0..2 {
+                for idx in 0..n2 {
+                    let column = &departure[f * field + idx * nl..][..nl];
+                    let mean: f64 = column.iter().zip(d_sigma).map(|(u, d)| u * d).sum();
+                    departure[4 * field + (f + 1) * n2 + idx] = mean;
+                }
+            }
+            departure
         } else {
             coords.departure_of(&coords.energy_of(&coords.departure_of(&random)))
         };
@@ -4637,11 +4649,11 @@ mod tests {
                 let depth = rest.eta.data[idx] - physics.bathymetry.data[idx];
                 for l in 0..nl {
                     let i = idx * nl + l;
-                    let dt = (state.temp[i] - rest.temp[i]).abs();
+                    let delta_t = (state.temp[i] - rest.temp[i]).abs();
                     if depth < physics.min_column_depth {
-                        thin_t = thin_t.max(dt);
+                        thin_t = thin_t.max(delta_t);
                     } else {
-                        deep_t = deep_t.max(dt);
+                        deep_t = deep_t.max(delta_t);
                         speed = speed.max(state.u[i].hypot(state.v[i]));
                     }
                 }
@@ -7325,8 +7337,8 @@ mod tests {
     /// and close to it. One interface: exact, `c₁² = g′ ζ (D − ζ)/D`. A
     /// constant `N` on 10 to 40 levels: 2.0–2.6 % above. The runs' summer
     /// pycnocline (4 °C and 1.5 psu over ≈ 8 m at 15 m) over 10 to 300 m on
-    /// their 20 stretched levels: 0.2–1.8 % above, where the WKB estimate
-    /// `(1/π) ∫ N dz` the bound took before was 0.49–0.88 of it (0.49 at
+    /// their 20 stretched levels: 0.2–1.5 % above, where the WKB estimate
+    /// `(1/π) ∫ N dz` the bound took before was 0.49–0.70 of it (0.49 at
     /// 69 m). Unstable water: none.
     #[test]
     fn the_first_mode_speed_bound_is_above_the_exact_speed_and_close() {
