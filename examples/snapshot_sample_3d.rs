@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-use dgcom::io::{CoordinateProjection, LocalProjection, SnapshotFrame, SnapshotReader};
+use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;

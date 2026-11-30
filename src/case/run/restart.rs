@@ -37,6 +37,7 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "output.snapshot",
     "output.vtk",
     "output.netcdf",
+    "output.region",
     "numerics",
     "three_d.scheme",
     "three_d.cfl",

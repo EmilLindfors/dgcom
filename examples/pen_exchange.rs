@@ -23,9 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dgcom::analysis::{LayeredVelocity, NetExchange, PenWater};
-use dgcom::io::{
-    CoordinateProjection, LocalProjection, SnapshotFrame, SnapshotHeader, SnapshotReader,
-};
+use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotHeader, SnapshotReader};
 use dgcom::operators::DGOperators2D;
 
 /// The run's snapshot: `path` itself, or the `.dgsnap` file in the directory

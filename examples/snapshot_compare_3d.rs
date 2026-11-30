@@ -27,7 +27,7 @@
 //! `name:lon,lat` (the snapshot's local projection) or `name:xy:x_km,y_km`
 //! (mesh axes); `@<file>` reads one point per line (`#` starts a comment).
 
-use dgcom::io::{CoordinateProjection, LocalProjection, SnapshotHeader, SnapshotReader};
+use dgcom::io::{CoordinateProjection, SnapshotHeader, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;

@@ -45,8 +45,9 @@
 //! - **A run element with a dry node** (shallower than
 //!   [`RunNestOptions::dry_depth`] in that frame) has no polynomial worth
 //!   evaluating: its η runs from the water's level to the bed's. The child
-//!   node takes the element's nearest wet node instead; where the element
-//!   is dry, the level of the nearest sampled node that is wet and no
+//!   node takes the element's nearest wet node instead (its level, its
+//!   current and its columns over its own depth); where the element is
+//!   dry, the level of the nearest sampled node that is wet and no
 //!   current, and no columns (the 3D band leaves that node alone).
 //! - **Columns.** The run's profiles are taken at the child's own layer
 //!   depths below the surface, `d_l = −σ_l (η − B)` over the child's bed,
@@ -138,6 +139,15 @@ pub enum RunParentError {
     /// A 3D snapshot without one of the fields.
     #[error("the 3D snapshot has no field {0}")]
     NoField(&'static str),
+    /// One run has a clock and the other has none.
+    #[error(
+        "{0}: both runs need the instant of their time 0 (run.start), or neither (the same \
+         model time)"
+    )]
+    Clock(&'static str),
+    /// More levels than the columns' buffer holds.
+    #[error("the run has {0} σ-levels, more than the {MAX_RUN_LEVELS} a nested run can take")]
+    Levels(usize),
 }
 
 /// The run being nested: the mesh a [`RunParent`] is evaluated on.
@@ -269,8 +279,10 @@ struct Columns {
     /// On the child's own levels (a cut-out of the run's mesh): the layers
     /// as they are; otherwise at the child's layer depths
     own_levels: bool,
-    /// The run's bed at each slot (m; another mesh only)
-    bed: Vec<f64>,
+    /// The run's column depth η − B per `[time][slot]` (m; another mesh
+    /// only), of what the layers were taken from: the polynomial's at the
+    /// point, or the nearest wet node's own; NaN where the run was dry
+    depth: Vec<f32>,
     /// u, v, T, S per `[time][slot][level]`, bed up; NaN where the run was
     /// dry
     layers: Vec<[f32; 4]>,
@@ -655,6 +667,25 @@ impl RunParent {
         };
 
         let n_levels = header.n_levels();
+        if own.is_none() {
+            // Another run: its times are this run's through both clocks
+            match (&child.clock, &header.clock) {
+                (Some(_), None) => {
+                    return Err(RunParentError::Clock(
+                        "the nested run has a start and the parent run's snapshot has no clock",
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(RunParentError::Clock(
+                        "the parent run has a clock and the nested run has no start",
+                    ));
+                }
+                _ => {}
+            }
+            if n_levels > MAX_RUN_LEVELS {
+                return Err(RunParentError::Levels(n_levels));
+            }
+        }
         let fields = match &header.levels {
             Some(levels) => {
                 let field =
@@ -740,6 +771,11 @@ impl RunParent {
         } else {
             0
         });
+        let mut column_depth = Vec::with_capacity(if fields.is_some() && own.is_none() {
+            n_times * n_slots
+        } else {
+            0
+        });
         let bed = &header.bathymetry;
         let (mut partly_dry, mut dry) = (0, 0);
         let mut dry_slots = Vec::new();
@@ -765,6 +801,20 @@ impl RunParent {
                     },
                 }
                 if let Some([u, v, t, s]) = fields {
+                    // The depth of the column the layers are taken from
+                    if own.is_none() {
+                        let depth = |p: usize| f64::from(frame.eta[p]) - bed[p];
+                        column_depth.push(match stencil {
+                            Stencil::Node(p) => depth(p) as f32,
+                            Stencil::Blend(first, weights) => weights
+                                .iter()
+                                .enumerate()
+                                .map(|(j, w)| w * depth(first + j))
+                                .sum::<f64>()
+                                as f32,
+                            Stencil::Dry => f32::NAN,
+                        });
+                    }
                     let column = |p: usize, l: usize| {
                         let at = p * n_levels + l;
                         [
@@ -855,7 +905,7 @@ impl RunParent {
             n_levels,
             sigma_rho: levels.sigma.sigma_rho().to_vec(),
             own_levels: own.is_some(),
-            bed: (0..n_slots).map(|s| sampling.bed(s)).collect(),
+            depth: column_depth,
             layers,
         });
         Ok(Self {
@@ -1070,12 +1120,11 @@ impl ParentColumns3D for RunParent {
         if at(m.a, 0)[0].is_nan() || at(m.b, 0)[0].is_nan() {
             return false;
         }
-        assert!(
-            nl <= MAX_RUN_LEVELS,
-            "RunParent: at most {MAX_RUN_LEVELS} levels of the run, got {nl}"
-        );
-        let series = self.slot_series(slot);
-        let run_depth = (lerp(series[m.a][0], series[m.b][0]) - columns.bed[slot]).max(0.0);
+        let run_depth = lerp(
+            columns.depth[m.a * inner.n_slots + slot],
+            columns.depth[m.b * inner.n_slots + slot],
+        )
+        .max(0.0);
         let depth = (ctx.eta - ctx.bed).max(0.0);
         let mut profile = [[0.0; 4]; MAX_RUN_LEVELS];
         for (l, p) in profile[..nl].iter_mut().enumerate() {
@@ -1216,7 +1265,7 @@ mod tests {
             n_levels: 4,
             sigma_rho: run_sigma.sigma_rho().to_vec(),
             own_levels: false,
-            bed: vec![-40.0],
+            depth: vec![40.0; 2],
             layers,
         };
         let nested = parent(vec![0.0, 60.0], vec![[0.0; 3]; 2], Some(columns));
@@ -1259,7 +1308,7 @@ mod tests {
             n_levels: 4,
             sigma_rho: run_sigma.sigma_rho().to_vec(),
             own_levels: false,
-            bed: vec![-40.0],
+            depth: vec![f32::NAN, 40.0],
             layers: [[f32::NAN; 4]; 4]
                 .into_iter()
                 .chain([[1.0; 4]; 4])

@@ -92,8 +92,9 @@ pub struct Domain {
     pub rivers: Option<RiverSources>,
     /// `[mesh.patch]`: what was cut out of the whole mesh
     pub patch: Option<DomainPatch>,
-    /// `mesh.patch.whole_run`: the whole run's state at the patch's open
-    /// faces and band
+    /// Nested in a dgcom run (`[boundary.run]`, or a patch's
+    /// `mesh.patch.whole_run`): that run's state at the nested open faces
+    /// and their band
     pub run_parent: Option<RunParent>,
     /// The parent run's state at the start at every node, of a run that
     /// starts from it (`boundary.run.start = "run"`; not a resumed run)
@@ -348,7 +349,11 @@ impl CaseFile {
         // `[boundary.run]`), from the restart's time (or the start) to the
         // end
         let mut run_start = None;
-        let run_parent = match case.run_nesting() {
+        let nested_faces = |nest: &RunNesting| match &nest.tags {
+            None => true,
+            Some(tags) => tags.iter().any(|t| open_tags.contains(t)),
+        };
+        let run_parent = match case.run_nesting().filter(|nest| nested_faces(nest)) {
             Some(nest) => {
                 let path = self.resolve(&nest.file);
                 let key = match nest.tags {
@@ -362,10 +367,15 @@ impl CaseFile {
                 };
                 let t_end = 3600.0 * case.run.duration_hours;
                 // Every open face of a patch in its whole run; else the
-                // tags of the `[boundary.run]` entries
+                // tags of the `[boundary.run]` entries the mesh has (a
+                // patch's cut can leave them out)
                 let tags: Vec<_> = match &nest.tags {
                     None => open_tags.iter().map(|t| t.boundary_tag()).collect(),
-                    Some(tags) => tags.iter().map(|t| t.boundary_tag()).collect(),
+                    Some(tags) => tags
+                        .iter()
+                        .filter(|t| open_tags.contains(t))
+                        .map(|t| t.boundary_tag())
+                        .collect(),
                 };
                 let child = RunChild {
                     mesh: &mesh,
@@ -1764,8 +1774,6 @@ fn read_parent(path: &std::path::Path, _profiles: bool) -> Result<OceanModelRead
     )))
 }
 
-/// The longitude/latitude box around a placed mesh, with a margin of 2 % of
-/// its size.
 /// What nesting in the run of `path` found, for the notes.
 fn run_nest_notes(parent: &RunParent, path: &Path, nest: &RunNesting) -> Vec<String> {
     let s = parent.summary();
@@ -1834,6 +1842,8 @@ fn run_nest_notes(parent: &RunParent, path: &Path, nest: &RunNesting) -> Vec<Str
     notes
 }
 
+/// The longitude/latitude box around a placed mesh, with a margin of 2 % of
+/// its size.
 /// The length made walls against the boundary's, as the notes give it
 /// (`max_closed` is a share of the length).
 fn closed_length(coverage: &BoundaryCoverage) -> String {

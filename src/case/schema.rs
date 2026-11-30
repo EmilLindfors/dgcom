@@ -2145,7 +2145,7 @@ pub struct OutputRegion {
     /// north]` (degrees; a placed mesh).
     pub bbox: [f64; 4],
     /// Time between its frames (minutes); `output.interval_minutes` must be
-    /// a whole multiple of it.
+    /// a whole multiple of it, and it of the finest region's.
     pub interval_minutes: f64,
 }
 
@@ -2729,9 +2729,18 @@ impl Case {
                             .into(),
                     );
                 }
-                continue;
+                // A 3D run's band has one parent: its columns come from the
+                // run at every open face, or from none
+                if self.three_d.is_some() && self.boundaries.iter().any(|b| b.run.is_none()) {
+                    return invalid(
+                        "a 3D case nested in a run ([boundary.run]) nests every [[boundary]] \
+                         in it: its band takes one parent's columns"
+                            .into(),
+                    );
+                }
             }
             match (&b.still, &b.tide, &b.atlas, &b.nesting, &b.series) {
+                _ if b.run.is_some() => {}
                 (Some(_), None, None, None, None) => {}
                 (None, None, None, None, Some(series)) => {
                     if !(series.ramp_hours >= 0.0 && series.ramp_hours.is_finite()) {
@@ -2890,22 +2899,28 @@ impl Case {
                     r.name
                 ));
             }
-            // Whole multiples: the fields' interval of the region's, and the
-            // region's and the stations' of one another
+            // Whole multiples: the fields' interval of the region's, every
+            // region's of the finest region's (the steps land on that one),
+            // and in 2D, where the steps land on the stations' records too,
+            // the region's and the stations' of one another
             let whole = |coarse: f64, fine: f64| {
                 let ratio = coarse / fine;
                 ratio.round() >= 1.0 && (ratio - ratio.round()).abs() <= 1e-9 * ratio
             };
             let station = o.station_interval();
+            let finest = o.frame_interval();
             if !(positive(r.interval_minutes)
                 && r.interval_minutes.is_finite()
                 && whole(o.interval_minutes, r.interval_minutes)
-                && (whole(station, r.interval_minutes) || whole(r.interval_minutes, station)))
+                && whole(r.interval_minutes, finest)
+                && (self.three_d.is_some()
+                    || whole(station, r.interval_minutes)
+                    || whole(r.interval_minutes, station)))
             {
                 return invalid(format!(
                     "output.region {:?}: output.interval_minutes ({}) must be a whole multiple \
-                     of its interval_minutes ({}), and its and the stations' ({station}) of one \
-                     another",
+                     of its interval_minutes ({}), that of the finest region's ({finest}), and \
+                     in a 2D run its and the stations' ({station}) of one another",
                     r.name, o.interval_minutes, r.interval_minutes
                 ));
             }

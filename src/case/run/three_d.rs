@@ -157,13 +157,6 @@ impl CaseFile {
                 &mut covered,
             );
         }
-        if mean.is_none() && d.profile.is_empty() {
-            return Err(CaseError::Invalid(
-                "[three_d]: the parent has no temperature and salinity profiles (fetch it with \
-                 `norkyst_nesting_subset profiles=1`), and three_d.profile gives none"
-                    .into(),
-            ));
-        }
         let thin = d.thin_depth_m;
         let eta0 = state.eta.data.clone();
         let n_sheared =
@@ -175,8 +168,7 @@ impl CaseFile {
             .run_start
             .as_ref()
             .map(|start| start_from_run(start, mesh, ops, &sigma, bed, thin, &mut state));
-        let in_run =
-            |idx: usize| from_run.as_ref().is_some_and(|(_, columns)| columns[idx]);
+        let in_run = |idx: usize| from_run.as_ref().is_some_and(|(_, columns)| columns[idx]);
         let mean = match &from_run {
             Some((_, columns)) if columns.contains(&true) => MeanProfile::of(
                 &state,
@@ -188,6 +180,14 @@ impl CaseFile {
             .or(mean),
             _ => mean,
         };
+        if mean.is_none() && d.profile.is_empty() {
+            return Err(CaseError::Invalid(
+                "[three_d]: the parent has no temperature and salinity profiles (fetch it with \
+                 `norkyst_nesting_subset profiles=1`; a parent run of `[boundary.run]` gives \
+                 them with `start = \"run\"` if it is 3D), and three_d.profile gives none"
+                    .into(),
+            ));
+        }
         // The reference stratification: the parent's mean profile, or the
         // case's. The nodes no parent covers start exactly in it
         let reference = Arc::new(match &mean {
@@ -219,7 +219,8 @@ impl CaseFile {
                  T, S at this grid's layer depths at {with_columns} of them{}",
                 match with_columns {
                     0 => " (a depth-uniform current under the start's T, S)",
-                    _ => " (their mean profile the reference; the others a depth-uniform \
+                    _ =>
+                        " (their mean profile the reference; the others a depth-uniform \
                           current under it)",
                 }
             ));
@@ -512,9 +513,7 @@ impl CaseFile {
                 if first && field_time && !output.snapshot_continued {
                     output.write_snapshot_3d(t, view.full())?;
                 }
-                if !first {
-                    output.write_regions_3d(t, t >= t_end - 1e-6, view)?;
-                }
+                output.write_regions_3d(t, t >= t_end - 1e-6, first, view)?;
                 if on_field {
                     let s = view.full();
                     barotropic(s, &mut q);

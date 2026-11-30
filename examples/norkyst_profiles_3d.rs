@@ -63,8 +63,8 @@ mod app {
 
     use dgcom::analysis::{HarmonicAnalysis, Inference, TidalEllipse};
     use dgcom::io::{
-        CoordinateProjection, LocalProjection, OceanModelReader, ProfileLevels, ProfileSeries,
-        SnapshotFrame, SnapshotReader, Stencil, TimeInterpolation, east_axis,
+        CoordinateProjection, OceanModelReader, ProfileLevels, ProfileSeries, SnapshotFrame,
+        SnapshotReader, Stencil, TimeInterpolation, east_axis,
     };
     use dgcom::mesh::PointLocator2D;
     use dgcom::operators::DGOperators2D;

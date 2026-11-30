@@ -709,7 +709,7 @@ impl CaseFile {
                     // its own response to the weather
                     _ if b.run.is_some() => {
                         let parent = domain.run_parent.as_ref().expect("read with the domain");
-                        open_boundary(parent.clone(), BoundaryVelocity::AtRest, None)
+                        open_boundary(parent.clone(), b.velocity, level)
                     }
                     _ if b.nesting.is_some() => {
                         let parent = domain
@@ -1252,9 +1252,9 @@ struct Output<'a> {
     snapshot: Option<SnapshotWriter>,
     /// A resumed run's snapshot file is the stopped run's, continued
     snapshot_continued: bool,
-    /// `[[output.region]]`: each region's writer and the time between its
-    /// frames (s)
-    regions: Vec<(crate::io::RegionSnapshotWriter, f64)>,
+    /// `[[output.region]]`: each region's writer, the time between its
+    /// frames (s), and whether its file is the stopped run's, continued
+    regions: Vec<(crate::io::RegionSnapshotWriter, f64, bool)>,
     vtk_frames: Option<usize>,
     #[cfg(feature = "netcdf")]
     netcdf: Option<crate::io::NetCDFWriter>,
@@ -1359,7 +1359,8 @@ impl<'a> Output<'a> {
             let metadata: Vec<(&str, &str)> =
                 metadata.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let h_min = if sigma.is_some() { 0.0 } else { H_VELOCITY };
-            let writer = match resumed.filter(|_| path.exists()) {
+            let continued = resumed.filter(|_| path.exists());
+            let writer = match continued {
                 Some(r) => {
                     let elements = ElementIndex::iter(domain.mesh.n_elements)
                         .filter(|&k| inside(k))
@@ -1393,7 +1394,7 @@ impl<'a> Output<'a> {
                     region.name, region.bbox
                 ))
             })?;
-            regions.push((writer, 60.0 * region.interval_minutes));
+            regions.push((writer, 60.0 * region.interval_minutes, continued.is_some()));
         }
         let vtk_frames = if case.output.vtk {
             let vtk = dir.join("vtk");
@@ -1576,7 +1577,7 @@ impl<'a> Output<'a> {
         if on(self.station_every) {
             self.record_stations(t, q, surface)?;
         }
-        for (region, every) in &mut self.regions {
+        for (region, every, _) in &mut self.regions {
             if on(*every) {
                 region
                     .write_state(t, q)
@@ -1602,6 +1603,15 @@ impl<'a> Output<'a> {
         let n = t / self.field_every;
         if (n - n.round()).abs() < 1e-6 {
             self.write_fields(t, q, surface, false)?;
+        }
+        // A region's file that starts with the resumed run
+        for (region, every, continued) in &mut self.regions {
+            let n = t / *every;
+            if !*continued && (n - n.round()).abs() < 1e-6 {
+                region
+                    .write_state(t, q)
+                    .map_err(|e| CaseError::Io(format!("region snapshot: {e}")))?;
+            }
         }
         Ok(())
     }
@@ -1684,14 +1694,20 @@ impl<'a> Output<'a> {
     }
 
     /// A 3D run's regions at `t`: the frame of each whose time it is (all
-    /// at the `last` step).
+    /// at the `last` step). At a resumed run's restart time (`at_restart`),
+    /// which the stopped run wrote, only into the files that start with
+    /// the resumed run.
     fn write_regions_3d(
         &mut self,
         t: f64,
         last: bool,
+        at_restart: bool,
         view: &mut dyn StateView3D,
     ) -> Result<(), CaseError> {
-        for (region, every) in &mut self.regions {
+        for (region, every, continued) in &mut self.regions {
+            if at_restart && *continued {
+                continue;
+            }
             let n = t / *every;
             if last || (n - n.round()).abs() < 1e-6 {
                 region

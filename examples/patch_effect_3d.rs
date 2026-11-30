@@ -20,7 +20,7 @@
 //! change. The patch's own error against the whole run (`a − A`) is the
 //! floor under which no effect shows; `snapshot_compare_3d` prints it.
 
-use dgcom::io::{CoordinateProjection, LocalProjection, SnapshotFrame, SnapshotReader};
+use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;

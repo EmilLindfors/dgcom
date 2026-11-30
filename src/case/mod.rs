@@ -1210,6 +1210,18 @@ file = \"parent.nc\"
                 with(&format!("[boundary.run]\nfile = \"parent.dgsnap\"{other}")),
                 "must be the same",
             ),
+            // The weather's level is checked on a nested boundary as on any
+            (
+                with("inverse_barometer = 0.5\n[boundary.run]\nfile = \"parent.dgsnap\""),
+                "inverse_barometer needs [atmosphere]",
+            ),
+            // A 3D case's band has one parent
+            (
+                with("[boundary.run]\nfile = \"parent.dgsnap\"")
+                    + "[[boundary]]\ntag = \"tidal\"\nstill = {}\n[three_d]\nlevels = 4\n\
+                       profile = [[0.0, 10.0, 34.0]]\n",
+                "nests every [[boundary]]",
+            ),
         ] {
             let err = match parse(&text) {
                 Err(e) => e,
@@ -1244,6 +1256,14 @@ file = \"parent.nc\"
             (with("pen", 7.0), "whole multiple"),
             (with("pen", 120.0), "whole multiple"),
             (with("pen", 4.0), "of one another"),
+            // Two regions whose intervals do not divide one another: the
+            // steps would land on the finer one's frames only
+            (
+                with("pen", 2.0)
+                    + "[[output.region]]\nname = \"farm\"\nbbox = [7.9, 62.9, 8.1, 63.1]\n\
+                       interval_minutes = 3.0\n",
+                "finest region",
+            ),
             (
                 with("pen", 2.0).replace("[7.9, 62.9, 8.1, 63.1]", "[8.1, 62.9, 7.9, 63.1]"),
                 "west, south, east, north",
@@ -1253,11 +1273,7 @@ file = \"parent.nc\"
                 "placed mesh",
             ),
         ] {
-            let err = parse(&text)
-                .unwrap()
-                .validate()
-                .unwrap_err()
-                .to_string();
+            let err = parse(&text).unwrap().validate().unwrap_err().to_string();
             assert!(err.contains(says), "{says}: {err}");
         }
     }

@@ -77,9 +77,10 @@ fn utc(minutes: f64) -> String {
     )
 }
 
-/// The channel's run: the reversing current through it for 70 minutes, a
-/// frame every `frame_minutes`.
-fn channel(dir: &Path, frame_minutes: f64) -> (RunReport, PathBuf) {
+/// The channel's run: the reversing current through it for 70 minutes, the
+/// whole state every `field_minutes` and the region around the box
+/// (`channel_box.dgsnap`) every `frame_minutes`.
+fn channel(dir: &Path, frame_minutes: f64, field_minutes: f64) -> (RunReport, PathBuf) {
     let projection = LocalProjection::new(CHANNEL_ORIGIN.0, CHANNEL_ORIGIN.1);
     let (south, west) = projection.xy_to_geo(BOX_CENTRE.0 - 500.0, BOX_CENTRE.1 - 500.0);
     let (north, east) = projection.xy_to_geo(BOX_CENTRE.0 + 500.0, BOX_CENTRE.1 + 500.0);
@@ -120,7 +121,7 @@ ramp_hours = 0.1
 
 [output]
 directory = "channel"
-interval_minutes = {frame_minutes:?}
+interval_minutes = {field_minutes:?}
 station_interval_minutes = 1.0
 
 # The box and 150 m around it, in a file of its own
@@ -316,7 +317,7 @@ fn levels(channel: &Path, boxed: &Path, from: f64) -> Levels {
 #[test]
 fn a_box_nested_in_a_run_on_another_mesh_follows_it_beside_an_island() {
     let dir = tempfile::tempdir().unwrap();
-    let (channel_run, channel_snapshot) = channel(dir.path(), 2.0);
+    let (channel_run, channel_snapshot) = channel(dir.path(), 2.0, 2.0);
 
     // Nested in the channel's run
     let nested = format!(
@@ -455,11 +456,29 @@ fn a_box_nested_in_a_run_on_another_mesh_follows_it_beside_an_island() {
 #[test]
 fn a_box_started_from_its_parent_run_follows_it_from_the_first_minutes() {
     let dir = tempfile::tempdir().unwrap();
-    let (channel_run, channel_snapshot) = channel(dir.path(), 2.0);
+    // The whole state every 4 minutes, the region around the box every 2:
+    // the box nests in the region's file, on whose frames the channel's
+    // steps land
+    let (channel_run, channel_snapshot) = channel(dir.path(), 2.0, 4.0);
+    let region = channel_snapshot.with_file_name("channel_box.dgsnap");
+    let frames = |path: &Path| SnapshotReader::open(path).unwrap().times().unwrap();
+    assert_eq!(
+        frames(&channel_snapshot).len(),
+        18,
+        "0, 4, …, 68 minutes"
+    );
+    let region_times = frames(&region);
+    assert_eq!(region_times.len(), 36, "0, 2, …, 70 minutes");
+    assert!(
+        region_times
+            .windows(2)
+            .all(|w| (w[1] - w[0] - 120.0).abs() < 1e-6),
+        "{region_times:?}"
+    );
     let nest = |extra: &str| {
         format!(
             "[boundary.run]\nfile = {:?}\nband_km = 0.1\nband_minutes = 5.0\n{extra}",
-            channel_snapshot.display().to_string()
+            region.display().to_string()
         )
     };
     let (from_run, _, notes) = boxed(dir.path(), "from_run", &nest("start = \"run\""));
@@ -571,6 +590,13 @@ profile = [[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]
 
 [output]
 directory = "parent"
+interval_minutes = 5.0
+
+# The box's part of the channel every minute, in a file of its own: the 3D
+# steps land on its frames
+[[output.region]]
+name = "box"
+bbox = [{west:?}, {south:?}, {east:?}, {north:?}]
 interval_minutes = 1.0
 
 [[output.station]]
@@ -581,6 +607,10 @@ y_m = 1000.0
             start = utc(0.0),
             lat = CHANNEL_ORIGIN.0,
             lon = CHANNEL_ORIGIN.1,
+            south = channel.xy_to_geo(5100.0, -100.0).0,
+            west = channel.xy_to_geo(5100.0, -100.0).1,
+            north = channel.xy_to_geo(10100.0, 2100.0).0,
+            east = channel.xy_to_geo(10100.0, 2100.0).1,
         ),
     )
     .unwrap();
@@ -588,7 +618,17 @@ y_m = 1000.0
         .unwrap()
         .run(&mut |_| {})
         .unwrap();
-    let snapshot = dir.path().join("parent").join("parent.dgsnap");
+    // The region's file: 5 of the channel's 10 columns of elements, a frame
+    // every minute
+    let snapshot = dir.path().join("parent").join("parent_box.dgsnap");
+    {
+        let mut region = SnapshotReader::open(&snapshot).unwrap();
+        assert_eq!(region.header().mesh.n_elements, 10);
+        assert_eq!(region.header().n_levels(), 6);
+        let times = region.times().unwrap();
+        assert_eq!(times.len(), 61);
+        assert!(times.windows(2).all(|w| (w[1] - w[0] - 60.0).abs() < 1e-6));
+    }
 
     // The box: the channel's 6.2 to 9.3 km on 7 × 3 elements about its own
     // origin, 10 levels over a bed 10 m deeper, from 30 minutes on
@@ -761,6 +801,69 @@ lon = {head_lon:?}
 
     // The box's run follows the run's tide at the head
     let report = file.run_on(&domain, &mut |_| {}).unwrap();
+
+    // It started from the run's state (`start = "run"`): its first frame is
+    // the run's η and ū at its nodes, the run's T and S at its own layer
+    // depths, and a velocity profile whose depth mean is ū
+    let run_start = frame_at(30.0);
+    let (eta0, ubar0) = (
+        transfer.apply(&wide(&run_start.eta)),
+        transfer.apply(&wide(&run_start.u)),
+    );
+    let column0 = |field: usize, node: usize| -> Vec<f64> {
+        (0..nl_run)
+            .map(|l| {
+                let level: Vec<f32> = run_start.layers[field]
+                    .iter()
+                    .skip(l)
+                    .step_by(nl_run)
+                    .copied()
+                    .collect();
+                transfer.value_at(node, &wide(&level))
+            })
+            .collect()
+    };
+    let mut box_file = SnapshotReader::open(dir.path().join("box").join("box.dgsnap")).unwrap();
+    let box_levels = box_file.header().levels.clone().unwrap();
+    let first = box_file.read_frame(0).unwrap();
+    assert_eq!(first.t, 0.0);
+    let (b_u, b_temp, b_salt) = (
+        &first.layers[box_levels.field("u").unwrap()],
+        &first.layers[box_levels.field("temp").unwrap()],
+        &first.layers[box_levels.field("salt").unwrap()],
+    );
+    let mut worst = [0.0_f64; 4];
+    for node in (0..domain.mesh.n_elements * nn).step_by(7) {
+        worst[0] = worst[0].max((f64::from(first.eta[node]) - eta0[node]).abs());
+        worst[1] = worst[1].max((f64::from(first.u[node]) - ubar0[node]).abs());
+        let run_depth = eta0[node] + 20.0;
+        let centres: Vec<f64> = run_sigma.iter().map(|s| -s * run_depth).collect();
+        let (temp_run, salt_run) = (column0(fields[2], node), column0(fields[3], node));
+        let column: Vec<f64> = (0..10).map(|l| f64::from(b_u[node * 10 + l])).collect();
+        worst[2] = worst[2]
+            .max((box_levels.sigma.depth_average(&column) - f64::from(first.u[node])).abs());
+        for (l, &s) in sigma.sigma_rho().iter().enumerate() {
+            let d = -s * (eta0[node] + 30.0);
+            for (got, profile) in [(b_temp, &temp_run), (b_salt, &salt_run)] {
+                worst[3] = worst[3]
+                    .max((f64::from(got[node * 10 + l]) - at_depth(&centres, profile, d)).abs());
+            }
+        }
+    }
+    println!(
+        "the box's first frame against the run's state at its nodes: η {:.1e} m, ū {:.1e} m/s, \
+         the profile's depth mean against ū {:.1e} m/s, T and S {:.1e}",
+        worst[0], worst[1], worst[2], worst[3]
+    );
+    assert!(worst.iter().all(|&w| w < 1e-4), "{worst:?}");
+    assert!(
+        report.notes.iter().any(
+            |n| n.starts_with("started from the parent run's η, ū, v̄ at")
+                && n.contains("their mean profile the reference")
+        ),
+        "{:?}",
+        report.notes
+    );
     assert!(
         report
             .notes
@@ -975,6 +1078,67 @@ fn a_node_outside_its_parents_water_takes_the_nearest_water() {
         "{:?}",
         refused.err()
     );
+    // A box with a start time in a run without a clock, on another mesh
+    let unclocked = dir.path().join("unclocked.dgsnap");
+    let mut writer = SnapshotWriter::create(
+        &unclocked,
+        &p_mesh,
+        &p_ops,
+        &p_bed,
+        None,
+        &[("projection", "local,63,8")],
+        0.05,
+    )
+    .unwrap();
+    let still = vec![0.0_f32; p_nodes.len()];
+    writer
+        .write_fields(0.0, &still, &still, &still, &[], &[])
+        .unwrap();
+    writer
+        .write_fields(100.0, &still, &still, &still, &[], &[])
+        .unwrap();
+    drop(writer);
+    let no_clock = RunParent::new(
+        &unclocked,
+        &child,
+        &[BoundaryTag::Open],
+        &options(60.0),
+        (0.0, 50.0),
+    );
+    assert!(
+        matches!(no_clock, Err(RunParentError::Clock(_))),
+        "{:?}",
+        no_clock.err()
+    );
+
+    // Transport scaling: over a box bed twice as deep as the parent's 10 m
+    // the parent's current is halved (η and the bed's 10 m against 20 m), by
+    // at most the factor given
+    let scaled = |factor: f64| {
+        let options = RunNestOptions {
+            transport_scaling: Some(factor),
+            ..options(60.0)
+        };
+        RunParent::new(&path, &child, &[BoundaryTag::Open], &options, (0.0, 50.0)).unwrap()
+    };
+    let node = (0..mesh.n_elements * ops.n_nodes)
+        .find(|&node| {
+            let (k, i) = (node / ops.n_nodes, node % ops.n_nodes);
+            let [xc, _] =
+                mesh.reference_to_physical(ElementIndex::new(k), ops.nodes_r[i], ops.nodes_s[i]);
+            nested.state_at(node, t, -10.0).is_some() && xc + 257.0 < 290.0
+        })
+        .expect("a face node over the parent's flat bed");
+    let (eta_p, (u_p, v_p)) = nested.state_at(node, t, -20.0).unwrap();
+    let (_, (u_3, _)) = scaled(3.0).state_at(node, t, -20.0).unwrap();
+    let (_, (u_1, v_1)) = scaled(1.25).state_at(node, t, -20.0).unwrap();
+    let ratio = (eta_p + 10.0) / (eta_p + 20.0);
+    assert!(
+        (u_3 - ratio * u_p).abs() < 1e-12,
+        "{u_3} against {ratio} × {u_p}"
+    );
+    assert!((u_1 - u_p / 1.25).abs() < 1e-12 && (v_1 - v_p / 1.25).abs() < 1e-12);
+
     // The parent's frames end at 60 s of the box's time
     let late = RunParent::new(
         &path,
