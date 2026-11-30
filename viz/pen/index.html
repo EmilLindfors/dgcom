@@ -120,6 +120,7 @@ input[type=range]{accent-color:var(--lead);width:min(100%,320px)}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -198,6 +199,18 @@ function start(M, B) {
     for (const r of [c[2], c[2] + 1]) { const t = new THREE.Mesh(new THREE.TorusGeometry(r, 0.25, 8, 96), new THREE.MeshLambertMaterial({ color: 0x222a2e }));
       t.rotation.x = Math.PI / 2; g.add(t); }
     pens.add(g); });
+  // A modelled pen (pen.glb beside the page, e.g. from Blender: metres, origin at the pen's
+  // centre on the waterline, glTF's Y up) replaces the drawn cylinders, one copy per cage
+  fetch('pen.glb', { method: 'HEAD' }).then(r => {
+    if (!r.ok || !THREE.GLTFLoader) return;
+    new THREE.GLTFLoader().load('pen.glb', gltf => {
+      pens.clear();
+      M.cages.forEach(c => { const m = gltf.scene.clone(true); m.position.set(c[0], 0, -c[1]);
+        if (Math.hypot(c[0], c[1]) >= 1) m.traverse(o => { if (o.material) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity *= 0.3; } });
+        pens.add(m); });
+      $('status').textContent += ' · pen model: pen.glb';
+    });
+  }).catch(() => {});
 
   // Sampling the field: (x east, n north, d depth) relative to the pen
   let fA = 0, fB = 0, fw = 0, A = decode(0), Bf = A;
