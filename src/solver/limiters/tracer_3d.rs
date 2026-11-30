@@ -231,6 +231,19 @@ pub struct ReferenceProfileView<'a> {
 }
 
 impl ReferenceProfileView<'_> {
+    /// The ranges of temperature and of salinity over the samples (largest
+    /// less smallest).
+    pub fn ranges(&self) -> [f64; 2] {
+        [&self.temp, &self.salt].map(|values| {
+            let (lo, hi) = values
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                    (lo.min(v), hi.max(v))
+                });
+            hi - lo
+        })
+    }
+
     /// Temperature and salinity at height `z` (one search for both): linear,
     /// or cubic Hermite, between the samples, constant beyond them.
     #[inline]

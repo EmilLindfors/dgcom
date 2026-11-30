@@ -281,13 +281,32 @@
 //! `an_offset_from_the_reference_stays_at_rest`).
 //!
 //! Of a tracer's jump along an edge only the reference's share `θ_ab` is
-//! treated so (`θ = clamp(ΔC/ΔC̄, 0, 1)`: none of a uniform tracer, all of
-//! the reference itself), so constancy holds, and a stratification that has
+//! treated so: with `r = clamp(ΔC/ΔC̄, 0, 1)` the tracer's own jump over the
+//! reference's, `θ = r² (3 − 2r)`, none of a uniform tracer, all of the
+//! reference itself. So constancy holds, and a stratification that has
 //! drifted from the reference falls back on the conservative scheme. The
-//! identity is exact for an equation of state linear in `T` and `S` (for
-//! another, `Γ` is taken with its partials at the reference, and the
-//! reference density's chords differ from the tracers' at the equation's
-//! curvature).
+//! share is flat at both ends (`dθ/dr = 0` at `r = 0` and `r = 1`): about a
+//! tracer that is mixed along an edge, or stratified there at least as the
+//! reference, a perturbation is advected by the conservative scheme alone.
+//! With `θ = r` (until 2026-11-29) the edge advected the part of a small
+//! jump that has the reference's sign at the tangent's rate over the
+//! chord's, `γ dz/ΔC̄`, a different gain at each end: at a straddle that
+//! made tracer variance, and a uniform tracer under flow over an unsmoothed
+//! shore left its value from round-off with an e-folding of 28 s
+//! (`docs/stratified-rest-over-steep-beds.md`, "The tangent's share"). The
+//! price: a column stratified at a fraction `b` of the reference is no
+//! longer exact (it takes `θ(b)`). And where the reference's jump along an
+//! edge is under a millionth of its range ([`CHORD_FLOOR`], the flat tails
+//! of a profile), the edge takes no share: a perturbation of round-off size
+//! is not small against such a jump, sits where any share has a slope, and
+//! a tail's tangent is many times its chord (the fixture's salinity, a
+//! `tanh` step, left a mixed column's value by 1e-3 within 90 minutes
+//! without the floor). At rest those edges take the chord, which differs
+//! from the tangent by less than the floor times the ratio of the edge's
+//! height to the tail's scale. The identity is exact for an equation of
+//! state linear in `T` and `S` (for another, `Γ` is taken with its partials
+//! at the reference, and the reference density's chords differ from the
+//! tracers' at the equation's curvature).
 //!
 //! # Balanced reference
 //!
@@ -412,6 +431,24 @@ pub enum ShorePairing {
 /// element, bit 2 the depth mean of those face terms alone.
 #[cfg(test)]
 pub(crate) static PROBE_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Probes (P1.3, the tangent's share): how the horizontal edges (the pairs
+/// and the subcell interfaces) take the share `θ` of the reference's jump;
+/// the σ-surfaces keep theirs. 0: the scheme (the smooth step of the edge's
+/// ratio `r`, `r²(3 − 2r)`); 1: each end its column's vertical ratio over
+/// the levels around it; 2: the smaller of the two ends' vertical ratios; 3:
+/// `r²`; 4: one; 5: `r` with the mean of the two ends' gradients at both (a
+/// probe of the asymmetry, not a scheme: it is not the force's adjoint at
+/// rest); 6: none; 7: `r` itself (the scheme until 2026-11-29).
+#[cfg(test)]
+pub(crate) static PROBE_SHARE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Probes (P1.3): the σ-surfaces' share, as [`PROBE_SHARE`]'s (0 the scheme;
+/// 3 the ratio squared; 4 one; 5 the mean gradient; 6 none: no tangent on
+/// the σ-surfaces).
+#[cfg(test)]
+pub(crate) static PROBE_SHARE_VERTICAL: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
 
 fn probe_force() -> u8 {
     #[cfg(test)]
@@ -1608,6 +1645,10 @@ pub struct ReferenceFields {
     /// The flux through a shore element's subcell interfaces that the
     /// depth-mean force is the adjoint of.
     pub shore: ShorePairing,
+    /// The reference's jump along an edge under which the edge takes no
+    /// share of it, per tracer: [`CHORD_FLOOR`] times the profile's range
+    /// ([`Self::fill`]; none before).
+    pub chord_floor: [f64; 2],
     /// The free surface the fields of each column were last filled at
     /// (`[element][node]`, NaN before the first): [`Self::fill`] leaves an
     /// element whose columns have not moved as it is.
@@ -1641,6 +1682,7 @@ impl ReferenceFields {
     ) {
         let (nn, nl) = (state.n_nodes, sigma.n_levels());
         let n = state.n_elements * nn * nl;
+        self.chord_floor = profile.view().ranges().map(|range| CHORD_FLOOR * range);
         let Self {
             tracers: [temp, salt],
             gradients: [temp_gradient, salt_gradient],
@@ -2406,6 +2448,10 @@ pub fn add_reference_advection(
                 reference: &reference.tracers[t][block.clone()],
                 gradient: &reference.gradients[t][block.clone()],
                 tracer: &tracers[t][block.clone()],
+                inverse_floor: match reference.chord_floor[t] {
+                    floor if floor > 0.0 => 1.0 / floor,
+                    _ => f64::INFINITY,
+                },
             });
             let (hu, hv) = (&transport.hu[block.clone()], &transport.hv[block.clone()]);
             let eta = |i: usize| state.eta.data[k * nn + i];
@@ -2449,6 +2495,7 @@ pub fn add_reference_advection(
                             // i < j: the two ends' rows are disjoint
                             let (low, high) = out[t].split_at_mut(cj.start);
                             edges_over_levels(
+                                true,
                                 &half[..nl],
                                 &dz[..nl],
                                 field.rows(ci.clone()),
@@ -2490,6 +2537,7 @@ pub fn add_reference_advection(
                             for (t, field) in fields.iter().enumerate() {
                                 let (low, high) = out[t].split_at_mut(cj.start);
                                 edges_over_levels(
+                                    true,
                                     &half[..nl],
                                     &dz[..nl],
                                     field.rows(ci.clone()),
@@ -2523,6 +2571,7 @@ pub fn add_reference_advection(
                     upper[..surfaces].fill(0.0);
                     made_column[..surfaces].fill(0.0);
                     edges_over_levels(
+                        false,
                         &half[..surfaces],
                         &dz[..surfaces],
                         field.rows(column.start..column.end - 1),
@@ -2545,7 +2594,7 @@ pub fn add_reference_advection(
             // (`ReferenceFields::residual`): the element keeps its
             // inventories
             let made = made.map(|levels| levels[..nl].iter().sum::<f64>());
-            if made == [0.0; 2] {
+            if made == [0.0; 2] || probe_force() & 16 != 0 {
                 return;
             }
             let stratification = &reference.stratification[block.clone()];
@@ -2594,6 +2643,8 @@ struct EdgeFields<'a> {
     reference: &'a [f64],
     gradient: &'a [f64],
     tracer: &'a [f64],
+    /// One over the tracer's [`ReferenceFields::chord_floor`]
+    inverse_floor: f64,
 }
 
 impl<'a> EdgeFields<'a> {
@@ -2604,6 +2655,7 @@ impl<'a> EdgeFields<'a> {
             reference: &self.reference[range.clone()],
             gradient: &self.gradient[range.clone()],
             tracer: &self.tracer[range],
+            inverse_floor: self.inverse_floor,
         }
     }
 }
@@ -2614,12 +2666,13 @@ impl<'a> EdgeFields<'a> {
 /// `½ F θ [(C̄_b − C̄_a) − γ dz]` at each end with its own `γ`, added to
 /// `out_a`, `out_b` over the ends' masses (`inverse_mass`), and their sum to
 /// `made`. `θ` is the share of the reference's jump along the edge that the
-/// tracer's own jump holds, in `[0, 1]`: 1 in a fluid stratified like the
-/// reference, `b` at a fraction `b` of its strength, 0 where the tracer is
-/// uniform or stratified the other way. Every slice has one value per level.
+/// tracer's own jump holds, in `[0, 1]` ([`tangent_share`]): 1 in a fluid
+/// stratified like the reference (or more), 0 where the tracer is uniform or
+/// stratified the other way. Every slice has one value per level.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn edges_over_levels(
+    horizontal: bool,
     half: &[f64],
     dz: &[f64],
     a: EdgeFields,
@@ -2629,6 +2682,21 @@ fn edges_over_levels(
     out_b: &mut [f64],
     made: &mut [f64],
 ) {
+    let inverse_floor = a.inverse_floor;
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let probe = if horizontal {
+            PROBE_SHARE.load(Relaxed)
+        } else {
+            PROBE_SHARE_VERTICAL.load(Relaxed)
+        };
+        if probe != 0 {
+            return probed_edges(probe, half, dz, a, b, inverse_mass, out_a, out_b, made);
+        }
+    }
+    #[cfg(not(test))]
+    let _ = horizontal;
     let n = half.len();
     let (dz, out_a, out_b, made) = (&dz[..n], &mut out_a[..n], &mut out_b[..n], &mut made[..n]);
     let (ref_a, ref_b) = (&a.reference[..n], &b.reference[..n]);
@@ -2643,6 +2711,7 @@ fn edges_over_levels(
             [ref_a[l], ref_b[l]],
             [grad_a[l], grad_b[l]],
             [c_a[l], c_b[l]],
+            inverse_floor,
         );
         out_a[l] += at_a * inverse_mass.0;
         out_b[l] += at_b * inverse_mass.1;
@@ -2650,10 +2719,101 @@ fn edges_over_levels(
     }
 }
 
+/// [`edges_over_levels`] with the share of [`PROBE_SHARE`]'s `probe`.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn probed_edges(
+    probe: u8,
+    half: &[f64],
+    dz: &[f64],
+    a: EdgeFields,
+    b: EdgeFields,
+    inverse_mass: (f64, f64),
+    out_a: &mut [f64],
+    out_b: &mut [f64],
+    made: &mut [f64],
+) {
+    let n = half.len();
+    // A column's share at level l: its tracer's difference over the levels
+    // around l over its reference's
+    let vertical = |end: &EdgeFields, l: usize| {
+        let (lo, hi) = (l.saturating_sub(1), (l + 1).min(n - 1));
+        let reference = end.reference[hi] - end.reference[lo];
+        if reference == 0.0 {
+            0.0
+        } else {
+            ((end.tracer[hi] - end.tracer[lo]) / reference).clamp(0.0, 1.0)
+        }
+    };
+    for l in 0..n {
+        let chord = b.reference[l] - a.reference[l];
+        let ratio = if chord == 0.0 {
+            0.0
+        } else {
+            ((b.tracer[l] - a.tracer[l]) / chord).clamp(0.0, 1.0)
+        };
+        let (gamma_a, gamma_b) = (a.gradient[l], b.gradient[l]);
+        let (share_a, share_b, gamma_a, gamma_b) = match probe {
+            1 => (vertical(&a, l), vertical(&b, l), gamma_a, gamma_b),
+            2 => {
+                let share = vertical(&a, l).min(vertical(&b, l));
+                (share, share, gamma_a, gamma_b)
+            }
+            3 => (ratio * ratio, ratio * ratio, gamma_a, gamma_b),
+            4 => (1.0, 1.0, gamma_a, gamma_b),
+            5 => {
+                let mean = 0.5 * (gamma_a + gamma_b);
+                (ratio, ratio, mean, mean)
+            }
+            6 => (0.0, 0.0, gamma_a, gamma_b),
+            7 => (ratio, ratio, gamma_a, gamma_b),
+
+            _ => unreachable!("probe {probe}"),
+        };
+        let at_a = half[l] * share_a * (chord - gamma_a * dz[l]);
+        let at_b = half[l] * share_b * (chord - gamma_b * dz[l]);
+        out_a[l] += at_a * inverse_mass.0;
+        out_b[l] += at_b * inverse_mass.1;
+        made[l] += at_a + at_b;
+    }
+}
+
+/// The reference's jump along an edge under which the edge takes no share
+/// of it ([`tangent_share`]), as a fraction of the reference's range over
+/// its profile (per tracer, [`ReferenceFields::chord_floor`]); the share
+/// rises smoothly from none at the floor to all at twice it.
+pub const CHORD_FLOOR: f64 = 1e-6;
+
+/// The share `θ` of the reference's jump `chord` along an edge that the
+/// tracer's own `jump` holds, which the tangent replaces: the smooth step
+/// `θ = r² (3 − 2r)` of their ratio `r = clamp(jump/chord, 0, 1)` (none
+/// without a reference jump). 1 where the tracer is stratified like the
+/// reference along the edge (or more, or offset from it), 0 where it is
+/// mixed (or stratified the other way), and flat at both:
+/// `dθ/dr = 6r(1 − r)` is 0 at `r = 0` and `r = 1` and 1.5 at most. A
+/// share with a slope there (`θ = r`) makes the edge advect a small jump at
+/// the tangent's rate over the chord's at each end, which is not skew where
+/// the two ends' gradients differ (module docs, "The tracers").
+///
+/// Times the smooth step of how far `|chord|` is above the floor, in floors
+/// (`inverse_floor` is one over it; `f64::INFINITY` for none): no share
+/// where the reference's jump is under the floor ([`CHORD_FLOOR`]).
+#[inline]
+pub fn tangent_share(jump: f64, chord: f64, inverse_floor: f64) -> f64 {
+    if chord == 0.0 {
+        return 0.0;
+    }
+    let smooth = |x: f64| x * x * (3.0 - 2.0 * x);
+    let ratio = (jump / chord).clamp(0.0, 1.0);
+    let above = (chord.abs() * inverse_floor - 1.0).clamp(0.0, 1.0);
+    smooth(ratio) * smooth(above)
+}
+
 /// [`edges_over_levels`]' terms of one edge at one level, at its ends `a`
 /// and `b`: `½ F θ [(C̄_b − C̄_a) − γ dz]` with each end's `γ`, from the half
 /// flux `half` (½ F, out of `a`), the height difference `dz = z_b − z_a`,
-/// the reference `C̄`, its gradient `γ` and the tracer `C` at the two ends.
+/// the reference `C̄`, its gradient `γ` and the tracer `C` at the two ends;
+/// `θ` is [`tangent_share`] with the floor `1/inverse_floor`.
 #[inline]
 pub fn reference_edge(
     half: f64,
@@ -2661,11 +2821,10 @@ pub fn reference_edge(
     reference: [f64; 2],
     gradient: [f64; 2],
     tracer: [f64; 2],
+    inverse_floor: f64,
 ) -> [f64; 2] {
     let chord = reference[1] - reference[0];
-    // No reference jump, no share (0/0 is NaN, which `clamp` keeps)
-    let ratio = ((tracer[1] - tracer[0]) / chord).clamp(0.0, 1.0);
-    let share = if chord == 0.0 { 0.0 } else { ratio };
+    let share = tangent_share(tracer[1] - tracer[0], chord, inverse_floor);
     let weight = half * share;
     [
         weight * (chord - gradient[0] * dz),
@@ -3584,6 +3743,24 @@ mod tests {
             let conservative: f64 = (0..n)
                 .map(|p| geom.node_mass(p / nl / nn, p / nl % nn) * rate_t[p])
                 .sum();
+            // The exchange without the share's floor (`CHORD_FLOOR`), which
+            // is exact; with it, what the edges under the floor miss
+            let floor = fields.chord_floor;
+            let mut floored = (rate_t.clone(), rate_s.clone());
+            add_reference_advection(
+                [&mut floored.0, &mut floored.1],
+                [reference_t, reference_s],
+                &fields,
+                &state,
+                &transport,
+                &ops,
+                &geom,
+                &sigma,
+                &bathymetry,
+                0.1,
+                all,
+            );
+            fields.chord_floor = [0.0; 2];
             add_reference_advection(
                 [&mut rate_t, &mut rate_s],
                 [reference_t, reference_s],
@@ -3597,11 +3774,14 @@ mod tests {
                 0.1,
                 all,
             );
+            fields.chord_floor = floor;
 
             let (rho_t, _) = partials(0.0, 0.0);
             let (mut potential, mut work, mut scale) = (0.0, 0.0, 0.0);
             let (mut inventory, mut inventory_scale) = (0.0, 0.0);
             let mut point_rate = 0.0;
+            // The floor's share of the potential energy's rate
+            let mut floor_rate = 0.0;
             for p in 0..n {
                 let (idx, mass) = (p / nl, geom.node_mass(p / nl / nn, p / nl % nn));
                 inventory += mass * rate_t[p];
@@ -3623,6 +3803,7 @@ mod tests {
                     + gamma * h * (1.0 + sigma.sigma_rho()[l]) * rise;
                 potential += mass * G * anomaly[p] / gamma * lifted;
                 scale += mass * (G * anomaly[p] / gamma * lifted).abs();
+                floor_rate += mass * G * anomaly[p] / gamma * rho_t * (floored.0[p] - rate_t[p]);
                 // The reference at the layer centre itself changes with the
                 // free surface at its gradient there, not over the layer
                 let z = state.eta.data[idx]
@@ -3654,6 +3835,19 @@ mod tests {
                  (conservative {conservative:.2e}, scale {inventory_scale:.2e})"
             );
             assert!(scale > 1.0, "test regime: scale {scale:.2e}");
+            // The floor: the edges where the reference's jump is under a
+            // millionth of its range take the chord, not the tangent (the
+            // thermocline's tails); they miss the identity by 3e-8 of its
+            // terms on the cliff (measured)
+            println!(
+                "  the share's floor misses by {:.2e} of the terms",
+                (floor_rate / scale).abs()
+            );
+            assert!(
+                (floor_rate / scale).abs() < 1e-7,
+                "the share's floor misses the identity by {:.2e}",
+                (floor_rate / scale).abs()
+            );
             assert!(
                 (potential + work).abs() < 1e-11 * scale,
                 "distortion {distort}, {metric:?}, pass {pass:?}: the potential energy's rate \
@@ -4035,6 +4229,81 @@ mod tests {
                 assert!(steep >= 2, "the cliff's elements carry the frequency");
             }
             assert!(shores >= 1, "the shore element carries its own");
+        }
+    }
+
+    /// The tangent's share ([`tangent_share`]) is flat where the tracer is
+    /// mixed along the edge and where it is stratified like the reference:
+    /// the edge's terms ([`reference_edge`]) change with the tracer's jump
+    /// at a rate of a millionth of the linear share's there, on both sides,
+    /// at a straddle whose two ends' tangents are 12 and 0.05 times the
+    /// chord. So about such a state a perturbation of the tracer is advected
+    /// by the conservative scheme alone. In between the slope is 1.5 times
+    /// the linear share's at most (at half the reference's jump). The
+    /// linear share `θ = r` (the scheme until 2026-11-29) has the slope of
+    /// one there, which is what the gate would catch.
+    #[test]
+    fn the_tangents_share_is_flat_at_a_mixed_tracer_and_at_the_reference() {
+        let (half, dz) = (0.7, -60.0);
+        for chord in [1.3, -2.1] {
+            // Gradients that make the tangents 12 and 0.05 times the chord
+            let gradient = [12.0 * chord / dz, 0.05 * chord / dz];
+            let reference = [5.0, 5.0 + chord];
+            let terms = |jump: f64| {
+                reference_edge(
+                    half,
+                    dz,
+                    reference,
+                    gradient,
+                    [3.0, 3.0 + jump],
+                    f64::INFINITY,
+                )
+            };
+            // The linear share's slope: the terms at r = 1 over the chord
+            let linear = terms(chord).map(|t| t / chord);
+            let slope = |at: f64, step: f64| {
+                let (lo, hi) = (terms(at), terms(at + step));
+                [0, 1].map(|end| (hi[end] - lo[end]) / step / linear[end])
+            };
+            let step = 1e-7 * chord.abs();
+            for (what, at, step) in [
+                ("a mixed tracer, above", 0.0, step),
+                ("a mixed tracer, below", 0.0, -step),
+                ("the reference, below", chord, -step),
+                ("the reference, above", chord, step),
+                ("an offset reference", chord, 0.5 * step),
+            ] {
+                let step = step * chord.signum();
+                for (end, s) in slope(at, step).into_iter().enumerate() {
+                    assert!(
+                        s.abs() < 1e-6,
+                        "chord {chord}, {what}: end {end}'s terms change at {s:.2e} of the \
+                         linear share's"
+                    );
+                }
+            }
+            let middle = slope(0.5 * chord, step * chord.signum());
+            for s in middle {
+                assert!(
+                    (s - 1.5).abs() < 1e-5,
+                    "chord {chord}: at half the jump the slope is {s} of the linear share's"
+                );
+            }
+        }
+        // No reference jump: no share, whatever the tracer does
+        assert_eq!(tangent_share(0.3, 0.0, f64::INFINITY), 0.0);
+        assert_eq!(tangent_share(0.0, 0.0, 1e6), 0.0);
+        // A reference jump under the floor: none; at twice it: all; between,
+        // continuously
+        let floor = 1e-6;
+        assert_eq!(tangent_share(0.9e-6, 0.9e-6, 1.0 / floor), 0.0);
+        assert_eq!(tangent_share(2.0e-6, 2.0e-6, 1.0 / floor), 1.0);
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let chord = floor * (1.0 + i as f64 / 100.0);
+            let share = tangent_share(chord, chord, 1.0 / floor);
+            assert!(share >= last && share - last < 0.016, "{chord:e}: {share}");
+            last = share;
         }
     }
 
