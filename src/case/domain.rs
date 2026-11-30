@@ -37,8 +37,8 @@ use crate::mesh::{Bathymetry2D, BoundaryTag, Mesh2D, PointLocator2D, read_gmsh_m
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
-use crate::source::{CageFootprint, NetCage, RiverSources, SpongeProfile};
 use crate::source::{GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress};
+use crate::source::{NetCage, RiverSources, SpongeProfile};
 use crate::tides::canonical_name;
 use crate::types::ElementIndex;
 use crate::waves::{PointSpectra, WindSeries};
@@ -621,13 +621,8 @@ impl CaseFile {
         let site = read_farm_site_file(&path)
             .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
         let cages = site.cage_layout(projection, &farm.grid());
-        let circles: Vec<([f64; 2], f64)> = cages
-            .iter()
-            .filter_map(|c| match c.footprint {
-                CageFootprint::Circle { center, radius } => Some((center, radius)),
-                _ => None,
-            })
-            .collect();
+        let circles: Vec<([f64; 2], f64)> =
+            cages.iter().filter_map(|c| c.footprint.circle()).collect();
         if circles.is_empty() {
             return Err(CaseError::Invalid(format!(
                 "{}: no cages (no `cage` lines and no frame)",

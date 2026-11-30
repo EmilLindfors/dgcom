@@ -189,6 +189,58 @@ fn footprint_weights_integrate_to_the_cage_area() {
     }
 }
 
+/// Pen scale: the net's band (`CageFootprint::Ring`) is weighted onto the
+/// nodes with its exact area on fine and coarse meshes, and in a uniform
+/// current the ring drags with Løland's angle-resolved total over the
+/// cylinder, ½U²Rd(2π·0.04 + 4c), within 6 % of the footprint form.
+#[test]
+fn a_net_band_drags_with_lolands_total_over_the_ring() {
+    let (radius, depth, solidity, u, h) = (25.5, 20.0, 0.25, 0.3, 50.0);
+    let c = loland_drag_coefficient(solidity, 0.0) - 0.04;
+    let exact = 0.5 * u * u * radius * depth * (2.0 * PI * 0.04 + 4.0 * c);
+    for (n, order, width) in [(100, 2, 3.0), (40, 2, 8.0), (50, 3, 4.0), (20, 1, 30.0)] {
+        // 4, 10, 8 and 20 m elements over a 400 m box
+        let setup = Setup::new(
+            Mesh2D::uniform_periodic(0.0, 400.0, 0.0, 400.0, n, n),
+            order,
+        );
+        let wall = NetCage::circular_wall([201.3, 196.8], radius, depth, solidity, width);
+        let drag = setup.cages(std::slice::from_ref(&wall));
+        let area = setup.weighted_area(&drag, wall.drag_per_length);
+        let ring = 2.0 * PI * radius * width;
+        assert!(
+            (area / ring - 1.0).abs() < 1e-4,
+            "{n}×P{order}, δ {width}: {area} vs {ring}"
+        );
+        let q = setup.fill(|_, _| SWEState2D::new(h, h * u, 0.0));
+        let force = setup.integrated_drag(&drag, &q);
+        assert!(
+            (force / exact - 1.0).abs() < 1e-4,
+            "{n}×P{order}, δ {width}: {force} vs {exact}"
+        );
+        // The footprint form, for comparison
+        let volume = NetCage::circular([201.3, 196.8], radius, depth, solidity);
+        let footprint = setup.integrated_drag(&setup.cages(std::slice::from_ref(&volume)), &q);
+        let ratio = force / footprint;
+        assert!((1.0..1.06).contains(&ratio), "ring over footprint {ratio}");
+    }
+    // Nothing of the band is inside the cage away from the net
+    let setup = Setup::new(
+        Mesh2D::uniform_periodic(0.0, 400.0, 0.0, 400.0, 100, 100),
+        2,
+    );
+    let wall = NetCage::circular_wall([200.0, 200.0], radius, depth, solidity, 3.0);
+    for n in setup.cages(std::slice::from_ref(&wall)).nodes() {
+        let (k, i) = (
+            ElementIndex::new(n.node / setup.ops.n_nodes),
+            n.node % setup.ops.n_nodes,
+        );
+        let (x, y) = setup.node_xy(k, i);
+        let r = (x - 200.0).hypot(y - 200.0);
+        assert!((r - radius).abs() < 1.5 + 4.0, "a band node at r = {r}");
+    }
+}
+
 #[test]
 fn footprint_weights_on_distorted_quadrilaterals() {
     // The weights are normalised by wJ, so the quadrature gives the footprint

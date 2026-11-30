@@ -68,7 +68,6 @@ use super::{BCContext2D, BoundaryState, BoundaryTides, DeviceBoundary2D, SWEBoun
 use crate::io::BoundaryTimeSeries;
 use crate::mesh::BoundaryTag;
 use crate::solver::SWEState2D;
-use crate::types::Depth;
 
 /// External (far-field) state at a boundary point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,33 +203,60 @@ impl ExternalStateProvider for StillWater {
     }
 }
 
-/// Parent-model output at one point, applied along the whole boundary: the
-/// time series gives depth `h` and momentum; the external elevation is
-/// `h + B_parent`, with the parent's bed `B_parent = −h_ref`.
+/// A level and depth-mean current at one point over time, applied along the
+/// whole boundary: a parent model's cell or a current meter's depth means
+/// ([`BoundaryTimeSeries`], cubic in time), ramped up from rest.
+///
+/// A box smaller than its parent's cell (a farm pen inside one NorKyst-800
+/// cell) sees the parent's current uniform over it: the series drives every
+/// open face, and the characteristic condition lets the box's own waves and
+/// wake leave.
 #[derive(Clone, Debug)]
 pub struct ParentTimeSeries {
     series: BoundaryTimeSeries,
-    /// Parent still-water depth (m): η = h_parent − h_ref.
-    pub h_ref: f64,
+    ramp_duration: Option<f64>,
 }
 
 impl ParentTimeSeries {
-    /// Parent depth/momentum series; `h_ref` is the parent's still-water depth.
-    pub fn new(series: BoundaryTimeSeries, h_ref: f64) -> Self {
-        Self { series, h_ref }
+    /// The external state of `series`, at full strength from the start.
+    pub fn new(series: BoundaryTimeSeries) -> Self {
+        Self {
+            series,
+            ramp_duration: None,
+        }
+    }
+
+    /// Ramp the level and the current up from rest over `duration` (s), as
+    /// [`super::tidal_ramp`].
+    pub fn with_ramp_up(mut self, duration: f64) -> Self {
+        self.ramp_duration = Some(duration);
+        self
     }
 
     /// The underlying series.
     pub fn series(&self) -> &BoundaryTimeSeries {
         &self.series
     }
+
+    /// The (ramped) state at time `t`.
+    pub fn state_at(&self, t: f64) -> ExternalState {
+        let ramp = super::tidal_ramp(t, self.ramp_duration);
+        let (eta, [u, v]) = self.series.interpolate(t);
+        ExternalState::new(ramp * eta, ramp * u, ramp * v)
+    }
 }
 
 impl ExternalStateProvider for ParentTimeSeries {
     fn external_state(&self, ctx: &BCContext2D) -> ExternalState {
-        let parent = self.series.interpolate(ctx.time);
-        let (u, v) = parent.velocity_simple(Depth::new(ctx.h_min));
-        ExternalState::new(parent.h - self.h_ref, u, v)
+        self.state_at(ctx.time)
+    }
+
+    fn uniform_state(&self, t: f64) -> Option<ExternalState> {
+        Some(self.state_at(t))
+    }
+
+    fn device_external(&self) -> Option<DeviceExternal2D<'_>> {
+        Some(DeviceExternal2D::Uniform(self))
     }
 }
 

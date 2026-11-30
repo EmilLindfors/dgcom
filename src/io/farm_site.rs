@@ -125,6 +125,10 @@ pub struct CageGrid {
     pub net_depth: f64,
     /// Net solidity, for the drag ([`NetCage::circular`])
     pub solidity: f64,
+    /// The width (m) of the band astride the net that carries the drag
+    /// ([`NetCage::circular_wall`], pen scale), or `None` for the drag over
+    /// the footprint ([`NetCage::circular`])
+    pub net_band: Option<f64>,
 }
 
 impl CageGrid {
@@ -136,6 +140,7 @@ impl CageGrid {
         radius: 25.5,
         net_depth: 20.0,
         solidity: 0.25,
+        net_band: None,
     };
 
     /// Cages of `radius` and `net_depth` (m) in frame cells of `spacing` m,
@@ -147,12 +152,20 @@ impl CageGrid {
             radius,
             net_depth,
             solidity: 0.25,
+            net_band: None,
         }
     }
 
     /// The same with net solidity `solidity`.
     pub fn with_solidity(mut self, solidity: f64) -> Self {
         self.solidity = solidity;
+        self
+    }
+
+    /// The same with each net's drag on a band `width` m wide astride it
+    /// (pen scale).
+    pub fn with_net_band(mut self, width: f64) -> Self {
+        self.net_band = Some(width);
         self
     }
 }
@@ -424,12 +437,14 @@ impl FarmSite {
             .enumerate()
             .map(|(i, centre)| {
                 let given = self.cages.get(i);
-                NetCage::circular(
-                    centre,
-                    given.and_then(|c| c.radius).unwrap_or(grid.radius),
-                    given.and_then(|c| c.net_depth).unwrap_or(grid.net_depth),
-                    grid.solidity,
-                )
+                let radius = given.and_then(|c| c.radius).unwrap_or(grid.radius);
+                let net_depth = given.and_then(|c| c.net_depth).unwrap_or(grid.net_depth);
+                match grid.net_band {
+                    Some(width) => {
+                        NetCage::circular_wall(centre, radius, net_depth, grid.solidity, width)
+                    }
+                    None => NetCage::circular(centre, radius, net_depth, grid.solidity),
+                }
             })
             .collect()
     }

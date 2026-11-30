@@ -2986,3 +2986,75 @@ fn the_compute_device_reads_and_writes_back() {
         assert!(e.contains("compute.device"), "{wrong}: {e}");
     }
 }
+
+/// `[boundary.series]`: a box open on every side, driven by a steady
+/// current from a series file (UTC times on `run.start`'s clock), carries
+/// that current through its middle once the ramp is over, and the level
+/// stays at the series' level.
+#[test]
+fn a_series_drives_its_current_through_an_open_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let series = dir.path().join("current.txt");
+    std::fs::write(
+        &series,
+        "# time eta_m u_m_s v_m_s\n\
+         2025-08-22T00:00:00Z 0.05 0.20 -0.10\n\
+         2025-08-22T06:00:00Z 0.05 0.20 -0.10\n",
+    )
+    .unwrap();
+    let case = dir.path().join("case.toml");
+    std::fs::write(
+        &case,
+        format!(
+            r#"
+[run]
+name = "box"
+start = "2025-08-22T00:00:00Z"
+duration_hours = 1.0
+
+[mesh]
+order = 2
+[mesh.rectangle]
+x_m = [0.0, 600.0]
+y_m = [0.0, 300.0]
+nx = 12
+ny = 6
+west = "open"
+east = "open"
+south = "open"
+north = "open"
+
+[bathymetry]
+depth_m = 20.0
+
+[[boundary]]
+tag = "open"
+[boundary.series]
+file = {series:?}
+ramp_hours = 0.25
+
+[output]
+interval_minutes = 15.0
+
+[[output.station]]
+name = "middle"
+x_m = 300.0
+y_m = 150.0
+"#,
+            series = series.display().to_string()
+        ),
+    )
+    .unwrap();
+    let report = CaseFile::read(&case, &[])
+        .unwrap()
+        .run(&mut |_| {})
+        .unwrap();
+    let middle = &report.stations[0];
+    let last = middle.time_s.len() - 1;
+    let (eta, u, v) = (middle.eta_m[last], middle.u_m_s[last], middle.v_m_s[last]);
+    assert!((u - 0.20).abs() < 2e-3, "u = {u}");
+    assert!((v + 0.10).abs() < 2e-3, "v = {v}");
+    assert!((eta - 0.05).abs() < 2e-3, "η = {eta}");
+    // Ramped from rest: nothing at the start
+    assert!(middle.u_m_s[0].abs() < 1e-9, "{:?}", middle.u_m_s);
+}

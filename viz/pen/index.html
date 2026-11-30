@@ -1,0 +1,372 @@
+<meta charset="utf-8">
+<title>Kattholmen pen flow</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineer's survey of one pen, shown to farm and model people
+   IDEA an ROV / sonar inspection console: the pen in the water, gauges beside it
+   PICTURE the pen in 3D with tracers carried by the model's 3D current, a slice and a section
+   COLOUR deep sea ground #04141c, ink #e6f2f4, sea-green #2fc6a8 leading, amber #ffb547 for the net
+   TYPE Archivo 800 display + Inter text
+   LAYOUT laptop: title row, scene 2/3 left, gauges and the tidal chart right; phone: title, scene, controls, gauges */
+:root{color-scheme:dark;--bg:#04141c;--panel:#0a2230;--line:#1d4152;--ink:#e6f2f4;--mute:#9bb9c2;--lead:#2fc6a8;--net:#ffb547;--hot:#ff6b6b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(18px,3vw,40px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px));max-width:1400px;margin:0 auto}
+h1{font:800 clamp(30px,4vw,46px)/1.05 Archivo,sans-serif;letter-spacing:-.02em;margin:0 0 6px}
+h2{font:800 26px/1.1 Archivo,sans-serif;letter-spacing:-.01em;margin:0 0 10px}
+.lede{color:var(--mute);margin:0;max-width:70ch}
+.top{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:18px;margin-top:16px}
+.scene{position:relative;background:#021017;border:1px solid var(--line);border-radius:10px;overflow:hidden;min-height:520px}
+.scene canvas{display:block;width:100%;height:100%;position:absolute;inset:0}
+.legend{position:absolute;left:12px;bottom:12px;font-size:13px;color:var(--mute);background:rgba(4,20,28,.75);padding:8px 10px;border-radius:8px;pointer-events:none}
+.bar{height:10px;width:180px;border-radius:3px;margin:4px 0 2px}
+.ticks{display:flex;justify-content:space-between;width:180px;font-variant-numeric:tabular-nums}
+.clock{position:absolute;right:12px;top:10px;text-align:right;font-variant-numeric:tabular-nums;pointer-events:none}
+.clock b{font:800 26px Archivo,sans-serif;display:block}
+.clock span{color:var(--mute);font-size:13px}
+.side{display:flex;flex-direction:column;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.fig-n{font:800 28px/1 Archivo,sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fig-n small{font:500 14px Inter,sans-serif;color:var(--mute);margin-left:3px}
+.fig-l{font-size:13px;color:var(--mute);margin-top:4px}
+.chart{position:relative;height:190px}
+.chart svg{position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+svg text{font:13px Inter,sans-serif;fill:var(--mute);paint-order:stroke;stroke:var(--panel);stroke-width:4px}
+.controls{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-top:12px}
+.controls label{font-size:14px;color:var(--mute);display:flex;align-items:center;gap:8px}
+button{font:600 14px Inter,sans-serif;color:var(--bg);background:var(--lead);border:0;border-radius:8px;min-height:40px;padding:0 16px;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--net);outline-offset:2px}
+input[type=range]{accent-color:var(--lead);width:min(100%,320px)}
+#time{width:100%;max-width:none}
+.timeRow{display:flex;gap:12px;align-items:center;margin-top:12px}
+.timeRow input{flex:1}
+.lower{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+.map{position:relative;aspect-ratio:1/1;max-height:560px;background:#021017;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.map canvas{position:absolute;inset:0;width:100%;height:100%}
+.notes p,.notes li{color:var(--mute);max-width:68ch}
+.notes b{color:var(--ink)}
+.notes ul{padding-left:20px;margin:8px 0}
+#status{color:var(--mute);font-size:14px}
+@media(max-width:900px){.top,.lower{grid-template-columns:minmax(0,1fr)}.scene{min-height:420px}}
+@media(max-width:600px){.scene{min-height:360px}.fig-n{font-size:24px}}
+@media(prefers-reduced-motion:reduce){#play{display:none}}
+</style>
+
+<div class="band">
+  <h1>One pen at Kattholmen, in 3D</h1>
+  <p class="lede">The north-west pen of the Kattholmen salmon farm (Frøya) over the spring tide of 24 August 2025, from dgcom's 3D model with the pen resolved at about 2 m. Tracers ride the modelled current around and through the net; the gauges give the net's water exchange.</p>
+  <div class="top">
+    <div>
+      <div class="scene" id="scene">
+        <div class="clock"><b id="clockT">–</b><span id="clockD"></span></div>
+        <div class="legend"><div>Current speed (m/s)</div><div class="bar" id="lbar"></div><div class="ticks"><span>0</span><span>0.1</span><span>0.2</span><span>0.3</span><span>0.4+</span></div><div style="margin-top:4px">Tracers move <span id="lfast">20</span>× faster than the water</div></div>
+      </div>
+      <div class="timeRow"><button id="play">Play</button><input type="range" id="time" min="0" max="0" step="1" value="0" aria-label="Model time"></div>
+      <div class="controls">
+        <label><input type="checkbox" id="cTr" checked> Tracers</label>
+        <label><input type="checkbox" id="cSl" checked> Slice at <input type="range" id="depth" min="0" max="40" step="1" value="6" style="width:120px"> <span id="depthV">6 m</span></label>
+        <label><input type="checkbox" id="cSe"> Section along the flow</label>
+        <button class="ghost" id="vSide">Side</button><button class="ghost" id="vTop">Above</button><button class="ghost" id="vIn">Inside</button>
+      </div>
+      <div id="status">Loading the run…</div>
+    </div>
+    <div class="side">
+      <div class="panel">
+        <div class="figs">
+          <div><div class="fig-n" id="fIn">–</div><div class="fig-l">Mean speed inside the net</div></div>
+          <div><div class="fig-n" id="fOut">–</div><div class="fig-l">Around it (1.5–2.5 R)</div></div>
+          <div><div class="fig-n" id="fPar">–</div><div class="fig-l">Open water (NorKyst-800)</div></div>
+          <div><div class="fig-n" id="fEta">–</div><div class="fig-l">Tide level</div></div>
+          <div><div class="fig-n" id="fQ">–</div><div class="fig-l">Inflow through the net</div></div>
+          <div><div class="fig-n" id="fFl">–</div><div class="fig-l">Flushing time of the pen</div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2 style="font-size:18px">Flushing time over the tide</h2>
+        <div class="chart" id="chF"></div>
+      </div>
+      <div class="panel">
+        <h2 style="font-size:18px">Speed inside, around and offshore</h2>
+        <div class="chart" id="chS"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="band lower">
+  <div>
+    <h2>The farm's currents</h2>
+    <p class="lede" style="margin-bottom:10px">All eight pens drag on the flow. Seen from above at <select id="farmDepth" aria-label="Depth of the farm map"></select>; the resolved pen is outlined in amber, land is grey.</p>
+    <div class="map" id="map"></div>
+  </div>
+  <div class="notes">
+    <h2>What the model does</h2>
+    <p><b>Site.</b> Kattholmen (Fiskeridirektoratet 14042): eight 160 m ring pens, 25.5 m radius, nets 20 m deep, 2 × 4 in a 180 × 365 m frame (NYTEK geometry). Kattholmen island lies 100 m to the west.</p>
+    <p><b>Bed.</b> Kartverket's 50 m topobathy moved from chart datum to mean sea level (1.43 m) and kriged to the farm's 14 MOM-B survey depths: 24–65 m under the frame, where the raw raster has 11–46 m.</p>
+    <p><b>Water.</b> A 1.2 km box, hydrostatic 3D (σ-levels, 16 layers, k–ε mixing), P2 discontinuous Galerkin on quads of 4.5 m at this pen (nodes 2.2 m apart), 10 m over the farm. Every open face takes NorKyst-800's hourly level and depth-mean current at the farm (0.22 m/s mean, 0.49 at most, along NW–SE); T and S start from its late-August profile, 13.3–13.5 °C, nearly mixed.</p>
+    <p><b>Nets.</b> Løland drag at solidity 0.25 on a 3 m band astride each net, from the surface to 20 m, so the water inside is resolved and slowed where it crosses the netting.</p>
+    <p><b>Not yet.</b> The fish (their drag, swimming and mixing), the net's bottom panel, deformation of the net in strong current, and non-hydrostatic flow under the net. Dissolved oxygen is the next field: a tracer with the fish's consumption inside the net, re-aeration at the surface and the open water's value at the boundary, on this same flow.</p>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const STOPS = [[0,[13,27,76]],[0.25,[31,95,139]],[0.5,[31,161,135]],[0.75,[143,209,79]],[1,[253,231,37]]];
+const VMAX = 0.4, FAST = 20;
+const cmap = s => { const x = Math.max(0, Math.min(1, s / VMAX)); let i = 0; while (i < STOPS.length - 2 && x > STOPS[i + 1][0]) i++;
+  const [a, ca] = STOPS[i], [b, cb] = STOPS[i + 1], f = (x - a) / (b - a); return ca.map((c, k) => c + f * (cb[k] - c)); };
+$('lbar').style.background = 'linear-gradient(90deg,' + STOPS.map(([p, c]) => `rgb(${c}) ${p * 100}%`).join(',') + ')';
+$('lfast').textContent = FAST;
+
+async function load() {
+  const meta = await (await fetch('pen_fields.json')).json();
+  let res = await fetch('pen_fields.bin.gz'), buf;
+  if (res.ok) { buf = new Uint8Array(await res.arrayBuffer()); }
+  else { res = await fetch('pen_fields.bin'); buf = new Uint8Array(await res.arrayBuffer()); }
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    const ds = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+    buf = new Uint8Array(await new Response(ds).arrayBuffer());
+  }
+  return { meta, buf };
+}
+
+load().then(({ meta, buf }) => start(meta, buf)).catch(e => { $('status').textContent = 'Could not load the run: ' + e.message; });
+
+function start(M, B) {
+  const bx = M.box, fm = M.farm, q = M.quantisation, L = M.layout, S = M.series;
+  const nBox = bx.nx * bx.ny * bx.nz, nT = M.times_s.length, R = M.pen.radius, ND = M.pen.net_depth;
+  const dv = new DataView(B.buffer, B.byteOffset);
+  const boxBed = new Float32Array(bx.nx * bx.ny), farmBed = new Float32Array(fm.nx * fm.ny);
+  for (let i = 0; i < boxBed.length; i++) boxBed[i] = dv.getFloat32(4 * i, true);
+  for (let i = 0; i < farmBed.length; i++) farmBed[i] = dv.getFloat32(4 * (boxBed.length + i), true);
+  const I8 = new Int8Array(B.buffer, B.byteOffset);
+  const frameAt = f => L.static_bytes + f * L.frame_bytes;
+  const cache = new Map();
+  const decode = f => { if (cache.has(f)) return cache.get(f); const o = frameAt(f), out = {};
+    ['u', 'v', 'w'].forEach((k, j) => { const a = new Float32Array(nBox), st = k === 'w' ? q.w_m_s : q.uv_m_s;
+      for (let i = 0; i < nBox; i++) { const b = I8[o + j * nBox + i]; a[i] = b === -128 ? NaN : b * st; } out[k] = a; });
+    if (cache.size > 6) cache.delete(cache.keys().next().value); cache.set(f, out); return out; };
+  const start0 = new Date(M.start_utc.replace(' ', 'T') + 'Z').getTime();
+
+  // three.js scene: x east, y up, z south (north is −z); the pen's centre at the origin
+  const host = $('scene');
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  host.prepend(renderer.domElement);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x021017); scene.fog = new THREE.Fog(0x021017, 140, 320);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 2000);
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, -10, 0); controls.enableDamping = true;
+  scene.add(new THREE.HemisphereLight(0x9fe8ff, 0x0b1e26, 0.9));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.6); sun.position.set(-40, 80, -30); scene.add(sun);
+
+  // Bed of the box
+  const bedGeo = new THREE.PlaneGeometry((bx.nx - 1) * bx.dx, (bx.ny - 1) * bx.dx, bx.nx - 1, bx.ny - 1);
+  bedGeo.rotateX(-Math.PI / 2);
+  const bp = bedGeo.attributes.position;
+  for (let j = 0; j < bx.ny; j++) for (let i = 0; i < bx.nx; i++) {
+    const v = (bx.ny - 1 - j) * bx.nx + i, b = boxBed[j * bx.nx + i];
+    bp.setXYZ(v, bx.x0 + i * bx.dx, isFinite(b) ? Math.min(b, 0) : 0, -(bx.y0 + j * bx.dx)); }
+  bedGeo.computeVertexNormals();
+  scene.add(new THREE.Mesh(bedGeo, new THREE.MeshLambertMaterial({ color: 0x5b5a46, side: THREE.DoubleSide })));
+  // Water surface
+  const surf = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshBasicMaterial({ color: 0x3aa6b9, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false }));
+  surf.rotation.x = -Math.PI / 2; scene.add(surf);
+
+  // Pens: the resolved one in amber, the others faint
+  const pens = new THREE.Group(); scene.add(pens);
+  M.cages.forEach((c, n) => {
+    const main = Math.hypot(c[0], c[1]) < 1;
+    const g = new THREE.Group(); g.position.set(c[0], 0, -c[1]);
+    const net = new THREE.Mesh(new THREE.CylinderGeometry(c[2], c[2], c[3], 48, 10, true),
+      new THREE.MeshBasicMaterial({ color: main ? 0xffb547 : 0x6c8c96, wireframe: true, transparent: true, opacity: main ? 0.35 : 0.12 }));
+    net.position.y = -c[3] / 2; g.add(net);
+    const bottom = new THREE.Mesh(new THREE.CircleGeometry(c[2], 48), new THREE.MeshBasicMaterial({ color: main ? 0xffb547 : 0x6c8c96, wireframe: true, transparent: true, opacity: main ? 0.25 : 0.1 }));
+    bottom.rotation.x = -Math.PI / 2; bottom.position.y = -c[3]; g.add(bottom);
+    for (const r of [c[2], c[2] + 1]) { const t = new THREE.Mesh(new THREE.TorusGeometry(r, 0.25, 8, 96), new THREE.MeshLambertMaterial({ color: 0x222a2e }));
+      t.rotation.x = Math.PI / 2; g.add(t); }
+    pens.add(g); });
+
+  // Sampling the field: (x east, n north, d depth) relative to the pen
+  let fA = 0, fB = 0, fw = 0, A = decode(0), Bf = A;
+  const idx = (i, j, k) => (k * bx.ny + j) * bx.nx + i;
+  function sample(x, n, d, out) {
+    const gi = (x - bx.x0) / bx.dx, gj = (n - bx.y0) / bx.dx, gk = d / bx.dz;
+    if (gi < 0 || gj < 0 || gk < 0 || gi >= bx.nx - 1 || gj >= bx.ny - 1 || gk >= bx.nz - 1) return false;
+    const i = gi | 0, j = gj | 0, k = gk | 0, a = gi - i, b = gj - j, c = gk - k;
+    let su = 0, sv = 0, sw = 0, wt = 0;
+    for (let dk = 0; dk < 2; dk++) for (let dj = 0; dj < 2; dj++) for (let di = 0; di < 2; di++) {
+      const w = (di ? a : 1 - a) * (dj ? b : 1 - b) * (dk ? c : 1 - c), p = idx(i + di, j + dj, k + dk);
+      const u0 = A.u[p]; if (!(u0 === u0)) continue;
+      const u = u0 + fw * (Bf.u[p] - u0), v = A.v[p] + fw * (Bf.v[p] - A.v[p]), ww = A.w[p] + fw * (Bf.w[p] - A.w[p]);
+      su += w * u; sv += w * v; sw += w * (ww === ww ? ww : 0); wt += w; }
+    if (wt < 0.5) return false;
+    out[0] = su / wt; out[1] = sv / wt; out[2] = sw / wt; return true;
+  }
+
+  // Tracers: streaks from tail to head, coloured by speed
+  const NP = window.innerWidth < 600 ? 2500 : 5000;
+  const P = new Float32Array(NP * 3), age = new Float32Array(NP);
+  const pos = new Float32Array(NP * 6), col = new Float32Array(NP * 6);
+  const half = (bx.nx - 1) * bx.dx / 2, maxD = (bx.nz - 1) * bx.dz;
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const vel = [0, 0, 0];
+  function spawn(p) { for (let t = 0; t < 20; t++) {
+      const x = bx.x0 + rnd() * 2 * half, n = bx.y0 + rnd() * 2 * half, d = rnd() * Math.min(maxD, 32);
+      if (sample(x, n, d, vel)) { P[3 * p] = x; P[3 * p + 1] = n; P[3 * p + 2] = d; age[p] = rnd() * 400; return; } }
+    age[p] = 1e9; }
+  for (let p = 0; p < NP; p++) spawn(p);
+  const trGeo = new THREE.BufferGeometry();
+  trGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); trGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const tracers = new THREE.LineSegments(trGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }));
+  scene.add(tracers);
+  function stepTracers(dt) {
+    const h = dt * FAST;
+    for (let p = 0; p < NP; p++) {
+      let x = P[3 * p], n = P[3 * p + 1], d = P[3 * p + 2];
+      if (age[p] > 600 || !sample(x, n, d, vel)) { spawn(p); continue; }
+      const [u, v, w] = vel; x += u * h; n += v * h; d = Math.max(0, d - w * h); age[p] += dt * 60;
+      P[3 * p] = x; P[3 * p + 1] = n; P[3 * p + 2] = d;
+      const s = Math.hypot(u, v), c = cmap(s), k = 2.5 / Math.max(s, 0.02) * Math.min(s, 0.4);
+      pos.set([x - u * k * 4, -d + w * k * 4, -(n - v * k * 4), x, -d, -n], 6 * p);
+      col.set([c[0] / 400, c[1] / 400, c[2] / 400, c[0] / 255, c[1] / 255, c[2] / 255], 6 * p); }
+    trGeo.attributes.position.needsUpdate = true; trGeo.attributes.color.needsUpdate = true;
+  }
+
+  // Horizontal slice and vertical section as speed textures
+  const mkTex = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const t = new THREE.CanvasTexture(c); t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; return { c, t, g: c.getContext('2d') }; };
+  const sl = mkTex(bx.nx, bx.ny);
+  const slice = new THREE.Mesh(new THREE.PlaneGeometry((bx.nx - 1) * bx.dx, (bx.ny - 1) * bx.dx), new THREE.MeshBasicMaterial({ map: sl.t, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  slice.rotation.x = -Math.PI / 2; scene.add(slice);
+  const NS = 81, se = mkTex(NS, bx.nz);
+  const AX = 147 * Math.PI / 180, ax = [Math.cos(AX), Math.sin(AX)];
+  const section = new THREE.Mesh(new THREE.PlaneGeometry(2 * half, maxD), new THREE.MeshBasicMaterial({ map: se.t, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  section.position.y = -maxD / 2; section.rotation.y = AX; scene.add(section);
+  function paintSlice() {
+    const d = +$('depth').value, img = sl.g.createImageData(bx.nx, bx.ny);
+    for (let j = 0; j < bx.ny; j++) for (let i = 0; i < bx.nx; i++) {
+      const o = 4 * ((bx.ny - 1 - j) * bx.nx + i), x = bx.x0 + i * bx.dx, n = bx.y0 + j * bx.dx;
+      if (sample(Math.min(x, -bx.x0 - 1e-3), Math.min(n, -bx.y0 - 1e-3), Math.min(d, maxD - 1e-3), vel)) { const c = cmap(Math.hypot(vel[0], vel[1])); img.data.set([c[0], c[1], c[2], 230], o); } }
+    sl.g.putImageData(img, 0, 0); sl.t.needsUpdate = true; slice.position.y = -d;
+    $('depthV').textContent = d + ' m';
+  }
+  function paintSection() {
+    const img = se.g.createImageData(NS, bx.nz);
+    for (let k = 0; k < bx.nz; k++) for (let s = 0; s < NS; s++) {
+      const r = -half + 2 * half * s / (NS - 1), o = 4 * (k * NS + s);
+      if (sample(r * ax[0], r * ax[1], Math.min(k * bx.dz, maxD - 1e-3), vel)) { const c = cmap(Math.hypot(vel[0], vel[1])); img.data.set([c[0], c[1], c[2], 220], o); } }
+    se.g.putImageData(img, 0, 0); se.t.needsUpdate = true;
+  }
+
+  // Gauges and charts
+  const fmt = (v, d) => v == null || !isFinite(v) ? '–' : v.toFixed(d);
+  const tH = M.times_s.map(t => t / 3600);
+  function setFigures(f) {
+    const pu = S.parent_u_m_s ? S.parent_u_m_s[f] : null, pv = S.parent_v_m_s ? S.parent_v_m_s[f] : null;
+    $('fIn').innerHTML = fmt(S.speed_inside_m_s[f], 2) + '<small>m/s</small>';
+    $('fOut').innerHTML = fmt(S.speed_ring_m_s[f], 2) + '<small>m/s</small>';
+    $('fPar').innerHTML = (pu == null ? '–' : fmt(Math.hypot(pu, pv), 2)) + '<small>m/s</small>';
+    $('fEta').innerHTML = (S.eta_m[f] >= 0 ? '+' : '') + fmt(S.eta_m[f], 2) + '<small>m</small>';
+    $('fQ').innerHTML = fmt(S.inflow_m3_s[f], 0) + '<small>m³/s</small>';
+    const fl = S.flushing_min[f]; $('fFl').innerHTML = (fl == null || fl > 600 ? '> 10' : fmt(fl, 0)) + '<small>' + (fl == null || fl > 600 ? 'h' : 'min') + '</small>';
+    const t = new Date(start0 + M.times_s[f] * 1000);
+    $('clockT').textContent = t.toISOString().slice(11, 16) + ' UTC';
+    $('clockD').textContent = t.toISOString().slice(0, 10) + ' · ' + new Date(t.getTime() + 7200e3).toISOString().slice(11, 16) + ' local';
+  }
+  const nice = v => { const m = Math.pow(10, Math.floor(Math.log10(v))); return [1, 2, 4, 6, 8, 10].map(k => k * m).find(k => k >= v); };
+  function chart(el, lines, cap, unit) {
+    const top = Math.max(...lines.flatMap(([v]) => (v || []).filter(x => x != null && isFinite(x))));
+    const yMax = nice(Math.min(cap, isFinite(top) && top > 0 ? top * 1.05 : cap));
+    const draw = () => {
+      const W = el.clientWidth, H = el.clientHeight, ml = 34, mr = 10, mt = 10, mb = 24;
+      const X = t => ml + (W - ml - mr) * (t - tH[0]) / (tH[nT - 1] - tH[0] || 1), Y = v => mt + (H - mt - mb) * (1 - Math.min(v, yMax) / yMax);
+      let s = '';
+      for (let g = 0; g <= 4; g++) { const v = yMax * g / 4; s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1d4152"/><text x="${ml - 6}" y="${Y(v) + 4}" text-anchor="end">${+v.toPrecision(3)}</text>`; }
+      for (let h = Math.ceil(tH[0]); h <= tH[nT - 1]; h += W < 420 ? 4 : 2) s += `<text x="${X(h)}" y="${H - 6}" text-anchor="middle">${h} h</text>`;
+      lines.forEach(([vals, color, name]) => { if (!vals) return; let d = ''; vals.forEach((v, i) => { if (v == null || !isFinite(v)) return; d += (d ? 'L' : 'M') + X(tH[i]).toFixed(1) + ',' + Y(v).toFixed(1); });
+        s += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2"/>`; });
+      lines.forEach(([, color, name], n) => { if (name) s += `<text x="${W - mr}" y="${mt + 14 + 16 * n}" text-anchor="end" style="fill:${color}">${name}</text>`; });
+      s += `<line id="${el.id}c" x1="0" x2="0" y1="${mt}" y2="${H - mb}" stroke="#ffb547" stroke-width="1.5"/>`;
+      el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-label="${unit}">${s}</svg>`;
+      el.firstChild.onclick = e => { const r = el.getBoundingClientRect(), t = tH[0] + (e.clientX - r.left - ml) / (W - ml - mr) * (tH[nT - 1] - tH[0]); seek(tH.reduce((b, v, i) => Math.abs(v - t) < Math.abs(tH[b] - t) ? i : b, 0)); };
+      el._X = X; cursor();
+    };
+    new ResizeObserver(draw).observe(el);
+  }
+  const parSpeed = S.parent_u_m_s ? S.parent_u_m_s.map((u, i) => Math.hypot(u, S.parent_v_m_s[i])) : null;
+  chart($('chF'), [[S.flushing_min, '#2fc6a8', 'minutes']], 120, 'Flushing time');
+  chart($('chS'), [[parSpeed, '#9bb9c2', 'open water'], [S.speed_ring_m_s, '#58a6ff', 'around'], [S.speed_inside_m_s, '#ffb547', 'inside']], 0.5, 'Speeds');
+  function cursor() { for (const id of ['chF', 'chS']) { const el = $(id), l = $(id + 'c'); if (l && el._X) { const x = el._X(tH[cur]); l.setAttribute('x1', x); l.setAttribute('x2', x); } } }
+
+  // Farm map
+  const mapEl = $('map'), mc = document.createElement('canvas'); mapEl.appendChild(mc);
+  fm.depths.forEach((d, k) => { const o = document.createElement('option'); o.value = k; o.textContent = d + ' m depth'; $('farmDepth').appendChild(o); });
+  function drawMap() {
+    const W = mapEl.clientWidth, H = mapEl.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+    mc.width = W * dpr; mc.height = H * dpr; const g = mc.getContext('2d'); g.scale(dpr, dpr);
+    const ext = (fm.nx - 1) * fm.dx, sc = Math.min(W, H) / ext, k = +$('farmDepth').value, nF = fm.nx * fm.ny;
+    const o = frameAt(cur) + 4 * nBox + 2 * k * nF, X = x => (x - fm.x0) * sc, Y = n => H - (n - fm.y0) * sc;
+    const cell = fm.dx * sc + 0.6;
+    for (let j = 0; j < fm.ny; j++) for (let i = 0; i < fm.nx; i++) {
+      const p = j * fm.nx + i, a = I8[o + p], b = I8[o + nF + p], x = fm.x0 + i * fm.dx, n = fm.y0 + j * fm.dx;
+      if (a === -128) { g.fillStyle = isFinite(farmBed[p]) && farmBed[p] < 0 ? '#0a1a22' : '#56605c'; }
+      else { const c = cmap(Math.hypot(a, b) * q.uv_m_s); g.fillStyle = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; }
+      g.fillRect(X(x) - cell / 2, Y(n) - cell / 2, cell, cell); }
+    g.strokeStyle = 'rgba(4,20,28,.8)'; g.lineWidth = 1.2;
+    const st = W < 450 ? 5 : 4;
+    for (let j = 2; j < fm.ny; j += st) for (let i = 2; i < fm.nx; i += st) {
+      const p = j * fm.nx + i, a = I8[o + p], b = I8[o + nF + p]; if (a === -128) continue;
+      const u = a * q.uv_m_s, v = b * q.uv_m_s, s = Math.hypot(u, v); if (s < 0.01) continue;
+      const L = Math.min(1, s / 0.3) * st * fm.dx * sc * 0.9, x0 = X(fm.x0 + i * fm.dx), y0 = Y(fm.y0 + j * fm.dx), ex = x0 + L * u / s, ey = y0 - L * v / s;
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(ex, ey); const hx = -u / s * 4, hy = v / s * 4;
+      g.lineTo(ex + hx - hy * 0.6, ey + hy + hx * 0.6); g.moveTo(ex, ey); g.lineTo(ex + hx + hy * 0.6, ey + hy - hx * 0.6); g.stroke(); }
+    M.cages.forEach((c, n) => { g.beginPath(); g.arc(X(c[0]), Y(c[1]), c[2] * sc, 0, 7); const m = Math.hypot(c[0], c[1]) < 1; g.strokeStyle = m ? "#ffb547" : "rgba(255,255,255,.75)"; g.lineWidth = m ? 2.5 : 1.2; g.stroke(); });
+    g.fillStyle = '#e6f2f4'; g.font = '13px Inter,sans-serif'; g.fillText('N ↑   100 m', 12, 20); g.fillRect(12, 28, 100 * sc, 3);
+  }
+  new ResizeObserver(drawMap).observe(mapEl); $('farmDepth').onchange = drawMap;
+
+  // Time
+  let cur = 0, playing = false, frac = 0;
+  $('time').max = nT - 1;
+  function seek(f) { cur = Math.max(0, Math.min(nT - 1, f)); frac = 0; $('time').value = cur; setFrame(); }
+  function setFrame() { fA = cur; fB = Math.min(nT - 1, cur + 1); A = decode(fA); Bf = decode(fB); fw = frac;
+    setFigures(cur); paintSlice(); paintSection(); drawMap(); cursor(); }
+  $('time').oninput = e => seek(+e.target.value);
+  $('play').onclick = () => { playing = !playing; $('play').textContent = playing ? 'Pause' : 'Play'; };
+  $('depth').max = Math.floor(maxD); $('depth').oninput = paintSlice;
+  $('cTr').onchange = e => tracers.visible = e.target.checked;
+  $('cSl').onchange = e => slice.visible = e.target.checked;
+  $('cSe').onchange = e => section.visible = e.target.checked; section.visible = false;
+  const view = (p, t) => { camera.position.set(...p); controls.target.set(...t); controls.update(); };
+  $('vSide').onclick = () => view([95, -4, 95], [0, -12, 0]);
+  $('vTop').onclick = () => view([0, 150, 1], [0, -10, 0]);
+  $('vIn').onclick = () => view([0, -3, 22], [0, -9, -10]);
+  view([95, 30, 110], [0, -12, 0]);
+
+  function resize() { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  new ResizeObserver(resize).observe(host);
+  let last = performance.now();
+  // One model hour per 12 s of play
+  function tick(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (playing) { frac += dt * 3600 / 12 / ((M.times_s[1] - M.times_s[0]) || 600);
+      if (frac >= 1) { frac -= 1; cur = cur + 1 >= nT - 1 ? 0 : cur + 1; $('time').value = cur; setFrame(); }
+      fw = frac; }
+    if (tracers.visible) stepTracers(dt);
+    controls.update(); renderer.render(scene, camera); requestAnimationFrame(tick);
+  }
+  const first = S.flushing_min.findIndex((_, i) => tH[i] >= 1.0);
+  seek(first > 0 ? first : 0);
+  $('status').textContent = `${nT} frames, ${M.times_s[1] - M.times_s[0] | 0} s apart · drag to orbit, scroll to zoom · pen at ${M.pen.lat.toFixed(4)}°N ${M.pen.lon.toFixed(4)}°E`;
+  requestAnimationFrame(tick);
+}
+}
+</script>

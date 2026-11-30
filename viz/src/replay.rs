@@ -46,7 +46,6 @@ use dgcom::io::{
     ParticleFileReader, ParticleFileWriter, ParticleFrame, SnapshotError, SnapshotFrame,
     SnapshotLayout, SnapshotReader, SnapshotWriter,
 };
-use dgcom::source::CageFootprint;
 use dgcom::time::ModelClock;
 use dgcom::types::ElementIndex;
 use dgcom::waves::SeaStateFields;
@@ -387,7 +386,7 @@ impl SnapshotSink {
             ),
         ];
         for cage in &scenario.cages {
-            if let CageFootprint::Circle { center, radius } = cage.footprint {
+            if let Some((center, radius)) = cage.footprint.circle() {
                 metadata.push((
                     "cage",
                     format!(

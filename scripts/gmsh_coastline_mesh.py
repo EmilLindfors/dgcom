@@ -28,7 +28,9 @@ examples/froya_real_data.rs (`mesh=`).
    boundary segment is much shorter than the elements next to it.
 4. Gmsh meshes the water with a size field growing from `coast` (m) at the
    coastline to `far` (m) `dist` metres offshore, optionally refined to
-   `farm_size` within `farm_radius` of `farm=lon,lat`, and to `river_size`
+   `farm_size` within `farm_radius` of `farm=lon,lat`, further to
+   `pen_size` within `pen_radius` of `pen=lon,lat` (one cage resolved inside
+   the farm, growing as fast as from the coast), and to `river_size`
    within `river_radius` of the river mouths of `rivers=<file>` (a river
    file as `examples/norkyst_river_subset.rs` writes it, `river_lon`,
    `river_lat`; the mouths inside the box). A river enters an element whose
@@ -57,7 +59,7 @@ Usage:
     uv run scripts/gmsh_coastline_mesh.py [dem=data/froya_topobathy.tif] \\
         [bbox=8.0,63.6,9.2,64.0] [coast=200] [far=1500] [dist=6000] \\
         [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat] [farm_size=50] \\
-        [farm_radius=1000] [rivers=data/froya_rivers.nc] [river_size=50] [river_radius=1000] \\
+        [farm_radius=1000] [pen=lon,lat] [pen_size=4] [pen_radius=40] [rivers=data/froya_rivers.nc] [river_size=50] [river_radius=1000] \\
         [river_min_water=2·river_size] [recombine_quality=0.3] [smooth=5] [out=data/froya_coast.msh]
 """
 
@@ -311,6 +313,24 @@ def main(opts):
         field.setNumber(farm_threshold, "DistMin", float(opts.get("farm_radius", 1000)))
         field.setNumber(farm_threshold, "DistMax", dist)
         fields.append(farm_threshold)
+    if "pen" in opts:
+        # One pen resolved inside the farm: pen_size within pen_radius,
+        # growing as fast as from the coast
+        px, py = project(*[float(v) for v in opts["pen"].split(",")])
+        pen_size = float(opts.get("pen_size", 4))
+        pen_radius = float(opts.get("pen_radius", 40))
+        pen = geo.addPoint(px, py, 0.0)
+        geo.synchronize()
+        gmsh.model.mesh.embed(0, [pen], 2, surface)
+        pen_distance = field.add("Distance")
+        field.setNumbers(pen_distance, "PointsList", [pen])
+        pen_threshold = field.add("Threshold")
+        field.setNumber(pen_threshold, "InField", pen_distance)
+        field.setNumber(pen_threshold, "SizeMin", scale * pen_size)
+        field.setNumber(pen_threshold, "SizeMax", scale * far)
+        field.setNumber(pen_threshold, "DistMin", pen_radius)
+        field.setNumber(pen_threshold, "DistMax", pen_radius + dist * (far - pen_size) / (far - coast))
+        fields.append(pen_threshold)
     for mx, my in mouths:
         # river_ball: the river's size within river_radius, then growing
         ball = field.add("Ball")

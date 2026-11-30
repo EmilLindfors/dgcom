@@ -74,7 +74,9 @@ fn spawn(
     for (cage, probe) in &layout.0 {
         let depth = cage.net_depth as f32 * frame.vz;
         let (centre, outline) = match &cage.footprint {
-            CageFootprint::Circle { center, radius } => {
+            // A ring is the net's drag band of a circular cage (pen scale)
+            CageFootprint::Circle { center, radius }
+            | CageFootprint::Ring { center, radius, .. } => {
                 let r = *radius as f32;
                 let outline = (0..=64)
                     .map(|i| Vec2::from_angle(TAU * i as f32 / 64.0) * r)
@@ -105,7 +107,7 @@ fn spawn(
             Mesh3d(meshes.add(net_mesh(&outline, depth))),
             MeshMaterial3d(net.clone()),
         ));
-        if let CageFootprint::Circle { radius, .. } = cage.footprint {
+        if let Some((_, radius)) = cage.footprint.circle() {
             for r in [radius as f32, radius as f32 + PIPE_SPACING] {
                 let pipe = Torus::new(r - PIPE_RADIUS, r + PIPE_RADIUS);
                 entity.with_child((
