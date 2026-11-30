@@ -97,14 +97,7 @@ fn parse_points(
             .join(";"),
         None => spec.to_string(),
     };
-    let projection = match header
-        .metadata("projection")
-        .and_then(|p| p.strip_prefix("local,"))
-        .and_then(|p| p.split_once(','))
-    {
-        Some((lat, lon)) => Some(LocalProjection::new(lat.parse()?, lon.parse()?)),
-        None => None,
-    };
+    let projection = header.projection();
     let ops = DGOperators2D::new(header.order);
     let locator = PointLocator2D::new(&header.mesh);
     let locator_b = PointLocator2D::new(&header_b.mesh);

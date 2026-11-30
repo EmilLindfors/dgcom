@@ -179,14 +179,9 @@ mod app {
         let field = |name: &str| levels.field(name).ok_or(format!("no layered field {name}"));
         let fields = [field("temp")?, field("salt")?, field("u")?, field("v")?];
         let clock = header.clock.ok_or("the snapshot has no clock")?;
-        let projection = match header
-            .metadata("projection")
-            .and_then(|p| p.strip_prefix("local,"))
-            .and_then(|p| p.split_once(','))
-        {
-            Some((lat, lon)) => LocalProjection::new(lat.parse()?, lon.parse()?),
-            None => return Err("the snapshot has no local projection".into()),
-        };
+        let projection = header
+            .projection()
+            .ok_or("the snapshot has no local projection")?;
         let ops = DGOperators2D::new(header.order);
         let (nn, nl) = (ops.n_nodes, header.n_levels());
         let sigma = levels.sigma.sigma_rho().to_vec();
