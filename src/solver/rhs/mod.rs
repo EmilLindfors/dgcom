@@ -8,6 +8,7 @@
 mod advection_2d;
 pub mod baroclinic;
 mod diffusion_2d;
+pub mod routes;
 mod scalar_1d;
 pub mod subcells;
 mod swe_1d;
