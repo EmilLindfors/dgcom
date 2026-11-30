@@ -879,7 +879,9 @@ where
     /// whose adjoint its advection is.
     pub fn active_reference(&self) -> Option<&TracerReferenceProfile> {
         match self.pressure_gradient {
-            PressureGradientForm::SigmaPairs => self.reference_profile.as_deref(),
+            PressureGradientForm::SigmaPairs | PressureGradientForm::EqualHeights => {
+                self.reference_profile.as_deref()
+            }
             PressureGradientForm::ConstantDepth => None,
         }
     }
@@ -1715,6 +1717,7 @@ where
             pressure_gradient: self.pressure_gradient,
             balanced_reference: match self.pressure_gradient {
                 PressureGradientForm::SigmaPairs => self.balanced_reference.as_deref(),
+                PressureGradientForm::EqualHeights => None,
                 PressureGradientForm::ConstantDepth => None,
             },
             // The reference is evaluated (and locked) where a kernel needs it
@@ -1890,6 +1893,9 @@ where
         self.with_thin_columns_at_rest(state, true, |state| {
             let layer = crate::profiling::start();
             transport.metric = self.metric_form();
+            // Pairs at equal heights: the tracers along the force's routes
+            transport.equal_heights = self.pressure_gradient == PressureGradientForm::EqualHeights
+                && self.active_reference().is_some();
             transport.compute(
                 state,
                 Some(barotropic),

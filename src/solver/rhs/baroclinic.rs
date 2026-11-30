@@ -396,6 +396,7 @@ use crate::mesh::data::Bathymetry2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::solver::TracerReferenceProfile;
 use crate::solver::core::blocks::{Blocks, Pooled, for_each_block};
+use crate::solver::rhs::routes;
 use crate::solver::rhs::subcells::{
     interface_depths, line_metric, line_node, on_subcells, subcell_interfaces, subcell_slot,
     telescoped_interfaces,
@@ -481,6 +482,17 @@ pub enum PressureGradientForm {
     /// over a slope a stratified fluid at rest is unstable (round-off grew
     /// tenfold every 6 h over a seamount). For diagnostics and comparison.
     ConstantDepth,
+    /// Pairs at equal heights (TODO P1.3, [`crate::solver::rhs::routes`]):
+    /// the layers' fluxes of an element's pairs are routed through the
+    /// columns' own levels, half climbing each column to the other end's
+    /// height and hopping across there, and the force is the adjoint, the
+    /// σ-pairs differences between nodes at nearly one height,
+    /// `s_a Σ_t w_t Δp^σ(a_t, b_l) + s_b Σ_t w_t Δp^σ(a_l, b_t)`: the
+    /// constant-depth difference with piecewise-linear profiles, consistent
+    /// in energy. About a reference only (the column pressures are then the
+    /// trapezoid rule's, which the routes' climbs telescope through); the
+    /// faces keep σ-pairs (their two sides are at one height).
+    EqualHeights,
 }
 
 /// The force of a stored reference state in the constant-depth form minus
@@ -932,6 +944,19 @@ fn pressure_differences(
         }
         return;
     }
+    if form == PressureGradientForm::EqualHeights {
+        // The route's edges: the climbs telescope through each column's
+        // pressures, which leaves the σ-pairs differences of its hops
+        for (l, dp) in out.iter_mut().enumerate() {
+            let route = routes::route(l, a.z, a.bed, b.z, b.bed);
+            let mut sum = 0.0;
+            route.for_each_hop(l, |ta, tb, flux| {
+                sum += flux * sigma_pair_difference(a.end(ta), b.end(tb), displacement);
+            });
+            *dp = sum;
+        }
+        return;
+    }
     let (mut cursor_a, mut cursor_b) = (0, 0);
     for (l, dp) in out.iter_mut().enumerate() {
         let (pb_at_a, b_reaches_a) = b.pressure_at(a.z[l], &mut cursor_b);
@@ -1358,6 +1383,12 @@ fn pressure_gradient_element(
     // with their barotropic shares only (`LayerTransport`): no baroclinic
     // exchange within it, so no force between its pairs either
     let on_subcells = own.shallow[..nn].iter().any(|&s| s);
+    // The faces and the subcell interfaces keep their direct edges (their
+    // transports are not routed): σ-pairs there under the routes
+    let direct = match form {
+        PressureGradientForm::EqualHeights => PressureGradientForm::SigmaPairs,
+        other => other,
+    };
     if own.wet[..nn].iter().all(|&w| w) && !on_subcells {
         // The element's displacement about its reference, if any
         let displacement = reference.map_or(0.0, |fields| fields.displacement[k]);
@@ -1372,7 +1403,7 @@ fn pressure_gradient_element(
             ops,
             geom,
             sigma,
-            form,
+            direct,
             fields.displacement[k],
             fields.shore,
             &state.eta.data,
@@ -1404,7 +1435,7 @@ fn pressure_gradient_element(
         for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
             // The two sides of a face are at one height: no displacement
             // term (their pressures hold their own elements')
-            pressure_differences(&own.view(node), &across.view(fi), form, 0.0, dp);
+            pressure_differences(&own.view(node), &across.view(fi), direct, 0.0, dp);
             let normal = geom.normal(k, f, fi);
             let lift_scale = geom.lift_scale(k, f, fi, node);
             if shore && probe_force() & 4 != 0 {
@@ -2440,8 +2471,11 @@ pub fn add_reference_advection(
     for_each_block(
         elements,
         [&mut rhs_t[..n], &mut rhs_s[..n]],
-        || (),
-        |_, k, [rhs_t, rhs_s]| {
+        // The routes' climbs up every node's σ-surfaces, per unit area
+        || Pooled::take(|s: &Vec<f64>| s.len() == nn * nl, || vec![0.0; nn * nl]),
+        |climbs, k, [rhs_t, rhs_s]| {
+            let climbs: &mut [f64] = &mut climbs[..];
+            climbs.fill(0.0);
             let mut out = [rhs_t, rhs_s];
             let block = k * nn * nl..(k + 1) * nn * nl;
             let fields = [0, 1].map(|t| EdgeFields {
@@ -2457,6 +2491,14 @@ pub fn add_reference_advection(
             let eta = |i: usize| state.eta.data[k * nn + i];
             let depth = |i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
             let wet = |i: usize| depth(i) >= min_column_depth;
+            // The heights of node i's layer centres
+            let heights = |i: usize| {
+                let mut z = [0.0; MAX_LEVELS];
+                for (z, &s) in z.iter_mut().zip(sigma_rho) {
+                    *z = eta(i) + s * depth(i);
+                }
+                z
+            };
             // What the edges' terms make of each tracer in the element, per
             // level (m² · m C/s)
             let mut made = [[0.0; MAX_LEVELS]; 2];
@@ -2490,6 +2532,45 @@ pub fn add_reference_advection(
                             half[l] = 0.5
                                 * ((ax * hu_i[l] + ay * hv_i[l]) - (bx * hu_j[l] + by * hv_j[l]));
                             dz[l] = d_eta + sigma_rho[l] * d_depth;
+                        }
+                        if transport.equal_heights {
+                            // Pairs at equal heights: the route's hops, each
+                            // an edge; its climbs join Ω below
+                            let (z_i, z_j) = (heights(i), heights(j));
+                            let (bed_i, bed_j) =
+                                (bathymetry.data[k * nn + i], bathymetry.data[k * nn + j]);
+                            for l in 0..nl {
+                                let r = routes::route(l, &z_i[..nl], bed_i, &z_j[..nl], bed_j);
+                                for (t, field) in fields.iter().enumerate() {
+                                    r.for_each_hop(l, |ta, tb, share| {
+                                        let (p, q) = (i * nl + ta, j * nl + tb);
+                                        let [at_p, at_q] = reference_edge(
+                                            share * half[l],
+                                            z_j[tb] - z_i[ta],
+                                            [field.reference[p], field.reference[q]],
+                                            [field.gradient[p], field.gradient[q]],
+                                            [field.tracer[p], field.tracer[q]],
+                                            field.inverse_floor,
+                                        );
+                                        out[t][p] += at_p / m_i;
+                                        out[t][q] += at_q / m_j;
+                                        made[t][l] += at_p + at_q;
+                                    });
+                                }
+                                r.for_each_climb(l, |side, from, to, share| {
+                                    let (node, mass) = match side {
+                                        routes::Side::A => (i, m_i),
+                                        routes::Side::B => (j, m_j),
+                                    };
+                                    routes::add_climb(
+                                        &mut climbs[node * (nl - 1)..][..nl - 1],
+                                        from,
+                                        to,
+                                        2.0 * share * half[l] / mass,
+                                    );
+                                });
+                            }
+                            continue;
                         }
                         for (t, field) in fields.iter().enumerate() {
                             // i < j: the two ends' rows are disjoint
@@ -2561,8 +2642,10 @@ pub fn add_reference_advection(
             for i in (0..nn).filter(|&i| wet(i)) {
                 let (depth, mass) = (depth(i), geom.node_mass(k, i));
                 let omega = &transport.omega[(k * nn + i) * (nl + 1)..][..nl + 1];
+                // Ω, and the routes' climbs (pairs at equal heights)
+                let climb = &climbs[i * (nl - 1)..][..nl - 1];
                 for l in 1..nl {
-                    half[l - 1] = 0.5 * omega[l];
+                    half[l - 1] = 0.5 * (omega[l] + climb[l - 1]);
                     dz[l - 1] = (sigma_rho[l] - sigma_rho[l - 1]) * depth;
                 }
                 let column = i * nl..(i + 1) * nl;
@@ -3250,8 +3333,15 @@ mod tests {
         }
         let ops = DGOperators2D::new(2);
         let geom = GeometricFactors2D::compute(&mesh, &ops);
+        // Probes (P1.3): DGRS_IDENTITY_STEP=1 is a 15 → 300 m step inside
+        // the middle elements (the probes' cliff slice's)
+        let sharp = std::env::var("DGRS_IDENTITY_STEP").is_ok();
         let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
-            let cliff = -65.0 - 60.0 * ((x - 450.0) / 120.0).tanh();
+            let cliff = if sharp {
+                -157.5 - 142.5 * ((x - 450.0) / 20.0).tanh()
+            } else {
+                -65.0 - 60.0 * ((x - 450.0) / 120.0).tanh()
+            };
             let land =
                 0.25 * (1.0 + ((x - 750.0) / 60.0).tanh()) * (1.0 + ((y - 450.0) / 60.0).tanh());
             cliff + (2.0 - cliff) * land
@@ -3455,7 +3545,13 @@ mod tests {
     /// reference profile (S uniform), for the linear equation of state
     /// [`thermocline_density`].
     fn thermocline() -> TracerReferenceProfile {
-        TracerReferenceProfile::from_smooth_fn(-130.0, 5.0, 2701, |z| {
+        // (deeper under the probes' 300 m step, DGRS_IDENTITY_STEP)
+        let bottom = if std::env::var("DGRS_IDENTITY_STEP").is_ok() {
+            -320.0
+        } else {
+            -130.0
+        };
+        TracerReferenceProfile::from_smooth_fn(bottom, 5.0, 2701, |z| {
             (10.0 + 4.0 * ((z + 15.0) / 4.0).tanh() + 0.01 * z, 34.0)
         })
     }
@@ -3536,7 +3632,7 @@ mod tests {
         // is on the subcells with no thin column
         let interfaces = ShorePairing::InterfaceDepths { h_min: 1e-3 };
         let columns = ShorePairing::ColumnTransports;
-        for (distort, metric, depth_mean, levels, pass) in [
+        for (case, form) in [
             (0.0, MetricForm::Conservative, false, 6, None),
             (0.12, MetricForm::Conservative, false, 6, None),
             (0.12, MetricForm::Averaged, false, 6, None),
@@ -3589,7 +3685,19 @@ mod tests {
                 6,
                 Some((interfaces, 30.0)),
             ),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|case| {
+            // Every case with the σ-pairs and with pairs at equal heights
+            // (the routes, `crate::solver::rhs::routes`)
+            [
+                PressureGradientForm::SigmaPairs,
+                PressureGradientForm::EqualHeights,
+            ]
+            .map(|form| (case, form))
+        }) {
+            let (distort, metric, depth_mean, levels, pass) = case;
+            let equal_heights = form == PressureGradientForm::EqualHeights;
             let paired = pass.is_some();
             // The force's subcell depth: the pass's, or (no pass: the layers
             // on the subcells where a column is thin) the thin depth
@@ -3638,7 +3746,7 @@ mod tests {
                 *rho = base + a;
             }
             fields.set_displacements(&state, &geom, &bathymetry, &sigma, 0.1, all);
-            let transport = match pass {
+            let mut transport = match pass {
                 Some((pairing, depth)) => {
                     fields.shore = pairing;
                     pass_transports(
@@ -3655,6 +3763,19 @@ mod tests {
                 }
                 None => own_transports(&state, &mesh, &ops, &geom, &sigma, &bathymetry, metric),
             };
+            if equal_heights {
+                // The routes' heights, as `LayerTransport::compute` fills them
+                transport.equal_heights = true;
+                transport.beds = bathymetry.data.clone();
+                transport.heights = (0..n)
+                    .map(|p| {
+                        let (idx, l) = (p / nl, p % nl);
+                        let (eta, bed) = (state.eta.data[idx], bathymetry.data[idx]);
+                        eta + sigma.sigma_rho()[l] * (eta - bed)
+                    })
+                    .collect();
+            }
+            let transport = transport;
             // How many elements are on the subcells with no thin column
             let between = (0..mesh.n_elements)
                 .filter(|&k| {
@@ -3681,7 +3802,7 @@ mod tests {
                     RHO0,
                     0.1,
                     subcell_depth,
-                    PressureGradientForm::SigmaPairs,
+                    form,
                     metric,
                     Some(&fields),
                     &mut fx,
@@ -3819,7 +3940,12 @@ mod tests {
                     * (1.0 + sigma.sigma_rho()[l])
                     * rise;
             }
-            if depth_mean && distort > 0.0 && metric == MetricForm::Averaged && !paired {
+            if depth_mean
+                && distort > 0.0
+                && metric == MetricForm::Averaged
+                && !paired
+                && !equal_heights
+            {
                 println!(
                     "{levels} levels: with the reference's gradient at the layer centres in \
                      the layers' rise, the identity misses by {:.2e} of its terms",
@@ -3828,8 +3954,9 @@ mod tests {
                 missed.push((point_rate / scale).abs());
             }
             println!(
-                "distortion {distort}, {metric:?}, depth mean {depth_mean}, {levels} levels, \
-                 pass {pass:?} ({between} elements on the subcells with no thin column): \
+                "{form:?}, distortion {distort}, {metric:?}, depth mean {depth_mean}, \
+                 {levels} levels, pass {pass:?} ({between} elements on the subcells with no \
+                 thin column): \
                  the potential energy's rate {potential:.6e}, the force's work {work:.6e} \
                  (scale {scale:.2e}); the elements' inventory rate {inventory:.2e} \
                  (conservative {conservative:.2e}, scale {inventory_scale:.2e})"

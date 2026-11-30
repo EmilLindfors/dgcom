@@ -4877,6 +4877,12 @@ mod tests {
         if let Some(share) = asked("DGRS_SHARE_V") {
             crate::solver::rhs::baroclinic::PROBE_SHARE_VERTICAL.store(share as u8, Relaxed);
         }
+        // DGRS_HEIGHTS=1: pairs at equal heights (the routes)
+        let physics = if asked("DGRS_HEIGHTS").is_some_and(|h| h != 0.0) {
+            physics.with_pressure_gradient(crate::solver::rhs::PressureGradientForm::EqualHeights)
+        } else {
+            physics
+        };
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
             .ok()
@@ -5324,6 +5330,26 @@ mod tests {
                     idx % nn,
                     depth(&state, idx),
                     state.u[worst.1].hypot(state.v[worst.1]),
+                    depths(e),
+                    (0..nn).filter(|&j| !wet(&state, e * nn + j)).count()
+                );
+                // … and where the layers run fastest
+                let fastest = (0..n2)
+                    .filter(|&idx| wet(&state, idx))
+                    .flat_map(|idx| idx * nl..(idx + 1) * nl)
+                    .max_by(|&a, &b| {
+                        let speed = |p: usize| state.u[p].hypot(state.v[p]);
+                        speed(a).total_cmp(&speed(b))
+                    })
+                    .unwrap_or(0);
+                let (idx, l) = (fastest / nl, fastest % nl);
+                let e = idx / nn;
+                println!(
+                    "  fastest layer: {:.3} m/s in element {e} node {} level {l}, column {:.1} m \
+                     deep; the element's depths {}; thin columns in it: {}",
+                    state.u[fastest].hypot(state.v[fastest]),
+                    idx % nn,
+                    depth(&state, idx),
                     depths(e),
                     (0..nn).filter(|&j| !wet(&state, e * nn + j)).count()
                 );
@@ -5931,7 +5957,13 @@ mod tests {
         let ny = env_or("DGRS_SLICE_NY", 1.0) as usize;
         let mesh = Mesh2D::uniform_rectangle(0.0, nx as f64 * dx, 0.0, ny as f64 * dx, nx, ny);
         let eos = LinearEOS::default();
+        // DGRS_LINEAR=N: a constant buoyancy frequency N (s⁻¹) in place of
+        // the summer pycnocline
+        let linear = env_or("DGRS_LINEAR", 0.0);
         let pycnocline = |z: f64| {
+            if linear > 0.0 {
+                return eos.rho0 * (1.0 - linear * linear / G * z);
+            }
             let (t, s) = summer_pycnocline(&eos, z);
             eos.rho0 * (1.0 - eos.alpha * (t - eos.t0) + eos.beta * (s - eos.s0))
         };
