@@ -4196,8 +4196,9 @@ mod tests {
     /// ([`TimeStepLimits::sloping_levels`]) at
     /// [`Hydrostatic3D::SLOPING_LEVEL_MARGIN`] of the scheme's reach along
     /// the imaginary axis over the cliff element's measured frequency,
-    /// whatever the Courant number, where advection and the internal waves'
-    /// WKB speed allow 161 s at Courant number 1; the local steps take it
+    /// whatever the Courant number, where advection and the internal waves
+    /// allow 111 s at Courant number 1 (161 s with the WKB speed of before
+    /// 2026-11-30); the local steps take it
     /// too. No such bound without a reference. At the model's step the rest
     /// state holds with either scheme (2 h here).
     #[test]
@@ -4214,13 +4215,13 @@ mod tests {
             let limits = physics.time_step_limits(&rest, 1.0, scheme);
             let bound = limits.sloping_levels;
             assert_eq!(bound.element, 3, "the cliff's element binds");
-            assert!(limits.advection.dt > 150.0, "{:?}", limits.advection);
+            assert!(limits.advection.dt > 100.0, "{:?}", limits.advection);
             let dt = physics.compute_dt_ssp(&rest, 1.0, scheme);
             assert_eq!(dt, bound.dt, "the model's step is the bound");
             let mut steps = vec![0.0; rest.n_elements];
             physics.element_steps_into(&rest, 1.0, scheme, &mut steps);
             assert_eq!(steps[3], bound.dt, "the cliff's own step");
-            assert!(steps[0] > 150.0, "the flat bed's step {} s", steps[0]);
+            assert!(steps[0] > 100.0, "the flat bed's step {} s", steps[0]);
 
             let speed = basin_at_rest_with(scheme, mesh(), bed, None, pycnocline, &[2.0], dt).0[0];
             println!("{scheme:?}: {speed:.3e} m/s after 2 h at the model's {dt:.2} s");
@@ -4243,7 +4244,7 @@ mod tests {
         let plain = physics.without_reference_profile();
         let limits = plain.time_step_limits(&rest, 1.0, SspScheme::Rk3);
         assert_eq!(limits.sloping_levels.dt, f64::INFINITY);
-        assert!(plain.compute_dt(&rest, 1.0) > 150.0);
+        assert!(plain.compute_dt(&rest, 1.0) > 100.0);
     }
 
     /// TODO P1.3 gate (from the review of 2026-11-21): a state that is the
@@ -4565,7 +4566,14 @@ mod tests {
                 (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
             })
             .collect();
-        let mut departure = coords.departure_of(&coords.energy_of(&coords.departure_of(&random)));
+        // DGRS_SEED_STATE=1: the departure in the state's own coordinates,
+        // the thin columns' unknowns included (which the pseudo-energy does
+        // not weigh)
+        let mut departure = if env_or("DGRS_SEED_STATE", 0.0) != 0.0 {
+            random
+        } else {
+            coords.departure_of(&coords.energy_of(&coords.departure_of(&random)))
+        };
         // No change of the volume, the heat or the salt: such a departure
         // ends in another state at rest, not in this one
         conserve_totals(physics, rest, &mut departure);
@@ -4591,8 +4599,28 @@ mod tests {
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let (mut last, mut largest_rise, mut n) = (initial, 0.0_f64, 0);
         let mut history = Vec::with_capacity(hours.len());
+        // DGRS_PROJECT_EVERY=s: every s seconds, the departure through the
+        // pseudo-energy coordinates and the totals' deflation, as the
+        // spectrum's map takes it at the start of every horizon (the thin
+        // columns' departure is then zero)
+        let project_every = (env_or("DGRS_PROJECT_EVERY", 0.0) / dt).round() as usize;
+        let mut packed = Vec::new();
         for &until in hours {
             while (n as f64) < (until * 3600.0 / dt).round() {
+                if project_every > 0 && n > 0 && n % project_every == 0 {
+                    pack(&state, &mut packed);
+                    let raw: Vec<f64> = packed.iter().zip(&x0).map(|(a, b)| a - b).collect();
+                    let mut departure = coords.departure_of(&coords.energy_of(&raw));
+                    conserve_totals(physics, rest, &mut departure);
+                    let projected: Vec<f64> =
+                        x0.iter().zip(&departure).map(|(a, b)| a + b).collect();
+                    unpack(&projected, &mut state);
+                    // and from a fresh integrator, as each map is taken
+                    // (DGRS_PROJECT_KEEP=1 keeps the integrator's history)
+                    if env_or("DGRS_PROJECT_KEEP", 0.0) == 0.0 {
+                        integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
+                    }
+                }
                 physics.update_density(&mut state);
                 integrator.step(&mut state, physics, dt, n as f64 * dt);
                 physics.post_process(&mut state);
@@ -4601,8 +4629,26 @@ mod tests {
                 largest_rise = largest_rise.max(now / last - 1.0);
                 last = now;
             }
+            // The largest departure of T in the thin columns and in the
+            // others, and the largest speed in the others
+            let (ne, nn, nl) = (rest.n_elements, rest.n_nodes, rest.n_levels);
+            let (mut thin_t, mut deep_t, mut speed) = (0.0_f64, 0.0_f64, 0.0_f64);
+            for idx in 0..ne * nn {
+                let depth = rest.eta.data[idx] - physics.bathymetry.data[idx];
+                for l in 0..nl {
+                    let i = idx * nl + l;
+                    let dt = (state.temp[i] - rest.temp[i]).abs();
+                    if depth < physics.min_column_depth {
+                        thin_t = thin_t.max(dt);
+                    } else {
+                        deep_t = deep_t.max(dt);
+                        speed = speed.max(state.u[i].hypot(state.v[i]));
+                    }
+                }
+            }
             println!(
-                "pseudo-energy after {until:.1} h: {:.6} of the start",
+                "pseudo-energy after {until:.1} h: {:.6} of the start; |δT| thin {thin_t:.2e}, \
+                 others {deep_t:.2e}; speed {speed:.2e} m/s",
                 last / initial
             );
             history.push(last / initial);
@@ -4615,6 +4661,12 @@ mod tests {
     /// (or, with `DGRS_SLICE` = "left:right" bed elevations, on the step
     /// inside one 1 km element of the channel), in steps of `DGRS_DT` (5 s;
     /// 36 s on a slice) to the hours `DGRS_HOURS` ("1,2,4,8,12,24").
+    /// `DGRS_SEED_STATE=1` seeds every unknown, the thin columns' included
+    /// (the pseudo-energy does not weigh them; the largest δT in the thin
+    /// columns and in the others is printed with it), `DGRS_PROJECT_EVERY=s`
+    /// takes the departure through the spectrum's coordinates every `s`
+    /// seconds (with a fresh integrator unless `DGRS_PROJECT_KEEP=1`), as
+    /// the spectrum's map does at every horizon.
     #[test]
     #[ignore = "probe: the pseudo-energy of a departure from rest over hours"]
     fn probe_pseudo_energy() {
@@ -5828,7 +5880,15 @@ mod tests {
     /// and 24 vectors (the first settings) the residuals were 0.2–0.4 and
     /// the leading modes were missed (centred "8.8 h", where it has a 2 h
     /// pair); from 1800 s the rates agree across horizons and with time
-    /// integration (`probe_terrace_run`).
+    /// integration (`probe_terrace_run`). With a thin column that holds
+    /// water the map is not linear either (the donor's value beside it, the
+    /// limiters at their kinks: `DGRS_ODD=n` prints the odd part along the
+    /// first `n` Krylov vectors, 0.3–1 % on the 2926 fixture at thin depths
+    /// of 1 and 1.5 m), and a Ritz value of 1.02 there was not a run's
+    /// growth: judge such a fixture by seeded runs (`probe_pseudo_energy`,
+    /// `DGRS_SEED_STATE`). `DGRS_DUMP=n` prints the leading vector at the
+    /// nodes of its `n` strongest elements, `DGRS_DUMP_NODE=e:n` every level
+    /// of one node's column.
     #[test]
     #[ignore = "probe: the spectrum of the terrace fixture at rest"]
     fn probe_terrace_spectrum() {
@@ -5853,10 +5913,11 @@ mod tests {
     }
 
     /// Probe (TODO P1.3): [`probe_terrace_spectrum`] on a channel of
-    /// `DGRS_SLICE_DX` (200 m) P2 elements, 8 long and 1 wide (walls), with a
-    /// `tanh` step inside element 3 from `DGRS_SLICE` = "left:right" bed
-    /// elevations ("-30.6:-22.6"), under the summer pycnocline in T alone,
-    /// steps of `DGRS_DT` (5 s).
+    /// `DGRS_SLICE_DX` (200 m) P2 elements, `DGRS_SLICE_NX` (8) long and
+    /// `DGRS_SLICE_NY` (1) wide (walls), with a `tanh` step inside element 3
+    /// from `DGRS_SLICE` = "left:right" bed elevations ("-30.6:-22.6"),
+    /// under the summer pycnocline's density in T alone, steps of `DGRS_DT`
+    /// (5 s).
     #[test]
     #[ignore = "probe: the spectrum of a slice at rest"]
     fn probe_slice_spectrum() {
@@ -5866,7 +5927,9 @@ mod tests {
         let (left, right): (f64, f64) = (left.parse().unwrap(), right.parse().unwrap());
         let dx = env_or("DGRS_SLICE_DX", 200.0);
         let nx = env_or("DGRS_SLICE_NX", 8.0) as usize;
-        let mesh = Mesh2D::uniform_rectangle(0.0, nx as f64 * dx, 0.0, dx, nx, 1);
+        // DGRS_SLICE_NY: rows of elements (1: a slice; more: a basin)
+        let ny = env_or("DGRS_SLICE_NY", 1.0) as usize;
+        let mesh = Mesh2D::uniform_rectangle(0.0, nx as f64 * dx, 0.0, ny as f64 * dx, nx, ny);
         let eos = LinearEOS::default();
         let pycnocline = |z: f64| {
             let (t, s) = summer_pycnocline(&eos, z);
@@ -6163,6 +6226,29 @@ mod tests {
             w.iter_mut().for_each(|x| *x /= beta);
             basis.push(w);
         }
+        // DGRS_ODD=n: how far the map is from linear along the first n
+        // Krylov vectors, ‖M(v) + M(−v)‖/‖M(v)‖ (zero for a linear map; a
+        // limiter or a donor's value at its kink at rest makes it only
+        // positively homogeneous)
+        for (j, v) in basis
+            .iter()
+            .take(env_or("DGRS_ODD", 0.0) as usize)
+            .enumerate()
+        {
+            let minus: Vec<f64> = v.iter().map(|x| -x).collect();
+            let (plus, back) = (apply(v), apply(&minus));
+            let odd = norm(
+                &plus
+                    .iter()
+                    .zip(&back)
+                    .map(|(a, b)| a + b)
+                    .collect::<Vec<_>>(),
+            );
+            println!(
+                "  Krylov vector {j}: ‖M(v) + M(−v)‖/‖M(v)‖ = {:.3e}",
+                odd / norm(&plus)
+            );
+        }
         let hessenberg = faer::Mat::<f64>::from_fn(size, size, |i, j| h[i][j]);
         // The largest growth of the norm over the horizon among the Krylov
         // vectors: the largest singular value of the (size + 1) × size
@@ -6329,11 +6415,14 @@ mod tests {
             // elements, in the state's units (the real part): depth, η, ū,
             // v̄, then the shear and δT of the four layers above the bed
             let dump = env_or("DGRS_DUMP", 0.0) as usize;
-            let (Some(coords), true) = (&coords, dump > 0 && rank == 0) else {
+            if dump == 0 || rank != 0 {
                 continue;
-            };
+            }
             let real: Vec<f64> = x.iter().map(|c| c.0).collect();
-            let d = coords.departure_of(&real);
+            let d = match &coords {
+                Some(coords) => coords.departure_of(&real),
+                None => real,
+            };
             let mut strongest: Vec<(f64, usize)> = (0..ne)
                 .map(|e| {
                     let layers: f64 = (0..nl)
@@ -6343,6 +6432,27 @@ mod tests {
                 })
                 .collect();
             strongest.sort_by(|a, b| b.0.total_cmp(&a.0));
+            // DGRS_DUMP_NODE=e:n: every level of that node's column (bed
+            // first): z, the shear, δT, δS
+            if let Ok(spec) = std::env::var("DGRS_DUMP_NODE") {
+                let (e, j) = spec.split_once(':').expect("DGRS_DUMP_NODE e:n");
+                let idx = e.parse::<usize>().unwrap() * nn + j.parse::<usize>().unwrap();
+                let depth = rest.eta.data[idx] - bathymetry.data[idx];
+                let (ubar, vbar) = (d[4 * field + per + idx], d[4 * field + 2 * per + idx]);
+                println!("    node {spec}, {depth:.1} m: ū ({ubar:+.2e},{vbar:+.2e})");
+                for l in 0..nl {
+                    let i = idx * nl + l;
+                    let z = rest.eta.data[idx] + physics.sigma.sigma_rho()[l] * depth;
+                    println!(
+                        "      l{l:2} z {z:7.2}: ({:+.2e},{:+.2e}) δT {:+.2e} δS {:+.2e} T {:.4}",
+                        d[i] - ubar,
+                        d[field + i] - vbar,
+                        d[2 * field + i],
+                        d[3 * field + i],
+                        rest.temp[i]
+                    );
+                }
+            }
             for &(power, e) in strongest.iter().take(dump) {
                 let faces: Vec<String> = (0..4)
                     .map(|f| match physics.mesh.neighbor(ElementIndex::new(e), f) {
@@ -6367,10 +6477,11 @@ mod tests {
                         .map(|l| {
                             let i = idx * nl + l;
                             format!(
-                                "({:+.1e},{:+.1e}) {:+.1e}",
+                                "({:+.1e},{:+.1e}) {:+.1e}/{:+.1e}",
                                 d[i] - ubar,
                                 d[field + i] - vbar,
-                                d[2 * field + i]
+                                d[2 * field + i],
+                                d[3 * field + i]
                             )
                         })
                         .collect();
@@ -7123,9 +7234,10 @@ mod tests {
 
     /// TODO P4.5 gate: the baroclinic step follows the internal-wave speed
     /// of the stratification, not a fixed 2 m/s. Linear stratification at
-    /// rest, `N = 0.02 s⁻¹` over 100 m on 10 levels: the WKB speed over the
-    /// layer centres is `N D (1 − 1/n)/π` exactly, and the step
-    /// `cfl·h/c₁/(N+1)²`. Unstratified water at rest takes the floor
+    /// rest, `N = 0.02 s⁻¹` over 100 m on 10 levels: the step is
+    /// `cfl·h/c₁/(N+1)²` with the column's bound on `c₁`
+    /// ([`crate::physics::first_mode_speed_bound`]), 2.6 % above `N D/π`
+    /// here. Unstratified water at rest takes the floor
     /// `MIN_INTERNAL_WAVE_SPEED`; vertical advection (`|Ω|Δt/H_z ≤ 1`) and
     /// Coriolis (`|f|Δt ≤ 1`) bound it where they are tighter.
     #[test]
@@ -7153,7 +7265,18 @@ mod tests {
             }
         }
         physics.update_density(&mut state);
-        let c1 = n_buoyancy * depth * (1.0 - 1.0 / n_levels as f64) / std::f64::consts::PI;
+        let c1 = crate::physics::first_mode_speed_bound(
+            &state.rho[..n_levels],
+            physics.sigma.d_sigma(),
+            depth,
+            G,
+            eos.rho0,
+        );
+        let continuous = n_buoyancy * depth / std::f64::consts::PI;
+        assert!(
+            (1.0..1.03).contains(&(c1 / continuous)),
+            "c₁ {c1:.4} m/s against N D/π = {continuous:.4}"
+        );
         let dt = physics.compute_dt(&state, cfl);
         // The old bound with 2 m/s: 625 s
         assert!(
@@ -7170,6 +7293,164 @@ mod tests {
         // f = 1e-3 s⁻¹: 1000 s
         physics.coriolis = Arc::new(CoriolisSource2D::f_plane(1e-3));
         assert!((physics.compute_dt(&state, cfl) - 1000.0).abs() < 1e-9);
+    }
+
+    /// The first-mode internal-wave speed of a layered column, exactly: the
+    /// root of the largest eigenvalue of `K_ab = √(J_a J_b) G(ζ_a, ζ_b)`,
+    /// with the density jumps `J` at the layers' interfaces as point masses
+    /// (see [`crate::physics::first_mode_speed_bound`]).
+    fn layered_first_mode_speed(rho: &[f64], d_sigma: &[f64], depth: f64) -> f64 {
+        let n = d_sigma.len() - 1;
+        let (mut zeta, mut jump, mut z) = (vec![0.0; n], vec![0.0; n], 0.0);
+        for l in 1..=n {
+            z += d_sigma[l - 1] * depth;
+            zeta[l - 1] = z;
+            jump[l - 1] = (G / RHO0 * (rho[l - 1] - rho[l])).max(0.0);
+        }
+        let k = faer::Mat::<f64>::from_fn(n, n, |a, b| {
+            let (low, high) = (zeta[a].min(zeta[b]), zeta[a].max(zeta[b]));
+            (jump[a] * jump[b]).sqrt() * low * (depth - high) / depth
+        });
+        let eigen = k.eigen().expect("the mode problem's eigenvalues");
+        let largest = eigen
+            .S()
+            .column_vector()
+            .iter()
+            .fold(0.0_f64, |m, e| m.max(e.re));
+        largest.sqrt()
+    }
+
+    /// TODO P4.5 gate (2026-11-30): the 3D step's bound on the first-mode
+    /// internal-wave speed is above the exact speed of the layered column
+    /// and close to it. One interface: exact, `c₁² = g′ ζ (D − ζ)/D`. A
+    /// constant `N` on 10 to 40 levels: 2.0–2.6 % above. The runs' summer
+    /// pycnocline (4 °C and 1.5 psu over ≈ 8 m at 15 m) over 10 to 300 m on
+    /// their 20 stretched levels: 0.2–1.8 % above, where the WKB estimate
+    /// `(1/π) ∫ N dz` the bound took before was 0.49–0.88 of it (0.49 at
+    /// 69 m). Unstable water: none.
+    #[test]
+    fn the_first_mode_speed_bound_is_above_the_exact_speed_and_close() {
+        use crate::physics::first_mode_speed_bound as bound;
+        use crate::vertical::{SongHaidvogelStretching, UniformStretching};
+        // One interface, between layers 6 and 7 of 10 uniform ones over 50 m
+        let grid = SigmaGrid::new(10, UniformStretching);
+        let d_sigma = grid.d_sigma();
+        let rho: Vec<f64> = (0..10)
+            .map(|l| RHO0 + if l < 7 { 2.0 } else { 0.0 })
+            .collect();
+        let (depth, zeta) = (50.0, 35.0);
+        let two_layers = (G / RHO0 * 2.0 * zeta * (depth - zeta) / depth).sqrt();
+        let c1 = bound(&rho, d_sigma, depth, G, RHO0);
+        assert!(
+            (c1 / two_layers - 1.0).abs() < 1e-12,
+            "{c1} m/s against {two_layers}"
+        );
+        // A constant N
+        for n in [10, 20, 40] {
+            let grid = SigmaGrid::new(n, UniformStretching);
+            let rho: Vec<f64> = grid
+                .sigma_rho()
+                .iter()
+                .map(|s| RHO0 * (1.0 - 0.02_f64.powi(2) / G * s * 100.0))
+                .collect();
+            let (c1, exact) = (
+                bound(&rho, grid.d_sigma(), 100.0, G, RHO0),
+                layered_first_mode_speed(&rho, grid.d_sigma(), 100.0),
+            );
+            println!("N 0.02 s⁻¹, {n} levels: {c1:.4} m/s against {exact:.4}");
+            assert!(
+                (1.0..1.03).contains(&(c1 / exact)),
+                "{n} levels: {c1} against {exact}"
+            );
+        }
+        // The summer pycnocline
+        let eos = LinearEOS::default();
+        let grid = SigmaGrid::new(20, SongHaidvogelStretching::new(5.0, 0.4, 10.0));
+        for depth in [10.0, 20.0, 30.0, 50.0, 69.0, 100.0, 150.0, 300.0] {
+            let rho: Vec<f64> = grid
+                .sigma_rho()
+                .iter()
+                .map(|s| {
+                    let (t, salt) = summer_pycnocline(&eos, s * depth);
+                    eos.rho0 * (1.0 - eos.alpha * (t - eos.t0) + eos.beta * (salt - eos.s0))
+                })
+                .collect();
+            let (c1, exact) = (
+                bound(&rho, grid.d_sigma(), depth, G, eos.rho0),
+                layered_first_mode_speed(&rho, grid.d_sigma(), depth),
+            );
+            let wkb: f64 = (1..20)
+                .map(|l| {
+                    let dz = (grid.sigma_rho()[l] - grid.sigma_rho()[l - 1]) * depth;
+                    (G / eos.rho0 * (rho[l - 1] - rho[l]) * dz).max(0.0).sqrt()
+                })
+                .sum::<f64>()
+                / std::f64::consts::PI;
+            println!(
+                "summer pycnocline over {depth} m: {c1:.4} m/s against {exact:.4} (WKB {wkb:.4})"
+            );
+            assert!(
+                (1.0..1.03).contains(&(c1 / exact)),
+                "{depth} m: {c1} against {exact}"
+            );
+        }
+        // Unstable water has no internal waves
+        let rho: Vec<f64> = (0..10).map(|l| RHO0 + 0.1 * l as f64).collect();
+        assert_eq!(bound(&rho, d_sigma, 50.0, G, RHO0), 0.0);
+    }
+
+    /// TODO P4.5 and P1.3 gate (2026-11-30): at rest the model's own step
+    /// holds the runs' summer pycnocline over a flat bed, with SSP-RK(4,3)
+    /// at the runs' Courant number 4: a channel of 60 m P2 elements over
+    /// 69 m. The step is set by the internal waves there, and the scheme
+    /// holds them up to 42 s and not at 44 s (a frequency of 0.050 s⁻¹,
+    /// 3.6 `c₁/h`; the same limit on a 6 × 6 basin). With the WKB speed
+    /// (0.208 m/s against 0.421) the bound took 64.3 s and the rest state
+    /// blew up within the hour; so did the smoothed Frøya coastline mesh at
+    /// rest wherever a shore element's bound did not hold the step (its
+    /// element 2364: 47 s against a limit of 29.5 s,
+    /// `notes/3d-numerics.md`). The gate's teeth: 46 s grows.
+    #[test]
+    fn the_models_step_holds_internal_waves_at_rest() {
+        let eos = LinearEOS::default();
+        let pycnocline = move |z: f64| {
+            let (t, s) = summer_pycnocline(&eos, z);
+            eos.rho0 * (1.0 - eos.alpha * (t - eos.t0) + eos.beta * (s - eos.s0))
+        };
+        let mesh = || Mesh2D::uniform_rectangle(0.0, 480.0, 0.0, 60.0, 8, 1);
+        let bed = |_: f64, _: f64| -69.0;
+        let (physics, rest) = basin_physics(mesh(), bed, None, pycnocline);
+        let scheme = SspScheme::Rk43;
+        let limits = physics.time_step_limits(&rest, 4.0, scheme);
+        let dt = physics.compute_dt_ssp(&rest, 4.0, scheme);
+        println!("the model's step {dt:.2} s ({limits:?})");
+        assert_eq!(dt, limits.advection.dt, "the internal waves set the step");
+        assert!(dt < 0.8 * 42.0, "the model's step {dt} s");
+        // Two hours from rest seeded with up to ±5e-7 °C, the largest speed
+        let seeded_run = |dt: f64| {
+            let mut state = rest.clone();
+            let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+            for t in state.temp.iter_mut() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *t += 1e-6 * ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5);
+            }
+            let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
+            for n in 0..(7200.0 / dt).round() as usize {
+                physics.update_density(&mut state);
+                integrator.step(&mut state, &physics, dt, n as f64 * dt);
+                physics.post_process(&mut state);
+            }
+            max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)))
+        };
+        let (hold, grow) = (seeded_run(dt), seeded_run(46.0));
+        println!("2 h seeded: {hold:.2e} m/s at {dt:.2} s, {grow:.2e} m/s at 46 s");
+        assert!(hold < 1e-6, "{hold:.3e} m/s at the model's {dt} s");
+        assert!(
+            grow.is_nan() || grow >= 1e-3,
+            "46 s should grow: {grow:.3e} m/s"
+        );
     }
 
     /// Node positions of `physics`' mesh, `[element][node]`.

@@ -495,15 +495,53 @@ pub struct ColumnState<'a> {
 /// ([`Hydrostatic3D::MIN_INTERNAL_WAVE_SPEED`]).
 pub const MIN_INTERNAL_WAVE_SPEED: f64 = 0.1;
 
+/// An upper bound on the first-mode internal-wave speed `c₁` of a column of
+/// depth `depth` with the densities `rho` at its layers (bed first) of
+/// thicknesses `d_sigma`, under gravity `g` and the reference density
+/// `rho0`; unstable jumps count as none. Within 0.2–2.6 % of `c₁`, never
+/// below it.
+///
+/// The hydrostatic modes solve `w″ + (N²/c²) w = 0` with `w = 0` at the bed
+/// and the surface (rigid lid; the free surface's correction to the first
+/// baroclinic mode is of the order of the density's relative jump). With
+/// the density jump between two layers as a point mass at their interface,
+/// `J_a = (g/ρ₀)(ρ_below − ρ_above)` at the height `ζ_a` above the bed, the
+/// `c_n²` are the eigenvalues of `K_ab = √(J_a J_b) G(ζ_a, ζ_b)`, with
+/// `G(a, b) = min(a, b) (D − max(a, b))/D` the Green's function of `−d²/dz²`.
+/// So `c₁⁴ ≤ Σ_n c_n⁴ = Σ_ab J_a J_b G(ζ_a, ζ_b)²` (the Hilbert–Schmidt
+/// norm), exact for a single interface (`c₁² = g′ ζ (D − ζ)/D`, the two
+/// layers' speed) and 2 % above `c₁ = N D/π` for a constant `N`; the
+/// double sum takes one pass with the prefix sums `Σ_{a<b} J_a ζ_a²`.
+///
+/// Until 2026-11-30 the bound took the WKB estimate `(1/π) ∫ N dz` instead,
+/// exact for a constant `N` and half of `c₁` under the runs' summer
+/// pycnocline (4 °C and 1.5 psu over ≈ 8 m at 15 m): 0.208 against 0.421 m/s
+/// over 69 m (`∫ N dz → √(g′ δ)` for an interface `δ` thick). The step at
+/// rest was then 1.5–1.6 times the scheme's stable one under SSP-RK(4,3) at
+/// `cfl_3d = 4`, and a run blew up within the hour wherever nothing else
+/// held it (`notes/3d-numerics.md`, "The internal-wave speed of the step's
+/// bound").
+pub fn first_mode_speed_bound(rho: &[f64], d_sigma: &[f64], depth: f64, g: f64, rho0: f64) -> f64 {
+    let (mut zeta, mut below, mut sum) = (0.0, 0.0, 0.0);
+    for l in 1..d_sigma.len() {
+        zeta += d_sigma[l - 1] * depth;
+        let jump = (g / rho0 * (rho[l - 1] - rho[l])).max(0.0);
+        let above = depth - zeta;
+        let diagonal = jump * zeta * above / depth;
+        sum += diagonal * diagonal + 2.0 * jump * (above * above) / (depth * depth) * below;
+        below += jump * zeta * zeta;
+    }
+    sum.sqrt().sqrt()
+}
+
 /// The rates an element's `n_nodes` columns put on the 3D step, but the
 /// sloping levels' ([`Hydrostatic3D::element_rates`]): `column(i)` is node
 /// `i`'s column, `None` for a thin one (the 2D module's and its own CFL's
-/// business). Over the levels `sigma_rho`, `d_sigma`, with gravity `g` and
-/// the reference density `rho0`. A device's bound calls it too, so its
-/// speeds take `math::hypot` (the same bits everywhere).
+/// business). Over the levels `d_sigma`, with gravity `g` and the
+/// reference density `rho0`. A device's bound calls it too, so its speeds
+/// take `math::hypot` (the same bits everywhere).
 pub fn element_column_rates<'a>(
     n_nodes: usize,
-    sigma_rho: &[f64],
     d_sigma: &[f64],
     g: f64,
     rho0: f64,
@@ -520,14 +558,8 @@ pub fn element_column_rates<'a>(
             speed = speed.max(crate::math::hypot(c.u[l], c.v[l]));
             rates.vertical = rates.vertical.max(c.w[l].abs() / (d_sigma[l] * c.depth));
         }
-        // WKB: Σ N Δz = Σ √(−(g/ρ₀) Δρ Δz) over the interior w-points
-        let mut integral = 0.0;
-        for l in 1..nl {
-            let dz = (sigma_rho[l] - sigma_rho[l - 1]) * c.depth;
-            let n2_dz2 = -g / rho0 * (c.rho[l] - c.rho[l - 1]) * dz;
-            integral += n2_dz2.max(0.0).sqrt();
-        }
-        let c1 = (integral / std::f64::consts::PI).max(MIN_INTERNAL_WAVE_SPEED);
+        let c1 =
+            first_mode_speed_bound(c.rho, d_sigma, c.depth, g, rho0).max(MIN_INTERNAL_WAVE_SPEED);
         let wave = (speed + c1) * c.inverse_length;
         if wave > rates.wave {
             rates.wave = wave;
@@ -2102,10 +2134,14 @@ where
     ///   at every node, with `h = 2/(|∇r| + |∇s|)` from the node's metric
     ///   (`√J`, half the side, on a square; the narrow side's scale on an
     ///   elongated element, as in the 2D step), `|u|` the largest layer speed
-    ///   of the column and `c₁` its first-mode internal-wave speed in the WKB
-    ///   estimate `c₁ = (1/π) ∫ N dz` (exact `NH/π` for a constant `N`),
-    ///   `N² = −(g/ρ₀) ∂ρ/∂z` between the layer centres, unstable parts
-    ///   counted as zero, and at least [`Self::MIN_INTERNAL_WAVE_SPEED`];
+    ///   of the column and `c₁` its first-mode internal-wave speed, bounded
+    ///   from above within a few per cent ([`first_mode_speed_bound`]: the
+    ///   Hilbert–Schmidt norm of the vertical mode problem, exact for two
+    ///   layers, 2 % above `NH/π` for a constant `N`), unstable jumps counted
+    ///   as none, and at least [`Self::MIN_INTERNAL_WAVE_SPEED`]. Measured
+    ///   at rest with P2 elements, the internal waves' frequency is about
+    ///   `3.6–3.9 c₁/h`, so the SSP-RK(4,3) runs' `cfl = 4` takes 0.73–0.79
+    ///   of the scheme's reach along the imaginary axis there;
     /// - vertical advection, `|Ω| Δt/H_z ≤ 1` on every layer (`Ω` from the
     ///   last `post_process`; the limit of upwind, below Akima's ≈ 1.2,
     ///   see [`VerticalAdvection`]), unless the excess is advected implicitly
@@ -2236,7 +2272,7 @@ where
         scratch: &mut [f64],
     ) -> ElementRates {
         let (nn, nl) = (state.n_nodes, state.n_levels);
-        let (sigma_rho, d_sigma) = (self.sigma.sigma_rho(), self.sigma.d_sigma());
+        let d_sigma = self.sigma.d_sigma();
         let sloping_levels = reference.map_or(0.0, |fields| {
             fields.sloping_level_rate(
                 state,
@@ -2271,7 +2307,7 @@ where
         };
         ElementRates {
             sloping_levels,
-            ..element_column_rates(nn, sigma_rho, d_sigma, self.g, self.rho0, column)
+            ..element_column_rates(nn, d_sigma, self.g, self.rho0, column)
         }
     }
 
