@@ -373,12 +373,9 @@ impl CaseFile {
         let case = &self.case;
         let clock = case.clock()?;
         let t_end = 3600.0 * case.run.duration_hours;
-        // The run lands on the finer of the field and station intervals
-        let interval = 60.0
-            * case
-                .output
-                .interval_minutes
-                .min(case.output.station_interval());
+        // The run lands on the finest of the field, region and station
+        // intervals
+        let interval = 60.0 * case.output.landing_interval();
 
         let opens = self.open_boundaries(domain, clock.as_ref())?;
         let wall = Reflective2D::new();
@@ -431,7 +428,10 @@ impl CaseFile {
                 (state, Some(resumed), t)
             }
             (None, Some((state, t))) => (state, None, t),
-            (None, None) => (still_water(case, domain), None, 0.0),
+            (None, None) => match &domain.run_start {
+                Some(start) => (run_state(start, domain, 0.0), None, 0.0),
+                None => (still_water(case, domain), None, 0.0),
+            },
         };
         if t_start >= t_end - 1e-6 {
             return Err(CaseError::Invalid(format!(
@@ -1209,6 +1209,28 @@ fn sea_state_at(probe: &crate::solver::Probe2D, surface: &[&[f32]], east: f64) -
     [hs, tp, from]
 }
 
+/// The parent run's depth-mean state at `t` on `domain`
+/// (`boundary.run.start = "run"`): its level and current where the bed is
+/// under its level, dry land at rest elsewhere.
+fn run_state(start: &crate::boundary::RunParent, domain: &Domain, t: f64) -> SWESolution2D {
+    let (ne, nn) = (domain.mesh.n_elements, domain.ops.n_nodes);
+    let mut q = SWESolution2D::new(ne, nn);
+    for k in ElementIndex::iter(ne) {
+        for i in 0..nn {
+            let bed = domain.bathymetry.get(k, i);
+            let state = match start.state_at(k.as_usize() * nn + i, t, bed) {
+                Some((eta, (u, v))) if eta > bed => {
+                    let h = eta - bed;
+                    SWEState2D::new(h, h * u, h * v)
+                }
+                _ => SWEState2D::zero(),
+            };
+            q.set_state(k, i, state);
+        }
+    }
+    q
+}
+
 /// Still water at the case's initial level on `domain`.
 fn still_water(case: &super::Case, domain: &Domain) -> SWESolution2D {
     let eta0 = case.initial.eta_m;
@@ -1230,6 +1252,9 @@ struct Output<'a> {
     snapshot: Option<SnapshotWriter>,
     /// A resumed run's snapshot file is the stopped run's, continued
     snapshot_continued: bool,
+    /// `[[output.region]]`: each region's writer and the time between its
+    /// frames (s)
+    regions: Vec<(crate::io::RegionSnapshotWriter, f64)>,
     vtk_frames: Option<usize>,
     #[cfg(feature = "netcdf")]
     netcdf: Option<crate::io::NetCDFWriter>,
@@ -1319,6 +1344,57 @@ impl<'a> Output<'a> {
         } else {
             None
         };
+        let mut regions = Vec::new();
+        for region in &case.output.regions {
+            let projection = domain.projection.as_ref().expect("validated: placed");
+            let [west, south, east, north] = region.bbox;
+            let inside = |k: ElementIndex| {
+                use crate::io::CoordinateProjection;
+                let [x, y] = domain.mesh.reference_to_physical(k, 0.0, 0.0);
+                let (lat, lon) = projection.xy_to_geo(x, y);
+                (west..=east).contains(&lon) && (south..=north).contains(&lat)
+            };
+            let path = dir.join(format!("{name}_{}.dgsnap", region.name));
+            let metadata = snapshot_metadata(&name, domain);
+            let metadata: Vec<(&str, &str)> =
+                metadata.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let h_min = if sigma.is_some() { 0.0 } else { H_VELOCITY };
+            let writer = match resumed.filter(|_| path.exists()) {
+                Some(r) => {
+                    let elements = ElementIndex::iter(domain.mesh.n_elements)
+                        .filter(|&k| inside(k))
+                        .map(|k| k.as_usize())
+                        .collect();
+                    crate::io::RegionSnapshotWriter::append(
+                        &path,
+                        r.time,
+                        h_min,
+                        elements,
+                        &domain.ops,
+                    )
+                    .map(Some)
+                }
+                None => crate::io::RegionSnapshotWriter::create(
+                    &path,
+                    &domain.mesh,
+                    &domain.ops,
+                    &domain.bathymetry.data,
+                    sigma,
+                    clock,
+                    &metadata,
+                    h_min,
+                    inside,
+                ),
+            }
+            .map_err(|e| io(&path.display().to_string(), &e))?
+            .ok_or_else(|| {
+                CaseError::Invalid(format!(
+                    "output.region {:?}: no element's centre lies in its bbox {:?}",
+                    region.name, region.bbox
+                ))
+            })?;
+            regions.push((writer, 60.0 * region.interval_minutes));
+        }
         let vtk_frames = if case.output.vtk {
             let vtk = dir.join("vtk");
             fs::create_dir_all(&vtk).map_err(|e| io(&vtk.display().to_string(), &e))?;
@@ -1399,6 +1475,7 @@ impl<'a> Output<'a> {
             dir: Some(dir),
             snapshot,
             snapshot_continued,
+            regions,
             vtk_frames,
             #[cfg(feature = "netcdf")]
             netcdf,
@@ -1499,6 +1576,13 @@ impl<'a> Output<'a> {
         if on(self.station_every) {
             self.record_stations(t, q, surface)?;
         }
+        for (region, every) in &mut self.regions {
+            if on(*every) {
+                region
+                    .write_state(t, q)
+                    .map_err(|e| CaseError::Io(format!("region snapshot: {e}")))?;
+            }
+        }
         if !on(self.field_every) {
             return Ok(false);
         }
@@ -1595,6 +1679,25 @@ impl<'a> Output<'a> {
             snapshot
                 .write_solution_3d(t, state)
                 .map_err(|e| CaseError::Io(format!("snapshot: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// A 3D run's regions at `t`: the frame of each whose time it is (all
+    /// at the `last` step).
+    fn write_regions_3d(
+        &mut self,
+        t: f64,
+        last: bool,
+        view: &mut dyn StateView3D,
+    ) -> Result<(), CaseError> {
+        for (region, every) in &mut self.regions {
+            let n = t / *every;
+            if last || (n - n.round()).abs() < 1e-6 {
+                region
+                    .write_solution_3d(t, view.full())
+                    .map_err(|e| CaseError::Io(format!("region snapshot: {e}")))?;
+            }
         }
         Ok(())
     }

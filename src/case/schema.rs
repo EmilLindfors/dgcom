@@ -1382,7 +1382,7 @@ impl WavesSection {
     fn validate(&self, case: &Case) -> Result<(), CaseError> {
         let invalid = |m: String| Err(CaseError::Invalid(format!("waves.{m}")));
         let o = &case.output;
-        let callback = o.interval_minutes.min(o.station_interval());
+        let callback = o.landing_interval();
         let ratio = self.exchange_minutes / callback;
         if !(positive(self.exchange_minutes)
             && ratio.round() >= 1.0
@@ -1729,10 +1729,39 @@ pub struct RunNest {
     /// nearest point of the run's mesh.
     #[serde(default = "default_run_gap")]
     pub max_gap_km: f64,
-    /// Ramp the run's level and current up from rest over this time (hours,
-    /// default 1; 0 where this run starts from the parent's state).
-    #[serde(default = "default_ramp_hours")]
-    pub ramp_hours: f64,
+    /// What this run starts from (default `"rest"`): `"run"` starts it from
+    /// the parent run's state at its start time, interpolated onto this
+    /// mesh (η, ū, v̄; in 3D from a 3D parent also u, v, T and S at this
+    /// grid's layer depths), as ROMS initializes a child from its parent.
+    #[serde(default)]
+    pub start: RunStart,
+    /// Ramp the run's level and current up from rest over this time (hours;
+    /// default 1 from rest, 0 from the run's state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp_hours: Option<f64>,
+}
+
+/// What a run nested in another starts from (`boundary.run.start`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStart {
+    /// Still water at `initial.eta_m` (and a 3D run's own start), the
+    /// parent ramped up.
+    #[default]
+    Rest,
+    /// The parent run's state at the start time.
+    Run,
+}
+
+impl RunNest {
+    /// The ramp from rest (hours): `ramp_hours`, or 1 from rest and 0 from
+    /// the run's state.
+    pub fn ramp(&self) -> f64 {
+        self.ramp_hours.unwrap_or(match self.start {
+            RunStart::Rest => 1.0,
+            RunStart::Run => 0.0,
+        })
+    }
 }
 
 fn default_run_transport() -> f64 {
@@ -1761,8 +1790,8 @@ impl RunNest {
         if !(self.max_gap_km >= 0.0 && self.max_gap_km.is_finite()) {
             return invalid(format!("max_gap_km must be ≥ 0, not {}", self.max_gap_km));
         }
-        if !(self.ramp_hours >= 0.0 && self.ramp_hours.is_finite()) {
-            return invalid(format!("ramp_hours must be ≥ 0, not {}", self.ramp_hours));
+        if !(self.ramp() >= 0.0 && self.ramp().is_finite()) {
+            return invalid(format!("ramp_hours must be ≥ 0, not {}", self.ramp()));
         }
         Ok(())
     }
@@ -1784,6 +1813,8 @@ pub struct RunNesting {
     pub max_gap_km: f64,
     /// The ramp from rest (hours).
     pub ramp_hours: f64,
+    /// Whether the run starts from the parent run's state.
+    pub from_run: bool,
     /// The tags nested; `None` for every open face (a patch in its whole
     /// run, which must be a run on the patch's own mesh).
     pub tags: Option<Vec<SideTag>>,
@@ -2092,6 +2123,30 @@ pub struct OutputSection {
     /// `station_interval_minutes`, into `stations.csv`.
     #[serde(default, rename = "station", skip_serializing_if = "Vec::is_empty")]
     pub stations: Vec<Station>,
+    /// Regions written to snapshot files of their own, more often than the
+    /// whole state.
+    #[serde(default, rename = "region", skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<OutputRegion>,
+}
+
+/// `[[output.region]]`: the state of the elements in a box, in a snapshot
+/// file of its own, `<run.name>_<name>.dgsnap`
+/// ([`crate::io::RegionSnapshotWriter`]), at an interval of its own. For
+/// the frames a nested box needs of its parent run (`[boundary.run]`): a
+/// frame every minute or two of the elements around the box, where the
+/// whole 3D state so often is gigabytes per model hour. The run's steps
+/// land on its frames.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputRegion {
+    /// Its name in the file's name: letters, digits, `-` and `_`.
+    pub name: String,
+    /// The elements whose centre is in this box, `[west, south, east,
+    /// north]` (degrees; a placed mesh).
+    pub bbox: [f64; 4],
+    /// Time between its frames (minutes); `output.interval_minutes` must be
+    /// a whole multiple of it.
+    pub interval_minutes: f64,
 }
 
 impl OutputSection {
@@ -2099,6 +2154,21 @@ impl OutputSection {
     pub fn station_interval(&self) -> f64 {
         self.station_interval_minutes
             .unwrap_or(self.interval_minutes)
+    }
+
+    /// The finest interval of the fields' frames, the whole state's and the
+    /// regions' (minutes): a 3D run's steps land on it.
+    pub fn frame_interval(&self) -> f64 {
+        self.regions
+            .iter()
+            .map(|r| r.interval_minutes)
+            .fold(self.interval_minutes, f64::min)
+    }
+
+    /// The finest of the output intervals (minutes): a 2D run's steps land
+    /// on it.
+    pub fn landing_interval(&self) -> f64 {
+        self.frame_interval().min(self.station_interval())
     }
 }
 
@@ -2113,6 +2183,7 @@ impl Default for OutputSection {
             vtk: false,
             netcdf: false,
             stations: Vec::new(),
+            regions: Vec::new(),
         }
     }
 }
@@ -2794,6 +2865,51 @@ impl Case {
                 ));
             }
         }
+        for (i, r) in o.regions.iter().enumerate() {
+            let named = !r.name.is_empty()
+                && r.name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !named || o.regions[..i].iter().any(|other| other.name == r.name) {
+                return invalid(format!(
+                    "output.region name {:?}: letters, digits, - and _, each name once",
+                    r.name
+                ));
+            }
+            let [w, s, e, n] = r.bbox;
+            if !(w < e && s < n && (-90.0..=90.0).contains(&s) && (-90.0..=90.0).contains(&n)) {
+                return invalid(format!(
+                    "output.region {:?}: bbox must be [west, south, east, north], not {:?}",
+                    r.name, r.bbox
+                ));
+            }
+            if !placed {
+                return invalid(format!(
+                    "output.region {:?}: a bbox needs a placed mesh: mesh.geographic, or \
+                     mesh.origin",
+                    r.name
+                ));
+            }
+            // Whole multiples: the fields' interval of the region's, and the
+            // region's and the stations' of one another
+            let whole = |coarse: f64, fine: f64| {
+                let ratio = coarse / fine;
+                ratio.round() >= 1.0 && (ratio - ratio.round()).abs() <= 1e-9 * ratio
+            };
+            let station = o.station_interval();
+            if !(positive(r.interval_minutes)
+                && r.interval_minutes.is_finite()
+                && whole(o.interval_minutes, r.interval_minutes)
+                && (whole(station, r.interval_minutes) || whole(r.interval_minutes, station)))
+            {
+                return invalid(format!(
+                    "output.region {:?}: output.interval_minutes ({}) must be a whole multiple \
+                     of its interval_minutes ({}), and its and the stations' ({station}) of one \
+                     another",
+                    r.name, o.interval_minutes, r.interval_minutes
+                ));
+            }
+        }
         if o.netcdf && !cfg!(feature = "netcdf") {
             return invalid(
                 "output.netcdf needs dgcom built with the `netcdf` feature (on by default)".into(),
@@ -3005,6 +3121,7 @@ impl Case {
                 transport_scaling: 1.0,
                 max_gap_km: 0.0,
                 ramp_hours: 0.0,
+                from_run: false,
                 tags: None,
             });
         }
@@ -3015,7 +3132,8 @@ impl Case {
             band_minutes: run.band_minutes,
             transport_scaling: run.transport_scaling,
             max_gap_km: run.max_gap_km,
-            ramp_hours: run.ramp_hours,
+            ramp_hours: run.ramp(),
+            from_run: run.start == RunStart::Run,
             tags: Some(
                 self.boundaries
                     .iter()
@@ -3037,7 +3155,7 @@ impl Case {
                     .or(b.atlas.as_ref().map(|a| a.ramp_hours))
                     .or(b.nesting.as_ref().map(|n| n.ramp_hours))
                     .or(b.series.as_ref().map(|s| s.ramp_hours))
-                    .or(b.run.as_ref().map(|r| r.ramp_hours))
+                    .or(b.run.as_ref().map(|r| r.ramp()))
             });
             let atmosphere = self.atmosphere.as_ref().map(|a| a.ramp_hours);
             boundaries.chain(atmosphere).fold(0.0, f64::max)

@@ -160,8 +160,8 @@ pub use restart::{
 };
 pub use river_forcing::{RiverForcing, RiverMouth, RomsRhoPoints, RomsSource, roms_source};
 pub use snapshot::{
-    SOLUTION_3D_FIELDS, SnapshotError, SnapshotFrame, SnapshotHeader, SnapshotLayout,
-    SnapshotLevels, SnapshotReader, SnapshotWriter,
+    RegionSnapshotWriter, SOLUTION_3D_FIELDS, SnapshotError, SnapshotFrame, SnapshotHeader,
+    SnapshotLayout, SnapshotLevels, SnapshotReader, SnapshotWriter,
 };
 pub use soundings::{
     SimpleKriging, Sounding, SoundingCorrection, SoundingsError, parse_soundings_str,

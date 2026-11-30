@@ -95,6 +95,9 @@ pub struct Domain {
     /// `mesh.patch.whole_run`: the whole run's state at the patch's open
     /// faces and band
     pub run_parent: Option<RunParent>,
+    /// The parent run's state at the start at every node, of a run that
+    /// starts from it (`boundary.run.start = "run"`; not a resumed run)
+    pub run_start: Option<RunParent>,
     /// What was done to build it, line by line, for a log
     pub notes: Vec<String>,
 }
@@ -344,6 +347,7 @@ impl CaseFile {
         // Nested in a dgcom run's snapshots (a patch in its whole run, or
         // `[boundary.run]`), from the restart's time (or the start) to the
         // end
+        let mut run_start = None;
         let run_parent = match case.run_nesting() {
             Some(nest) => {
                 let path = self.resolve(&nest.file);
@@ -386,6 +390,24 @@ impl CaseFile {
                 let parent = RunParent::new(&path, &child, &tags, &options, (t_start, t_end))
                     .map_err(|e| CaseError::Invalid(format!("{key} {}: {e}", path.display())))?;
                 notes.extend(run_nest_notes(&parent, &path, &nest));
+                // The state it starts from, unless it resumes a restart
+                if nest.from_run && self.resume_path().is_none() {
+                    let start = RunParent::whole(&path, &child, &options, t_start).map_err(
+                        |e| CaseError::Invalid(format!("{key} {}: {e}", path.display())),
+                    )?;
+                    let s = start.summary();
+                    notes.push(format!(
+                        "starts from the run's state at {:.3} h, at {} nodes ({} outside its \
+                         mesh by at most {:.0} m; {} where it is dry take the nearest wet \
+                         node's level, at rest)",
+                        t_start / 3600.0,
+                        s.slots,
+                        s.outside,
+                        s.largest_gap,
+                        s.dry
+                    ));
+                    run_start = Some(start);
+                }
                 Some(parent)
             }
             None => None,
@@ -476,6 +498,7 @@ impl CaseFile {
             rivers: None,
             patch,
             run_parent,
+            run_start,
             notes,
         };
         if let Some(farm) = &case.farm {

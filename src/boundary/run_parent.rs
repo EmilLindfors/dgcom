@@ -600,6 +600,35 @@ impl RunParent {
         child: &RunChild<'_>,
         tags: &[BoundaryTag],
         options: &RunNestOptions,
+        window: (f64, f64),
+    ) -> Result<Self, RunParentError> {
+        Self::build(path, child, Some(tags), options, window)
+    }
+
+    /// The run's state at the child's time `t` (its model s) at every node
+    /// of `child`: what a nested run starts from ([`Self::state_at`], and
+    /// the columns of [`ParentColumns3D::column`]), as ROMS initializes a
+    /// child from its parent. Not ramped.
+    pub fn whole(
+        path: &Path,
+        child: &RunChild<'_>,
+        options: &RunNestOptions,
+        t: f64,
+    ) -> Result<Self, RunParentError> {
+        let options = RunNestOptions {
+            ramp: 0.0,
+            ..*options
+        };
+        Self::build(path, child, None, &options, (t, t))
+    }
+
+    /// The run at the nodes of the faces tagged `tags` and their band, or
+    /// at every node (`None`).
+    fn build(
+        path: &Path,
+        child: &RunChild<'_>,
+        tags: Option<&[BoundaryTag]>,
+        options: &RunNestOptions,
         (t_start, t_end): (f64, f64),
     ) -> Result<Self, RunParentError> {
         let mut reader = SnapshotReader::open(path)?;
@@ -635,9 +664,13 @@ impl RunParent {
             None => None,
         };
 
-        // The sampled nodes: the open faces' and the band's
-        let distance =
-            boundary_distances(mesh, ops, tags, band_width).ok_or(RunParentError::NoBoundary)?;
+        // The sampled nodes: the open faces' and the band's, or all
+        let distance = match tags {
+            Some(tags) => boundary_distances(mesh, ops, tags, band_width)
+                .ok_or(RunParentError::NoBoundary)?,
+            None => vec![0.0; mesh.n_elements * n_nodes],
+        };
+        let tags = tags.unwrap_or(&[]);
         let mut slot_of_node = vec![u32::MAX; distance.len()];
         let (mut nodes, mut positions, mut weight) = (Vec::new(), Vec::new(), Vec::new());
         let mut band_elements = vec![false; mesh.n_elements];
@@ -851,6 +884,17 @@ impl RunParent {
     pub fn frames(&self) -> (usize, f64, f64) {
         let t = &self.inner.times;
         (t.len(), t[0], t[t.len() - 1])
+    }
+
+    /// The run's `(η, (ū, v̄))` at the flat node `node` at time `t` over the
+    /// child's bed `bed` (for transport scaling); `None` at a node that is
+    /// not sampled.
+    pub fn state_at(&self, node: usize, t: f64, bed: f64) -> Option<(f64, (f64, f64))> {
+        let slot = self.slot(node)?;
+        let mut moment = [0.0; PARENT_MOMENT];
+        self.moment(t, &mut moment);
+        let (eta, velocity) = self.evaluate(slot, &moment, bed);
+        Some((eta, velocity.unwrap_or((0.0, 0.0))))
     }
 
     /// The 2D band's relaxation towards the run, at rate
