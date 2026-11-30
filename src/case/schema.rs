@@ -880,7 +880,7 @@ pub struct InitialSection {
 }
 
 /// `[[boundary]]`: the condition on the faces of one tag; exactly one of
-/// `still`, `tide` and `atlas`. Every open boundary is a characteristic (Flather-type)
+/// `still`, `tide`, `series`, `atlas` and `nesting`. Every open boundary is a characteristic (Flather-type)
 /// condition: it lets outgoing waves leave and takes the external state
 /// given here for the incoming one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -894,6 +894,10 @@ pub struct BoundarySection {
     /// A tide, the same along the whole boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tide: Option<Tide>,
+    /// A level and depth-mean current from a time series, the same along
+    /// the whole boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Series>,
     /// A tide varying along the boundary, from a tidal atlas (needs a
     /// placed mesh and `run.start`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1527,13 +1531,24 @@ pub struct FarmSection {
     /// Share of the cages' drag (default 1; 0: no cages)
     #[serde(default = "default_drag_share")]
     pub drag_share: f64,
+    /// Pen scale: the drag on a band this wide (m) astride each net instead
+    /// of over the cage's footprint (`NetCage::circular_wall`), for a mesh
+    /// that resolves the water inside a cage. A band of two to three nodes
+    /// (default: none, the footprint form).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_band_m: Option<f64>,
 }
 
 impl FarmSection {
     /// The site's frame and cages.
     pub fn grid(&self) -> crate::io::CageGrid {
-        crate::io::CageGrid::new(self.cage_spacing_m, self.cage_radius_m, self.net_depth_m)
-            .with_solidity(self.solidity)
+        let grid =
+            crate::io::CageGrid::new(self.cage_spacing_m, self.cage_radius_m, self.net_depth_m)
+                .with_solidity(self.solidity);
+        match self.net_band_m {
+            Some(width) => grid.with_net_band(width),
+            None => grid,
+        }
     }
 
     fn validate(&self, placed: bool) -> Result<(), CaseError> {
@@ -1562,6 +1577,13 @@ impl FarmSection {
         }
         if !(non_negative(self.drag_share) && self.drag_share.is_finite()) {
             return invalid(format!("drag_share must be ≥ 0, not {}", self.drag_share));
+        }
+        if let Some(width) = self.net_band_m
+            && !(positive(width) && width < 2.0 * self.cage_radius_m)
+        {
+            return invalid(format!(
+                "net_band_m must lie between 0 and the cage's diameter, not {width}"
+            ));
         }
         Ok(())
     }
@@ -1658,6 +1680,30 @@ pub enum BoundaryVelocity {
     /// A wave entering from still water: a progressive tide arrives at the
     /// given amplitude, and outgoing waves still leave.
     IncomingWave,
+}
+
+/// `[boundary.series]`: a level and depth-mean current at one point over
+/// time, the external state of the whole boundary
+/// ([`crate::boundary::ParentTimeSeries`]; the file's format:
+/// [`crate::io::read_timeseries_file`]: `time eta_m u_m_s v_m_s` per line,
+/// the time a UTC date (needs `run.start`), seconds or hours of model time,
+/// the current east and north on a placed mesh). A parent model's cell
+/// (`scripts/norkyst_point_series.py`) or a current meter's depth means: for
+/// a box smaller than its parent's cell, such as a farm pen's, where the
+/// parent's current is uniform over the box. It carries a current, so
+/// `velocity` does not apply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Series {
+    /// The series file.
+    pub file: PathBuf,
+    /// Ramp from rest (hours, default 1).
+    #[serde(default = "default_series_ramp")]
+    pub ramp_hours: f64,
+}
+
+fn default_series_ramp() -> f64 {
+    1.0
 }
 
 /// `still = { eta_m = 0.0 }`
@@ -2483,9 +2529,14 @@ impl Case {
                 return invalid(format!("two [[boundary]] entries for tag {:?}", b.tag));
             }
             tags.push(b.tag);
-            match (&b.still, &b.tide, &b.atlas, &b.nesting) {
-                (Some(_), None, None, None) => {}
-                (None, None, Some(atlas), None) => {
+            match (&b.still, &b.tide, &b.atlas, &b.nesting, &b.series) {
+                (Some(_), None, None, None, None) => {}
+                (None, None, None, None, Some(series)) => {
+                    if !(series.ramp_hours >= 0.0 && series.ramp_hours.is_finite()) {
+                        return invalid("boundary.series.ramp_hours must be ≥ 0".into());
+                    }
+                }
+                (None, None, Some(atlas), None, None) => {
                     if !placed {
                         return invalid(format!(
                             "[[boundary]] {:?}: an atlas needs a placed mesh: mesh.geographic, \
@@ -2516,7 +2567,7 @@ impl Case {
                     }
                     validate_gauge("boundary.atlas", atlas.correction, atlas.gauge.as_ref())?;
                 }
-                (None, None, None, Some(nesting)) => {
+                (None, None, None, Some(nesting), None) => {
                     if !placed {
                         return invalid(format!(
                             "[[boundary]] {:?}: nesting needs a placed mesh: mesh.geographic, \
@@ -2533,7 +2584,7 @@ impl Case {
                     }
                     nesting.validate()?;
                 }
-                (None, Some(tide), None, None) => {
+                (None, Some(tide), None, None, None) => {
                     if tide.constituents.is_empty() {
                         return invalid("boundary.tide needs at least one constituent".into());
                     }
@@ -2549,8 +2600,8 @@ impl Case {
                 }
                 _ => {
                     return invalid(format!(
-                        "[[boundary]] {:?} needs exactly one of `still`, `tide`, `atlas` and \
-                         `nesting`",
+                        "[[boundary]] {:?} needs exactly one of `still`, `tide`, `series`, \
+                         `atlas` and `nesting`",
                         b.tag.name()
                     ));
                 }
@@ -2819,6 +2870,7 @@ impl Case {
                     .map(|t| t.ramp_hours)
                     .or(b.atlas.as_ref().map(|a| a.ramp_hours))
                     .or(b.nesting.as_ref().map(|n| n.ramp_hours))
+                    .or(b.series.as_ref().map(|s| s.ramp_hours))
             });
             let atmosphere = self.atmosphere.as_ref().map(|a| a.ramp_hours);
             boundaries.chain(atmosphere).fold(0.0, f64::max)

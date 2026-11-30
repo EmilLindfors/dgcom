@@ -621,13 +621,8 @@ impl CaseFile {
         let site = read_farm_site_file(&path)
             .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
         let cages = site.cage_layout(projection, &farm.grid());
-        let circles: Vec<([f64; 2], f64)> = cages
-            .iter()
-            .filter_map(|c| match c.footprint {
-                CageFootprint::Circle { center, radius } => Some((center, radius)),
-                _ => None,
-            })
-            .collect();
+        let circles: Vec<([f64; 2], f64)> =
+            cages.iter().filter_map(|c| c.footprint.circle()).collect();
         if circles.is_empty() {
             return Err(CaseError::Invalid(format!(
                 "{}: no cages (no `cage` lines and no frame)",
@@ -646,22 +641,30 @@ impl CaseFile {
         let n = circles.len() as f64;
         let centre = [0, 1].map(|d| circles.iter().map(|(c, _)| c[d]).sum::<f64>() / n);
         let (lat, lon) = projection.xy_to_geo(centre[0], centre[1]);
+        let drag = match cages[0].footprint {
+            CageFootprint::Ring { width, .. } => format!(
+                "the drag on a {width} m band astride each net, a·(0.04 + c |cos θ|) = \
+                 {:.4} + {:.4} |cos θ| 1/m",
+                cages[0].drag_per_length, cages[0].normal_drag_per_length
+            ),
+            _ => format!("C_d·a {:.4} 1/m", cages[0].drag_per_length),
+        };
         notes.push(format!(
             "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {} \
-             (C_d·a {:.4} 1/m), centred at {lat:.5}°N {lon:.5}°E; drag share {}",
+             ({drag}), centred at {lat:.5}°N {lon:.5}°E; drag share {}",
             site.number,
             site.name,
             cages.len(),
             circles[0].1,
             cages[0].net_depth,
             farm.solidity,
-            cages[0].drag_per_length,
             farm.drag_share
         ));
         Ok(cages
             .into_iter()
             .map(|c| NetCage {
                 drag_per_length: farm.drag_share * c.drag_per_length,
+                normal_drag_per_length: farm.drag_share * c.normal_drag_per_length,
                 ..c
             })
             .collect())

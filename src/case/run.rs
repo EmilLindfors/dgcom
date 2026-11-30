@@ -26,10 +26,11 @@ use super::schema::{BoundaryVelocity, ComputeDevice, Friction, SideTag};
 use super::{CaseError, CaseFile};
 use crate::boundary::{
     CharacteristicOBC, ExternalStateProvider, HarmonicTide, InverseBarometer,
-    MultiBoundaryCondition2D, Reflective2D, SWEBoundaryCondition2D, StillWater, TidalConstituent,
+    MultiBoundaryCondition2D, ParentTimeSeries, Reflective2D, SWEBoundaryCondition2D, StillWater,
+    TidalConstituent,
 };
 use crate::equations::ShallowWater2D;
-use crate::io::{Restart2D, SnapshotWriter, write_vtk_swe};
+use crate::io::{Restart2D, SnapshotWriter, read_timeseries_file, write_vtk_swe};
 use crate::physics::{
     GlsMixing, Hydrostatic3D, LinearEOS, PhysicsBuilder, SWEPhysics2D, SWEPhysics2DBuilder,
 };
@@ -709,6 +710,15 @@ impl CaseFile {
                             .expect("read with the domain");
                         open_boundary(parent.clone(), b.velocity, level)
                     }
+                    _ if b.series.is_some() => {
+                        let spec = b.series.as_ref().expect("matched");
+                        let path = self.resolve(&spec.file);
+                        let series = read_timeseries_file(&path, clock)
+                            .map_err(|e| CaseError::Invalid(format!("{}: {e}", path.display())))?;
+                        let parent =
+                            ParentTimeSeries::new(series).with_ramp_up(3600.0 * spec.ramp_hours);
+                        open_boundary(parent, b.velocity, level)
+                    }
                     (Some(still), _, _) => {
                         open_boundary(StillWater::at(still.eta_m), b.velocity, level)
                     }
@@ -1121,11 +1131,7 @@ fn snapshot_metadata(name: &str, domain: &Domain) -> Vec<(&'static str, String)>
         ));
     }
     for cage in &domain.cages {
-        if let crate::source::CageFootprint::Circle {
-            center: [x, y],
-            radius,
-        } = cage.footprint
-        {
+        if let Some(([x, y], radius)) = cage.footprint.circle() {
             metadata.push((
                 "cage",
                 format!(

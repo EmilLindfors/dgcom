@@ -368,10 +368,10 @@ fn parent_time_series_delivers_the_wave() {
         .map(|n| {
             let t = n as f64 * 0.1;
             let (eta, u) = eastward_wave_at_west(t);
-            TimeSeriesRecord::from_primitives(t, H0 + eta, u, 0.0)
+            TimeSeriesRecord::new(t, eta, u, 0.0)
         })
         .collect();
-    let parent = ParentTimeSeries::new(BoundaryTimeSeries::from_records(records).unwrap(), H0);
+    let parent = ParentTimeSeries::new(BoundaryTimeSeries::from_records(records).unwrap());
     let forcing = CharacteristicOBC::new(parent);
     assert_amplitude(
         "parent series",

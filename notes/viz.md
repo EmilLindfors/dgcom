@@ -169,6 +169,20 @@ Asked for 2026-11-05: a video of the project to share on LinkedIn (16:9, ≈ 45 
   - **At 4 h** (`--at 14400 --screenshot`): the plume leaves the shore at 853's marker, about 29.5 at the mouth and 31.5 a kilometre out, and spreads northeast against 33–34.
 - [ ] A vertical section through a mouth (S over distance and depth along a line between two pins): the pinned point's profile shows one column, and a plume's mixing is a section's story.
 
+### One pen's water in the viewer, E (2026-11-30, F.5)
+
+The pen panel (`viz/src/pen.rs`; asked 2026-11-30 to replace the browser page below, which is deleted): for a 3D replay of a snapshot file with cages, the cage nearest `--pen X,Y` (km) or the point of interest (`--station pen`). At the bottom right: the shown time, the speed inside the net and around it (1.5–2.5 R), the inflow and the flushing time; with `--pen-open FILE` (the case with `farm.drag_share = 0`) the same water without the farm and the pen's share of it; over the run, the three speeds and the flushing time with a marker at the shown time; and the speed over depth now (inside, around, without the farm; the net's bottom dashed). `dgcom::analysis::NetExchange` computes them, as `examples/pen_exchange.rs` prints them, on a thread that reads every frame of the file (and follows a file still being written), so the series has the whole run while the playback holds four frames. E (Overlays) shows or hides it; a `--record --ui legend` video keeps it (`record::Kept`), the series redrawn at most four times a second and the profile and figures at every frame. Gates `the_pen_is_the_circular_cage_nearest_the_point`, `the_axis_tops_are_round`; checked by screenshots of the 3090's runs and a recorded video (`scripts/pen_video.sh`, 30 s).
+
+`viz/` is clippy-clean again (`--all-targets`; the unused `EquationOfState` import in `solver.rs` removed).
+
+Not ported from the page: the tracers it advected in the sampled field (the viewer's particles are a live run's or a particle file's; a replay of a pen run has neither), the section along the flow (the viewer's section was dropped on 2026-10-20), and `w` from continuity.
+
+#### The browser page it replaced (2026-11-30, deleted the same day)
+
+A static page beside the Bevy viewer for one pen of a pen-scale 3D run (`notes/farm.md`, "Pen scale"): three.js (r128 from cdnjs) on `pen_fields.json` and `pen_fields.bin` (or `.bin.gz`) that `examples/pen_fields.rs` writes. Serve the folder (`python3 -m http.server`) and open `index.html`. It draws the pen and its neighbours (or `pen.glb`, a modelled pen, when it lies beside the page), the bed, tracers advected in the sampled u, v, w (20× the water's speed), a horizontal slice at a chosen depth and a section along the flow's NW–SE axis coloured by speed, the exchange (inflow, flushing time, speeds inside, around and offshore) over the run, the speed with depth inside and around the net, and the farm's currents at two depths from above. Checked headless (Playwright, SwiftShader WebGL) on the 4-core run's first 2.5 h.
+
+- The Bevy viewer replays the same run's `.dgsnap` with its cages (`CageFootprint::Ring` drawn as the circle; `viz` checked with rustc 1.97.1 after `apt-get install pkg-config libwayland-dev libasound2-dev libudev-dev libxkbcommon-dev`; one older unused import, `EquationOfState` in `viz/src/solver.rs`).
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.

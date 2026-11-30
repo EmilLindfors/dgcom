@@ -4,6 +4,7 @@
 //! - Decomposing tidal time series into constituent harmonics using least-squares fitting
 //! - Comparing model results against observations
 //! - Validating model output against tide gauge observations
+//! - A net pen's exchange with the water around it in a 3D run ([`NetExchange`])
 //!
 //! # Harmonic analysis
 //!
@@ -53,6 +54,7 @@ mod ellipse;
 mod error;
 mod harmonic;
 mod metrics;
+mod net_exchange;
 mod stability;
 mod tide_gauge;
 
@@ -66,6 +68,7 @@ pub use harmonic::{HarmonicAnalysis, Inference, InferenceSource, ReferenceConsta
 pub use metrics::{
     ComparisonMetrics, ConstituentComparison, ConstituentComparisonSummary, compare_harmonics,
 };
+pub use net_exchange::{LayeredVelocity, NetExchange, PenWater};
 pub use stability::{StabilityMonitor, StabilityStatus, StabilityThresholds, StabilityWarning};
 pub use tide_gauge::{
     DailySkill, GaugeComparison, GaugeRecord, ModelExtractor, PrecomputedExtractor, SkillScore,

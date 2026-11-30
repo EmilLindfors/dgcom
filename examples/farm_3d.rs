@@ -120,7 +120,7 @@ use dgcom::particles::{
     ParticleStatus, ParticleTracker3D, ParticleVelocity3D, SalmonLice, Solution3DVelocity,
     StokesDrift, WithHorizontalDiffusivity3D, WithStokesDrift3D,
 };
-use dgcom::physics::cage_drag::{for_each_caged_node, layer_coefficient};
+use dgcom::physics::cage_drag::{for_each_caged_node, layer_rate};
 use dgcom::physics::{
     BottomDrag3D, ConstantMixing, EquationOfState, Forcing, GlsMixing, Hydrostatic3D, LinearEOS,
     PhysicsBuilder, SWEPhysics2D, VerticalMixing,
@@ -725,7 +725,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     caged_3d.u[idx * n_levels + l],
                     caged_3d.v[idx * n_levels + l],
                 );
-                let rate = layer_coefficient(entries, &sigma, l, depth) * u.hypot(v);
+                let rate = layer_rate(entries, &sigma, l, depth, [u, v]);
                 drag += sigma.d_sigma()[l] * depth * rate * u;
             }
             force_3d += RHO0 * geom.mass[idx] * drag;
@@ -736,7 +736,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for_each_caged_node(&cage_drag, k.as_usize(), nn, |i, entries| {
             let s = caged_2d.get_state(k, i);
             let speed = s.hu.hypot(s.hv) / s.h;
-            let rate = CageDrag2D::damping_rate(entries, s.h, speed);
+            let velocity = [s.hu / s.h, s.hv / s.h];
+            let rate = CageDrag2D::damping_rate(entries, s.h, velocity, speed);
             force_2d += RHO0 * geom.mass[k.as_usize() * nn + i] * rate * s.hu;
         });
     }

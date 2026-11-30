@@ -292,8 +292,9 @@ pub mod kernels_vertical {
 
     /// `Hydrostatic3D::layer_drag_into` at the caged nodes, a thread per
     /// caged node (`nodes`, its entries `offsets[j]..offsets[j + 1]` of
-    /// `coefficients` and `net_depths`): every layer's `λ_l` by dgcom's
-    /// `cage_rates`. The other columns' rates stay zero.
+    /// `coefficients`, `net_depths` and `normals`, two per entry): every
+    /// layer's `λ_l` by dgcom's `cage_rates`. The other columns' rates stay
+    /// zero.
     #[kernel]
     pub fn layer_rates(
         nl: u32,
@@ -302,6 +303,7 @@ pub mod kernels_vertical {
         offsets: &[u32],
         coefficients: &[f64],
         net_depths: &[f64],
+        normals: &[f64],
         thin_depth: f64,
         sigma_w: &[f64],
         d_sigma: &[f64],
@@ -328,7 +330,14 @@ pub mod kernels_vertical {
             let rate = core::slice::from_raw_parts_mut(rate.as_mut_ptr().add(col * nl), nl);
             cage_rates(
                 n_entries,
-                |e| (coefficients[first + e], net_depths[first + e]),
+                |e| {
+                    let i = first + e;
+                    (
+                        coefficients[i],
+                        net_depths[i],
+                        [normals[2 * i], normals[2 * i + 1]],
+                    )
+                },
                 [&sigma_w[..nl + 1], &d_sigma[..nl]],
                 eta[col] - bed[col],
                 thin_depth,
@@ -507,6 +516,8 @@ struct CagesDevice {
     offsets: DeviceBuffer<u32>,
     coefficients: DeviceBuffer<f64>,
     net_depths: DeviceBuffer<f64>,
+    /// Two per entry: a net band's `φ·½c·a·n̂` (`CageNode::normal`)
+    normals: DeviceBuffer<f64>,
 }
 
 /// Whether each of `n_columns` columns has a cage entry (`for_each_caged_node`'s
@@ -776,6 +787,7 @@ impl Vertical3D {
             Some(cages) if !cages.is_empty() => {
                 let (mut nodes, mut offsets) = (Vec::new(), vec![0u32]);
                 let (mut coefficients, mut net_depths) = (Vec::new(), Vec::new());
+                let mut normals = Vec::new();
                 for (e, entry) in cages.nodes().iter().enumerate() {
                     if nodes.last() != Some(&(entry.node as u32)) {
                         if e > 0 {
@@ -785,6 +797,7 @@ impl Vertical3D {
                     }
                     coefficients.push(entry.coefficient);
                     net_depths.push(entry.net_depth);
+                    normals.extend_from_slice(&entry.normal);
                 }
                 offsets.push(cages.nodes().len() as u32);
                 Some(CagesDevice {
@@ -793,6 +806,7 @@ impl Vertical3D {
                     offsets: DeviceBuffer::from_host(st, &offsets)?,
                     coefficients: DeviceBuffer::from_host(st, &coefficients)?,
                     net_depths: DeviceBuffer::from_host(st, &net_depths)?,
+                    normals: DeviceBuffer::from_host(st, &normals)?,
                 })
             }
             _ => None,
@@ -873,6 +887,7 @@ impl Vertical3D {
                     &cages.offsets,
                     &cages.coefficients,
                     &cages.net_depths,
+                    &cages.normals,
                     self.min_column_depth,
                     &s.sigma_w,
                     &s.d_sigma,

@@ -6,15 +6,17 @@
 //! depth `d`. On σ-layer `l` of a column of depth `D` that is a linear sink
 //!
 //! ```text
-//!     ∂u_l/∂t = −λ_l u_l,    λ_l = ½ C_d a φ χ_l |u_l|,
+//!     ∂u_l/∂t = −λ_l u_l,    λ_l = ½ a φ χ_l (C_d |u_l| + c |n̂·u_l|),
 //! ```
 //!
 //! with `φ` the node's share of the cage footprint (the weights of
 //! [`CageDrag2D`]) and `χ_l` the fraction of the layer above the net bottom
-//! `z = η − d` ([`net_fraction`]). Only the layers the net reaches feel it,
-//! each with its own speed. Over the column, `Σ_l Δσ_l χ_l = min(d, D)/D`, so
-//! for a velocity uniform in depth the column-mean rate
-//! `Λ̄ = Σ_l Δσ_l λ_l` is the 2D cage drag's `½ C_d a φ |ū| min(d, D)/D`.
+//! `z = η − d` ([`net_fraction`]); the second term is a net band's drag on
+//! the flow across its net (normal n̂, [`CageNode::normal`]; zero for a
+//! footprint). Only the layers the net reaches feel it, each with its own
+//! velocity. Over the column, `Σ_l Δσ_l χ_l = min(d, D)/D`, so for a
+//! velocity uniform in depth the column-mean rate `Λ̄ = Σ_l Δσ_l λ_l` is the
+//! 2D cage drag's ([`CageDrag2D::damping_rate`]) times `min(d, D)/D`.
 //!
 //! # Time discretisation (with [`crate::time::ModeSplitIntegrator`])
 //!
@@ -60,48 +62,69 @@ pub fn net_fraction_on(
     ((top - bottom) / d_sigma[level]).max(0.0)
 }
 
-/// `Σ φ ½ C_d a χ_l` (1/m) of the cage entries of one node on σ-layer
-/// `level`, in a column of depth `depth > 0`: the layer's drag rate per
-/// unit speed, `λ_l = c_l |u_l|`.
+/// One cage entry as the rates read it: `(coefficient, net depth,
+/// normal)` of a [`CageNode`].
+pub type CageEntry = (f64, f64, [f64; 2]);
+
+/// The entry `e` of `entries`, as [`layer_rate_on`] reads it.
 #[inline]
-pub fn layer_coefficient(entries: &[CageNode], sigma: &SigmaGrid, level: usize, depth: f64) -> f64 {
-    layer_coefficient_on(
+pub fn cage_entry(entries: &[CageNode], e: usize) -> CageEntry {
+    let n = &entries[e];
+    (n.coefficient, n.net_depth, n.normal)
+}
+
+/// The drag rate `λ_l` (1/s) of the cage entries of one node on σ-layer
+/// `level` with velocity `[u, v]`, in a column of depth `depth > 0`.
+#[inline]
+pub fn layer_rate(
+    entries: &[CageNode],
+    sigma: &SigmaGrid,
+    level: usize,
+    depth: f64,
+    velocity: [f64; 2],
+) -> f64 {
+    layer_rate_on(
         entries.len(),
-        |e| (entries[e].coefficient, entries[e].net_depth),
+        |e| cage_entry(entries, e),
         [sigma.sigma_w(), sigma.d_sigma()],
         level,
         depth,
+        velocity,
     )
 }
 
-/// [`layer_coefficient`] of `n` entries, `entry(e) = (coefficient, net
-/// depth)`, on `[σ_w, Δσ]`.
+/// [`layer_rate`] of `n` entries ([`CageEntry`]) on `[σ_w, Δσ]`:
+/// `Σ_e χ_e coefficient_e · |u|`, the speed [`crate::math::hypot`]'s (the
+/// GPU's bits), plus `Σ_e χ_e |normal_e·u|`, which is zero for footprints
+/// (their rates keep the bits of the speed term alone).
 #[inline]
-pub fn layer_coefficient_on(
+pub fn layer_rate_on(
     n: usize,
-    entry: impl Fn(usize) -> (f64, f64),
+    entry: impl Fn(usize) -> CageEntry,
     levels: [&[f64]; 2],
     level: usize,
     depth: f64,
+    [u, v]: [f64; 2],
 ) -> f64 {
-    (0..n)
-        .map(|e| {
-            let (coefficient, net_depth) = entry(e);
-            coefficient * net_fraction_on(levels, level, net_depth, depth)
-        })
-        .sum()
+    let (mut along, mut across) = (0.0, 0.0);
+    for e in 0..n {
+        let (coefficient, net_depth, normal) = entry(e);
+        let chi = net_fraction_on(levels, level, net_depth, depth);
+        along += coefficient * chi;
+        across += chi * (normal[0] * u + normal[1] * v).abs();
+    }
+    along * crate::math::hypot(u, v) + across
 }
 
-/// The cage-drag rates `λ_l = c_l |u_l|` (1/s) of every layer of a column of
-/// depth `depth` (m) under `n` cage entries (`entry(e) = (coefficient, net
-/// depth)`) into `rate`, on `[σ_w, Δσ]`: with the layers' velocities
-/// `[u, v]`, or the depth mean's `mean` in a column shallower than
-/// `thin_depth`; zero where it is dry. The speeds are
-/// [`crate::math::hypot`]'s (the GPU's bits).
+/// The cage-drag rates `λ_l` (1/s, [`layer_rate_on`]) of every layer of a
+/// column of depth `depth` (m) under `n` cage entries ([`CageEntry`]) into
+/// `rate`, on `[σ_w, Δσ]`: with the layers' velocities `[u, v]`, or the
+/// depth mean's `mean` in a column shallower than `thin_depth`; zero where
+/// it is dry.
 #[allow(clippy::too_many_arguments)]
 pub fn cage_rates(
     n: usize,
-    entry: impl Fn(usize) -> (f64, f64),
+    entry: impl Fn(usize) -> CageEntry,
     levels: [&[f64]; 2],
     depth: f64,
     thin_depth: f64,
@@ -115,8 +138,8 @@ pub fn cage_rates(
     }
     let thin = depth < thin_depth;
     for (l, r) in rate.iter_mut().enumerate() {
-        let [u, v] = if thin { mean } else { [u[l], v[l]] };
-        *r = layer_coefficient_on(n, &entry, levels, l, depth) * crate::math::hypot(u, v);
+        let velocity = if thin { mean } else { [u[l], v[l]] };
+        *r = layer_rate_on(n, &entry, levels, l, depth, velocity);
     }
 }
 
@@ -183,10 +206,20 @@ mod tests {
             node: 0,
             coefficient,
             net_depth,
+            normal: [0.0; 2],
         };
-        // Shallow and deep net over a 10 m column of two layers
+        // Shallow and deep net over a 10 m column of two layers, at speed 2
         let entries = [entry(0.01, 5.0), entry(0.02, 10.0)];
-        assert!((layer_coefficient(&entries, &sigma, 1, 10.0) - 0.03).abs() < 1e-15);
-        assert!((layer_coefficient(&entries, &sigma, 0, 10.0) - 0.02).abs() < 1e-15);
+        let u = [1.2, 1.6];
+        assert!((layer_rate(&entries, &sigma, 1, 10.0, u) - 0.06).abs() < 1e-15);
+        assert!((layer_rate(&entries, &sigma, 0, 10.0, u) - 0.04).abs() < 1e-15);
+        // A band's entry adds its speed across the net, |n·u| = 0.6 · 1.6
+        let band = CageNode {
+            normal: [0.0, 0.6],
+            ..entry(0.01, 5.0)
+        };
+        let rate = layer_rate(&[band], &sigma, 1, 10.0, u);
+        assert!((rate - (0.02 + 0.96)).abs() < 1e-15, "{rate}");
+        assert_eq!(layer_rate(&[band], &sigma, 0, 10.0, u), 0.0);
     }
 }

@@ -50,6 +50,37 @@
 //! mesh. On a parallelogram wᵢJᵢ is the subcell area and φᵢ ∈ [0, 1]; on a
 //! general quadrilateral φᵢ can exceed 1 by the (small) difference.
 //!
+//! # The net as a wall (pen scale)
+//!
+//! Spread over the footprint, the drag slows the whole cage's water alike:
+//! right where the cage is a few elements, wrong where the mesh resolves the
+//! water inside it, for the netting is a wall around it. At pen scale the
+//! drag sits on a band of width δ astride the net instead
+//! ([`CageFootprint::Ring`], [`NetCage::circular_wall`]), with `a = 1/δ`
+//! (the net's area per unit band volume). Løland's coefficient depends on
+//! the angle θ between the flow and the net's normal n̂, `C_d(θ) = 0.04 +
+//! c |cos θ|` with `c = C_d(0) − 0.04`, and `|u| |cos θ| = |u·n̂|`; so each
+//! node of the band carries its net normal (the radial direction at the
+//! node, [`CageNode::normal`]) and damps at
+//!
+//! ```text
+//! Λ = ½ a φ (0.04 |u| + c |u·n̂|),
+//! ```
+//!
+//! still a scalar rate along u: Løland's drag, panel by panel, the side
+//! panels at the tangential 0.04 and the panels the flow crosses at the
+//! normal coefficient. In a uniform current the ring's total is the
+//! integral over the cylinder,
+//!
+//! ```text
+//! ∮ C_d(θ) R dφ = R (2π·0.04 + 4c),
+//! ```
+//!
+//! `½ U² R d (2π·0.04 + 4c)`, 1.06× the footprint form's `½ U² 4R d C_d(0)`
+//! at solidity 0.25 (both count the two nets the current crosses; the
+//! footprint form leaves out the side panels' tangential 0.04). The net's
+//! bottom panel (horizontal, the flow along it) is left out in both forms.
+//!
 //! The intersection area comes from adaptive bisection on the footprint's
 //! signed distance: a rectangle whose image lies wholly inside or outside
 //! counts with its exact area (J of the bilinear map is linear in r and s, so
@@ -81,6 +112,16 @@ pub enum CageFootprint {
     },
     /// Simple polygon (e.g. a square steel cage), vertices in either order
     Polygon(Vec<[f64; 2]>),
+    /// Band of width `width` astride a circle of radius `radius` (the net of
+    /// a circular cage, at pen scale): `|r − radius| ≤ width/2`
+    Ring {
+        /// Centre (m)
+        center: [f64; 2],
+        /// Radius of the net (m)
+        radius: f64,
+        /// Width of the band (m), less than the diameter
+        width: f64,
+    },
 }
 
 impl CageFootprint {
@@ -104,6 +145,35 @@ impl CageFootprint {
                 }
                 inside
             }
+            Self::Ring {
+                center,
+                radius,
+                width,
+            } => ((x - center[0]).hypot(y - center[1]) - radius).abs() <= 0.5 * width,
+        }
+    }
+
+    /// The net's unit normal at `p`: a ring's radial direction (zero at its
+    /// centre); zero for a footprint, which has no net at `p`.
+    pub fn normal_at(&self, p: [f64; 2]) -> [f64; 2] {
+        match *self {
+            Self::Ring { center, .. } => {
+                let (dx, dy) = (p[0] - center[0], p[1] - center[1]);
+                let r = dx.hypot(dy);
+                if r > 0.0 { [dx / r, dy / r] } else { [0.0; 2] }
+            }
+            Self::Circle { .. } | Self::Polygon(_) => [0.0; 2],
+        }
+    }
+
+    /// The circle of a circular cage, `(centre, radius)`: a circle's, or the
+    /// net's of a ring; `None` for a polygon.
+    pub fn circle(&self) -> Option<([f64; 2], f64)> {
+        match *self {
+            Self::Circle { center, radius } | Self::Ring { center, radius, .. } => {
+                Some((center, radius))
+            }
+            Self::Polygon(_) => None,
         }
     }
 
@@ -122,6 +192,11 @@ impl CageFootprint {
                     distance
                 }
             }
+            Self::Ring {
+                center,
+                radius,
+                width,
+            } => ((p[0] - center[0]).hypot(p[1] - center[1]) - radius).abs() - 0.5 * width,
         }
     }
 
@@ -132,6 +207,17 @@ impl CageFootprint {
                 [center[0] - radius, center[1] - radius],
                 [center[0] + radius, center[1] + radius],
             ),
+            Self::Ring {
+                center,
+                radius,
+                width,
+            } => {
+                let r = radius + 0.5 * width;
+                (
+                    [center[0] - r, center[1] - r],
+                    [center[0] + r, center[1] + r],
+                )
+            }
             Self::Polygon(vertices) => vertices.iter().fold(
                 ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
                 |(lo, hi), &[x, y]| ([lo[0].min(x), lo[1].min(y)], [hi[0].max(x), hi[1].max(y)]),
@@ -153,6 +239,7 @@ impl CageFootprint {
                     .sum();
                 0.5 * twice.abs()
             }
+            Self::Ring { radius, width, .. } => 2.0 * std::f64::consts::PI * radius * width,
         }
     }
 }
@@ -164,12 +251,17 @@ pub struct NetCage {
     pub footprint: CageFootprint,
     /// Depth of the net bottom below the surface (m)
     pub net_depth: f64,
-    /// C_d·a: drag coefficient times net area per cage volume (1/m)
+    /// C_d·a: drag coefficient times net area per cage volume (1/m), on the
+    /// speed `|u|` (a band's tangential `0.04·a`)
     pub drag_per_length: f64,
+    /// c·a (1/m) on the speed across the net `|u·n̂|` (a band's, with n̂ its
+    /// net normal: [`Self::with_normal_drag`]); zero for a footprint
+    pub normal_drag_per_length: f64,
 }
 
 impl NetCage {
-    /// A cage with the given footprint, net depth (m) and C_d·a (1/m).
+    /// A cage with the given footprint, net depth (m) and C_d·a (1/m), the
+    /// same in every direction.
     ///
     /// # Panics
     /// If `net_depth` or `drag_per_length` is negative or not finite, or a
@@ -192,12 +284,36 @@ impl NetCage {
                 vertices.len() >= 3,
                 "a cage polygon needs at least three vertices"
             ),
+            CageFootprint::Ring { radius, width, .. } => assert!(
+                radius.is_finite() && width.is_finite() && *width > 0.0 && *width < 2.0 * radius,
+                "a net band needs 0 < width < diameter, got radius {radius} and width {width}"
+            ),
         }
         Self {
             footprint,
             net_depth,
             drag_per_length,
+            normal_drag_per_length: 0.0,
         }
+    }
+
+    /// The same with `c_a` (1/m) more on the speed across the net, `|u·n̂|`,
+    /// n̂ the radial direction at each node of a ring (the module docs).
+    ///
+    /// # Panics
+    /// If the footprint is not a [`CageFootprint::Ring`], or `c_a` is
+    /// negative or not finite.
+    pub fn with_normal_drag(mut self, c_a: f64) -> Self {
+        assert!(
+            matches!(self.footprint, CageFootprint::Ring { .. }),
+            "a drag across the net needs the net's band (a ring)"
+        );
+        assert!(
+            c_a.is_finite() && c_a >= 0.0,
+            "c·a must be finite and non-negative, got {c_a}"
+        );
+        self.normal_drag_per_length = c_a;
+        self
     }
 
     /// Circular cage of radius `radius` (m) and net depth `net_depth` (m)
@@ -215,6 +331,30 @@ impl NetCage {
             loland_drag_coefficient(solidity, 0.0) * a,
         )
     }
+
+    /// Circular cage of radius `radius` (m) and net depth `net_depth` (m)
+    /// with netting of solidity `solidity`, its drag on a band `width` m wide
+    /// astride the net (pen scale, the module docs): `a = 1/width`, Løland's
+    /// `C_d(θ) = 0.04 + c |cos θ|` with the angle to each node's net normal.
+    pub fn circular_wall(
+        center: [f64; 2],
+        radius: f64,
+        net_depth: f64,
+        solidity: f64,
+        width: f64,
+    ) -> Self {
+        let c = loland_drag_coefficient(solidity, 0.0) - 0.04;
+        Self::new(
+            CageFootprint::Ring {
+                center,
+                radius,
+                width,
+            },
+            net_depth,
+            0.04 / width,
+        )
+        .with_normal_drag(c / width)
+    }
 }
 
 /// Cage drag at one node, in the global node numbering of
@@ -223,10 +363,15 @@ impl NetCage {
 pub struct CageNode {
     /// Global node index
     pub node: usize,
-    /// φ·½C_d·a (1/m), φ the node's share of the footprint (module docs)
+    /// φ·½C_d·a (1/m), φ the node's share of the footprint (module docs),
+    /// on the speed `|u|`
     pub coefficient: f64,
     /// Net depth of the cage (m)
     pub net_depth: f64,
+    /// φ·½c·a·n̂ (1/m), on the speed across the net: the rate is
+    /// `coefficient·|u| + |normal·u|` (a band's, n̂ the net's normal at the
+    /// node; zero for a footprint, module docs)
+    pub normal: [f64; 2],
 }
 
 /// Cage drag on a mesh: the nodes whose quadrature area overlaps a cage, with
@@ -268,7 +413,8 @@ impl CageDrag2D {
             for (cage, (clo, chi)) in cages.iter().zip(&boxes) {
                 let overlaps =
                     lo[0] <= chi[0] && clo[0] <= hi[0] && lo[1] <= chi[1] && clo[1] <= hi[1];
-                if !overlaps || cage.drag_per_length == 0.0 {
+                if !overlaps || (cage.drag_per_length == 0.0 && cage.normal_drag_per_length == 0.0)
+                {
                     continue;
                 }
                 for j in 0..n_1d {
@@ -283,10 +429,18 @@ impl CageDrag2D {
                             * bilinear_jacobian(&verts, ops.nodes_1d[i], ops.nodes_1d[j]);
                         let phi = inside / node_area;
                         if phi > 0.0 {
+                            let across = phi * 0.5 * cage.normal_drag_per_length;
+                            let normal = if across > 0.0 {
+                                let at = map(&verts, ops.nodes_1d[i], ops.nodes_1d[j]);
+                                cage.footprint.normal_at(at).map(|n| across * n)
+                            } else {
+                                [0.0; 2]
+                            };
                             nodes.push(CageNode {
                                 node: k.as_usize() * ops.n_nodes + j * n_1d + i,
                                 coefficient: phi * 0.5 * cage.drag_per_length,
                                 net_depth: cage.net_depth,
+                                normal,
                             });
                         }
                     }
@@ -321,15 +475,22 @@ impl CageDrag2D {
         self.nodes.partition_point(|n| n.node < node)
     }
 
-    /// Damping rate Λ = Σ φ·½C_d·a·|u|·min(d, h)/h (1/s) of the entries of one
-    /// node, at depth `h > 0` and speed `speed`.
+    /// Damping rate Λ = Σ (φ·½C_d·a·|u| + |φ·½c·a·n̂·u|)·min(d, h)/h (1/s) of
+    /// the entries of one node, at depth `h > 0` and velocity `velocity` of
+    /// speed `speed`.
     #[inline]
-    pub fn damping_rate(entries: &[CageNode], h: f64, speed: f64) -> f64 {
-        entries
+    pub fn damping_rate(entries: &[CageNode], h: f64, [u, v]: [f64; 2], speed: f64) -> f64 {
+        let along = entries
             .iter()
             .map(|n| n.coefficient * n.net_depth.min(h) / h)
             .sum::<f64>()
-            * speed
+            * speed;
+        // Zero for footprints: the sum above keeps its bits
+        let across = entries
+            .iter()
+            .map(|n| (n.normal[0] * u + n.normal[1] * v).abs() * n.net_depth.min(h) / h)
+            .sum::<f64>();
+        along + across
     }
 }
 
@@ -362,7 +523,12 @@ fn map(verts: &[[f64; 2]; 4], r: f64, s: f64) -> [f64; 2] {
 /// `[r0, r1] × [s0, s1]` under the bilinear map of `verts`.
 fn footprint_area_in(verts: &[[f64; 2]; 4], rect: [f64; 4], footprint: &CageFootprint) -> f64 {
     let (lo, hi) = footprint.bounding_box();
-    let tolerance = RELATIVE_TOLERANCE * (hi[0] - lo[0]).min(hi[1] - lo[1]);
+    // The footprint's smallest extent: a ring's width, else its box's side
+    let size = match footprint {
+        CageFootprint::Ring { width, .. } => *width,
+        _ => (hi[0] - lo[0]).min(hi[1] - lo[1]),
+    };
+    let tolerance = RELATIVE_TOLERANCE * size;
     inside_area(verts, rect, footprint, tolerance, MAX_LEVEL)
 }
 
@@ -471,13 +637,59 @@ mod tests {
             node: 0,
             coefficient: 0.01,
             net_depth: 20.0,
+            normal: [0.0; 2],
         };
+        let u = [1.2, -1.6];
         // Net shorter than the column: min(d, h)/h = 1/2
-        assert!((CageDrag2D::damping_rate(&[entry], 40.0, 2.0) - 0.01).abs() < 1e-15);
+        assert!((CageDrag2D::damping_rate(&[entry], 40.0, u, 2.0) - 0.01).abs() < 1e-15);
         // Net longer than the column: the whole column is inside
-        assert!((CageDrag2D::damping_rate(&[entry], 10.0, 2.0) - 0.02).abs() < 1e-15);
+        assert!((CageDrag2D::damping_rate(&[entry], 10.0, u, 2.0) - 0.02).abs() < 1e-15);
         // Two overlapping cages add
-        assert!((CageDrag2D::damping_rate(&[entry, entry], 10.0, 2.0) - 0.04).abs() < 1e-15);
+        assert!((CageDrag2D::damping_rate(&[entry, entry], 10.0, u, 2.0) - 0.04).abs() < 1e-15);
+        // A band's node: the speed across the net, |n·u| = 0.6 · 2
+        let band = CageNode {
+            normal: [0.03, 0.0],
+            ..entry
+        };
+        let rate = CageDrag2D::damping_rate(&[band], 40.0, u, 2.0);
+        assert!((rate - 0.5 * (0.02 + 0.03 * 1.2)).abs() < 1e-15, "{rate}");
+        let reversed = CageDrag2D::damping_rate(&[band], 40.0, [-1.2, 1.6], 2.0);
+        assert_eq!(rate, reversed);
+    }
+
+    /// A band's nodes carry the net's radial normal, scaled by φ·½c·a; a
+    /// footprint's none.
+    #[test]
+    fn a_bands_nodes_carry_the_nets_normal() {
+        let mesh = Mesh2D::uniform_rectangle(0.0, 120.0, 0.0, 120.0, 30, 30);
+        let ops = DGOperators2D::new(2);
+        let (centre, radius, width) = ([61.0, 58.5], 25.5, 3.0);
+        let wall = NetCage::circular_wall(centre, radius, 20.0, 0.25, width);
+        let c = loland_drag_coefficient(0.25, 0.0) - 0.04;
+        assert!((wall.drag_per_length - 0.04 / width).abs() < 1e-15);
+        assert!((wall.normal_drag_per_length - c / width).abs() < 1e-15);
+        let drag = CageDrag2D::new(&mesh, &ops, std::slice::from_ref(&wall));
+        assert!(!drag.is_empty());
+        let n_1d = ops.n_1d;
+        for entry in drag.nodes() {
+            let (k, i) = (entry.node / ops.n_nodes, entry.node % ops.n_nodes);
+            let verts = mesh.element_vertices(ElementIndex::new(k));
+            let [x, y] = map(&verts, ops.nodes_1d[i % n_1d], ops.nodes_1d[i / n_1d]);
+            let r = (x - centre[0]).hypot(y - centre[1]);
+            let radial = [(x - centre[0]) / r, (y - centre[1]) / r];
+            // normal = coefficient · (c / 0.04) · n̂
+            let scale = entry.coefficient * c / 0.04;
+            for d in 0..2 {
+                assert!(
+                    (entry.normal[d] - scale * radial[d]).abs() < 1e-14,
+                    "{:?} vs {scale} · {radial:?}",
+                    entry.normal
+                );
+            }
+        }
+        let footprint = NetCage::circular(centre, radius, 20.0, 0.25);
+        let drag = CageDrag2D::new(&mesh, &ops, std::slice::from_ref(&footprint));
+        assert!(drag.nodes().iter().all(|n| n.normal == [0.0; 2]));
     }
 
     #[test]

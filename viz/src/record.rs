@@ -44,6 +44,11 @@ use crate::hud::{BedLegend, Legend};
 use crate::photo::eye_view;
 use crate::playback::Playback;
 
+/// A root node that a `--ui legend` recording keeps beside the colour scales: a
+/// panel that is the shot's subject (the pen's, [`crate::pen`]).
+#[derive(Component)]
+pub struct Kept;
+
 /// Which overlays a recording keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ui {
@@ -208,7 +213,10 @@ impl CameraPath {
     /// Model time (s) and view at video time `t`.
     pub fn at(&self, t: f64) -> (f64, OrbitCamera) {
         let n = self.video.len();
-        let i = self.video.partition_point(|&v| v <= t).clamp(1, n.max(2) - 1);
+        let i = self
+            .video
+            .partition_point(|&v| v <= t)
+            .clamp(1, n.max(2) - 1);
         let p = if n == 1 {
             self.params[0]
         } else {
@@ -260,7 +268,11 @@ impl CameraPath {
 pub enum Drive {
     Path(CameraPath),
     /// No path: the view stays, the model time runs from `start` at `rate`
-    Clock { start: f64, rate: f64, seconds: f64 },
+    Clock {
+        start: f64,
+        rate: f64,
+        seconds: f64,
+    },
 }
 
 enum State {
@@ -395,7 +407,9 @@ fn save(
             }
         }
         State::Settle => {
-            let path = recording.dir.join(format!("frame_{:05}.png", recording.frame));
+            let path = recording
+                .dir
+                .join(format!("frame_{:05}.png", recording.frame));
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(path));
@@ -411,8 +425,9 @@ fn save(
             if recording.frame >= recording.frames {
                 recording.state = State::Done(0);
             } else {
-                *strategy =
-                    TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / recording.fps));
+                *strategy = TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+                    1.0 / recording.fps,
+                ));
                 recording.state = State::Set;
             }
         }
@@ -430,14 +445,14 @@ fn save(
 #[allow(clippy::type_complexity)]
 fn hide_ui(
     recording: Res<Recording>,
-    mut roots: Query<(&mut Visibility, Has<Legend>), (With<Node>, Without<ChildOf>)>,
+    mut roots: Query<(&mut Visibility, Has<Legend>, Has<Kept>), (With<Node>, Without<ChildOf>)>,
     mut bed: Query<&mut Visibility, (With<BedLegend>, With<ChildOf>)>,
 ) {
     if recording.ui == Ui::On {
         return;
     }
-    for (mut visibility, legend) in &mut roots {
-        let keep = legend && recording.ui == Ui::Legend;
+    for (mut visibility, legend, kept) in &mut roots {
+        let keep = (legend || kept) && recording.ui == Ui::Legend;
         let wanted = if keep {
             Visibility::Inherited
         } else {
@@ -490,8 +505,8 @@ mod tests {
 
     #[test]
     fn the_path_passes_through_its_keys_and_starts_and_stops_at_rest() {
-        let keys = parse("0 0 orbit 0 0 10 0 40\n5 2 orbit 4 0 2 90 20\n10 4 orbit 4 4 2 90 20")
-            .unwrap();
+        let keys =
+            parse("0 0 orbit 0 0 10 0 40\n5 2 orbit 4 0 2 90 20\n10 4 orbit 4 4 2 90 20").unwrap();
         let path = CameraPath::new(&keys, &frame());
         let (model, at_key) = path.at(5.0);
         assert_eq!(model, 7200.0);
@@ -517,7 +532,10 @@ mod tests {
         let keys = parse("0 0 orbit 0 0 1 350 30\n2 0 orbit 0 0 1 10 30").unwrap();
         let path = CameraPath::new(&keys, &frame());
         let mid = -path.at(1.0).1.yaw.to_degrees();
-        assert!((mid.rem_euclid(360.0) - 0.0).abs() < 1e-3 || (mid.rem_euclid(360.0) - 360.0).abs() < 1e-3);
+        assert!(
+            (mid.rem_euclid(360.0) - 0.0).abs() < 1e-3
+                || (mid.rem_euclid(360.0) - 360.0).abs() < 1e-3
+        );
     }
 
     #[test]
@@ -548,15 +566,25 @@ mod tests {
         world.insert_resource(TimeUpdateStrategy::default());
         world.init_resource::<Messages<AppExit>>();
         let root = world.spawn((Node::default(), Visibility::default())).id();
-        let legend = world.spawn((Node::default(), Visibility::default(), Legend)).id();
+        let legend = world
+            .spawn((Node::default(), Visibility::default(), Legend))
+            .id();
         let bed = world
-            .spawn((Node::default(), Visibility::default(), BedLegend, ChildOf(legend)))
+            .spawn((
+                Node::default(),
+                Visibility::default(),
+                BedLegend,
+                ChildOf(legend),
+            ))
             .id();
         let mut schedule = Schedule::default();
         schedule.add_systems((show, save, hide_ui).chain());
         schedule.run(&mut world);
         assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
-        assert_eq!(world.get::<Visibility>(legend), Some(&Visibility::Inherited));
+        assert_eq!(
+            world.get::<Visibility>(legend),
+            Some(&Visibility::Inherited)
+        );
         assert_eq!(world.get::<Visibility>(bed), Some(&Visibility::Hidden));
     }
 

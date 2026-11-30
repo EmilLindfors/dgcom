@@ -19,8 +19,10 @@
 //!   walls lowered;
 //! - Coriolis (f-plane or beta plane), Manning or quadratic-drag friction,
 //!   viscosity, wetting and drying;
-//! - still-water, harmonic-tide and tidal-atlas open boundaries, and
-//!   nesting in a parent ocean model (NetCDF, with the `netcdf` feature);
+//! - still-water, harmonic-tide and tidal-atlas open boundaries, a level
+//!   and current from a time series (a parent's cell or a current meter,
+//!   `[boundary.series]`), and nesting in a parent ocean model (NetCDF, with
+//!   the `netcdf` feature);
 //! - a weather model's wind and pressure, with the inverse-barometer level
 //!   at the open boundaries (NetCDF);
 //! - snapshot, VTK, NetCDF and station output, the stations scored
@@ -30,7 +32,8 @@
 //!   and nested in a parent's columns or a profile, with rivers (`[rivers]`);
 //! - spectral waves coupled to the 2D run (`[waves]`), on its mesh or their
 //!   own, from a JONSWAP sea or a parent wave model's spectra;
-//! - a fish farm's net cages dragging on the flow (`[farm]`);
+//! - a fish farm's net cages dragging on the flow (`[farm]`), over each
+//!   cage's footprint or, at pen scale, on a band astride its net;
 //! - restarts, and runs resumed from them bit for bit (`[restart]`), the
 //!   resumed case checked against the restart's;
 //! - a run on a cut-out of the mesh (`[mesh.patch]`, [`Patch`]): around an
@@ -1096,8 +1099,58 @@ file = \"parent.nc\"
                 format!("{placed}{}", farm("net_depth_m = 0.0")),
                 "net_depth_m",
             ),
+            (
+                format!("{placed}{}", farm("net_band_m = 0.0")),
+                "net_band_m",
+            ),
+            (
+                format!("{placed}{}", farm("net_band_m = 51.0")),
+                "net_band_m",
+            ),
         ] {
             let err = parse(&text).unwrap().validate().unwrap_err().to_string();
+            assert!(err.contains(says), "{says}: {err}");
+        }
+    }
+
+    /// `[farm] net_band_m`: pen scale puts each net's drag on a band astride
+    /// it, `NetCage::circular_wall`.
+    #[test]
+    fn a_net_band_puts_the_drag_on_the_net() {
+        let text = MINIMAL.replace(
+            "[bathymetry]",
+            "[mesh.origin]\nlat = 63.7\nlon = 8.5\n\n[bathymetry]",
+        ) + "\n[farm]\nsite = \"site.txt\"\nnet_band_m = 3.0\n";
+        let case = parse(&text).unwrap();
+        case.validate().unwrap();
+        let grid = case.farm.as_ref().unwrap().grid();
+        assert_eq!(grid.net_band, Some(3.0));
+        assert_eq!(parse(MINIMAL).unwrap().farm, None);
+    }
+
+    /// `[boundary.series]`: one of the external states, its ramp not
+    /// negative.
+    #[test]
+    fn a_series_is_one_external_state() {
+        let with = |b: &str| format!("{MINIMAL}\n[[boundary]]\ntag = \"open\"\n{b}\n");
+        let case = parse(&with("[boundary.series]\nfile = \"current.txt\"")).unwrap();
+        let series = case.boundaries[0].series.as_ref().unwrap();
+        assert_eq!(series.ramp_hours, 1.0);
+        assert_eq!(case.spinup_hours(), 1.0);
+        for (text, says) in [
+            (
+                with("still = {}\n[boundary.series]\nfile = \"current.txt\""),
+                "exactly one",
+            ),
+            (
+                with("[boundary.series]\nfile = \"current.txt\"\nramp_hours = -1.0"),
+                "ramp_hours",
+            ),
+        ] {
+            let err = match parse(&text) {
+                Err(e) => e,
+                Ok(case) => case.validate().unwrap_err().to_string(),
+            };
             assert!(err.contains(says), "{says}: {err}");
         }
     }

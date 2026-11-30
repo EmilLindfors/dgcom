@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cuda_core::DeviceBuffer;
-use dgcom::physics::cage_drag::{cage_rates, for_each_caged_node};
+use dgcom::physics::cage_drag::{cage_entry, cage_rates, for_each_caged_node};
 use dgcom::physics::vertical_mixing::Forcing;
 use dgcom::physics::{
     BottomDrag3D, GlsMixing, JerlovWater, SurfaceFields, SurfaceTracerFluxes,
@@ -115,13 +115,23 @@ impl Surface {
 }
 
 /// A farm of four net cages of 50 m radius, 3 to 20 m deep (two of them
-/// overlapping), where `fx` is deep.
-fn cages(fx: &Fixture) -> CageDrag2D {
+/// overlapping), and a pen's net band (its drag across the net by each
+/// node's normal, unless `across` is false: a mutant), where `fx` is deep.
+fn cages(fx: &Fixture, across: bool) -> CageDrag2D {
+    let wall = NetCage::circular_wall([560.0, 300.0], 80.0, 10.0, 0.25, 30.0);
     let cages = [
         NetCage::circular([300.0, 500.0], 50.0, 3.0, 0.25),
         NetCage::circular([420.0, 500.0], 50.0, 8.0, 0.2),
         NetCage::circular([300.0, 650.0], 50.0, 12.0, 0.3),
         NetCage::circular([340.0, 680.0], 50.0, 20.0, 0.25),
+        if across {
+            wall
+        } else {
+            NetCage {
+                normal_drag_per_length: 0.0,
+                ..wall
+            }
+        },
     ];
     CageDrag2D::new(&fx.mesh, &fx.ops, &cages)
 }
@@ -185,7 +195,7 @@ fn cpu_step(
                 let column = idx * nl..(idx + 1) * nl;
                 cage_rates(
                     entries.len(),
-                    |e| (entries[e].coefficient, entries[e].net_depth),
+                    |e| cage_entry(entries, e),
                     [sigma.sigma_w(), sigma.d_sigma()],
                     state.eta.data[idx] - bed[idx],
                     thin,
@@ -346,7 +356,9 @@ fn gate(
     let statics = fx.statics(gpu)?;
     let surface = Surface::new(&fx);
     let uploaded = Uploaded::new(gpu, &surface)?;
-    let cages = cages(&fx);
+    // A mutant's: the net band's drag across its net left out
+    let without_across = cages(&fx, false);
+    let cages = cages(&fx, true);
     let n_thin = (0..ne * NN)
         .filter(|&idx| start.eta.data[idx] - fx.bathymetry.data[idx] < fx.min_column_depth)
         .count();
@@ -470,6 +482,19 @@ fn gate(
                 )?,
             ),
             ("the thin depth halved", run(base, 0.5 * thin)?),
+            (
+                "the net band's drag across its net left out",
+                on_device(
+                    gpu,
+                    &fx,
+                    &statics,
+                    &start,
+                    base,
+                    &uploaded,
+                    &without_across,
+                    thin,
+                )?,
+            ),
         ];
         for (what, device) in runs {
             same &= report_mutant(what, &cpus[0], &pad(&cpus[0], device));
@@ -506,7 +531,7 @@ fn time(
     let points = (ne * LEVELS) as f64;
     let start = step_state(&fx);
     let surface = Surface::new(&fx);
-    let cages = cages(&fx);
+    let cages = cages(&fx, true);
     let config = Config::case_runner();
     let mut cpu_time = 0.0;
     let mut state = start.clone();

@@ -80,7 +80,7 @@ use dgcom::particles::{
     ConnectivityMatrix, ConnectivityRecorder, ContactZone, Particle2D, ParticleStatus,
     ParticleTracker2D, SWEVelocity2D, WalkTracer,
 };
-use dgcom::physics::cage_drag::{for_each_caged_node, layer_coefficient};
+use dgcom::physics::cage_drag::{for_each_caged_node, layer_rate};
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{Probe2D, SWESolution2D, WetDryConfig};
 use dgcom::source::{CageDrag2D, CageFootprint, NetCage};
@@ -392,6 +392,7 @@ impl FarmCase {
             .iter()
             .map(|c| NetCage {
                 drag_per_length: share * c.drag_per_length,
+                normal_drag_per_length: share * c.normal_drag_per_length,
                 ..c.clone()
             })
             .collect();
@@ -538,7 +539,8 @@ impl FarmRecord<'_> {
                     if h <= WetDryConfig::DEFAULT_H_DRY {
                         return;
                     }
-                    let rate = CageDrag2D::damping_rate(entries, h, hu.hypot(hv) / h);
+                    let velocity = [hu / h, hv / h];
+                    let rate = CageDrag2D::damping_rate(entries, h, velocity, hu.hypot(hv) / h);
                     force[0] += RHO0 * geom.mass[idx] * rate * hu;
                     force[1] += RHO0 * geom.mass[idx] * rate * hv;
                 });
@@ -581,7 +583,7 @@ impl FarmRecord<'_> {
                     }
                     for (l, &ds) in sigma.d_sigma().iter().enumerate() {
                         let (u, v) = (s.u[idx * nl + l], s.v[idx * nl + l]);
-                        let rate = layer_coefficient(entries, sigma, l, depth) * u.hypot(v);
+                        let rate = layer_rate(entries, sigma, l, depth, [u, v]);
                         let weight = RHO0 * geom.mass[idx] * ds * depth * rate;
                         force[0] += weight * u;
                         force[1] += weight * v;

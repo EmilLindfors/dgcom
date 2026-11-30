@@ -7881,10 +7881,11 @@ mod tests {
         assert!(errors[2] < 1e-2 * exact, "error {:.3e}", errors[2]);
     }
 
-    /// The layer rates of local, overlapping cages: every node's column mean
-    /// `Σ_l Δσ_l λ_l` in a uniform flow is the 2D cage drag's damping rate
-    /// at that node (independent code, `CageDrag2D::damping_rate`), and
-    /// nodes away from the cages get none.
+    /// The layer rates of local, overlapping cages and a net's band (its
+    /// drag across the net too): every node's column mean `Σ_l Δσ_l λ_l` in
+    /// a uniform flow is the 2D cage drag's damping rate at that node
+    /// (independent code, `CageDrag2D::damping_rate`), and nodes away from
+    /// the cages get none.
     #[test]
     fn local_cages_give_each_column_the_2d_damping_rate() {
         let (depth, n_levels, speed) = (10.0, 5, 0.3);
@@ -7895,8 +7896,10 @@ mod tests {
             &[
                 NetCage::circular([15e3, 15e3], 6e3, 4.0, 0.25),
                 NetCage::circular([20e3, 18e3], 5e3, 7.0, 0.35),
+                NetCage::circular_wall([12e3, 21e3], 5e3, 6.0, 0.25, 2e3),
             ],
         );
+        assert!(cages.nodes().iter().any(|e| e.normal != [0.0; 2]));
         let reference = cages.clone();
         let physics = physics.with_cage_drag(cages);
         let (ux, uy) = (0.6 * speed, -0.8 * speed);
@@ -7919,7 +7922,7 @@ mod tests {
                 .filter(|e| e.node == node)
                 .copied()
                 .collect();
-            let expect = CageDrag2D::damping_rate(&entries, depth, speed);
+            let expect = CageDrag2D::damping_rate(&entries, depth, [ux, uy], speed);
             if !entries.is_empty() {
                 caged += 1;
             }
@@ -7928,7 +7931,7 @@ mod tests {
         let largest = reference
             .nodes()
             .iter()
-            .map(|e| e.coefficient)
+            .map(|e| e.coefficient + e.normal[0].hypot(e.normal[1]))
             .fold(0.0, f64::max)
             * speed;
         assert!(
