@@ -40,6 +40,13 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **The 3D step's internal-wave speed is a bound on the first mode's, not the WKB estimate (P4.5 and P1.3, `notes/3d-numerics.md` "The internal-wave speed of the step's bound", 2026-11-30). Every 3D run's step and bits change (CPU and device alike).**
+  - `(1/π)∫N dz` was half the first-mode speed under the runs' summer pycnocline (0.208 against 0.421 m/s over 69 m), so at rest the bound `cfl·h/(|u| + c₁)/(N+1)²` was 1.5–1.6 times the stable step under SSP-RK(4,3) at `cfl_3d = 4`. A flat 69 m bed of 60 m P2 elements holds at 42 s and blew up at the bound's 64.3 s; with P1.3's first-order shore flux the smoothed Frøya coastline mesh at rest reached that bound (40.48 s) and blew up within the hour in a shore element whose patch holds 29 s and not 30 s.
+  - `physics::first_mode_speed_bound`: the Hilbert–Schmidt norm of the vertical mode problem with the layers' density jumps as point masses, `c₁⁴ ≤ Σ_ab J_a J_b G(ζ_a, ζ_b)²`, one pass. Exact for one interface, 2.0–2.6 % above `N D/π` for a constant `N`, 0.2–1.5 % above the exact speed under the summer pycnocline at 10–300 m. `cfl_3d = 4` then takes 0.73–0.79 of the measured limits; at rest the flat bed steps at 31.5 s, the smoothed coastline mesh at 22.51 s (24.95 s before, from a shore element's bound), the 167–187 m and terrace patches of 2026-11-21 at 254 and 22.5 s, holding 57 h and 12.5 h where the old bound grew within 12 h and 3 h.
+  - Under a tide the price is small: the first 9 h of the 72 h nested Frøya run take 3.0 % more steps (1,392 against 1,352).
+  - **API:** `element_column_rates` takes no `sigma_rho`.
+  - Gates: `the_first_mode_speed_bound_is_above_the_exact_speed_and_close`, `the_models_step_holds_internal_waves_at_rest`; `dgcom-gpu step3d` bit for bit.
+
 - **Fewer divisions in the physics the CPU and the GPU share (P2.7 R6, `notes/gpu.md` "R4 and R6", 2026-11-29). The bits of 3D runs change once; of 2D wet/dry runs only at a node within an ulp of the velocity cap.**
   - The barotropic pass's drag is `PassDrag::factor`, `h/(h + dt(r + Λ̄h))` with one division where `1/(1 + dt(r/h + Λ̄))` took two. The CPU's pass and the device's pass kernels both call it.
   - The wet/dry correction's velocity cap compares squares, so its root and division come only where the cap acts.

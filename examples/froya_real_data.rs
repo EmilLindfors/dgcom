@@ -5424,16 +5424,19 @@ fn cost_3d(domain: &Domain, opts: &Options) {
                     if depth < physics.min_column_depth {
                         continue;
                     }
+                    // The library's bound on the first-mode speed and node
+                    // length, so that this report takes the model's steps
                     let rho = &state.rho[idx * nl..(idx + 1) * nl];
-                    let mut integral = 0.0;
-                    for l in 1..nl {
-                        let dz = (sigma.sigma_rho()[l] - sigma.sigma_rho()[l - 1]) * depth;
-                        integral += (-G / RHO0 * (rho[l] - rho[l - 1]) * dz).max(0.0).sqrt();
-                    }
-                    let c1 =
-                        (integral / std::f64::consts::PI).max(Physics3D::MIN_INTERNAL_WAVE_SPEED);
-                    let ((rx, ry), (sx, sy)) = (domain.geom.grad_r(k, i), domain.geom.grad_s(k, i));
-                    rate = rate.max((speed + c1) * 0.5 * (rx.hypot(ry) + sx.hypot(sy)));
+                    let c1 = dgcom::physics::first_mode_speed_bound(
+                        rho,
+                        sigma.d_sigma(),
+                        depth,
+                        G,
+                        RHO0,
+                    )
+                    .max(Physics3D::MIN_INTERNAL_WAVE_SPEED);
+                    let inverse_length = dgcom::physics::inverse_length(&domain.geom, k, i);
+                    rate = rate.max((speed + c1) * inverse_length);
                 }
                 if rate > 0.0 {
                     cfl / rate / order_factor

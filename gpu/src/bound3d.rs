@@ -215,7 +215,7 @@ pub mod kernels_bound {
                 inverse_length: inverse_lengths[idx],
             })
         };
-        let rates = element_column_rates(NN, sigma_rho, d_sigma, g, rho0, column);
+        let rates = element_column_rates(NN, d_sigma, g, rho0, column);
         let rate = if stratification.is_empty() {
             0.0
         } else {
