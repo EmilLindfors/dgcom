@@ -74,8 +74,9 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     /// This module as a device runs it, or what it has that a device does
     /// not run: a formulation other than the split forms `EntropyStable`
     /// and `WetDry`, a limiter beyond the wet/dry run's redundant
-    /// positivity pass, horizontal viscosity, net cages, and any friction
-    /// law, source term or boundary condition without a device form.
+    /// positivity pass, horizontal viscosity, subcells that reconstruct the
+    /// bed alone, net cages, and any friction law, source term or boundary
+    /// condition without a device form.
     pub fn device_form(&self) -> Result<SWEDeviceForm2D<'_>, String> {
         let config = self.rhs_config();
         if !matches!(
@@ -93,6 +94,11 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
         }
         if self.viscosity.is_some() {
             return Err("horizontal viscosity".into());
+        }
+        if self.subcell_reconstruction != crate::solver::SubcellReconstruction::State {
+            return Err("the subcells' reconstruction of the bed alone \
+                        (the first-order shore flux)"
+                .into());
         }
         if self.cages.is_some() {
             return Err("net-cage drag".into());

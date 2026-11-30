@@ -292,6 +292,15 @@ impl CaseFile {
         // implicitly: the columns just deeper than the thin depth set the
         // step otherwise
         physics = physics.with_implicit_vertical_advection(ImplicitVerticalAdvection::default());
+        physics = physics.with_first_order_shore_flux(d.first_order_shore_flux);
+        if d.first_order_shore_flux {
+            notes.push(
+                "3D shore elements: the first-order shore flux is on \
+                 ([three_d] first_order_shore_flux; the depth-mean flow of the subcell \
+                 elements is first order)"
+                    .to_string(),
+            );
+        }
         physics.update_density(&mut state);
         // The anomalies about the mean profile: its pressure gradient
         // (Mellor et al. 1998) and the advection that is its adjoint

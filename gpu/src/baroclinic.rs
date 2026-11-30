@@ -38,9 +38,9 @@ use dgcom::mesh::Mesh2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::physics::{EquationOfState, LinearEOS};
 use dgcom::solver::rhs::baroclinic::{
-    BalancedReference, ColumnPressure, ColumnReference, ElementReference, PairEnd, ReferenceColumn,
-    column_pressure, element_displacement, inverse_layer_thicknesses, pair_coefficients,
-    reference_column, reference_edge, sigma_pair_difference, taken_back_weight,
+    BalancedReference, CHORD_FLOOR, ColumnPressure, ColumnReference, ElementReference, PairEnd,
+    ReferenceColumn, column_pressure, element_displacement, inverse_layer_thicknesses,
+    pair_coefficients, reference_column, reference_edge, sigma_pair_difference, taken_back_weight,
 };
 use dgcom::solver::rhs::subcells::{line_node, subcell_slot};
 use dgcom::solver::{ReferenceProfileView, TracerReferenceProfile};
@@ -352,7 +352,8 @@ pub mod kernels_baroclinic {
 
     /// The column sums `Σ_l Δσ_l Δp_l` of the pressure differences along
     /// every subcell interface between two columns that are not thin, in an
-    /// element with a thin column (`subcell_mean_term`'s; about the
+    /// element on the subcells (a column under `subcell_depth`;
+    /// `subcell_mean_term`'s; about the
     /// reference, with the element's displacement), one thread per
     /// interface (`k·NSUB + slot`); the others' are left as they are
     /// (nothing reads them).
@@ -361,6 +362,7 @@ pub mod kernels_baroclinic {
         nl: u32,
         n: u32,
         min_column_depth: f64,
+        subcell_depth: f64,
         eta: &[f64],
         bed: &[f64],
         rho: &[f64],
@@ -379,7 +381,9 @@ pub mod kernels_baroclinic {
         let nl = nl as usize;
         let (k, slot) = (t / NSUB, t % NSUB);
         let wet = |c: usize| eta[c] - bed[c] >= min_column_depth;
-        if (k * NN..(k + 1) * NN).all(wet) {
+        // `subcells::on_subcells`
+        let shallow = |c: usize| eta[c] - bed[c] < subcell_depth;
+        if (k * NN..(k + 1) * NN).all(wet) && !(k * NN..(k + 1) * NN).any(shallow) {
             return;
         }
         let (i, j, _) = interface_nodes(slot);
@@ -414,9 +418,10 @@ pub mod kernels_baroclinic {
 
     /// `compute_momentum_rhs_3d`'s velocity tendencies, one thread per
     /// element and level (`k·nl + l`): the σ-pairs pressure gradient
-    /// (`pressure_gradient_element`: the volume term in an element without a
-    /// thin column, about a reference the subcell interfaces' depth-mean
-    /// term in one with, the lifted pressure jumps across its faces to other
+    /// (`pressure_gradient_element`: the volume term in an element not on
+    /// the subcells (no column under `subcell_depth`), about a reference the
+    /// subcell interfaces' depth-mean term in one on them, the lifted
+    /// pressure jumps across its faces to other
     /// elements) times `scale` (`−g/ρ₀`), the balanced reference's
     /// correction (empty: none), and Coriolis (`f` per node), overwriting
     /// `rhs_u`, `rhs_v`. Without a reference (`density` empty) the anomaly
@@ -427,6 +432,7 @@ pub mod kernels_baroclinic {
         n: u32,
         listed: &[u32],
         min_column_depth: f64,
+        subcell_depth: f64,
         scale: f64,
         rho_ref: f64,
         eta: &[f64],
@@ -483,14 +489,17 @@ pub mod kernels_baroclinic {
         let wet_at = |c: usize| eta[c] - bed[c] >= min_column_depth;
         let mut wet = [false; NN];
         let mut all_wet = true;
+        // `subcells::on_subcells`
+        let mut on_subcells = false;
         #[unroll]
         for i in 0..NN {
             wet[i] = wet_at(k * NN + i);
             all_wet &= wet[i];
+            on_subcells |= eta[k * NN + i] - bed[k * NN + i] < subcell_depth;
         }
         let mut px = [0.0; NN];
         let mut py = [0.0; NN];
-        if all_wet {
+        if all_wet && !on_subcells {
             // `dg_volume_term`: every pair once, `Δp_ji = −Δp_ij`, in the
             // CPU's order; the pairs on a GLL line alone (18 of P2's 36: off
             // the lines `D_r` and `D_s` are zero, `on_r_line`)
@@ -601,6 +610,8 @@ pub mod kernels_baroclinic {
         n: u32,
         listed: &[u32],
         min_column_depth: f64,
+        inverse_floor_t: f64,
+        inverse_floor_s: f64,
         kinds: &[u32],
         averaged: &[u32],
         contra: &[[f64; 4]],
@@ -655,19 +666,22 @@ pub mod kernels_baroclinic {
         }
         // One edge's terms at its ends `i`, `j` (rows `ci`, `cj` of the
         // level), over the ends' masses
+        // (with the tracer's share floor, `inverse_floor`)
         let edge = |half: f64,
                     dz: f64,
                     ci: usize,
                     cj: usize,
                     reference: &[f64],
                     gradient: &[f64],
-                    tracer: &[f64]| {
+                    tracer: &[f64],
+                    inverse_floor: f64| {
             reference_edge(
                 half,
                 dz,
                 [reference[ci], reference[cj]],
                 [gradient[ci], gradient[cj]],
                 [tracer[ci], tracer[cj]],
+                inverse_floor,
             )
         };
         let (mut made_t, mut made_s) = (0.0, 0.0);
@@ -698,11 +712,29 @@ pub mod kernels_baroclinic {
                             0.5 * ((ax * hu[ci] + ay * hv[ci]) - (bx * hu[cj] + by * hv[cj]));
                         let dz = d_eta + sigma_rho[l] * d_depth;
                         let (inv_i, inv_j) = (inverse_mass[i], inverse_mass[j]);
-                        let [a, b] = edge(half, dz, ci, cj, reference_t, gradient_t, temp);
+                        let [a, b] = edge(
+                            half,
+                            dz,
+                            ci,
+                            cj,
+                            reference_t,
+                            gradient_t,
+                            temp,
+                            inverse_floor_t,
+                        );
                         out_t[i] += a * inv_i;
                         out_t[j] += b * inv_j;
                         made_t += a + b;
-                        let [a, b] = edge(half, dz, ci, cj, reference_s, gradient_s, salt);
+                        let [a, b] = edge(
+                            half,
+                            dz,
+                            ci,
+                            cj,
+                            reference_s,
+                            gradient_s,
+                            salt,
+                            inverse_floor_s,
+                        );
                         out_s[i] += a * inv_i;
                         out_s[j] += b * inv_j;
                         made_s += a + b;
@@ -725,11 +757,29 @@ pub mod kernels_baroclinic {
                             let dz = d_eta + sigma_rho[l] * d_depth;
                             let (ci, cj) = ((k * NN + i) * nl + l, (k * NN + j) * nl + l);
                             let (inv_i, inv_j) = (inverse_mass[i], inverse_mass[j]);
-                            let [a, b] = edge(half, dz, ci, cj, reference_t, gradient_t, temp);
+                            let [a, b] = edge(
+                                half,
+                                dz,
+                                ci,
+                                cj,
+                                reference_t,
+                                gradient_t,
+                                temp,
+                                inverse_floor_t,
+                            );
                             out_t[i] += a * inv_i;
                             out_t[j] += b * inv_j;
                             made_t += a + b;
-                            let [a, b] = edge(half, dz, ci, cj, reference_s, gradient_s, salt);
+                            let [a, b] = edge(
+                                half,
+                                dz,
+                                ci,
+                                cj,
+                                reference_s,
+                                gradient_s,
+                                salt,
+                                inverse_floor_s,
+                            );
                             out_s[i] += a * inv_i;
                             out_s[j] += b * inv_j;
                             made_s += a + b;
@@ -750,9 +800,27 @@ pub mod kernels_baroclinic {
                     let half = 0.5 * omega[base + l];
                     let dz = (sigma_rho[l] - sigma_rho[l - 1]) * depth[i];
                     let (lo, hi) = (row + l - 1, row + l);
-                    let [_, b] = edge(half, dz, lo, hi, reference_t, gradient_t, temp);
+                    let [_, b] = edge(
+                        half,
+                        dz,
+                        lo,
+                        hi,
+                        reference_t,
+                        gradient_t,
+                        temp,
+                        inverse_floor_t,
+                    );
                     out_t[i] += 0.0 + b * 1.0;
-                    let [_, b] = edge(half, dz, lo, hi, reference_s, gradient_s, salt);
+                    let [_, b] = edge(
+                        half,
+                        dz,
+                        lo,
+                        hi,
+                        reference_s,
+                        gradient_s,
+                        salt,
+                        inverse_floor_s,
+                    );
                     out_s[i] += 0.0 + b * 1.0;
                 }
                 if l + 1 < nl {
@@ -760,10 +828,28 @@ pub mod kernels_baroclinic {
                     let dz = (sigma_rho[l + 1] - sigma_rho[l]) * depth[i];
                     let (lo, hi) = (row + l, row + l + 1);
                     let m = mass[c];
-                    let [a, b] = edge(half, dz, lo, hi, reference_t, gradient_t, temp);
+                    let [a, b] = edge(
+                        half,
+                        dz,
+                        lo,
+                        hi,
+                        reference_t,
+                        gradient_t,
+                        temp,
+                        inverse_floor_t,
+                    );
                     out_t[i] += 0.0 + a * 1.0;
                     made_t += m * (0.0 + (a + b));
-                    let [a, b] = edge(half, dz, lo, hi, reference_s, gradient_s, salt);
+                    let [a, b] = edge(
+                        half,
+                        dz,
+                        lo,
+                        hi,
+                        reference_s,
+                        gradient_s,
+                        salt,
+                        inverse_floor_s,
+                    );
                     out_s[i] += 0.0 + a * 1.0;
                     made_s += m * (0.0 + (a + b));
                 }
@@ -979,6 +1065,11 @@ pub struct Baroclinic3D {
     scale: f64,
     rho0: f64,
     min_column_depth: f64,
+    /// `Hydrostatic3D::subcell_depth`
+    subcell_depth: f64,
+    /// One over each tracer's `ReferenceFields::chord_floor` (the
+    /// reference's range times `CHORD_FLOOR`; infinite for none)
+    inverse_chord_floor: [f64; 2],
     /// The linear equation of state: ρ₀, T₀, S₀, α, β
     eos: DeviceBuffer<f64>,
     profile: Option<ProfileDevice>,
@@ -1012,6 +1103,9 @@ pub struct BaroclinicSetup<'a> {
     pub g: f64,
     pub rho0: f64,
     pub min_column_depth: f64,
+    /// `Hydrostatic3D::subcell_depth`: an element with a column shallower
+    /// than this is on the 2D kernel's subcells
+    pub subcell_depth: f64,
 }
 
 impl Baroclinic3D {
@@ -1065,6 +1159,17 @@ impl Baroclinic3D {
             scale: -setup.g / setup.rho0,
             rho0: setup.rho0,
             min_column_depth: setup.min_column_depth,
+            subcell_depth: setup.subcell_depth,
+            inverse_chord_floor: match setup.profile {
+                Some(profile) => profile
+                    .view()
+                    .ranges()
+                    .map(|range| match CHORD_FLOOR * range {
+                        floor if floor > 0.0 => 1.0 / floor,
+                        _ => f64::INFINITY,
+                    }),
+                None => [f64::INFINITY; 2],
+            },
             eos: up(&[eos.rho0, eos.t0, eos.s0, eos.alpha, eos.beta])?,
             profile,
             fields,
@@ -1254,6 +1359,7 @@ impl Baroclinic3D {
                     nl,
                     n_sub as u32,
                     self.min_column_depth,
+                    self.subcell_depth,
                     eta,
                     &s.bed,
                     rho,
@@ -1303,6 +1409,7 @@ impl Baroclinic3D {
                 n as u32,
                 on.listed(&self.none_u32),
                 self.min_column_depth,
+                self.subcell_depth,
                 self.scale,
                 self.rho0,
                 eta,
@@ -1378,6 +1485,8 @@ impl Baroclinic3D {
                 n as u32,
                 listed,
                 self.min_column_depth,
+                self.inverse_chord_floor[0],
+                self.inverse_chord_floor[1],
                 &transport.kinds,
                 &s.averaged,
                 &s.contra,

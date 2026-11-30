@@ -649,6 +649,115 @@ pub fn advective_divergence_levels<const N: usize>(
     }
 }
 
+/// The routes' correction to [`advective_divergence_levels`] of element `k`
+/// (pairs at equal heights, [`crate::solver::rhs::routes`]): on every level
+/// the direct edge of each pair, which moves the pair's volume flux
+/// `Φ_ij = w_i f_ij` (the split form's) from `(i, l)` to `(j, l)` with the
+/// central value of its ends, is replaced by its route, each hop and each
+/// climb with the central value of its own ends. Every node keeps the
+/// direct edge's volume, so a constant field gets no correction. `heights`
+/// (`[node][level]`) and `beds` are the element's
+/// ([`LayerTransport::heights`]); `up` holds `n_nodes · (n_levels − 1)`
+/// values.
+#[allow(clippy::too_many_arguments)]
+pub fn route_correction_levels<const N: usize>(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    metric: MetricForm,
+    k: usize,
+    hu: &[f64],
+    hv: &[f64],
+    heights: &[f64],
+    beds: &[f64],
+    phi: [&[f64]; N],
+    mut div: [&mut [f64]; N],
+    up: &mut [f64],
+) {
+    use crate::solver::rhs::routes::{Side, add_climb, route};
+    let nn = ops.n_nodes;
+    let nl = hu.len() / nn;
+    if nl < 2 {
+        return;
+    }
+    let surfaces = nl - 1;
+    up[..nn * surfaces].fill(0.0);
+    let averaged = metric.averaged_on(geom, k);
+    let mass: [f64; MAX_NODES] =
+        std::array::from_fn(|i| if i < nn { geom.node_mass(k, i) } else { 0.0 });
+    for i in 0..nn {
+        let w_i = mass[i] * geom.jacobian_inv(k, i);
+        let (ar_i, as_i) = geom.contravariant(k, i);
+        let (z_i, bed_i) = (level_row(heights, i, nl), beds[i]);
+        for j in ops.line_nodes(i).filter(|&j| j > i) {
+            let (ar_j, as_j) = geom.contravariant(k, j);
+            let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
+            let (z_j, bed_j) = (level_row(heights, j, nl), beds[j]);
+            for l in 0..nl {
+                // The split form's pair flux, as `advective_divergence_levels`
+                // takes it
+                let flux = if averaged {
+                    let (qx, qy) = (
+                        hu[i * nl + l] + hu[j * nl + l],
+                        hv[i * nl + l] + hv[j * nl + l],
+                    );
+                    let (rx, ry) = (ar_i.0 + ar_j.0, ar_i.1 + ar_j.1);
+                    let (sx, sy) = (as_i.0 + as_j.0, as_i.1 + as_j.1);
+                    0.5 * (dr * (rx * qx + ry * qy) + ds * (sx * qx + sy * qy))
+                } else {
+                    // fr_i + fr_j with fr = J∇r·q at each node
+                    let (hu_i, hv_i) = (hu[i * nl + l], hv[i * nl + l]);
+                    let (hu_j, hv_j) = (hu[j * nl + l], hv[j * nl + l]);
+                    dr * (ar_i.0 * hu_i + ar_i.1 * hv_i + ar_j.0 * hu_j + ar_j.1 * hv_j)
+                        + ds * (as_i.0 * hu_i + as_i.1 * hv_i + as_j.0 * hu_j + as_j.1 * hv_j)
+                };
+                let phi_flux = w_i * flux;
+                if phi_flux == 0.0 {
+                    continue;
+                }
+                let r = route(l, z_i, bed_i, z_j, bed_j);
+                for (phi, div) in phi.iter().zip(div.iter_mut()) {
+                    // The direct edge out
+                    let c = 0.5 * (phi[i * nl + l] + phi[j * nl + l]);
+                    div[i * nl + l] -= phi_flux * c / mass[i];
+                    div[j * nl + l] += phi_flux * c / mass[j];
+                    // The route's hops in
+                    r.for_each_hop(l, |ta, tb, share| {
+                        let c = 0.5 * (phi[i * nl + ta] + phi[j * nl + tb]);
+                        div[i * nl + ta] += share * phi_flux * c / mass[i];
+                        div[j * nl + tb] -= share * phi_flux * c / mass[j];
+                    });
+                }
+                r.for_each_climb(l, |side, from, to, share| {
+                    let node = match side {
+                        Side::A => i,
+                        Side::B => j,
+                    };
+                    add_climb(
+                        &mut up[node * surfaces..][..surfaces],
+                        from,
+                        to,
+                        share * phi_flux,
+                    );
+                });
+            }
+        }
+    }
+    // The climbs, up every σ-surface of each column
+    for node in 0..nn {
+        let up = &up[node * surfaces..][..surfaces];
+        for (phi, div) in phi.iter().zip(div.iter_mut()) {
+            for (s, &v) in up.iter().enumerate() {
+                if v == 0.0 {
+                    continue;
+                }
+                let c = 0.5 * (phi[node * nl + s] + phi[node * nl + s + 1]);
+                div[node * nl + s] += v * c / mass[node];
+                div[node * nl + s + 1] -= v * c / mass[node];
+            }
+        }
+    }
+}
+
 /// Node `i`'s levels of an element's `[node][level]` block.
 #[inline]
 fn level_row(values: &[f64], i: usize, nl: usize) -> &[f64] {
@@ -728,6 +837,19 @@ fn subtract_face_lift_levels(
             }
         }
     }
+}
+
+/// Probe (P1.3): the layers of a subcell element take their shares of the
+/// central flux of the column transports, not of the pass's interface flux.
+#[cfg(test)]
+pub(crate) static PROBE_CENTRAL_SHARES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn central_shares() -> bool {
+    #[cfg(test)]
+    return PROBE_CENTRAL_SHARES.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
 }
 
 /// The barotropic side of one baroclinic step, as the layer transports need
@@ -826,6 +948,17 @@ pub struct LayerTransport {
     /// The volume form of every horizontal divergence of these transports:
     /// the 2D module's ([`MetricForm::of`]; see [`Self::with_metric`]).
     pub metric: MetricForm,
+    /// Pairs at equal heights ([`crate::solver::rhs::routes`]): the tracers
+    /// cross the pairs of an element that moves its layers by the pairs
+    /// along their routes, not along the σ-levels (set with the force's
+    /// [`crate::solver::rhs::PressureGradientForm::EqualHeights`]). The
+    /// layers' volumes and `Ω` are the same either way.
+    pub equal_heights: bool,
+    /// With [`Self::equal_heights`], the heights of the layer centres at
+    /// the last [`Self::compute`] (`[element][node][level]`) and the beds
+    /// (`[element][node]`); empty without.
+    pub heights: Vec<f64>,
+    pub beds: Vec<f64>,
     /// The elements of a [`Self::compute`] on a list and their neighbours.
     neighbourhood: Neighbourhood,
 }
@@ -850,6 +983,9 @@ impl LayerTransport {
             inverse_pairs: inverse_pair_sums_of(&vec![1.0 / n_levels as f64; n_levels]),
             surface_residual: 0.0,
             metric: MetricForm::default(),
+            equal_heights: false,
+            heights: Vec::new(),
+            beds: Vec::new(),
             neighbourhood: Neighbourhood::default(),
         }
     }
@@ -931,9 +1067,30 @@ impl LayerTransport {
             fallback,
             metric,
             neighbourhood,
+            equal_heights,
+            heights,
+            beds,
             ..
         } = self;
         let metric = *metric;
+        // The routes' heights (`crate::solver::rhs::routes`)
+        if *equal_heights {
+            let sigma_rho = sigma.sigma_rho();
+            heights.resize(state.n_elements * nn * nl, 0.0);
+            beds.resize(state.n_elements * nn, 0.0);
+            for k in elements.iter() {
+                for flat in k * nn..(k + 1) * nn {
+                    let (eta, bed) = (state.eta.data[flat], bathymetry.data[flat]);
+                    beds[flat] = bed;
+                    for (z, &s) in heights[flat * nl..(flat + 1) * nl]
+                        .iter_mut()
+                        .zip(sigma_rho)
+                    {
+                        *z = eta + s * (eta - bed);
+                    }
+                }
+            }
+        }
         let thin = |flat: usize| state.eta.data[flat] - bathymetry.data[flat] < min_column_depth;
         // The subcell elements: those the pass moved on the subcells
         // throughout (so the layers sum to its update node by node), and
@@ -954,7 +1111,7 @@ impl LayerTransport {
                     .all(|f| f.is_finite())
             });
             subcell_elements[k] = pass || (k * nn..(k + 1) * nn).any(thin);
-            fallback[k] = subcell_elements[k] && !pass;
+            fallback[k] = subcell_elements[k] && (!pass || central_shares());
         }
         let subcell_elements: &[bool] = subcell_elements;
         for k in elements.iter().filter(|&k| subcell_elements[k]) {
@@ -1087,7 +1244,7 @@ impl LayerTransport {
                     sub_k.fill(0.0);
                     return;
                 }
-                let pass = barotropic.and_then(|b| {
+                let pass = barotropic.filter(|_| !central_shares()).and_then(|b| {
                     let fluxes = &b.subcell[k * n_sub..(k + 1) * n_sub];
                     fluxes.iter().all(|f| f.is_finite()).then_some(fluxes)
                 });
@@ -1264,6 +1421,16 @@ impl LayerTransport {
             d_sigma: &self.d_sigma,
             inverse_pairs: &self.inverse_pairs,
             metric: self.metric,
+            heights: if self.equal_heights {
+                &self.heights[block_of(&self.heights, k, n_elements)]
+            } else {
+                &[]
+            },
+            beds: if self.equal_heights {
+                &self.beds[block_of(&self.beds, k, n_elements)]
+            } else {
+                &[]
+            },
         }
     }
 
@@ -1943,6 +2110,7 @@ fn advect_fields<const N: usize>(
                     k,
                     fields.map(|(tracer, ..)| tracer),
                     inflow,
+                    true,
                     scratch,
                 );
                 for (rhs_k, div) in rhs_k.iter_mut().zip(div.chunks_exact(nn * nl)) {
@@ -2572,7 +2740,9 @@ pub fn apply_momentum_transport_3d(
             };
             let mut rhs_k = [rhs_u, rhs_v];
             if levels_at_once(transport, split) {
-                let div = context.flux_divergence_levels(transport, k, [u, v], inflow, scratch);
+                // The momentum along the pairs: the routes are the tracers'
+                let div =
+                    context.flux_divergence_levels(transport, k, [u, v], inflow, false, scratch);
                 for (rhs_k, div) in rhs_k.iter_mut().zip(div.chunks_exact(nn * nl)) {
                     for (r, &d) in rhs_k.iter_mut().zip(div) {
                         *r -= d;
@@ -2626,6 +2796,10 @@ struct ElementTransport<'a> {
     /// [`ColumnCells::inverse_pairs`] of `d_sigma`
     inverse_pairs: &'a [f64],
     metric: MetricForm,
+    /// With [`LayerTransport::equal_heights`] (else empty): the heights of
+    /// the layer centres, `[node][level]`, and the beds, `[node]`
+    heights: &'a [f64],
+    beds: &'a [f64],
 }
 
 /// One element's w-cells of a [`LayerTransport`]
@@ -2712,6 +2886,9 @@ impl WCellBlock {
             d_sigma: &self.d_sigma,
             inverse_pairs: &self.inverse_pairs,
             metric: element.metric,
+            // The w-cells are not routed
+            heights: &[],
+            beds: &[],
         }
     }
 }
@@ -2872,13 +3049,16 @@ impl LayerContext<'_> {
     /// ([`advective_divergence_levels`], the same to the bit), into (and
     /// returned from) `scratch.div_levels`: field `t`'s `[node][level]` block
     /// at `t · n_nodes · n_levels`. `inflow` takes the field's index first and
-    /// the level last. Only where [`levels_at_once`].
+    /// the level last. Only where [`levels_at_once`]. `routed`: the pairs'
+    /// routes in place of their direct edges where the transport has them
+    /// ([`route_correction_levels`]; the tracers, not the momentum).
     fn flux_divergence_levels<'s, const N: usize>(
         &self,
         transport: &ElementTransport,
         k: usize,
         fields: [&[f64]; N],
         inflow: impl Fn(usize, usize, usize, usize, BoundaryTag, f64, f64, usize) -> f64,
+        routed: bool,
         scratch: &'s mut TransportScratch,
     ) -> &'s [f64] {
         const { assert!(N <= MAX_FIELDS, "the scratch holds MAX_FIELDS fields") };
@@ -2888,6 +3068,7 @@ impl LayerContext<'_> {
             face_levels,
             div_levels,
             levels,
+            climbs,
             ..
         } = scratch;
         let (face_len, div_len) = (4 * nfn * nl, nn * nl);
@@ -2947,6 +3128,23 @@ impl LayerContext<'_> {
             [(); N].map(|()| divs.next().expect("a divergence block per field")),
             levels,
         );
+        // Pairs at equal heights: the routes in place of the direct edges
+        if routed && !transport.heights.is_empty() {
+            let mut divs = div_levels.chunks_exact_mut(div_len);
+            route_correction_levels(
+                ops,
+                self.geom,
+                transport.metric,
+                k,
+                transport.hu,
+                transport.hv,
+                transport.heights,
+                transport.beds,
+                fields.map(|field| &field[block.clone()]),
+                [(); N].map(|()| divs.next().expect("a divergence block per field")),
+                climbs,
+            );
+        }
         &div_levels[..N * div_len]
     }
 }
@@ -2980,6 +3178,9 @@ struct TransportScratch {
     face_levels: Vec<f64>,
     div_levels: Vec<f64>,
     levels: LevelScratch,
+    /// The routes' climbs up every node's σ-surfaces
+    /// ([`route_correction_levels`])
+    climbs: Vec<f64>,
 }
 
 impl TransportScratch {
@@ -3014,6 +3215,7 @@ impl TransportScratch {
             face_levels: vec![0.0; MAX_FIELDS * 4 * ops.n_face_nodes * n_levels],
             div_levels: vec![0.0; MAX_FIELDS * ops.n_nodes * n_levels],
             levels: LevelScratch::new(ops.n_nodes, n_levels),
+            climbs: vec![0.0; ops.n_nodes * n_levels],
         }
     }
 }

@@ -61,8 +61,8 @@
 use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
-    ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SurfaceFlux, VOLUME_BATCH,
-    hydrostatic_hll, reconstruct_subcell,
+    ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SubcellReconstruction,
+    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, reconstruct_subcell, reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -404,7 +404,15 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         my = is_apart.select(f64x8::<S>::from_slice(simd, &normal[1]), my);
                     }
                     // surface_flux: (F_a, −F_b); boundary lanes keep their F*
-                    let (f_a, f_b) = hydrostatic_hll(&a, &b, (mx, my), g, h_min);
+                    #[allow(unused_mut)]
+                    let (mut f_a, mut f_b) = hydrostatic_hll(&a, &b, (mx, my), g, h_min);
+                    #[cfg(test)]
+                    {
+                        use super::probe;
+                        let share = probe::share(&probe::FACE_DISSIPATION);
+                        f_a.h = probe::mass_flux(share, &a, &b, (mx, my), h_min, f_a.h);
+                        f_b.h = f_a.h;
+                    }
                     star = Flux {
                         h: is_boundary.select(star.h, is_left.select(f_a.h, -f_b.h)),
                         hu: is_boundary.select(star.hu, is_left.select(f_a.hu, -f_b.hu)),
@@ -814,15 +822,17 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         (end.node, x, end.present)
                     };
                     let x_c = f64x8::<S>::splat(simd, xi[a]);
-                    let (face_l, face_r) = reconstruct_subcell(
-                        [left, q, right],
-                        [x_l, x_c, x_r],
-                        (
-                            f64x8::<S>::splat(simd, x_left),
-                            f64x8::<S>::splat(simd, x_right),
-                        ),
-                        h_dry,
+                    let ends = (
+                        f64x8::<S>::splat(simd, x_left),
+                        f64x8::<S>::splat(simd, x_right),
                     );
+                    let (stencil, at) = ([left, q, right], [x_l, x_c, x_r]);
+                    let (face_l, face_r) = match self.subcell_reconstruction {
+                        SubcellReconstruction::State => {
+                            reconstruct_subcell(stencil, at, ends, h_dry)
+                        }
+                        SubcellReconstruction::Bed => reconstruct_subcell_bed(stencil, at, ends),
+                    };
                     let complete = left_present & right_present;
                     faces[a] = (
                         SWESide2D::select(complete, face_l, q),
@@ -835,8 +845,26 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                 for a in 0..N1 - 1 {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
-                    let (f_a, f_b) =
+                    #[allow(unused_mut)]
+                    let (mut f_a, mut f_b) =
                         hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min);
+                    #[cfg(test)]
+                    {
+                        use super::probe;
+                        let (q_a, q_b) = (&faces[a].1, &faces[a + 1].0);
+                        let (n_a, n_b) = (data.side(ia), data.side(ib));
+                        let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
+                        let m = (m.0, m.1);
+                        (f_a, f_b) =
+                            probe::node_velocities((f_a, f_b), (q_a, q_b), velocities, m, g, h_min);
+                        let share = probe::share(&probe::SUBCELL_MOMENTUM_DISSIPATION);
+                        probe::momentum_dissipation(
+                            share, q_a, q_b, m, g, h_min, &mut f_a, &mut f_b,
+                        );
+                        let share = probe::share(&probe::SUBCELL_DISSIPATION);
+                        f_a.h = probe::mass_flux(share, q_a, q_b, (m.0, m.1), h_min, f_a.h);
+                        f_b.h = f_a.h;
+                    }
                     mass[(direction * N1 + line) * (N1 - 1) + a] = f_a.h;
                     let s = f64x8::<S>::splat(simd, 1.0 / w[a]);
                     rh[ia] -= s * f_a.h;

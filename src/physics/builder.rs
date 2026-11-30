@@ -110,6 +110,11 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     /// thin-column depth, so that its layers move through the same subcells
     /// ([`crate::physics::Hydrostatic3D::with_min_column_depth`]).
     pub subcell_depth: Option<f64>,
+    /// `WetDry` only: what the subcells reconstruct between the nodes (the
+    /// state by default; the bed alone in the barotropic pass of a 3D model
+    /// with
+    /// [`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
+    pub subcell_reconstruction: crate::solver::SubcellReconstruction,
     /// Bottom friction applied point-implicitly, if any
     pub friction: Option<Arc<dyn BottomFriction2D>>,
     /// Net-cage drag applied point-implicitly, if any
@@ -398,6 +403,7 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
         if let Some(depth) = self.subcell_depth {
             config = config.with_subcell_depth(depth);
         }
+        config = config.with_subcell_reconstruction(self.subcell_reconstruction);
         if let Some(ref viscosity) = self.viscosity {
             config = config.with_viscosity(viscosity.as_ref());
         }
@@ -1177,6 +1183,7 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
             formulation,
             wet_dry: self.wet_dry,
             subcell_depth: None,
+            subcell_reconstruction: crate::solver::SubcellReconstruction::State,
             friction: self.friction,
             cages: self.cages,
             viscosity: self.viscosity,

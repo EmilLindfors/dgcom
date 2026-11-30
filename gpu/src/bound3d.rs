@@ -77,9 +77,16 @@ pub struct DeviceElement<'a> {
     pub ds: &'a [f64],
     pub weights: &'a [f64],
     pub sub_metric: &'a [[f64; 2]],
+    /// On the 2D kernel's subcells (`SlopingElement::on_subcells`)
+    pub subcells: bool,
 }
 
 impl SlopingElement for DeviceElement<'_> {
+    #[inline(always)]
+    fn on_subcells(&self) -> bool {
+        self.subcells
+    }
+
     #[inline(always)]
     fn n_nodes(&self) -> usize {
         NN
@@ -163,6 +170,7 @@ pub mod kernels_bound {
         rho0: f64,
         buoyancy: f64,
         min_column_depth: f64,
+        subcell_depth: f64,
         eta: &[f64],
         u: &[f64],
         v: &[f64],
@@ -207,10 +215,16 @@ pub mod kernels_bound {
                 inverse_length: inverse_lengths[idx],
             })
         };
-        let rates = element_column_rates(NN, sigma_rho, d_sigma, g, rho0, column);
+        let rates = element_column_rates(NN, d_sigma, g, rho0, column);
         let rate = if stratification.is_empty() {
             0.0
         } else {
+            // `ReferenceFields::sloping_level_rate`'s shore element
+            let shore = subcell_depth.max(min_column_depth);
+            let mut subcells = false;
+            for i in 0..NN {
+                subcells |= eta[k * NN + i] - bed[k * NN + i] < shore;
+            }
             let element = DeviceElement {
                 k,
                 averaged: averaged[k] != 0,
@@ -223,6 +237,7 @@ pub mod kernels_bound {
                 ds,
                 weights,
                 sub_metric,
+                subcells,
             };
             let mut scratch = [0.0; 5 * NN];
             sloping_level_rate_of(
@@ -257,6 +272,7 @@ pub mod kernels_bound {
         needed: f64,
         needed_each: &[f64],
         min_column_depth: f64,
+        subcell_depth: f64,
         eta: &[f64],
         bed: &[f64],
         sloping: &[f64],
@@ -268,10 +284,11 @@ pub mod kernels_bound {
         if k >= ne as usize {
             return;
         }
+        // A thin column, or on the subcells (`Hydrostatic3D::sloping_level_step`)
         let mut thin = false;
         for i in 0..NN {
             let idx = k * NN + i;
-            thin |= eta[idx] - bed[idx] < min_column_depth;
+            thin |= eta[idx] - bed[idx] < min_column_depth.max(subcell_depth);
         }
         let needed = if needed_each.is_empty() {
             needed
@@ -654,6 +671,7 @@ pub mod kernels_bound {
         let mut c = in_grid;
         while c < count[0] as usize {
             let k = candidates[c] as usize;
+            // (a candidate is not on the subcells: `sloping_steps`)
             let element = DeviceElement {
                 k,
                 averaged: averaged[k] != 0,
@@ -666,6 +684,7 @@ pub mod kernels_bound {
                 ds,
                 weights,
                 sub_metric,
+                subcells: false,
             };
             let block = k * per_element..(k + 1) * per_element;
             let frequency = warp_frequency(
@@ -985,6 +1004,7 @@ impl Bound3D {
                 physics.rho0,
                 physics.g / physics.rho0,
                 physics.min_column_depth,
+                physics.subcell_depth(),
                 &s.eta,
                 &s.u,
                 &s.v,
@@ -1047,6 +1067,7 @@ impl Bound3D {
                 needed,
                 needed_each,
                 mcd,
+                physics.subcell_depth(),
                 &s.eta,
                 &t.bed,
                 &self.sloping,

@@ -206,6 +206,9 @@ pub(crate) struct Fixture {
     pub(crate) boundaries: Boundaries3D,
     /// Columns thinner than this exchange no baroclinic transport
     pub(crate) min_column_depth: f64,
+    /// An element with a column under this is on the 2D kernel's subcells
+    /// (a 3D model's, `Hydrostatic3D::SUBCELL_DEPTH_RATIO` thin depths)
+    pub(crate) subcell_depth: f64,
     /// The thin columns at rest, as the mode splitter's stage values are;
     /// k and ψ at the w-points; the density of the linear equation of state
     pub(crate) state: Solution3D,
@@ -526,6 +529,7 @@ impl Fixture {
             sigma,
             boundaries,
             min_column_depth,
+            subcell_depth: dgcom::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * min_column_depth,
             state,
             profile,
             fields,
@@ -601,6 +605,7 @@ impl Fixture {
                 g: G,
                 rho0: RHO0,
                 min_column_depth: self.min_column_depth,
+                subcell_depth: self.subcell_depth,
             },
         )
     }

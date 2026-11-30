@@ -8,12 +8,17 @@
 mod advection_2d;
 pub mod baroclinic;
 mod diffusion_2d;
+pub mod routes;
 mod scalar_1d;
 pub mod subcells;
 mod swe_1d;
 mod swe_2d;
 mod swe_2d_split_form;
-pub use swe_2d_split_form::{SWESide2D, hydrostatic_hll, reconstruct_subcell};
+#[cfg(test)]
+pub(crate) use swe_2d_split_form::probe as probe_2d;
+pub use swe_2d_split_form::{
+    SWESide2D, SubcellReconstruction, hydrostatic_hll, reconstruct_subcell, reconstruct_subcell_bed,
+};
 mod swe_2d_viscosity;
 
 // 1D scalar
@@ -52,8 +57,8 @@ pub use swe_2d_viscosity::largest_viscosity_swe_2d;
 
 // 3D Baroclinic
 pub use baroclinic::{
-    BalancedReference, PressureGradientForm, ReferenceFields, add_reference_advection,
-    compute_pressure_gradient,
+    BalancedReference, PressureGradientForm, ReferenceFields, ShorePairing,
+    add_reference_advection, compute_pressure_gradient,
 };
 
 pub mod coriolis_3d;
