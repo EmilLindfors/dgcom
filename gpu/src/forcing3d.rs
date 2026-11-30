@@ -51,12 +51,14 @@ pub(crate) fn wind(fx: &Fixture) -> AnalyticSurfaceStress {
     })
 }
 
-/// A farm of three net cages where `fx` is deep.
+/// A farm of three net cages and a pen's net band (its drag across the net
+/// too) where `fx` is deep.
 pub(crate) fn cages(fx: &Fixture) -> CageDrag2D {
     let cages = [
         NetCage::circular([300.0, 500.0], 50.0, 6.0, 0.25),
         NetCage::circular([420.0, 520.0], 50.0, 12.0, 0.2),
         NetCage::circular([340.0, 660.0], 50.0, 20.0, 0.3),
+        NetCage::circular_wall([560.0, 300.0], 80.0, 10.0, 0.25, 30.0),
     ];
     CageDrag2D::new(&fx.mesh, &fx.ops, &cages)
 }

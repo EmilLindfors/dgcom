@@ -84,6 +84,8 @@ input[type=range]{accent-color:var(--lead);width:min(100%,320px)}
           <div><div class="fig-n" id="fEta">–</div><div class="fig-l">Tide level</div></div>
           <div><div class="fig-n" id="fQ">–</div><div class="fig-l">Inflow through the net</div></div>
           <div><div class="fig-n" id="fFl">–</div><div class="fig-l">Flushing time of the pen</div></div>
+          <div class="open-run" hidden><div class="fig-n" id="fInO">–</div><div class="fig-l">Inside the same circle, no farm</div></div>
+          <div class="open-run" hidden><div class="fig-n" id="fQO">–</div><div class="fig-l">Inflow there, no farm</div></div>
         </div>
       </div>
       <div class="panel">
@@ -293,6 +295,10 @@ function start(M, B) {
     $('fPar').innerHTML = (pu == null ? '–' : fmt(Math.hypot(pu, pv), 2)) + '<small>m/s</small>';
     $('fEta').innerHTML = (S.eta_m[f] >= 0 ? '+' : '') + fmt(S.eta_m[f], 2) + '<small>m</small>';
     $('fQ').innerHTML = fmt(S.inflow_m3_s[f], 0) + '<small>m³/s</small>';
+    if (S.speed_inside_open_m_s) {
+      $('fInO').innerHTML = fmt(S.speed_inside_open_m_s[f], 2) + '<small>m/s</small>';
+      $('fQO').innerHTML = fmt(S.inflow_open_m3_s[f], 0) + '<small>m³/s</small>';
+    }
     const fl = S.flushing_min[f]; $('fFl').innerHTML = (fl == null || fl > 600 ? '> 10' : fmt(fl, 0)) + '<small>' + (fl == null || fl > 600 ? 'h' : 'min') + '</small>';
     const t = new Date(start0 + M.times_s[f] * 1000);
     $('clockT').textContent = t.toISOString().slice(11, 16) + ' UTC';
@@ -320,7 +326,8 @@ function start(M, B) {
   }
   const parSpeed = S.parent_u_m_s ? S.parent_u_m_s.map((u, i) => Math.hypot(u, S.parent_v_m_s[i])) : null;
   chart($('chF'), [[S.flushing_min, '#2fc6a8', '']], 60, 'Flushing time (minutes)');
-  chart($('chS'), [[parSpeed, '#9bb9c2', 'open water'], [S.speed_ring_m_s, '#58a6ff', 'around'], [S.speed_inside_m_s, '#ffb547', 'inside']], 0.5, 'Speeds');
+  if (S.speed_inside_open_m_s) document.querySelectorAll('.open-run').forEach(e => { e.hidden = false; });
+  chart($('chS'), [[parSpeed, '#9bb9c2', 'open water'], [S.speed_inside_open_m_s, '#c792ea', 'inside, no farm'], [S.speed_ring_m_s, '#58a6ff', 'around'], [S.speed_inside_m_s, '#ffb547', 'inside']], 0.5, 'Speeds');
   function cursor() { for (const id of ['chF', 'chS']) { const el = $(id), l = $(id + 'c'); if (l && el._X) { const x = el._X(tH[cur]); l.setAttribute('x1', x); l.setAttribute('x2', x); } } }
 
   // Speed with depth inside the net and around it (1.5–2.5 R), this frame

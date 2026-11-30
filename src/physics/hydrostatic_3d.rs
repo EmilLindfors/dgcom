@@ -70,7 +70,7 @@ use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::SWEPhysics2D;
 use crate::physics::air_sea::JerlovWater;
 use crate::physics::bottom_drag::BottomDrag3D;
-use crate::physics::cage_drag::{cage_rates, for_each_caged_node, layer_coefficient};
+use crate::physics::cage_drag::{cage_entry, cage_rates, for_each_caged_node, layer_rate};
 use crate::physics::eos::EquationOfState;
 use crate::physics::implicit_advection::{
     ImplicitVerticalAdvection, apply_implicit_vertical_advection, split_vertical_velocity,
@@ -1504,7 +1504,7 @@ where
         let column = idx * state.n_levels..(idx + 1) * state.n_levels;
         cage_rates(
             entries.len(),
-            |e| (entries[e].coefficient, entries[e].net_depth),
+            |e| cage_entry(entries, e),
             [self.sigma.sigma_w(), self.sigma.d_sigma()],
             state.eta.data[idx] - self.bathymetry.data[idx],
             self.min_column_depth,
@@ -2931,8 +2931,7 @@ where
                             let (mut drag_x, mut drag_y) = (0.0, 0.0);
                             for (l, &ds) in self.sigma.d_sigma().iter().enumerate() {
                                 let (u, v) = (state.u[idx * nl + l], state.v[idx * nl + l]);
-                                let rate = layer_coefficient(entries, &self.sigma, l, depth)
-                                    * crate::math::hypot(u, v);
+                                let rate = layer_rate(entries, &self.sigma, l, depth, [u, v]);
                                 drag_x += ds * rate * (u - ubar);
                                 drag_y += ds * rate * (v - vbar);
                             }

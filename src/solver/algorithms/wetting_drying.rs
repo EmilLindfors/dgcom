@@ -351,7 +351,7 @@ pub fn damp_node<F: BottomFriction2D + ?Sized>(
             if let Some(friction) = friction {
                 rate += friction.damping_rate(node, h, speed);
             }
-            rate += CageDrag2D::damping_rate(cages, h, speed);
+            rate += CageDrag2D::damping_rate(cages, h, [u, v], speed);
         }
     }
     if let Some(wet_dry) = wet_dry {

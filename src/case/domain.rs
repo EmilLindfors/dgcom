@@ -37,8 +37,8 @@ use crate::mesh::{Bathymetry2D, BoundaryTag, Mesh2D, PointLocator2D, read_gmsh_m
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
+use crate::source::{CageFootprint, NetCage, RiverSources, SpongeProfile};
 use crate::source::{GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress};
-use crate::source::{NetCage, RiverSources, SpongeProfile};
 use crate::tides::canonical_name;
 use crate::types::ElementIndex;
 use crate::waves::{PointSpectra, WindSeries};
@@ -641,22 +641,30 @@ impl CaseFile {
         let n = circles.len() as f64;
         let centre = [0, 1].map(|d| circles.iter().map(|(c, _)| c[d]).sum::<f64>() / n);
         let (lat, lon) = projection.xy_to_geo(centre[0], centre[1]);
+        let drag = match cages[0].footprint {
+            CageFootprint::Ring { width, .. } => format!(
+                "the drag on a {width} m band astride each net, a·(0.04 + c |cos θ|) = \
+                 {:.4} + {:.4} |cos θ| 1/m",
+                cages[0].drag_per_length, cages[0].normal_drag_per_length
+            ),
+            _ => format!("C_d·a {:.4} 1/m", cages[0].drag_per_length),
+        };
         notes.push(format!(
             "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {} \
-             (C_d·a {:.4} 1/m), centred at {lat:.5}°N {lon:.5}°E; drag share {}",
+             ({drag}), centred at {lat:.5}°N {lon:.5}°E; drag share {}",
             site.number,
             site.name,
             cages.len(),
             circles[0].1,
             cages[0].net_depth,
             farm.solidity,
-            cages[0].drag_per_length,
             farm.drag_share
         ));
         Ok(cages
             .into_iter()
             .map(|c| NetCage {
                 drag_per_length: farm.drag_share * c.drag_per_length,
+                normal_drag_per_length: farm.drag_share * c.normal_drag_per_length,
                 ..c
             })
             .collect())

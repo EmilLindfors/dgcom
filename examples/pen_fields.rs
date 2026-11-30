@@ -7,7 +7,8 @@
 //! ```text
 //! cargo run --release --example pen_fields -- <run dir | run.dgsnap> \
 //!     [pen=lon,lat] [half=60] [dx=3] [dz=1.5] [depth=30] \
-//!     [farm_half=400] [farm_dx=8] [farm_depths=3,12] [series=<file>] [out=<dir>/pen_fields]
+//!     [farm_half=400] [farm_dx=8] [farm_depths=3,12] [series=<file>] [open=<run dir>] \
+//!     [out=<dir>/pen_fields]
 //! ```
 //!
 //! The pen is the snapshot's cage (`cage=` metadata, as a case run writes
@@ -27,12 +28,16 @@
 //! volume `πR²d`, the mean speed inside the net and in the ring from 1.5 to
 //! 2.5 R around it. `series` (a `[boundary.series]` file) adds the parent's
 //! depth-mean current at the frames' times, the open water the farm sits in.
+//! `open` (the same case run with `farm.drag_share = 0`, on the same mesh and
+//! output times) adds the same water without the farm: the inflow through
+//! the net's cylinder and the mean speed inside it there, so the pen's own
+//! reduction is inside over the same place without cages, not only inside
+//! over around (which the neighbouring pens' wakes reach).
 //!
 //! Written: `<out>.json` (the grids, the times, the cages, the exchange
 //! series, the quantisation) and `<out>.bin` (the beds as f32, then per frame
 //! the pen box's u, v, w and T and the farm's u, v per depth as bytes; layout
-//! in the JSON). The viewer page is built from them by
-//! `scripts/pen_viewer.py`.
+//! in the JSON). `viz/pen/index.html` shows them.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -176,6 +181,42 @@ impl Grid {
     }
 }
 
+/// The run's snapshot: `path` itself, or the `.dgsnap` file in the
+/// directory `path`.
+fn snapshot_in(path: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    if path.is_dir() {
+        Ok(fs::read_dir(path)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|x| x == "dgsnap"))
+            .ok_or(format!("no .dgsnap file in {}", path.display()))?)
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
+
+/// The net's cylinder: its columns with their outward normals, the panels'
+/// depths and area.
+struct Net<'a> {
+    columns: &'a [(Column, [f64; 2])],
+    panel_depths: &'a [f64],
+    panel_area: f64,
+}
+
+impl Net<'_> {
+    /// The inflow through the net in `frame`, `∫ max(0, −u·n) dA` (m³/s).
+    fn inflow(&self, sampler: &mut Sampler, frame: &SnapshotFrame) -> f64 {
+        let mut inflow = 0.0;
+        for (column, normal) in self.columns {
+            if let Some((_, values)) = sampler.column(frame, column, self.panel_depths) {
+                for [a, b, _] in values.into_iter().flatten() {
+                    inflow += (-(a * normal[0] + b * normal[1])).max(0.0) * self.panel_area;
+                }
+            }
+        }
+        inflow
+    }
+}
+
 fn quantise(value: f64, step: f64) -> i8 {
     (value / step).round().clamp(-127.0, 127.0) as i8
 }
@@ -184,7 +225,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: pen_fields <run dir | run.dgsnap> [pen=lon,lat] [half=60] [dx=3] [dz=1.5] \
                  [depth=30] [farm_half=400] [farm_dx=8] [farm_depths=3,12] [series=<file>] \
-                 [out=<dir>/pen_fields]";
+                 [open=<run dir>] [out=<dir>/pen_fields]";
     let input = args
         .iter()
         .find(|a| !a.contains('='))
@@ -194,14 +235,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let number = |key: &str, default: f64| -> Result<f64, Box<dyn Error>> {
         Ok(options.get(key).map_or(Ok(default), |s| s.parse())?)
     };
-    let snapshot_path = if input.is_dir() {
-        fs::read_dir(&input)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .find(|p| p.extension().is_some_and(|x| x == "dgsnap"))
-            .ok_or(format!("no .dgsnap file in {}", input.display()))?
-    } else {
-        input.clone()
-    };
+    let snapshot_path = snapshot_in(&input)?;
     let dir = snapshot_path.parent().unwrap_or(Path::new("."));
     let out = options
         .get("out")
@@ -307,6 +341,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         .get("series")
         .map(|p| read_timeseries_file(Path::new(p), Some(&clock)))
         .transpose()?;
+    // The same water without the farm: its frames by time
+    let mut open = match options.get("open") {
+        Some(p) => {
+            let mut reader = SnapshotReader::open(&snapshot_in(Path::new(p))?)?;
+            let same = reader.header().mesh.n_elements == header.mesh.n_elements
+                && reader.header().order == header.order
+                && reader.header().n_levels() == nl
+                && reader.header().bathymetry == header.bathymetry;
+            if !same {
+                return Err(format!("open={p}: not the same mesh, order, levels and bed").into());
+            }
+            let times = reader.times()?;
+            Some((reader, times, SnapshotFrame::default()))
+        }
+        None => None,
+    };
+    // The grid's columns inside the net, and its depths down to the net's bottom
+    let inside_columns: Vec<usize> = (0..box_grid.columns.len())
+        .filter(|&c| {
+            let (i, j) = (c % box_grid.n[0], c / box_grid.n[0]);
+            (box_grid.origin[0] + i as f64 * dx - pen[0])
+                .hypot(box_grid.origin[1] + j as f64 * dx - pen[1])
+                < radius
+        })
+        .collect();
+    let inside_depths: Vec<f64> = depths.iter().copied().filter(|&d| d <= net_depth).collect();
 
     let times = snapshot.times()?;
     let mut bin: Vec<u8> = Vec::new();
@@ -439,14 +499,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
 
         // The net's exchange
-        let mut inflow = 0.0;
-        for (column, normal) in &net_columns {
-            if let Some((_, values)) = sampler.column(&frame, column, &panel_depths) {
-                for [a, b, _] in values.into_iter().flatten() {
-                    inflow += (-(a * normal[0] + b * normal[1])).max(0.0) * panel_area;
-                }
-            }
-        }
+        let net = Net {
+            columns: &net_columns,
+            panel_depths: &panel_depths,
+            panel_area,
+        };
+        let inflow = net.inflow(&mut sampler, &frame);
         let volume = PI * radius * radius * net_depth;
         let (mut inside, mut n_inside, mut ring, mut n_ring) = (0.0, 0, 0.0, 0);
         for k in 0..nz {
@@ -483,6 +541,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
         };
         let parent = series.as_ref().map(|s| s.interpolate(t).1);
+        // The same water without the farm, at this frame's time
+        let without = match &mut open {
+            Some((reader, open_times, open_frame)) => {
+                match open_times.iter().position(|&to| (to - t).abs() < 1.0) {
+                    Some(fo) => {
+                        reader.read_frame_into(fo, open_frame)?;
+                        let speeds: Vec<f64> = inside_columns
+                            .iter()
+                            .filter_map(|&c| {
+                                sampler.column(open_frame, &box_grid.columns[c], &inside_depths)
+                            })
+                            .flat_map(|(_, values)| values.into_iter().flatten())
+                            .map(|[a, b, _]| a.hypot(b))
+                            .collect();
+                        let mean = speeds.iter().sum::<f64>() / speeds.len().max(1) as f64;
+                        Some((net.inflow(&mut sampler, open_frame), mean))
+                    }
+                    None => Some((f64::NAN, f64::NAN)),
+                }
+            }
+            None => None,
+        };
         let flushing = if inflow > 0.0 {
             volume / inflow / 60.0
         } else {
@@ -498,14 +578,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             put("parent_u_m_s", pu);
             put("parent_v_m_s", pv);
         }
+        if let Some((open_inflow, open_inside)) = without {
+            put("inflow_open_m3_s", open_inflow);
+            put("speed_inside_open_m_s", open_inside);
+        }
         writeln!(
             records,
             "{:7.2} h  η {eta:+.2} m  inflow {inflow:7.1} m³/s  flushing {flushing:6.1} min  \
-             speed inside {inside:.3}, around {ring:.3} m/s{}",
+             speed inside {inside:.3}, around {ring:.3} m/s{}{}",
             t / 3600.0,
             parent.map_or(String::new(), |[a, b]| format!(
                 "  parent {:.3} m/s",
                 a.hypot(b)
+            )),
+            without.map_or(String::new(), |(q, s)| format!(
+                "  no farm: inflow {q:7.1} m³/s, inside {s:.3} m/s ({:.2} of it)",
+                inside / s
             ))
         )?;
     }
