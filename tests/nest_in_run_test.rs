@@ -69,7 +69,12 @@ fn stations(projection: &LocalProjection) -> String {
 /// `minutes` after midnight of the fixture's day, as a UTC date.
 fn utc(minutes: f64) -> String {
     let s = (60.0 * minutes).round() as u64;
-    format!("2025-08-24T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+    format!(
+        "2025-08-24T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 /// The channel's run: the reversing current through it for 70 minutes, a
@@ -195,7 +200,12 @@ station_interval_minutes = 1.0
 /// The largest |difference| in speed (m/s) between the box's record at
 /// `name` and the channel's at the same instants, from `from` minutes of
 /// the box's time on, and the channel's largest speed there.
-fn speed_gap(channel: &[StationSeries], boxed: &[StationSeries], name: &str, from: f64) -> (f64, f64) {
+fn speed_gap(
+    channel: &[StationSeries],
+    boxed: &[StationSeries],
+    name: &str,
+    from: f64,
+) -> (f64, f64) {
     let find = |s: &[StationSeries]| s.iter().find(|s| s.name == name).unwrap().clone();
     let (c, b) = (find(channel), find(boxed));
     let (mut gap, mut largest, mut n) = (0.0_f64, 0.0_f64, 0);
@@ -470,11 +480,7 @@ fn a_box_started_from_its_parent_run_follows_it_from_the_first_minutes() {
                 (2..=12)
                     .map(|minute| {
                         let t = 60.0 * f64::from(minute);
-                        let i = b
-                            .time_s
-                            .iter()
-                            .position(|&x| (x - t).abs() < 1e-6)
-                            .unwrap();
+                        let i = b.time_s.iter().position(|&x| (x - t).abs() < 1e-6).unwrap();
                         let at = t + 60.0 * BOX_DELAY;
                         let j = c
                             .time_s
@@ -785,4 +791,201 @@ lon = {head_lon:?}
     assert!(n >= 6, "{n} records");
     // 0.9 mm and 0.3 mm/s (2026-11-30)
     assert!(eta_gap < 5e-3 && speed_gap < 5e-3, "{eta_gap}, {speed_gap}");
+}
+
+/// Where the two runs do not overlap. A parent with a shore (its bed rising
+/// out of the water to the east, a frame of a field that is linear in x, y
+/// and t) and a box that reaches over that shore and 57 m beyond the
+/// parent's mesh, on its own projection and a clock 40 s later:
+///
+/// - over the parent's wet elements a node takes the parent's polynomial
+///   at its position and time (through both projections and both clocks);
+/// - over an element with a dry node, that element's nearest wet node;
+/// - over a dry element, and beyond the mesh (the nearest point of it, a
+///   dry one here), the level of the nearest node that has water, at rest;
+/// - farther from the mesh than the gap allowed, an error; and a box that
+///   is not placed cannot nest in a run that is.
+#[test]
+fn a_node_outside_its_parents_water_takes_the_nearest_water() {
+    use dgcom::boundary::{RunChild, RunNestOptions, RunParent, RunParentError};
+    use dgcom::io::SnapshotWriter;
+    use dgcom::mesh::BoundaryTag;
+    use dgcom::source::SpongeProfile;
+    use dgcom::time::ModelClock;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.dgsnap");
+    // The parent: 5 × 2 elements of 100 m at P1; the bed −10 m to x = 300,
+    // then rising 12 m per 100 m: +2 at 400 (dry), +14 at 500
+    let p_ops = DGOperators2D::new(1);
+    let p_mesh = Mesh2D::uniform_rectangle(0.0, 500.0, 0.0, 200.0, 5, 2);
+    let p_nodes: Vec<[f64; 2]> = (0..p_mesh.n_elements * p_ops.n_nodes)
+        .map(|p| {
+            let (k, i) = (p / p_ops.n_nodes, p % p_ops.n_nodes);
+            p_mesh.reference_to_physical(ElementIndex::new(k), p_ops.nodes_r[i], p_ops.nodes_s[i])
+        })
+        .collect();
+    let bed_at = |x: f64| -10.0 + 0.12 * (x - 300.0).max(0.0);
+    let p_bed: Vec<f64> = p_nodes.iter().map(|&[x, _]| bed_at(x)).collect();
+    let eta = |x: f64, t: f64| 0.5 + 1e-3 * x + 1e-3 * t;
+    let u = |y: f64, t: f64| 0.2 + 1e-3 * y + 1e-3 * t;
+    let p_clock = ModelClock::parse("2025-08-24T00:00:00Z").unwrap();
+    let p_projection = LocalProjection::new(63.0, 8.0);
+    let mut writer = SnapshotWriter::create(
+        &path,
+        &p_mesh,
+        &p_ops,
+        &p_bed,
+        Some(&p_clock),
+        &[("projection", "local,63,8")],
+        0.05,
+    )
+    .unwrap();
+    for t in [0.0, 100.0] {
+        let wet = |x: f64| eta(x, t) - bed_at(x) > 0.05;
+        let field = |f: &dyn Fn(f64, f64) -> f64| -> Vec<f32> {
+            p_nodes.iter().map(|&[x, y]| f(x, y) as f32).collect()
+        };
+        writer
+            .write_fields(
+                t,
+                &field(&|x, _| if wet(x) { eta(x, t) } else { bed_at(x) }),
+                &field(&|x, y| if wet(x) { u(y, t) } else { 0.0 }),
+                &field(&|x, _| if wet(x) { -0.1 } else { 0.0 }),
+                &[],
+                &[],
+            )
+            .unwrap();
+    }
+    drop(writer);
+
+    // The box: 8 × 4 elements of 50 × 40 m at P2 about the parent's
+    // (257, 100), open all round: the parent's x from 157 to 557
+    let ops = DGOperators2D::new(2);
+    let mesh =
+        Mesh2D::uniform_rectangle_with_bc(-100.0, 300.0, -80.0, 80.0, 8, 4, BoundaryTag::Open);
+    let (lat, lon) = p_projection.xy_to_geo(257.0, 100.0);
+    let projection = LocalProjection::new(lat, lon);
+    let clock = ModelClock::new(p_clock.unix(40.0));
+    let bed = vec![-10.0; mesh.n_elements * ops.n_nodes];
+    let child = RunChild {
+        mesh: &mesh,
+        ops: &ops,
+        bed: &bed,
+        whole_elements: None,
+        projection: Some(projection),
+        clock: Some(clock),
+    };
+    let options = |max_gap: f64| RunNestOptions {
+        band: (0.0, SpongeProfile::Cosine),
+        max_gap,
+        ..RunNestOptions::default()
+    };
+    let nested = RunParent::new(
+        &path,
+        &child,
+        &[BoundaryTag::Open],
+        &options(60.0),
+        (0.0, 50.0),
+    )
+    .unwrap();
+    let summary = *nested.summary();
+    assert!(!summary.same_mesh);
+    assert_eq!(summary.time_shift, 40.0);
+    assert_eq!(
+        (summary.frames, summary.first, summary.last),
+        (2, -40.0, 60.0)
+    );
+    assert!(
+        summary.outside > 0 && (summary.largest_gap - 57.0).abs() < 0.1,
+        "{summary:?}"
+    );
+    assert!(summary.partly_dry > 0 && summary.dry > 0, "{summary:?}");
+
+    // At 10 s of the box's time, 50 s of the parent's
+    let (t, t_parent) = (10.0, 50.0);
+    let (mut wet, mut partly, mut dry) = (0, 0, 0);
+    for node in 0..mesh.n_elements * ops.n_nodes {
+        let Some((got_eta, (got_u, got_v))) = nested.state_at(node, t, -10.0) else {
+            continue;
+        };
+        let (k, i) = (node / ops.n_nodes, node % ops.n_nodes);
+        let [xc, yc] =
+            mesh.reference_to_physical(ElementIndex::new(k), ops.nodes_r[i], ops.nodes_s[i]);
+        let (lat, lon) = projection.xy_to_geo(xc, yc);
+        let (x, y) = p_projection.geo_to_xy(lat, lon);
+        // The parent's element columns end at 100, 200, …: the box's nodes
+        // lie 7 m off them
+        let expected = if x < 300.0 {
+            wet += 1;
+            (eta(x, t_parent), u(y, t_parent), -0.1)
+        } else if x < 400.0 {
+            // The element's wet nodes are at x = 300: the nearer in y
+            partly += 1;
+            let corner = if y.rem_euclid(100.0) < 50.0 {
+                y.div_euclid(100.0) * 100.0
+            } else {
+                y.div_euclid(100.0) * 100.0 + 100.0
+            };
+            (eta(300.0, t_parent), u(corner, t_parent), -0.1)
+        } else {
+            // Dry, or beyond the mesh: the nearest node with water is one
+            // of the partly dry elements' (the level at x = 300), at rest
+            dry += 1;
+            (eta(300.0, t_parent), 0.0, 0.0)
+        };
+        let off = (got_eta - expected.0)
+            .abs()
+            .max((got_u - expected.1).abs())
+            .max((got_v - expected.2).abs());
+        assert!(
+            off < 2e-6,
+            "at the parent's ({x:.1}, {y:.1}): ({got_eta}, {got_u}, {got_v}) against {expected:?}"
+        );
+    }
+    assert!(wet > 20 && partly > 8 && dry > 20, "{wet}, {partly}, {dry}");
+
+    // 57 m beyond the mesh is too far for a gap of 50 m
+    let too_far = RunParent::new(
+        &path,
+        &child,
+        &[BoundaryTag::Open],
+        &options(50.0),
+        (0.0, 50.0),
+    );
+    assert!(
+        matches!(too_far, Err(RunParentError::Outside { gap, .. }) if (gap - 57.0).abs() < 0.1),
+        "{:?}",
+        too_far.err()
+    );
+    // A box that is not placed, in a run that is
+    let unplaced = RunChild {
+        projection: None,
+        ..child
+    };
+    let refused = RunParent::new(
+        &path,
+        &unplaced,
+        &[BoundaryTag::Open],
+        &options(60.0),
+        (0.0, 50.0),
+    );
+    assert!(
+        matches!(refused, Err(RunParentError::Placement(_))),
+        "{:?}",
+        refused.err()
+    );
+    // The parent's frames end at 60 s of the box's time
+    let late = RunParent::new(
+        &path,
+        &child,
+        &[BoundaryTag::Open],
+        &options(60.0),
+        (0.0, 90.0),
+    );
+    assert!(
+        matches!(late, Err(RunParentError::Window { .. })),
+        "{:?}",
+        late.err()
+    );
 }

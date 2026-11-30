@@ -392,9 +392,10 @@ impl CaseFile {
                 notes.extend(run_nest_notes(&parent, &path, &nest));
                 // The state it starts from, unless it resumes a restart
                 if nest.from_run && self.resume_path().is_none() {
-                    let start = RunParent::whole(&path, &child, &options, t_start).map_err(
-                        |e| CaseError::Invalid(format!("{key} {}: {e}", path.display())),
-                    )?;
+                    let start =
+                        RunParent::whole(&path, &child, &options, t_start).map_err(|e| {
+                            CaseError::Invalid(format!("{key} {}: {e}", path.display()))
+                        })?;
                     let s = start.summary();
                     notes.push(format!(
                         "starts from the run's state at {:.3} h, at {} nodes ({} outside its \

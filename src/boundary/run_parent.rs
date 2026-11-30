@@ -666,8 +666,9 @@ impl RunParent {
 
         // The sampled nodes: the open faces' and the band's, or all
         let distance = match tags {
-            Some(tags) => boundary_distances(mesh, ops, tags, band_width)
-                .ok_or(RunParentError::NoBoundary)?,
+            Some(tags) => {
+                boundary_distances(mesh, ops, tags, band_width).ok_or(RunParentError::NoBoundary)?
+            }
             None => vec![0.0; mesh.n_elements * n_nodes],
         };
         let tags = tags.unwrap_or(&[]);
@@ -895,6 +896,14 @@ impl RunParent {
         self.moment(t, &mut moment);
         let (eta, velocity) = self.evaluate(slot, &moment, bed);
         Some((eta, velocity.unwrap_or((0.0, 0.0))))
+    }
+
+    /// The run's still-water depth at the flat node `node` (m), where it is
+    /// sampled on another mesh (`None` on the run's own mesh, whose bed is
+    /// the child's).
+    pub fn still_water_depth(&self, node: usize) -> Option<f64> {
+        let depth = self.inner.parent_depth[self.slot(node)?];
+        (!depth.is_nan()).then_some(depth)
     }
 
     /// The 2D band's relaxation towards the run, at rate

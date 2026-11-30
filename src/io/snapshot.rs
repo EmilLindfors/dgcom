@@ -604,10 +604,10 @@ impl RegionSnapshotWriter {
                 self.v[to + i] = state.vbar.data[from + i] as f32;
             }
             let (from, to, len) = (from * nl, to * nl, n * nl);
-            for (out, field) in self
-                .layers
-                .iter_mut()
-                .zip([&state.u, &state.v, &state.temp, &state.salt])
+            for (out, field) in
+                self.layers
+                    .iter_mut()
+                    .zip([&state.u, &state.v, &state.temp, &state.salt])
             {
                 for (o, &x) in out[to..to + len].iter_mut().zip(&field[from..from + len]) {
                     *o = x as f32;
