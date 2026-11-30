@@ -101,7 +101,9 @@ pub use ocean_nesting::{
     NestingError, NestingOptions, NestingRelaxation2D, OceanModelState, PARENT_MOMENT, ParentDatum,
     ParentSeries2D, parent_external_state, parent_state, parent_term, relaxation_source,
 };
-pub use run_parent::{RunParent, RunParentError};
+pub use run_parent::{
+    RunChild, RunNestOptions, RunNestSummary, RunParent, RunParentError, SameMesh,
+};
 pub use tidal_atlas::{
     AtlasConstituent, AtlasPoint, BoundaryTides, GaugeAdjustment, TidalAtlas, TidalAtlasError,
     tide_level, tide_state, tide_term,

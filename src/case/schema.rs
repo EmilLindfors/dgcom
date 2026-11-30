@@ -880,7 +880,7 @@ pub struct InitialSection {
 }
 
 /// `[[boundary]]`: the condition on the faces of one tag; exactly one of
-/// `still`, `tide`, `series`, `atlas` and `nesting`. Every open boundary is a characteristic (Flather-type)
+/// `still`, `tide`, `series`, `atlas`, `nesting` and `run`. Every open boundary is a characteristic (Flather-type)
 /// condition: it lets outgoing waves leave and takes the external state
 /// given here for the incoming one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -906,6 +906,11 @@ pub struct BoundarySection {
     /// the boundary (needs a placed mesh and `run.start`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nesting: Option<Nesting>,
+    /// Nested in another dgcom run: its level and depth-mean current at the
+    /// boundary and across a band, and in 3D its columns, from its snapshot
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunNest>,
     /// The external velocity where the external state is a level only
     /// (`still`, `tide`, or an atlas or parent without currents; default
     /// `"at_rest"`).
@@ -928,7 +933,11 @@ impl BoundarySection {
     /// `inverse_barometer`).
     pub fn inverse_barometer_fraction(&self) -> f64 {
         self.inverse_barometer
-            .unwrap_or(if self.nesting.is_some() { 0.0 } else { 1.0 })
+            .unwrap_or(if self.nesting.is_some() || self.run.is_some() {
+                0.0
+            } else {
+                1.0
+            })
     }
 }
 
@@ -1680,6 +1689,104 @@ pub enum BoundaryVelocity {
     /// A wave entering from still water: a progressive tide arrives at the
     /// given amplitude, and outgoing waves still leave.
     IncomingWave,
+}
+
+/// `[boundary.run]`: one-way nesting in another dgcom run
+/// ([`crate::boundary::RunParent`]), as ROMS nests a child offline: a
+/// farm-scale run that resolves the islands drives a pen-scale box inside
+/// it. The boundary takes the run's η, ū and v̄ from its snapshot file
+/// (`<name>.dgsnap`), a band inside it relaxes to them, and a 3D run's
+/// band relaxes its shear, T and S to the run's columns at its own layer
+/// depths. The run may be on another mesh, order, projection, start time,
+/// σ-grid and bed: positions go through longitude and latitude (both
+/// placed, or neither), times through UTC (both with `run.start`, or the
+/// same model time), and the run's DG polynomial is evaluated at this
+/// mesh's nodes, linear in time between its frames. Its frames must cover
+/// this run, often enough for what crosses the boundary (a few minutes for
+/// a tide). See `docs/nesting-in-a-run.md`.
+///
+/// On a `[mesh.patch]` of the run's own mesh it is the patch's replay
+/// (`mesh.patch.whole_run`): the run's own nodes, no interpolation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunNest {
+    /// The parent run's snapshot file.
+    pub file: PathBuf,
+    /// Width of the relaxation band inside the boundary (km, default 1; 0
+    /// for the boundary's own nodes only).
+    #[serde(default = "default_patch_band_km")]
+    pub band_km: f64,
+    /// Relaxation timescale at the boundary (minutes, default 30).
+    #[serde(default = "default_band_minutes")]
+    pub band_minutes: f64,
+    /// Largest factor by which the run's velocity is scaled to carry its
+    /// transport over this mesh's bed (default 1: the run's velocity as it
+    /// is, right where both beds come from the same inputs).
+    #[serde(default = "default_run_transport")]
+    pub transport_scaling: f64,
+    /// A node of this mesh may lie this far outside the run's mesh (km,
+    /// default 1: the coastlines of two meshes differ); it takes the
+    /// nearest point of the run's mesh.
+    #[serde(default = "default_run_gap")]
+    pub max_gap_km: f64,
+    /// Ramp the run's level and current up from rest over this time (hours,
+    /// default 1; 0 where this run starts from the parent's state).
+    #[serde(default = "default_ramp_hours")]
+    pub ramp_hours: f64,
+}
+
+fn default_run_transport() -> f64 {
+    1.0
+}
+
+fn default_run_gap() -> f64 {
+    1.0
+}
+
+impl RunNest {
+    fn validate(&self) -> Result<(), CaseError> {
+        let invalid = |msg: String| Err(CaseError::Invalid(format!("boundary.run.{msg}")));
+        if !(self.band_km >= 0.0 && self.band_km.is_finite()) || !positive(self.band_minutes) {
+            return invalid(format!(
+                "band_km must be ≥ 0 and band_minutes positive, not {} and {}",
+                self.band_km, self.band_minutes
+            ));
+        }
+        if !(self.transport_scaling >= 1.0 && self.transport_scaling.is_finite()) {
+            return invalid(format!(
+                "transport_scaling is the largest factor, ≥ 1, not {}",
+                self.transport_scaling
+            ));
+        }
+        if !(self.max_gap_km >= 0.0 && self.max_gap_km.is_finite()) {
+            return invalid(format!("max_gap_km must be ≥ 0, not {}", self.max_gap_km));
+        }
+        if !(self.ramp_hours >= 0.0 && self.ramp_hours.is_finite()) {
+            return invalid(format!("ramp_hours must be ≥ 0, not {}", self.ramp_hours));
+        }
+        Ok(())
+    }
+}
+
+/// How a case nests in another dgcom run: a patch in its whole run
+/// (`mesh.patch.whole_run`), or its `[boundary.run]` entries
+/// ([`Case::run_nesting`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunNesting {
+    /// The parent run's snapshot file, as the case gives it.
+    pub file: PathBuf,
+    /// The band inside the nested faces (km) and its timescale (minutes).
+    pub band_km: f64,
+    pub band_minutes: f64,
+    /// The largest transport-scaling factor (1: none).
+    pub transport_scaling: f64,
+    /// The largest distance of a node from the run's mesh (km).
+    pub max_gap_km: f64,
+    /// The ramp from rest (hours).
+    pub ramp_hours: f64,
+    /// The tags nested; `None` for every open face (a patch in its whole
+    /// run, which must be a run on the patch's own mesh).
+    pub tags: Option<Vec<SideTag>>,
 }
 
 /// `[boundary.series]`: a level and depth-mean current at one point over
@@ -2529,6 +2636,30 @@ impl Case {
                 return invalid(format!("two [[boundary]] entries for tag {:?}", b.tag));
             }
             tags.push(b.tag);
+            if let Some(run) = &b.run {
+                let alone = b.still.is_none()
+                    && b.tide.is_none()
+                    && b.atlas.is_none()
+                    && b.nesting.is_none()
+                    && b.series.is_none();
+                if !alone {
+                    return invalid(format!(
+                        "[[boundary]] {:?} needs exactly one of `still`, `tide`, `series`, \
+                         `atlas`, `nesting` and `run`",
+                        b.tag.name()
+                    ));
+                }
+                run.validate()?;
+                let first = self.boundaries.iter().find_map(|b| b.run.as_ref());
+                if first != Some(run) {
+                    return invalid(
+                        "the [boundary.run] entries of a case must be the same: one parent run \
+                         for every nested boundary"
+                            .into(),
+                    );
+                }
+                continue;
+            }
             match (&b.still, &b.tide, &b.atlas, &b.nesting, &b.series) {
                 (Some(_), None, None, None, None) => {}
                 (None, None, None, None, Some(series)) => {
@@ -2601,7 +2732,7 @@ impl Case {
                 _ => {
                     return invalid(format!(
                         "[[boundary]] {:?} needs exactly one of `still`, `tide`, `series`, \
-                         `atlas` and `nesting`",
+                         `atlas`, `nesting` and `run`",
                         b.tag.name()
                     ));
                 }
@@ -2860,6 +2991,41 @@ impl Case {
         case
     }
 
+    /// How the case nests in another dgcom run, if it does: a patch in its
+    /// whole run (`mesh.patch.whole_run`, every open face), else the
+    /// `[boundary.run]` entries (their tags).
+    pub fn run_nesting(&self) -> Option<RunNesting> {
+        if let Some(patch) = &self.mesh.patch
+            && let Some(file) = &patch.whole_run
+        {
+            return Some(RunNesting {
+                file: file.clone(),
+                band_km: patch.band_km,
+                band_minutes: patch.band_minutes,
+                transport_scaling: 1.0,
+                max_gap_km: 0.0,
+                ramp_hours: 0.0,
+                tags: None,
+            });
+        }
+        let run = self.boundaries.iter().find_map(|b| b.run.as_ref())?;
+        Some(RunNesting {
+            file: run.file.clone(),
+            band_km: run.band_km,
+            band_minutes: run.band_minutes,
+            transport_scaling: run.transport_scaling,
+            max_gap_km: run.max_gap_km,
+            ramp_hours: run.ramp_hours,
+            tags: Some(
+                self.boundaries
+                    .iter()
+                    .filter(|b| b.run.is_some())
+                    .map(|b| b.tag)
+                    .collect(),
+            ),
+        })
+    }
+
     /// When the gauge scores start (hours): `output.spinup_hours`, else the
     /// longest ramp of the open boundaries and the atmosphere.
     pub fn spinup_hours(&self) -> f64 {
@@ -2871,6 +3037,7 @@ impl Case {
                     .or(b.atlas.as_ref().map(|a| a.ramp_hours))
                     .or(b.nesting.as_ref().map(|n| n.ramp_hours))
                     .or(b.series.as_ref().map(|s| s.ramp_hours))
+                    .or(b.run.as_ref().map(|r| r.ramp_hours))
             });
             let atmosphere = self.atmosphere.as_ref().map(|a| a.ramp_hours);
             boundaries.chain(atmosphere).fold(0.0, f64::max)

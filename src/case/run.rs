@@ -683,7 +683,10 @@ impl CaseFile {
             .as_ref()
             .filter(|_| case.atmosphere.as_ref().is_some_and(|a| a.pressure));
         // A patch nested in the whole run: its state at every open face
-        if let Some(parent) = &domain.run_parent {
+        let nest = case.run_nesting();
+        if let Some(parent) = &domain.run_parent
+            && nest.as_ref().is_some_and(|n| n.tags.is_none())
+        {
             return Ok(domain
                 .open_tags
                 .iter()
@@ -702,6 +705,12 @@ impl CaseFile {
                 // boundary adds
                 let level = weather_level.map(|a| (a, b.inverse_barometer_fraction()));
                 let bc: Box<dyn SWEBoundaryCondition2D> = match (&b.still, &b.tide, &b.atlas) {
+                    // Nested in a dgcom run: its state there, which carries
+                    // its own response to the weather
+                    _ if b.run.is_some() => {
+                        let parent = domain.run_parent.as_ref().expect("read with the domain");
+                        open_boundary(parent.clone(), BoundaryVelocity::AtRest, None)
+                    }
                     _ if b.nesting.is_some() => {
                         let parent = domain
                             .parents
@@ -817,11 +826,12 @@ impl CaseFile {
                 builder = builder.with_source(parent.relaxation(60.0 * spec.band_minutes));
             }
         }
-        // A patch nested in the whole run: its band
-        if let (Some(parent), Some(patch)) = (&domain.run_parent, &self.case.mesh.patch)
-            && patch.band_km > 0.0
+        // Nested in a dgcom run (a patch in its whole run, `[boundary.run]`):
+        // its band
+        if let (Some(parent), Some(nest)) = (&domain.run_parent, self.case.run_nesting())
+            && nest.band_km > 0.0
         {
-            builder = builder.with_source(parent.relaxation(60.0 * patch.band_minutes));
+            builder = builder.with_source(parent.relaxation(60.0 * nest.band_minutes));
         }
         // The weather: wind stress and pressure gradient
         if let Some(atmosphere) = &domain.atmosphere {

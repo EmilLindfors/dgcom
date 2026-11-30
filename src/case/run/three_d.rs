@@ -189,10 +189,18 @@ impl CaseFile {
 
         // 3. The open faces' band: to the parent's columns, or the start; a
         // patch nested in the whole run to the whole run's
-        let in_run = domain.run_parent.as_ref().zip(case.mesh.patch.as_ref());
-        let (band_km, band_minutes) = match in_run {
-            Some((_, patch)) => (patch.band_km, patch.band_minutes),
-            None => case
+        // ... or nested in another run's (`[boundary.run]`), at this grid's
+        // layer depths; a 2D run has no columns, and the band then relaxes
+        // as without a parent
+        let nest = case.run_nesting();
+        let in_run = domain
+            .run_parent
+            .as_ref()
+            .filter(|parent| parent.summary().levels > 0)
+            .zip(nest.as_ref());
+        let (band_km, band_minutes) = match (in_run, &nest) {
+            (Some((_, nest)), _) | (None, Some(nest)) => (nest.band_km, nest.band_minutes),
+            (None, None) => case
                 .boundaries
                 .iter()
                 .find_map(|b| b.nesting.as_ref())
@@ -215,9 +223,13 @@ impl CaseFile {
         let band_text = format!("over a {band_km} km band, {band_minutes} min");
         notes.push(match (&nesting, in_run, &columns) {
             (None, _, _) => "open faces: none".into(),
-            (Some(_), Some(_), _) => {
+            (Some(_), Some((parent, _)), _) if parent.summary().same_mesh => {
                 format!("open faces: nested in the whole run's u, v, T, S {band_text}")
             }
+            (Some(_), Some(_), _) => format!(
+                "open faces: nested in the run's u, v, T, S at this grid's layer depths \
+                 {band_text}"
+            ),
             (Some(_), None, Some(_)) => {
                 format!("open faces: nested in the parent's u, v, T, S {band_text}")
             }

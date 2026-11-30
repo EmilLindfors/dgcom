@@ -54,6 +54,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+use crate::io::LocalProjection;
 use crate::mesh::{BoundaryTag, ElementFace, Mesh2D, QuadMeshError};
 use crate::operators::DGOperators2D;
 use crate::solver::state::Solution3D;
@@ -130,6 +131,19 @@ impl SnapshotHeader {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Where the run's mesh lies on the Earth, if it was placed: the
+    /// projection of its `projection=local,<lat>,<lon>` metadata.
+    pub fn projection(&self) -> Option<LocalProjection> {
+        let (lat, lon) = self
+            .metadata("projection")?
+            .strip_prefix("local,")?
+            .split_once(',')?;
+        Some(LocalProjection::new(
+            lat.trim().parse().ok()?,
+            lon.trim().parse().ok()?,
+        ))
     }
 
     /// Nodes in a frame.

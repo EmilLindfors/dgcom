@@ -40,7 +40,16 @@ examples/froya_real_data.rs (`mesh=`).
    narrower than `river_min_water` (default 2·`river_size`) is kept, not
    `min_water` (estuaries and fjord heads stay open), and the coastline is
    resampled at the local size. The size grows away from a mouth as fast as
-   from the coast (`(far − coast)/dist`). Recombination and
+   from the coast (`(far − coast)/dist`). Around the points of
+   `keep=lon,lat[;lon,lat…]` the coast is kept as it is: within
+   `keep_radius` of one, land narrower than `keep_min_land` (default
+   2·`keep_size`) stays, water narrower than `keep_min_water` (the same)
+   stays open, islands of `keep_min_island` (default `keep_min_land²`) or
+   more are kept, and the size is `keep_size`, growing as from a mouth.
+   That is for the parent of a nested box (a farm's pen box nested in a
+   farm-scale run, `docs/nesting-in-a-run.md`): the islands that shape the
+   flow at the box's faces must be in the parent's mesh, where `min_land`
+   and `min_island` would drop them. Recombination and
    subdivision give an all-quad mesh (sizes here are after subdivision).
    Recombination only pairs triangles into quads of quality at least
    `recombine_quality` (0.3); the other triangles become three quads each on
@@ -60,7 +69,9 @@ Usage:
         [bbox=8.0,63.6,9.2,64.0] [coast=200] [far=1500] [dist=6000] \\
         [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat] [farm_size=50] \\
         [farm_radius=1000] [pen=lon,lat] [pen_size=4] [pen_radius=40] [rivers=data/froya_rivers.nc] [river_size=50] [river_radius=1000] \\
-        [river_min_water=2·river_size] [recombine_quality=0.3] [smooth=5] [out=data/froya_coast.msh]
+        [river_min_water=2·river_size] [keep=lon,lat] [keep_size=25] [keep_radius=1000] \\
+        [keep_min_land=2·keep_size] [keep_min_water=2·keep_size] [keep_min_island=keep_min_land²] \\
+        [recombine_quality=0.3] [smooth=5] [out=data/froya_coast.msh]
 """
 
 import math
@@ -120,20 +131,27 @@ def resample(line, spacing):
     count = np.concatenate([[0.0], np.cumsum(0.5 * (1 / h[1:] + 1 / h[:-1]) * np.diff(s))])
     n = max(1, round(count[-1]))
     at = np.interp(np.linspace(0.0, count[-1], n + 1), count, s)
-    at[0], at[-1] = 0.0, line.length
-    return [tuple(c) for c in shapely.get_coordinates(shapely.line_interpolate_point(line, at))]
+    points = [tuple(c) for c in shapely.get_coordinates(shapely.line_interpolate_point(line, at))]
+    # The ends are the line's own, to the bit: the loops join on them
+    points[0], points[-1] = line.coords[0], line.coords[-1]
+    return points
 
 
 class Spacing:
     """A coastline spacing varying with the position: `base` (m), or less
-    near the points `centres`, `size(r)` at `r` metres from one."""
+    near the points of `groups`, each `(centres, size)` with `size(r)` the
+    spacing `r` metres from one of its centres; `finest` is the smallest."""
 
-    def __init__(self, base, centres, size, finest):
-        self.base, self.centres, self.size, self.finest = base, np.asarray(centres), size, finest
+    def __init__(self, base, groups, finest):
+        self.base, self.finest = base, finest
+        self.groups = [(np.asarray(centres), size) for centres, size in groups]
 
     def __call__(self, xy):
-        r = np.hypot(xy[:, None, 0] - self.centres[None, :, 0], xy[:, None, 1] - self.centres[None, :, 1])
-        return np.minimum(self.base, self.size(r.min(axis=1)))
+        h = np.full(len(xy), float(self.base))
+        for centres, size in self.groups:
+            r = np.hypot(xy[:, None, 0] - centres[None, :, 0], xy[:, None, 1] - centres[None, :, 1])
+            h = np.minimum(h, size(r.min(axis=1)))
+        return h
 
 
 def river_mouths(path, bbox, project):
@@ -171,22 +189,47 @@ def main(opts):
     river_min_water = float(opts.get("river_min_water", 2 * river_size))
     near_mouths = unary_union([shapely.Point(m).buffer(river_radius) for m in mouths])
 
-    land = land_polygons(opts.get("dem", "data/froya_topobathy.tif"), bbox, project)
-    # Land narrower than min_land: removed (erode, then dilate the land)
-    r = 0.5 * min_land
-    land = land.buffer(-r, quad_segs=2).buffer(r, quad_segs=2)
+    # keep=: the coast kept as it is around these points
+    keeps = [
+        project(*[float(v) for v in p.split(",")]) for p in opts["keep"].split(";")
+    ] if "keep" in opts else []
+    keep_size = float(opts.get("keep_size", 25))
+    keep_radius = float(opts.get("keep_radius", 1000))
+    keep_min_land = float(opts.get("keep_min_land", 2 * keep_size))
+    keep_min_water = float(opts.get("keep_min_water", 2 * keep_size))
+    keep_min_island = float(opts.get("keep_min_island", keep_min_land**2))
+    near_keeps = unary_union([shapely.Point(k).buffer(keep_radius) for k in keeps])
+
+    opened = lambda w, width: w.buffer(-0.5 * width, quad_segs=2).buffer(0.5 * width, quad_segs=2)
+    raw_land = land_polygons(opts.get("dem", "data/froya_topobathy.tif"), bbox, project)
+    # Land narrower than min_land: removed (erode, then dilate the land);
+    # near the kept points only land narrower than keep_min_land
+    land = opened(raw_land, min_land)
+    if keeps:
+        # ... whole where it reaches out of the radius, to twice it: an
+        # island cut at the circle would let the sea through its far end
+        fine = opened(raw_land, keep_min_land)
+        reaching = [g for g in getattr(fine, "geoms", [fine]) if g.intersects(near_keeps)]
+        within = unary_union([shapely.Point(k).buffer(2 * keep_radius) for k in keeps])
+        land = land.union(unary_union(reaching).intersection(within))
     # Water narrower than min_water: filled (erode, then dilate the water),
     # which also joins islands that (nearly) touch; near the river mouths
-    # only water narrower than river_min_water
+    # only water narrower than river_min_water, near the kept points than
+    # keep_min_water
     water = domain.difference(land)
-    opened = lambda w, width: w.buffer(-0.5 * width, quad_segs=2).buffer(0.5 * width, quad_segs=2)
     sea = opened(water, min_water)
     if mouths:
         sea = sea.union(opened(water, river_min_water).intersection(near_mouths))
+    if keeps:
+        sea = sea.union(opened(water, keep_min_water).intersection(near_keeps))
     sea = sea.intersection(domain)
     sea = max(getattr(sea, "geoms", [sea]), key=lambda p: p.area)
-    sea = Polygon(sea.exterior, [h for h in sea.interiors if Polygon(h).area >= min_island])
-    sea = sea.simplify(0.1 * min(coast, river_size if mouths else coast), preserve_topology=True)
+    smallest = lambda h: keep_min_island if keeps and h.intersects(near_keeps) else min_island
+    sea = Polygon(
+        sea.exterior, [h for h in sea.interiors if Polygon(h).area >= smallest(Polygon(h))]
+    )
+    finest = min([coast] + ([river_size] if mouths else []) + ([keep_size] if keeps else []))
+    sea = sea.simplify(0.1 * finest, preserve_topology=True)
     rings = [LineString(sea.exterior.coords)] + [LineString(h.coords) for h in sea.interiors]
     gap = min(
         (rings[i].distance(rings[j]) for i in range(len(rings)) for j in range(i + 1, len(rings))),
@@ -219,21 +262,30 @@ def main(opts):
     # element each; features narrower than it were removed above)
     mesher = opts.get("mesher", "subdivide")
     scale = 2.0 if mesher == "subdivide" else 1.0
-    # A mouth's size grows as fast as the coast's away from the coast
-    river_reach = (far - river_size) * dist / (far - coast)
+    # A mouth's or a kept point's size grows as fast as the coast's away
+    # from the coast
+    reach = lambda size: (far - size) * dist / (far - coast)
 
-    def river_ball(r):
-        """The size (before scaling) `r` metres from a mouth (Gmsh's Ball
-        field below)."""
-        grown = river_size + (far - river_size) * (r - river_radius) / river_reach
-        return np.where(r <= river_radius, river_size, np.minimum(far, grown))
+    def ball(size, radius):
+        """The size (before scaling) `r` metres from the centre of a ball
+        of `size` within `radius` (Gmsh's Ball fields below)."""
 
-    if mouths:
+        def at(r):
+            grown = size + (far - size) * (r - radius) / reach(size)
+            return np.where(r <= radius, size, np.minimum(far, grown))
+
+        return at
+
+    balls = [(mouths, river_size, river_radius)] if mouths else []
+    balls += [(keeps, keep_size, keep_radius)] if keeps else []
+    if balls:
         spacing = Spacing(
             scale * coast,
-            mouths,
-            lambda r: scale * river_ball(r),
-            scale * min(coast, river_size),
+            [
+                (centres, lambda r, at=ball(size, radius): scale * at(r))
+                for centres, size, radius in balls
+            ],
+            scale * finest,
         )
     else:
         spacing = scale * coast
@@ -331,16 +383,17 @@ def main(opts):
         field.setNumber(pen_threshold, "DistMin", pen_radius)
         field.setNumber(pen_threshold, "DistMax", pen_radius + dist * (far - pen_size) / (far - coast))
         fields.append(pen_threshold)
-    for mx, my in mouths:
-        # river_ball: the river's size within river_radius, then growing
-        ball = field.add("Ball")
-        field.setNumber(ball, "XCenter", mx)
-        field.setNumber(ball, "YCenter", my)
-        field.setNumber(ball, "Radius", river_radius)
-        field.setNumber(ball, "Thickness", river_reach)
-        field.setNumber(ball, "VIn", scale * river_size)
-        field.setNumber(ball, "VOut", scale * far)
-        fields.append(ball)
+    for centres, size, radius in balls:
+        for cx, cy in centres:
+            # `ball`: the size within the radius, then growing
+            ball_field = field.add("Ball")
+            field.setNumber(ball_field, "XCenter", cx)
+            field.setNumber(ball_field, "YCenter", cy)
+            field.setNumber(ball_field, "Radius", radius)
+            field.setNumber(ball_field, "Thickness", reach(size))
+            field.setNumber(ball_field, "VIn", scale * size)
+            field.setNumber(ball_field, "VOut", scale * far)
+            fields.append(ball_field)
     minimum = field.add("Min")
     field.setNumbers(minimum, "FieldsList", fields)
     field.setAsBackgroundMesh(minimum)
