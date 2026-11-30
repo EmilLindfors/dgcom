@@ -1,0 +1,10 @@
+# The north-west pen at Kattholmen (mesh -0.047, 0.134 km) over the flood,
+# high water and the turn; the farm's centre is about (0, 0). The first
+# second is held (the scene and the pen panel load) and cut.
+# video_s  model_h  kind   X_km    Y_km   DIST_km  BEARING  PITCH
+0          1.0      orbit  -0.047  0.134  0.32     150      38
+1          1.0      orbit  -0.047  0.134  0.32     150      38
+10         3.0      orbit  -0.020  0.040  0.50     170      48
+19         5.0      orbit  -0.047  0.134  0.20     230      28
+28         6.5      orbit  -0.047  0.134  0.30     300      36
+31         7.0      orbit  -0.047  0.134  0.34     310      40

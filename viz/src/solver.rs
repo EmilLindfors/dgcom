@@ -26,7 +26,7 @@ use dgcom::boundary::{
 use dgcom::equations::ShallowWater2D;
 use dgcom::mesh::BoundaryTag;
 use dgcom::physics::{
-    BottomDrag3D, ConstantMixing, EquationOfState, Forcing as Forcing3D, GlsMixing, Hydrostatic3D,
+    BottomDrag3D, ConstantMixing, Forcing as Forcing3D, GlsMixing, Hydrostatic3D,
     ImplicitVerticalAdvection, LinearEOS, PhysicsBuilder, VerticalMixing,
 };
 use dgcom::simulation::{Simulation, Simulation3D};

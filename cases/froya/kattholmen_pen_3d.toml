@@ -33,11 +33,18 @@
 #       pen_radius=35 out=data/kattholmen_pen.msh
 #
 #   dgcom run cases/froya/kattholmen_pen_3d.toml
-#   cargo run --release --example pen_fields -- cases/froya/output/kattholmen_pen_3d \
-#       pen=8.67803,63.87221 series=data/kattholmen_norkyst_series.txt   # viz/pen/index.html shows it
+#   dgcom run cases/froya/kattholmen_pen_3d.toml --set farm.drag_share=0.0 \
+#       --set 'output.directory="output/kattholmen_pen_3d_open"'     # the same water without the farm
+#   cargo run --release --example pen_exchange -- cases/froya/output/kattholmen_pen_3d \
+#       pen=8.67803,63.87221 open=cases/froya/output/kattholmen_pen_3d_open
+#   cd viz && cargo run --release -- --replay ../cases/froya/output/kattholmen_pen_3d/kattholmen_pen_3d.dgsnap \
+#       --station pen --pen-open ../cases/froya/output/kattholmen_pen_3d_open/kattholmen_pen_3d.dgsnap
 #
-# The run without the cages (`--set farm.drag_share=0`) is the open water
-# the pen's flow is measured against.
+# On a GPU (`dgcom-gpu run … --set compute.device=cuda`) the 2D module's
+# viscosity has no device form yet: add `--set physics.viscosity_m2_s=0.0`.
+# The ebb half (≈ 7–13 h) is not to be judged: the series pushes NorKyst's
+# current in at the faces just upstream of Kattholmen island and makes a jet
+# past the pen (`notes/farm.md`, "The ebb's jet is the box's").
 
 [run]
 name = "kattholmen_pen_3d"

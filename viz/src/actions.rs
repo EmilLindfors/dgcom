@@ -23,6 +23,7 @@ use crate::inspect::Inspector;
 use crate::layers::Levels;
 use crate::minimap::Minimap;
 use crate::particles::Particles;
+use crate::pen::Pen;
 use crate::photo::Photo;
 use crate::playback::Playback;
 use crate::screen::{RunResources, Viewing};
@@ -60,6 +61,8 @@ pub enum Action {
     Particles,
     Sheet,
     Trace,
+    /// The pen panel (a 3D replay with cages)
+    Pen,
     Photo,
     Wind,
     WindFrom,
@@ -409,6 +412,13 @@ impl Actions {
                 false,
             ),
             entry(
+                A::Pen,
+                Menu::Overlays,
+                key(&[K::KeyE], "E"),
+                "Pen: the net's inflow, flushing time, speeds",
+                false,
+            ),
+            entry(
                 A::Photo,
                 Menu::Photo,
                 key(&[K::KeyR], "R"),
@@ -508,6 +518,7 @@ pub struct Context<'w> {
     terrain: Option<Res<'w, Terrain>>,
     particles: Option<Res<'w, Particles>>,
     trace: Option<Res<'w, Trace>>,
+    pen: Option<Res<'w, Pen>>,
     minimap: Option<Res<'w, Minimap>>,
     photo: Res<'w, Photo>,
     inspector: Option<Res<'w, Inspector>>,
@@ -528,6 +539,7 @@ impl Context<'_> {
                 .as_ref()
                 .is_some_and(|p| p.counts.iter().any(|&n| n > 0)),
             Action::Minimap => self.minimap.is_some() && !self.photo.on,
+            Action::Pen => self.pen.is_some(),
             Action::Unpin => self.inspector.as_ref().is_some_and(|i| i.is_pinned()),
             Action::Wind | Action::WindFrom => self.photo.on,
             _ => true,
@@ -571,6 +583,7 @@ impl Context<'_> {
                 None => State::None,
             },
             Action::Trace => on(self.trace.as_ref().is_some_and(|t| t.on)),
+            Action::Pen => on(self.pen.as_ref().is_some_and(|p| p.on)),
             Action::Photo => on(self.photo.on),
             Action::Wind => State::Value(match self.photo.wind_speed {
                 0.0 => "calm".into(),

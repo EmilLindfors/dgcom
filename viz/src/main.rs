@@ -82,6 +82,10 @@
 //! - `--pin X,Y` pin the point at mesh coordinates X, Y (km) at the start, as a click
 //!   on it does ([`inspect`]: hover any point for its readout, click to pin one, Esc
 //!   to let go)
+//! - `--pen X,Y` the net pen of a 3D replay with cages whose water the pen panel
+//!   shows (E, under the trace; [`pen`]): the cage nearest mesh coordinates X, Y (km)
+//!   [the point of interest's, e.g. `--station pen`]; `--pen-open FILE` the same case
+//!   run without the farm (`farm.drag_share = 0`), its water beside the pen's
 //! - `--place NAME,X,Y` a named place the number keys frame (1 to 9, in the order:
 //!   the run's stations, the `--site`s, then these), at mesh coordinates X, Y in km
 //!   as the solver's logs print them; repeat it for more
@@ -169,6 +173,7 @@ mod menu;
 mod menubar;
 mod minimap;
 mod particles;
+mod pen;
 mod photo;
 mod playback;
 mod plot;
@@ -231,6 +236,10 @@ struct Args {
     places: Vec<(String, [f64; 2])>,
     /// A point pinned at the start (`--pin X_KM,Y_KM`), in mesh metres
     pin: Option<[f64; 2]>,
+    /// `--pen X_KM,Y_KM`: the pen nearest it, in mesh metres
+    pen: Option<[f64; 2]>,
+    /// `--pen-open FILE`: the same run without the farm
+    pen_open: Option<PathBuf>,
     /// `--station NAME`: the station that is the point of interest
     station: Option<String>,
     origin: Option<String>,
@@ -288,6 +297,8 @@ impl Args {
             sites: Vec::new(),
             places: Vec::new(),
             pin: None,
+            pen: None,
+            pen_open: None,
             station: None,
             origin: None,
             mesh: None,
@@ -353,6 +364,12 @@ impl Args {
                         .map_err(|_| format!("--pin takes X,Y (km), not {value}"))?;
                     args.pin = Some(at);
                 }
+                "--pen" => {
+                    let (_, at) = place(&format!("pen,{value}"))
+                        .map_err(|_| format!("--pen takes X,Y (km), not {value}"))?;
+                    args.pen = Some(at);
+                }
+                "--pen-open" => args.pen_open = Some(value.into()),
                 "--origin" => args.origin = Some(value),
                 "--save-snapshot" => args.save_snapshot = Some(value.into()),
                 "--mesh" => args.mesh = Some(value.into()),
@@ -592,6 +609,8 @@ pub struct Run {
     periodic: Periodic,
     levels: Option<Levels>,
     trace: Trace,
+    /// The pen panel's, for a 3D replay of a snapshot file with cages
+    pen: Option<pen::Pen>,
     inspector: inspect::Inspector,
     terrain: Option<Terrain>,
     sites: Option<Sites>,
@@ -1011,6 +1030,21 @@ impl Run {
         if let Some(at) = args.pin {
             inspector.pin(at);
         }
+        // One pen's water over the run: a 3D replay of a snapshot file with cages
+        let pen = snapshot_file.and_then(|path| {
+            pen::Pen::new(
+                &scenario,
+                path,
+                args.pen_open.clone(),
+                args.pen.unwrap_or(gauge_point),
+            )
+        });
+        if args.pen_open.is_some() && pen.is_none() {
+            return Err(fail(
+                2,
+                "--pen-open needs a 3D replay of a snapshot file with cages".to_string(),
+            ));
+        }
         drop(locator);
         Ok(Self {
             given,
@@ -1028,6 +1062,7 @@ impl Run {
             periodic,
             levels,
             trace,
+            pen,
             inspector,
             terrain,
             sites,
@@ -1056,6 +1091,7 @@ impl Run {
             periodic,
             levels,
             trace,
+            pen,
             inspector,
             terrain,
             sites,
@@ -1222,6 +1258,9 @@ impl Run {
             ..args.photo.clone()
         });
         world.insert_resource(trace);
+        if let Some(pen) = pen {
+            world.insert_resource(pen);
+        }
         world.insert_resource(inspector);
         world.insert_resource(playback);
         world.insert_resource(channel);
@@ -1412,6 +1451,7 @@ fn main() -> AppExit {
     ))
     .add_plugins((
         StratificationPlugin,
+        pen::PenPlugin,
         record::RecordPlugin,
         rivers::RiversPlugin,
     ))
