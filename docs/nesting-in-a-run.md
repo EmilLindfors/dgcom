@@ -27,9 +27,11 @@ The measurements below are from 2026-11-30 (`notes/farm.md`, F.5).
      and islands down to `keep_min_island` stay, where `min_land` and
      `min_island` drop them elsewhere (the Mausund box's default mesh has
      open water where Kattholmen island's tip is).
-   - The same raster, datum and soundings as the box
-     (`[bathymetry.raster]`), or the two beds differ at the faces by more
-     than their smoothing does.
+   - The same raster file, cut, datum and soundings as the box
+     (`[bathymetry.raster]`). Two files of the same elevation model on
+     different pixel grids are not the same raster: at Kattholmen they
+     put a headland a pixel apart, and the box then routed the ebb along
+     a shore its parent's water leaves (below).
    - `[[output.region]]`: the elements around the box in a snapshot file
      of their own, every minute or two. The whole 3D state so often is
      gigabytes per model hour; the region is all the box reads.
@@ -77,7 +79,7 @@ The measurements below are from 2026-11-30 (`notes/farm.md`, F.5).
    ```
 
 Shipped: `cases/froya/kattholmen_parent.toml` (2D) and
-`kattholmen_parent_3d.toml`, and the box `kattholmen_pen_nested_3d.toml`.
+`kattholmen_parent_3d.toml`, and the box `kattholmen_pen_3d.toml`.
 
 ## What the box takes
 
@@ -172,37 +174,49 @@ polygon of the island is another than the parent's.
 
 ## The Kattholmen pen box
 
-The first real use (2026-11-30/12-01, `notes/farm.md`): the 1.2 km pen box
-(4.5 m quads at the pen, 16 σ-levels) in the Mausund box's 3D run (40 m
-quads within 1.3 km of the farm, 16 σ-levels of another stretching), both
-on the laptop's GPU, the box from the parent's state at 06:00 UTC for
-13.5 h. Against its parent, the box driven by NorKyst's cell beside it:
+The first real use (2026-12-01, `notes/farm.md`): the 1.2 km pen box
+(4.5 m quads at the pen, 16 σ-levels; `cases/froya/kattholmen_pen_3d.toml`)
+in the Mausund box's 3D run (40 m quads within 1.3 km of the farm,
+16 σ-levels of another stretching), both on the laptop's GPU, the box from
+the parent's state at 06:00 UTC for 13.5 h. Against its parent, the same
+box driven by one NorKyst cell's series at every face beside it (that run
+ends at 9.67 h, so the ebb's columns are 7–9.67 h):
 
 | | nested in the 3D run | the cell's series |
 |---|---|---|
-| flood: the current over the box, RMS apart | 0.045 m/s | 0.098 |
-| ebb: the level's spread across the box (the parent's) | 8.6 cm (9.0) | 26.4 cm (6.8) |
+| flood: the current over the box, RMS apart | 0.037 m/s | 0.098 |
+| ebb: the level's spread across the box (the parent's then) | 9.6 cm (9.0) | 26.4 cm (6.8) |
+| ebb: the largest speed along the island's east shore (the parent's) | 0.93 m/s (0.94) | 1.77 |
+| ebb: a point at that shore beside the pen (the parent's) | 0.09 m/s (0.05) | 1.25 |
 | ebb: the south face's current, at most apart | 0.05 m/s | 0.49 |
-| ebb: the largest speed in the box | 1.1–1.3 m/s | 1.8 |
-| ebb: the current over the box, RMS apart | 0.28–0.30 m/s | 0.44 |
+| ebb: the current over the box, RMS apart | 0.14 m/s | 0.44 |
+| the pen's inflow, flood and ebb | 131 and 105 m³/s | 90 and 251 |
 
-The level and the faces follow the parent, and so does the flood. On the
-ebb the box still routes the water its own way inside: along the island's
-shore, where its parent crosses the farm. The two meshes' coasts differ
-by 50–70 m at the headland that decides it, each from a 50 m raster, and
-the box resolves a rock's wake the parent does not. So:
+The series' jet along the island is gone, the level's spread stays within
+2 cm of the parent's over the whole tide, and the box sends the ebb across
+the farm as its parent does. What it taught:
 
-- **Give the parent the box's coast.** A parent whose shore near the box
-  comes from the same raster at the same coastal size leaves the nesting
-  only what it can carry: the state at the faces. `nest_check` and the
-  viewer (`dg-viz --replay <box> --mesh-of <parent>`, X) show where the
-  two part.
+- **The box takes its parent's raster.** In the first full run the box
+  had its own 50 m file of the same elevation model, on another pixel
+  grid. The level and the faces followed the parent, and inside the box
+  the ebb still ran 0.9–1.3 m/s along the island's shore where the parent
+  has still water: the headland where the ebb leaves the shore lay
+  50–70 m, a pixel, to the west. With the parent's file and cut as the
+  box's bed the shore current went (0.31 → 0.12 m/s at the shore point in
+  a 1.5 h test at peak ebb; the parent's 0.05) and the farm's centre took
+  the parent's current (0.12 → 0.50 m/s; the parent's 0.53). Scaling the
+  parent's velocity to its transport did not do it (0.46 and 0.14).
 - **Judge the faces and the level, then the far field.** Inside, two runs
   of an eddying flow that differ by millimetres per second at the faces
-  part by centimetres per second within the hour.
-- **Cost.** The nested box steps 1.3 % slower than the series-driven one
-  (0.25 h on 12 threads, three alternating rounds). The parent: 121 s per
-  model hour on an RTX 4060, 3.5 GB for its region over 26 h.
+  part by 3–4 cm/s RMS within the hour, and the box resolves what the
+  parent cannot (here a rock's wake: 1.0–1.25 m/s where the parent's 40 m
+  quads have 0.3–0.4). `nest_check` and the viewer
+  (`dg-viz --replay <box> --mesh-of <parent>`, X) show where the two
+  part.
+- **Cost.** The nested box steps 1.3 % slower per model hour than the
+  series-driven one (0.25 h on 12 threads, three alternating rounds). The
+  parent: 121 s per model hour on an RTX 4060, 3.5 GB for its region over
+  26 h at 2 minutes.
 
 ## On a GPU
 

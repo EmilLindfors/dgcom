@@ -1,4 +1,4 @@
-# The parent of the Kattholmen pen box (`kattholmen_pen_nested_3d.toml`), in
+# The parent of the Kattholmen pen box (`kattholmen_pen_3d.toml`), in
 # 2D: the Mausund box (22 × 19 km) on a coastline mesh that keeps Kattholmen
 # island and its neighbours, over the pen box's window.
 #
@@ -17,7 +17,7 @@
 # The quick test of the nesting only: at this farm a 2D run's depth-mean
 # current is several times a 3D run's (`notes/farm.md`), so the pen is judged
 # under `kattholmen_parent_3d.toml`. The inputs, besides
-# `kattholmen_farm.toml`'s and the pen box's (`kattholmen_pen_3d.toml`):
+# `kattholmen_farm.toml`'s and the pen box's (`kattholmen_pen_3d.toml`, its header):
 #
 #   uv run scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95 \
 #       keep=8.6790,63.8710 keep_radius=1300 keep_size=40 keep_min_land=50 \

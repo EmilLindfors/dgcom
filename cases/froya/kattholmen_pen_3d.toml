@@ -6,52 +6,73 @@
 # 100 m west of the frame) refined to ≈ 10 m quads over the farm and ≈ 4.5 m
 # over its north-west pen (P2: nodes ≈ 2.2 m apart, 23 across the 51 m net),
 # 16 σ-levels, with local time steps in the 3D stages and the barotropic
-# substeps. The bed is Kartverket's 50 m topobathy moved from chart datum
-# to mean sea level and kriged to the farms' measured MOM-B depths (24–65 m
-# under the frame, where the raster has 11–46 m). All eight cages drag on
-# the layers their nets reach, the drag on a 3 m band astride each net
-# (`farm.net_band_m`, pen scale) rather than over its footprint.
+# substeps. All eight cages drag on the layers their nets reach, the drag on
+# a 3 m band astride each net (`farm.net_band_m`, pen scale) rather than
+# over its footprint.
 #
-# The box lies inside one NorKyst-800 cell, so the parent's current is
-# uniform over it: its cell's hourly level and depth-mean current
-# (2025-08-22 to 26, 0.22 m/s mean, 0.49 at most, along NW–SE) drive every
-# open face (`[boundary.series]`), and the island and the farm shape the flow
-# inside. T and S start from that cell's mean late-summer profile (13.5 °C,
-# S 33.55, weakly stratified below 15 m) and relax to it in a 60 m band.
+# The box is nested in a farm-scale run of the Mausund box that resolves the
+# islands around it (`kattholmen_parent_3d.toml`): every open face takes
+# that run's level and depth-mean current there, a 60 m band inside them
+# relaxes to them and, in the layers, to the parent's shear, T and S at this
+# grid's layer depths (`[boundary.run]`, `docs/nesting-in-a-run.md`), and
+# the box starts from the parent's state. The parent's ebb comes up along
+# the island's south-east shore, leaves it at the headland 120 m south-west
+# of the frame and crosses the farm; the box follows it (the level's spread
+# across the box within 2 cm of the parent's, `notes/farm.md`, "The pen box
+# nested in a farm-scale run").
 #
-# The inputs, fetched once (`notes/farm.md`, "Pen scale"):
+# Until 2026-12-01 the box took one NorKyst-800 cell's hourly level and
+# current at every face (`[boundary.series]` with
+# `data/kattholmen_norkyst_series.txt`, `scripts/norkyst_point_series.py`).
+# That suits a box without islands near its faces; here it made a jet of
+# 1.0–1.8 m/s along the island's shore past the pen on the ebb.
+#
+# The bed is the parent's: Kartverket's 50 m topobathy as the parent cuts it
+# (`data/froya_topobathy.tif`), moved from chart datum to mean sea level and
+# kriged to the farms' measured MOM-B depths (24–65 m under the frame, where
+# the raster has 11–46 m). On the box's own 50 m file of the same model
+# (`kattholmen_topobathy_50m.tif`, another pixel grid) the headland lies a
+# pixel elsewhere, and the box then ran the ebb along the island's shore
+# where its parent crosses the farm: a nested box takes its parent's bed
+# inputs.
+#
+# The inputs, fetched once (`notes/farm.md`, "Pen scale"), besides the
+# parent's (`kattholmen_parent.toml`):
 #
 #   ./scripts/fiskeridir_site.sh 14042                                  # data/sites/14042.txt
 #   ./scripts/kartverket_topobathy.sh 8.60 63.84 8.75 63.90 50 data/kattholmen_topobathy_50m.tif
 #   uv run scripts/farm_survey_depths.py data/kattholmen_topobathy_50m.tif output/farm_depths \
 #       8.60,63.84,8.75,63.90 1.434 5014 && cp output/farm_depths/soundings.csv data/kattholmen_soundings.csv
-#   uv run scripts/norkyst_point_series.py 8.6790 63.8710 2025-08-22T00 2025-08-26T00 \
-#       data/kattholmen_norkyst_series.txt
 #   uv run scripts/gmsh_coastline_mesh.py dem=data/kattholmen_topobathy_50m.tif \
 #       bbox=8.66666,63.86561,8.69134,63.87639 coast=25 far=50 dist=350 min_island=2000 \
 #       farm=8.6790,63.8710 farm_size=10 farm_radius=220 pen=8.67803,63.87221 pen_size=4.5 \
 #       pen_radius=35 out=data/kattholmen_pen.msh
 #
+# The parent's run, then the box's; and both without the farm:
+#
+#   dgcom run cases/froya/kattholmen_parent_3d.toml
 #   dgcom run cases/froya/kattholmen_pen_3d.toml
+#   dgcom run cases/froya/kattholmen_parent_3d.toml --set farm.drag_share=0.0 \
+#       --set 'output.directory="output/kattholmen_parent_3d_open"'
 #   dgcom run cases/froya/kattholmen_pen_3d.toml --set farm.drag_share=0.0 \
-#       --set 'output.directory="output/kattholmen_pen_3d_open"'     # the same water without the farm
+#       --set 'boundary.0.run.file="output/kattholmen_parent_3d_open/kattholmen_parent_3d_pen.dgsnap"' \
+#       --set 'output.directory="output/kattholmen_pen_3d_open"'
+#   cargo run --release --example nest_check -- cases/froya/output/kattholmen_pen_3d \
+#       cases/froya/output/kattholmen_parent_3d/kattholmen_parent_3d_pen.dgsnap   # the box against its parent
 #   cargo run --release --example pen_exchange -- cases/froya/output/kattholmen_pen_3d \
 #       pen=8.67803,63.87221 open=cases/froya/output/kattholmen_pen_3d_open
 #   cd viz && cargo run --release -- --replay ../cases/froya/output/kattholmen_pen_3d/kattholmen_pen_3d.dgsnap \
-#       --station pen --pen-open ../cases/froya/output/kattholmen_pen_3d_open/kattholmen_pen_3d.dgsnap
+#       --station pen --pen-open ../cases/froya/output/kattholmen_pen_3d_open/kattholmen_pen_3d.dgsnap \
+#       --mesh-of ../cases/froya/output/kattholmen_parent_3d/kattholmen_parent_3d_pen.dgsnap
 #
 # On a GPU (`dgcom-gpu run … --set compute.device=cuda`) the 2D module's
-# viscosity has no device form yet: add `--set physics.viscosity_m2_s=0.0`.
-# The ebb half (≈ 7–13 h) is not to be judged: the series pushes NorKyst's
-# current in at the faces just upstream of Kattholmen island and makes a jet
-# past the pen (`notes/farm.md`, "The ebb's jet is the box's").
-# `kattholmen_pen_nested_3d.toml` is this box nested in a farm-scale run
-# that resolves the island (`[boundary.run]`).
+# viscosity has no device form yet: add `--set physics.viscosity_m2_s=0.0`
+# to the parent's runs and to the box's.
 
 [run]
 name = "kattholmen_pen_3d"
 start = "2025-08-24T06:00:00Z"   # two days after new moon: spring tide
-duration_hours = 13.5            # an hour's ramp, then an M2 period
+duration_hours = 13.5            # the flood from low water, then the ebb
 
 [mesh]
 order = 2
@@ -59,11 +80,12 @@ gmsh = "../../data/kattholmen_pen.msh"
 origin = { lat = 63.871, lon = 8.679 }   # the box's centre, the mesh's projection
 
 [bathymetry.raster]
-file = "../../data/kattholmen_topobathy_50m.tif"
+file = "../../data/froya_topobathy.tif"  # the parent's raster and cut
 kind = "topobathy"
 fill_zero_holes = true
+land_elevation_m = 5.0
 sea_datum_m = 1.434                      # chart datum at Mausund, below mean sea level
-crop = [8.60, 63.84, 8.75, 63.90]
+crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box, as the parent's
 [bathymetry.raster.soundings]
 file = "../../data/kattholmen_soundings.csv"
 range_m = 800.0
@@ -76,20 +98,22 @@ viscosity_m2_s = 0.05
 [three_d]
 levels = 16
 hc_m = 5.0
-band_km = 0.06                           # T, S and the shear relax to the start
-band_minutes = 10.0
 levels_lts = 3                           # the pen's quads step at 1/8 of the far ones'
 barotropic_levels = 4
-# NorKyst's cell, mean of 2025-08-22..26 (scripts/norkyst_point_series.py;
-# its levels end at 25 m, held below)
+# Only where the parent gives no columns (a 2D parent): NorKyst's cell, mean
+# of 2025-08-22..26 (scripts/norkyst_point_series.py; its levels end at
+# 25 m, held below). Started from the 3D parent the box takes the parent's
+# T and S, and their mean profile as its reference
 profile = [[0.0, 13.47, 33.55], [-10.0, 13.45, 33.56], [-15.0, 13.43, 33.56],
            [-25.0, 13.30, 33.59]]
 
 [[boundary]]
 tag = "open"
-[boundary.series]
-file = "../../data/kattholmen_norkyst_series.txt"
-ramp_hours = 1.0
+[boundary.run]
+file = "output/kattholmen_parent_3d/kattholmen_parent_3d_pen.dgsnap"   # the parent's region
+band_km = 0.06
+band_minutes = 10.0
+start = "run"                            # from the parent's state, no ramp
 
 [farm]
 site = "../../data/sites/14042.txt"
@@ -98,7 +122,6 @@ net_band_m = 3.0
 [output]
 interval_minutes = 10.0
 station_interval_minutes = 5.0
-spinup_hours = 1.0
 
 [[output.station]]
 name = "pen"                             # the north-west pen's centre

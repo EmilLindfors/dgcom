@@ -1,4 +1,4 @@
-# The parent of the Kattholmen pen box (`kattholmen_pen_nested_3d.toml`), in
+# The parent of the Kattholmen pen box (`kattholmen_pen_3d.toml`), in
 # 3D: the Mausund box (22 x 19 km) on the coastline mesh that keeps
 # Kattholmen island and its neighbours, over the pen box's window.
 #
@@ -13,7 +13,8 @@
 # are `kattholmen_parent.toml`'s.
 #
 #   dgcom run cases/froya/kattholmen_parent_3d.toml
-#   dgcom run cases/froya/kattholmen_parent_3d.toml --set farm.drag_share=0.0 #       --set 'output.directory="output/kattholmen_parent_3d_open"'   # without the farm
+#   dgcom run cases/froya/kattholmen_parent_3d.toml --set farm.drag_share=0.0 \
+#       --set 'output.directory="output/kattholmen_parent_3d_open"'   # without the farm
 #
 # On a GPU (`dgcom-gpu run ... --set compute.device=cuda`) the 2D module's
 # viscosity has no device form yet: add `--set physics.viscosity_m2_s=0.0`,
