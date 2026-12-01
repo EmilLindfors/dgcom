@@ -21,6 +21,7 @@ use crate::contours::Contours;
 use crate::field::{Field, ShownLayer};
 use crate::inspect::Inspector;
 use crate::layers::Levels;
+use crate::mesh_lines::MeshLines;
 use crate::minimap::Minimap;
 use crate::particles::Particles;
 use crate::pen::Pen;
@@ -57,6 +58,8 @@ pub enum Action {
     LayerDown,
     Arrows,
     Contours,
+    /// The elements' edges on the water (and another run's mesh, `--mesh-of`)
+    Mesh,
     Land,
     Particles,
     Sheet,
@@ -384,6 +387,13 @@ impl Actions {
                 false,
             ),
             entry(
+                A::Mesh,
+                Menu::Overlays,
+                key(&[K::KeyX], "X"),
+                "Mesh (the elements' edges)",
+                false,
+            ),
+            entry(
                 A::Land,
                 Menu::Overlays,
                 key(&[K::KeyL], "L"),
@@ -515,6 +525,7 @@ pub struct Context<'w> {
     sheet: Option<Res<'w, Stratification>>,
     arrows: Option<Res<'w, Arrows>>,
     contours: Option<Res<'w, Contours>>,
+    mesh: Option<Res<'w, MeshLines>>,
     terrain: Option<Res<'w, Terrain>>,
     particles: Option<Res<'w, Particles>>,
     trace: Option<Res<'w, Trace>>,
@@ -533,6 +544,7 @@ impl Context<'_> {
             Action::LayerUp | Action::LayerDown => self.levels.is_some(),
             Action::Sheet => self.sheet.is_some(),
             Action::Contours => self.contours.is_some(),
+            Action::Mesh => self.mesh.is_some(),
             Action::Land => self.terrain.is_some(),
             Action::Particles => self
                 .particles
@@ -575,6 +587,7 @@ impl Context<'_> {
             },
             Action::Arrows => on(self.arrows.as_ref().is_some_and(|a| a.on)),
             Action::Contours => on(self.contours.as_ref().is_some_and(|c| c.on)),
+            Action::Mesh => on(self.mesh.as_ref().is_some_and(|m| m.on)),
             Action::Land => on(self.terrain.as_ref().is_some_and(|t| t.on)),
             Action::Particles => on(self.particles.as_ref().is_some_and(|p| p.on)),
             Action::Sheet => match &self.sheet {
