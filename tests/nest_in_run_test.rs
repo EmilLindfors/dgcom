@@ -462,11 +462,7 @@ fn a_box_started_from_its_parent_run_follows_it_from_the_first_minutes() {
     let (channel_run, channel_snapshot) = channel(dir.path(), 2.0, 4.0);
     let region = channel_snapshot.with_file_name("channel_box.dgsnap");
     let frames = |path: &Path| SnapshotReader::open(path).unwrap().times().unwrap();
-    assert_eq!(
-        frames(&channel_snapshot).len(),
-        18,
-        "0, 4, …, 68 minutes"
-    );
+    assert_eq!(frames(&channel_snapshot).len(), 18, "0, 4, …, 68 minutes");
     let region_times = frames(&region);
     assert_eq!(region_times.len(), 36, "0, 2, …, 70 minutes");
     assert!(

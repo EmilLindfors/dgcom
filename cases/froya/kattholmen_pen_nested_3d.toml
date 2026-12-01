@@ -12,12 +12,12 @@
 # the island and made a jet past the pen on the ebb (`notes/farm.md`, "The
 # ebb's jet is the box's").
 #
-# As of 2026-12-01 (`notes/farm.md`, "The pen box nested in a farm-scale
-# run"): the level and the currents at the faces are the parent's and the
-# flood agrees over the box, but on the ebb the box still runs 0.9-1.3 m/s
-# along the island's east shore where the parent crosses the farm: the two
-# meshes' headlands differ by 50-70 m. The ebb's figures at the pen are
-# not a result until the parent has the box's coast.
+# The bed is the parent's raster (`data/froya_topobathy.tif`, cut as the
+# parent cuts it), with the same datum and soundings: on the pen's own 50 m
+# raster the headland 120 m south-west of the frame lies a pixel elsewhere,
+# and the box then ran the ebb along the island's shore where its parent
+# crosses the farm (`notes/farm.md`, "The pen box nested in a farm-scale
+# run").
 #
 # The inputs are `kattholmen_pen_3d.toml`'s and the parent's run:
 #
@@ -44,12 +44,18 @@ order = 2
 gmsh = "../../data/kattholmen_pen.msh"
 origin = { lat = 63.871, lon = 8.679 }   # the box's centre, the mesh's projection
 
+# The parent's raster and its cut, not the series-driven box's own 50 m
+# file: the two differ by a pixel of land at the island's headland, and on
+# its own raster the box ran the ebb along the island's shore where the
+# parent crosses the farm (`notes/farm.md`). A nested box takes its
+# parent's bed inputs.
 [bathymetry.raster]
-file = "../../data/kattholmen_topobathy_50m.tif"
+file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
+land_elevation_m = 5.0
 sea_datum_m = 1.434                      # chart datum at Mausund, below mean sea level
-crop = [8.60, 63.84, 8.75, 63.90]
+crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box, as the parent's
 [bathymetry.raster.soundings]
 file = "../../data/kattholmen_soundings.csv"
 range_m = 800.0

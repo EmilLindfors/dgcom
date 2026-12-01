@@ -1243,6 +1243,48 @@ mod tests {
         }
     }
 
+    /// A probe's velocity is turned from the run's mesh axes to the
+    /// child's by the angle between their easts; a run's own node, and two
+    /// meshes with the same east (two local projections), are left as they
+    /// are.
+    #[test]
+    fn a_velocity_is_turned_by_the_angle_between_the_two_easts() {
+        let sampling = |turn: (f64, f64)| Sampling {
+            sources: vec![
+                Source::Probe {
+                    element: 0,
+                    probe: 0,
+                },
+                Source::Node(3),
+            ],
+            n_nodes: 4,
+            weights: vec![0.25; 4],
+            order: vec![0, 1, 2, 3],
+            turn: vec![turn],
+            bed: vec![-10.0],
+            outside: 0,
+            largest_gap: 0.0,
+        };
+        // The child's axes a quarter turn from the run's: (u, v) → (−v, u)
+        let quarter = sampling((0.0, 1.0));
+        assert_eq!(quarter.turned(0, 0.3, 0.1), (-0.1, 0.3));
+        assert_eq!(quarter.turned(1, 0.3, 0.1), (0.3, 0.1));
+        // 30°
+        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+        let (u, v) = sampling((c, s)).turned(0, 1.0, 0.0);
+        assert!((u - c).abs() < 1e-15 && (v - s).abs() < 1e-15);
+        // The same east: the bits kept
+        assert_eq!(sampling((1.0, -0.0)).turned(0, 0.3, 0.1), (0.3, 0.1));
+        // Two local projections about other points have the same east
+        let (a, b) = (
+            LocalProjection::new(63.871, 8.679),
+            LocalProjection::new(63.865, 8.675),
+        );
+        let (ca, sa) = east_axis(&a, 63.87, 8.68);
+        let (cb, sb) = east_axis(&b, 63.87, 8.68);
+        assert_eq!((ca * cb + sa * sb, sa * cb - ca * sb), (1.0, 0.0));
+    }
+
     /// A run's profile on its own σ-grid is taken at the child's layer
     /// depths: linear in depth between the run's layer centres, the bottom
     /// layer's value below the lowest centre and below the run's bed, the
