@@ -170,6 +170,40 @@ polygon of the island is another than the parent's.
   6-level, 20 m parent's profile at their layer depths to 1.3e-6 (the
   frames are `f32`).
 
+## The Kattholmen pen box
+
+The first real use (2026-11-30/12-01, `notes/farm.md`): the 1.2 km pen box
+(4.5 m quads at the pen, 16 σ-levels) in the Mausund box's 3D run (40 m
+quads within 1.3 km of the farm, 16 σ-levels of another stretching), both
+on the laptop's GPU, the box from the parent's state at 06:00 UTC for
+13.5 h. Against its parent, the box driven by NorKyst's cell beside it:
+
+| | nested in the 3D run | the cell's series |
+|---|---|---|
+| flood: the current over the box, RMS apart | 0.045 m/s | 0.098 |
+| ebb: the level's spread across the box (the parent's) | 8.6 cm (9.0) | 26.4 cm (6.8) |
+| ebb: the south face's current, at most apart | 0.05 m/s | 0.49 |
+| ebb: the largest speed in the box | 1.1–1.3 m/s | 1.8 |
+| ebb: the current over the box, RMS apart | 0.28–0.30 m/s | 0.44 |
+
+The level and the faces follow the parent, and so does the flood. On the
+ebb the box still routes the water its own way inside: along the island's
+shore, where its parent crosses the farm. The two meshes' coasts differ
+by 50–70 m at the headland that decides it, each from a 50 m raster, and
+the box resolves a rock's wake the parent does not. So:
+
+- **Give the parent the box's coast.** A parent whose shore near the box
+  comes from the same raster at the same coastal size leaves the nesting
+  only what it can carry: the state at the faces. `nest_check` and the
+  viewer (`dg-viz --replay <box> --mesh-of <parent>`, X) show where the
+  two part.
+- **Judge the faces and the level, then the far field.** Inside, two runs
+  of an eddying flow that differ by millimetres per second at the faces
+  part by centimetres per second within the hour.
+- **Cost.** The nested box steps 1.3 % slower than the series-driven one
+  (0.25 h on 12 threads, three alternating rounds). The parent: 121 s per
+  model hour on an RTX 4060, 3.5 GB for its region over 26 h.
+
 ## On a GPU
 
 `dgcom-gpu run … --set compute.device=cuda` runs a nested box: its open

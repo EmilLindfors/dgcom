@@ -45,6 +45,8 @@
 # The ebb half (≈ 7–13 h) is not to be judged: the series pushes NorKyst's
 # current in at the faces just upstream of Kattholmen island and makes a jet
 # past the pen (`notes/farm.md`, "The ebb's jet is the box's").
+# `kattholmen_pen_nested_3d.toml` is this box nested in a farm-scale run
+# that resolves the island (`[boundary.run]`).
 
 [run]
 name = "kattholmen_pen_3d"

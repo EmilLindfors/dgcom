@@ -12,6 +12,13 @@
 # the island and made a jet past the pen on the ebb (`notes/farm.md`, "The
 # ebb's jet is the box's").
 #
+# As of 2026-12-01 (`notes/farm.md`, "The pen box nested in a farm-scale
+# run"): the level and the currents at the faces are the parent's and the
+# flood agrees over the box, but on the ebb the box still runs 0.9-1.3 m/s
+# along the island's east shore where the parent crosses the farm: the two
+# meshes' headlands differ by 50-70 m. The ebb's figures at the pen are
+# not a result until the parent has the box's coast.
+#
 # The inputs are `kattholmen_pen_3d.toml`'s and the parent's run:
 #
 #   dgcom run cases/froya/kattholmen_parent_3d.toml
