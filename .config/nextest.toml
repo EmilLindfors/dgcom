@@ -59,5 +59,6 @@ not (
   | test(=thacker_planar_oscillation_converges_standard)
   | test(=thacker_planar_oscillation_converges_wet_dry)
   | test(=thacker_planar_oscillation_with_bed_only_subcells)
+  | test(=a_box_nested_in_a_run_on_another_mesh_follows_it_beside_an_island)
 )
 '''

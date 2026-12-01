@@ -23,9 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dgcom::analysis::{LayeredVelocity, NetExchange, PenWater};
-use dgcom::io::{
-    CoordinateProjection, LocalProjection, SnapshotFrame, SnapshotHeader, SnapshotReader,
-};
+use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotHeader, SnapshotReader};
 use dgcom::operators::DGOperators2D;
 
 /// The run's snapshot: `path` itself, or the `.dgsnap` file in the directory
@@ -110,11 +108,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = match options.get("pen") {
         Some(p) => {
             let projection = header
-                .metadata("projection")
-                .and_then(|p| p.strip_prefix("local,"))
-                .and_then(|p| p.split_once(','))
+                .projection()
                 .ok_or("the snapshot has no local projection for pen=lon,lat")?;
-            let projection = LocalProjection::new(projection.0.parse()?, projection.1.parse()?);
             let (lon, lat) = p.split_once(',').ok_or("pen=lon,lat")?;
             let (x, y) = projection.geo_to_xy(lat.parse()?, lon.parse()?);
             [x, y]

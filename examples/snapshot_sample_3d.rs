@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-use dgcom::io::{CoordinateProjection, LocalProjection, SnapshotFrame, SnapshotReader};
+use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;
@@ -67,14 +67,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .field(field_name)
         .ok_or(format!("no layered field {field_name}"))?;
     let clock = header.clock.ok_or("the snapshot has no clock")?;
-    let projection = match header
-        .metadata("projection")
-        .and_then(|p| p.strip_prefix("local,"))
-        .and_then(|p| p.split_once(','))
-    {
-        Some((lat, lon)) => LocalProjection::new(lat.parse()?, lon.parse()?),
-        None => return Err("the snapshot has no local projection".into()),
-    };
+    let projection = header
+        .projection()
+        .ok_or("the snapshot has no local projection")?;
     let ops = DGOperators2D::new(header.order);
     let (nn, nl) = (ops.n_nodes, header.n_levels());
     // Layer centres' depths below the surface per unit column depth, from the

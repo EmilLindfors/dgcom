@@ -139,6 +139,9 @@ impl CaseFile {
             return Some(p.band_km);
         }
         let b = self.case.boundaries.iter().find(|b| b.tag == tag)?;
+        if let Some(run) = &b.run {
+            return Some(run.band_km);
+        }
         match (&b.nesting, &self.case.three_d) {
             (Some(n), _) => Some(n.band_km),
             (None, Some(d)) => Some(d.band_km),

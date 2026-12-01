@@ -20,7 +20,7 @@
 //! change. The patch's own error against the whole run (`a − A`) is the
 //! floor under which no effect shows; `snapshot_compare_3d` prints it.
 
-use dgcom::io::{CoordinateProjection, LocalProjection, SnapshotFrame, SnapshotReader};
+use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;
@@ -119,15 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-    let projection = files[0]
-        .header()
-        .metadata("projection")
-        .and_then(|p| p.strip_prefix("local,"))
-        .and_then(|p| p.split_once(','))
-        .map(|(lat, lon)| -> Result<_, std::num::ParseFloatError> {
-            Ok(LocalProjection::new(lat.parse()?, lon.parse()?))
-        })
-        .transpose()?;
+    let projection = files[0].header().projection();
 
     // The points, on the whole mesh and on the patch's
     let spec = match spec.strip_prefix('@') {

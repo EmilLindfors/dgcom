@@ -121,6 +121,11 @@
 //!   letting them follow the field's range
 //! - `--water-alpha A` opacity of the translucent water, 0.05–0.95 [0.4]; lower shows
 //!   more of the bed (its depth scale is in the legend), higher more of the colouring
+//! - `--mesh-of FILE` the mesh of another run's snapshot file drawn over this run's
+//!   (X shows the mesh: the elements' edges on the water, [`mesh_lines`]), in orange,
+//!   each placed through its own projection: the parent run of a nested box
+//!   (`[boundary.run]`) under the box's own mesh, to compare their coasts and their
+//!   resolution where the box's faces lie. The mesh is then shown from the start
 //! - `--ramp S` seconds over which the tide ramps up from rest; 0 switches it on at
 //!   once, and the start-up surge then leaves a drag wake at the farm that outlasts
 //!   the tidal current there [3600]
@@ -171,6 +176,7 @@ mod layers;
 mod loading;
 mod menu;
 mod menubar;
+mod mesh_lines;
 mod minimap;
 mod particles;
 mod pen;
@@ -240,6 +246,8 @@ struct Args {
     pen: Option<[f64; 2]>,
     /// `--pen-open FILE`: the same run without the farm
     pen_open: Option<PathBuf>,
+    /// `--mesh-of FILE`: another run's snapshot file, its mesh drawn with this run's
+    mesh_of: Option<PathBuf>,
     /// `--station NAME`: the station that is the point of interest
     station: Option<String>,
     origin: Option<String>,
@@ -299,6 +307,7 @@ impl Args {
             pin: None,
             pen: None,
             pen_open: None,
+            mesh_of: None,
             station: None,
             origin: None,
             mesh: None,
@@ -370,6 +379,7 @@ impl Args {
                     args.pen = Some(at);
                 }
                 "--pen-open" => args.pen_open = Some(value.into()),
+                "--mesh-of" => args.mesh_of = Some(value.into()),
                 "--origin" => args.origin = Some(value),
                 "--save-snapshot" => args.save_snapshot = Some(value.into()),
                 "--mesh" => args.mesh = Some(value.into()),
@@ -602,6 +612,7 @@ pub struct Run {
     nodes: Nodes,
     cages: CageLayout,
     river_marks: rivers::RiverMarks,
+    mesh_lines: mesh_lines::MeshLines,
     arrows: Arrows,
     views: Views,
     start: OrbitCamera,
@@ -787,6 +798,10 @@ impl Run {
                 })
                 .collect(),
         );
+        // The mesh view, with another run's mesh if asked for
+        let mesh_lines =
+            mesh_lines::MeshLines::new(&scenario, &frame, (lo, hi), args.mesh_of.as_deref())
+                .map_err(|e| fail(2, e))?;
         // Where the run's rivers enter
         let river_marks = rivers::RiverMarks(
             scenario
@@ -1055,6 +1070,7 @@ impl Run {
             nodes,
             cages,
             river_marks,
+            mesh_lines,
             arrows,
             views,
             start,
@@ -1084,6 +1100,7 @@ impl Run {
             nodes,
             cages,
             river_marks,
+            mesh_lines,
             arrows,
             views,
             start,
@@ -1231,6 +1248,7 @@ impl Run {
         world.insert_resource(nodes);
         world.insert_resource(cages);
         world.insert_resource(river_marks);
+        world.insert_resource(mesh_lines);
         world.insert_resource(arrows);
         world.insert_resource(actions::Actions::new(&views));
         world.insert_resource(args.show);
@@ -1454,6 +1472,7 @@ fn main() -> AppExit {
         pen::PenPlugin,
         record::RecordPlugin,
         rivers::RiversPlugin,
+        mesh_lines::MeshLinesPlugin,
     ))
     .run_resource::<RunArgs>()
     .run_resource::<Frame>()

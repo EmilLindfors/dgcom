@@ -1,0 +1,99 @@
+# The parent of the Kattholmen pen box (`kattholmen_pen_3d.toml`), in
+# 3D: the Mausund box (22 x 19 km) on the coastline mesh that keeps
+# Kattholmen island and its neighbours, over the pen box's window.
+#
+# `kattholmen_parent.toml` in 3D: 16 sigma-levels started from NorKyst v3's
+# own columns, with local time steps in the 3D stages and the barotropic
+# substeps, the farm's cages dragging on the layers their nets reach. It
+# runs 2025-08-23 18:00 to 2025-08-24 20:00 UTC, twelve hours before the
+# pen box's start, and writes the elements around the pen box every
+# 2 minutes to a file of their own (`[[output.region]]`:
+# `kattholmen_parent_3d_pen.dgsnap`, which the box nests in; the whole
+# state so often would be 15 GB), the whole state every hour. The inputs
+# are `kattholmen_parent.toml`'s.
+#
+#   dgcom run cases/froya/kattholmen_parent_3d.toml
+#   dgcom run cases/froya/kattholmen_parent_3d.toml --set farm.drag_share=0.0 \
+#       --set 'output.directory="output/kattholmen_parent_3d_open"'   # without the farm
+#
+# On a GPU (`dgcom-gpu run ... --set compute.device=cuda`) the 2D module's
+# viscosity has no device form yet: add `--set physics.viscosity_m2_s=0.0`,
+# and to the pen box's run too.
+
+[run]
+name = "kattholmen_parent_3d"
+start = "2025-08-23T18:00:00Z"   # 12 h before the pen box's
+duration_hours = 26.0            # to 20:00 on the 24th: the box ends 19:30
+
+[mesh]
+order = 2
+gmsh = "../../data/mausund_kattholmen_island.msh"
+origin = { lat = 63.865, lon = 8.675 }   # the Mausund box's centre
+
+[bathymetry.raster]
+file = "../../data/froya_topobathy.tif"
+kind = "topobathy"
+fill_zero_holes = true
+land_elevation_m = 5.0
+sea_datum_m = 1.434                      # chart datum at Mausund, below mean sea level
+crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box: the filled holes depend on the cut
+[bathymetry.raster.soundings]
+file = "../../data/kattholmen_soundings.csv"   # the pen box's: the same measured bed
+range_m = 800.0
+noise_m = 3.0
+
+[bathymetry.slopes_3d]
+thin_depth_m = 1.0                       # the 3D parent's bed, and the pen box's
+
+[physics]
+coriolis = { f_plane = 1.31e-4 }         # the bed friction is [three_d]'s drag
+viscosity_m2_s = 0.05                    # as the pen box's
+
+[[boundary]]
+tag = "open"
+[boundary.nesting]
+file = "../../data/mausund_norkyst_3d_2025-08-23.nc"
+atlas = "../../data/mausund_boundary_tides.txt"
+ramp_hours = 3.0
+[boundary.nesting.gauge]
+record = "../../data/tide_gauges/mausund_obs.txt"
+source = "../../data/froya_station_tides.txt"
+
+[farm]
+site = "../../data/sites/14042.txt"
+
+[three_d]
+levels = 16
+levels_lts = 3
+barotropic_levels = 4
+
+[output]
+interval_minutes = 60.0
+station_interval_minutes = 10.0
+
+# The pen box (8.66666-8.69134 E, 63.86561-63.87639 N) and 150 m around it
+[[output.region]]
+name = "pen"
+bbox = [8.6636, 63.8643, 8.6944, 63.8777]
+interval_minutes = 2.0
+
+[[output.station]]
+name = "Mausund"
+lat = 63.869331
+lon = 8.665231
+gauge = "../../data/tide_gauges/mausund_obs.txt"
+
+[[output.station]]
+name = "pen"                             # the north-west pen's centre
+lat = 63.87221
+lon = 8.67803
+
+[[output.station]]
+name = "farm"
+lat = 63.8710
+lon = 8.6790
+
+[[output.station]]
+name = "norkyst"                         # the NorKyst cell of `kattholmen_norkyst_series.txt`
+lat = 63.87256
+lon = 8.67519

@@ -231,6 +231,21 @@ fn record_gap(a: &[StationSeries], b: &[StationSeries], name: &str) -> (f64, f64
     (eta, speed, n)
 }
 
+/// A hash of every station record's bits (FNV-1a over η, u, v), printed by
+/// the replays below: a change that must keep a nested patch's results bit
+/// for bit keeps these lines.
+fn record_bits(stations: &[StationSeries]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for s in stations {
+        for v in s.eta_m.iter().chain(&s.u_m_s).chain(&s.v_m_s) {
+            for b in v.to_bits().to_le_bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    hash
+}
+
 /// A patch of the tidal channel's middle nested in the whole run's own
 /// snapshots (`mesh.patch.whole_run`) follows the whole run there: the
 /// middle station's η and current against the whole run's, where the same
@@ -282,6 +297,10 @@ fn a_patch_nested_in_its_whole_run_replays_it() {
         1e3 * eta_tide,
         1e3 * speed_tide
     );
+    println!(
+        "bits of the nested patch's records: {:016x}",
+        record_bits(&nested.stations)
+    );
     assert!(n >= 36, "{n} common records");
     // 0.66 mm and 0.58 mm/s against 427 mm and 285 mm/s (2026-11-28)
     assert!(eta < 2e-3 && speed < 2e-3, "{eta}, {speed}");
@@ -301,6 +320,10 @@ fn a_patch_nested_in_its_whole_run_replays_it() {
         "from the 1 h restart ({n} records): |Δη| ≤ {:.2} mm, |Δu| ≤ {:.2} mm/s",
         1e3 * eta_seeded,
         1e3 * speed_seeded
+    );
+    println!(
+        "bits of the seeded patch's records: {:016x}",
+        record_bits(&seeded.stations)
     );
     assert_eq!(seeded.stations[0].time_s[0], 3600.0);
     assert!(
@@ -448,6 +471,10 @@ fn a_3d_patch_nested_in_its_whole_run_replays_it() {
         1e3 * speed,
         1e3 * eta_wall,
         1e3 * speed_wall
+    );
+    println!(
+        "bits of the nested 3D patch's records: {:016x}",
+        record_bits(&nested.stations)
     );
     assert!(n >= 12, "{n} records");
     // 0.86 mm and 0.10 mm/s against 492 mm and 20 mm/s (2026-11-28)

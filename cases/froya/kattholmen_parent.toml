@@ -1,0 +1,104 @@
+# The parent of the Kattholmen pen box (`kattholmen_pen_3d.toml`), in
+# 2D: the Mausund box (22 × 19 km) on a coastline mesh that keeps Kattholmen
+# island and its neighbours, over the pen box's window.
+#
+# `kattholmen_farm.toml`'s run with three changes: (1) the mesh keeps the
+# coast as it is within 1.3 km of the farm (`keep=`: land down to 50 m wide
+# and islands down to 2,000 m², at 40 m quads, 20 m over the farm), where
+# `mausund_kattholmen.msh` has open water in place of the island 100 m west
+# of the frame; (2) the bed takes the pen box's inputs, the sea part moved
+# from chart datum to mean sea level and kriged to the farms' measured
+# depths; (3) it runs 2025-08-23 18:00 to 2025-08-24 20:00 UTC, twelve hours
+# before the pen box's start for the island's lee to spin up, nested in
+# NorKyst v3 with its tide corrected at Mausund, and writes a frame every
+# 2 minutes for the box to nest in (`[boundary.run]`,
+# `docs/nesting-in-a-run.md`).
+#
+# The quick test of the nesting only: at this farm a 2D run's depth-mean
+# current is several times a 3D run's (`notes/farm.md`), so the pen is judged
+# under `kattholmen_parent_3d.toml`. The inputs, besides
+# `kattholmen_farm.toml`'s and the pen box's (`kattholmen_pen_3d.toml`, its header):
+#
+#   uv run scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95 \
+#       keep=8.6790,63.8710 keep_radius=1300 keep_size=40 keep_min_land=50 \
+#       keep_min_water=50 keep_min_island=2000 farm=8.6790,63.8710 farm_size=20 \
+#       farm_radius=220 out=data/mausund_kattholmen_island.msh
+#   cargo run --release --example norkyst_nesting_subset -- \
+#       bbox=8.45,63.78,8.90,63.95 start=2025-08-23 hours=48 profiles=1 \
+#       out=data/mausund_norkyst_3d_2025-08-23.nc
+#
+#   dgcom run cases/froya/kattholmen_parent.toml
+#   dgcom run cases/froya/kattholmen_parent.toml --set farm.drag_share=0.0 \
+#       --set 'output.directory="output/kattholmen_parent_open"'    # without the farm
+
+[run]
+name = "kattholmen_parent"
+start = "2025-08-23T18:00:00Z"   # 12 h before the pen box's
+duration_hours = 26.0            # to 20:00 on the 24th: the box ends 19:30
+
+[mesh]
+order = 2
+gmsh = "../../data/mausund_kattholmen_island.msh"
+origin = { lat = 63.865, lon = 8.675 }   # the Mausund box's centre
+
+[bathymetry.raster]
+file = "../../data/froya_topobathy.tif"
+kind = "topobathy"
+fill_zero_holes = true
+land_elevation_m = 5.0
+sea_datum_m = 1.434                      # chart datum at Mausund, below mean sea level
+crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box: the filled holes depend on the cut
+[bathymetry.raster.soundings]
+file = "../../data/kattholmen_soundings.csv"   # the pen box's: the same measured bed
+range_m = 800.0
+noise_m = 3.0
+
+[bathymetry.slopes_3d]
+thin_depth_m = 1.0                       # the 3D parent's bed, and the pen box's
+
+[physics]
+coriolis = { f_plane = 1.31e-4 }
+friction = { manning = 0.025 }
+viscosity_m2_s = 0.1
+smagorinsky = 0.1
+
+[[boundary]]
+tag = "open"
+[boundary.nesting]
+file = "../../data/mausund_norkyst_3d_2025-08-23.nc"
+atlas = "../../data/mausund_boundary_tides.txt"
+ramp_hours = 3.0
+[boundary.nesting.gauge]
+record = "../../data/tide_gauges/mausund_obs.txt"
+source = "../../data/froya_station_tides.txt"
+
+[farm]
+site = "../../data/sites/14042.txt"
+
+[numerics]
+local_time_stepping_levels = 8
+
+[output]
+interval_minutes = 2.0
+station_interval_minutes = 2.0
+
+[[output.station]]
+name = "Mausund"
+lat = 63.869331
+lon = 8.665231
+gauge = "../../data/tide_gauges/mausund_obs.txt"
+
+[[output.station]]
+name = "pen"                             # the north-west pen's centre
+lat = 63.87221
+lon = 8.67803
+
+[[output.station]]
+name = "farm"
+lat = 63.8710
+lon = 8.6790
+
+[[output.station]]
+name = "norkyst"                         # the NorKyst cell of `kattholmen_norkyst_series.txt`
+lat = 63.87256
+lon = 8.67519

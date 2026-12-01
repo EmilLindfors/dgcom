@@ -30,8 +30,9 @@ use super::{
     boundary_conditions, restart, score_gauges, summarize, volume,
 };
 use crate::boundary::{
-    DeepReference, Nesting3D, NestingBand3D, OceanColumnsOptions, OceanModelColumns,
-    ParentColumns3D, ReferenceColumns, Reflective2D, sample_columns,
+    ColumnContext3D, DeepReference, Nesting3D, NestingBand3D, OceanColumnsOptions,
+    OceanModelColumns, ParentColumn, ParentColumns3D, ReferenceColumns, Reflective2D, RunParent,
+    sample_columns,
 };
 use crate::case::schema::{Integrator, Mixing3D, ThreeDSection};
 use crate::case::{CaseError, CaseFile, Domain};
@@ -156,10 +157,34 @@ impl CaseFile {
                 &mut covered,
             );
         }
+        let thin = d.thin_depth_m;
+        let eta0 = state.eta.data.clone();
+        let n_sheared =
+            state.keep_shear(&sigma, |idx| covered[idx] && eta0[idx] - bed[idx] >= thin);
+        // Started from the parent run's state (`boundary.run.start = "run"`):
+        // the mean of its columns is then the reference, as a parent
+        // model's is
+        let from_run = domain
+            .run_start
+            .as_ref()
+            .map(|start| start_from_run(start, mesh, ops, &sigma, bed, thin, &mut state));
+        let in_run = |idx: usize| from_run.as_ref().is_some_and(|(_, columns)| columns[idx]);
+        let mean = match &from_run {
+            Some((_, columns)) if columns.contains(&true) => MeanProfile::of(
+                &state,
+                bed,
+                &sigma,
+                |idx| columns[idx],
+                |t, s| eos.compute_density(t, s, 0.0),
+            )
+            .or(mean),
+            _ => mean,
+        };
         if mean.is_none() && d.profile.is_empty() {
             return Err(CaseError::Invalid(
                 "[three_d]: the parent has no temperature and salinity profiles (fetch it with \
-                 `norkyst_nesting_subset profiles=1`), and three_d.profile gives none"
+                 `norkyst_nesting_subset profiles=1`; a parent run of `[boundary.run]` gives \
+                 them with `start = \"run\"` if it is 3D), and three_d.profile gives none"
                     .into(),
             ));
         }
@@ -169,11 +194,12 @@ impl CaseFile {
             Some(mean) => TracerReferenceProfile::from_mean(mean),
             None => d.reference_profile().expect("checked: a profile"),
         });
-        state.fill_tracers(&sigma, bed, |idx| !covered[idx], |z| reference.at(z));
-        let thin = d.thin_depth_m;
-        let eta0 = state.eta.data.clone();
-        let n_sheared =
-            state.keep_shear(&sigma, |idx| covered[idx] && eta0[idx] - bed[idx] >= thin);
+        state.fill_tracers(
+            &sigma,
+            bed,
+            |idx| !covered[idx] && !in_run(idx),
+            |z| reference.at(z),
+        );
         let wet = bed.iter().filter(|&&b| b < 0.0).count();
         notes.push(format!(
             "3D: {ne} elements × {nn} nodes × {nl} levels = {:.2} M points",
@@ -186,13 +212,34 @@ impl CaseFile {
             ),
             None => "initial T, S from three_d.profile".into(),
         });
+        if let Some((started, columns)) = &from_run {
+            let with_columns = columns.iter().filter(|&&c| c).count();
+            notes.push(format!(
+                "started from the parent run's η, ū, v̄ at {started} nodes, and from its u, v, \
+                 T, S at this grid's layer depths at {with_columns} of them{}",
+                match with_columns {
+                    0 => " (a depth-uniform current under the start's T, S)",
+                    _ =>
+                        " (their mean profile the reference; the others a depth-uniform \
+                          current under it)",
+                }
+            ));
+        }
 
-        // 3. The open faces' band: to the parent's columns, or the start; a
-        // patch nested in the whole run to the whole run's
-        let in_run = domain.run_parent.as_ref().zip(case.mesh.patch.as_ref());
-        let (band_km, band_minutes) = match in_run {
-            Some((_, patch)) => (patch.band_km, patch.band_minutes),
-            None => case
+        // 3. The open faces' band: to the parent's columns, or the start. A
+        // patch nested in its whole run: to the whole run's columns; a box
+        // nested in a run on another mesh (`[boundary.run]`): to that
+        // run's, at this grid's layer depths. A 2D run has no columns, and
+        // the band then relaxes as without a parent
+        let nest = case.run_nesting();
+        let in_run = domain
+            .run_parent
+            .as_ref()
+            .filter(|parent| parent.summary().levels > 0)
+            .zip(nest.as_ref());
+        let (band_km, band_minutes) = match (in_run, &nest) {
+            (Some((_, nest)), _) | (None, Some(nest)) => (nest.band_km, nest.band_minutes),
+            (None, None) => case
                 .boundaries
                 .iter()
                 .find_map(|b| b.nesting.as_ref())
@@ -215,9 +262,13 @@ impl CaseFile {
         let band_text = format!("over a {band_km} km band, {band_minutes} min");
         notes.push(match (&nesting, in_run, &columns) {
             (None, _, _) => "open faces: none".into(),
-            (Some(_), Some(_), _) => {
+            (Some(_), Some((parent, _)), _) if parent.summary().same_mesh => {
                 format!("open faces: nested in the whole run's u, v, T, S {band_text}")
             }
+            (Some(_), Some(_), _) => format!(
+                "open faces: nested in the run's u, v, T, S at this grid's layer depths \
+                 {band_text}"
+            ),
             (Some(_), None, Some(_)) => {
                 format!("open faces: nested in the parent's u, v, T, S {band_text}")
             }
@@ -378,6 +429,8 @@ impl CaseFile {
             resumed.as_ref(),
         )?;
         let field_every = 60.0 * case.output.interval_minutes;
+        // The steps land on the regions' frames too
+        let frame_every = 60.0 * case.output.frame_interval();
         let station_every = 60.0 * case.output.station_interval();
         let mut q = SWESolution2D::new(ne, nn);
         let barotropic = |s: &Solution3D, q: &mut SWESolution2D| {
@@ -460,6 +513,7 @@ impl CaseFile {
                 if first && field_time && !output.snapshot_continued {
                     output.write_snapshot_3d(t, view.full())?;
                 }
+                output.write_regions_3d(t, t >= t_end - 1e-6, first, view)?;
                 if on_field {
                     let s = view.full();
                     barotropic(s, &mut q);
@@ -501,7 +555,7 @@ impl CaseFile {
                 let mut sim = Simulation3D::new(physics, integrator)
                     .with_cfl(d.cfl())
                     .with_dt_max(d.dt_max_s)
-                    .with_landing_interval(field_every);
+                    .with_landing_interval(frame_every);
                 let result =
                     sim.run_with_context_callback(&mut state, t_start, t_end, |s, t, context| {
                         on_step(&mut &*s, t, &|s| context.physics.tracer_ranges(s), &|s| {
@@ -525,7 +579,7 @@ impl CaseFile {
                 let run = DeviceRun3D {
                     cfl: d.cfl(),
                     dt_max: d.dt_max_s,
-                    landing_interval: field_every,
+                    landing_interval: frame_every,
                     span: (t_start, t_end),
                 };
                 let physics = &physics;
@@ -618,6 +672,79 @@ impl CaseFile {
             notes,
         })
     }
+}
+
+/// Start `state` from the parent run's state at time 0 (`start`:
+/// [`RunParent::whole`]): at every node whose column is at least `thin`
+/// deep under the run's level, its η, ū and v̄, and its u, v, T and S at the
+/// layer depths of `sigma` where it has columns (the velocity's depth mean
+/// moved to ū, v̄: the profile is taken at another grid's depths); without
+/// columns there (a 2D run, or dry in it) a depth-uniform current under the
+/// tracers `state` has. A thinner column takes the level, at rest. Returns
+/// the number of nodes started and, per node, whether it took columns.
+fn start_from_run(
+    start: &RunParent,
+    mesh: &crate::mesh::Mesh2D,
+    ops: &crate::operators::DGOperators2D,
+    sigma: &SigmaGrid,
+    bed: &[f64],
+    thin: f64,
+    state: &mut Solution3D,
+) -> (usize, Vec<bool>) {
+    let (nn, nl) = (ops.n_nodes, sigma.n_levels());
+    let (mut u, mut v, mut temp, mut salt) =
+        (vec![0.0; nl], vec![0.0; nl], vec![0.0; nl], vec![0.0; nl]);
+    let (mut started, mut with_columns) = (0, vec![false; bed.len()]);
+    for (idx, &b) in bed.iter().enumerate() {
+        let Some((eta, (ubar, vbar))) = start.state_at(idx, 0.0, b) else {
+            continue;
+        };
+        let column = idx * nl..(idx + 1) * nl;
+        state.eta.data[idx] = eta.max(b);
+        if eta - b < thin {
+            state.ubar.data[idx] = 0.0;
+            state.vbar.data[idx] = 0.0;
+            state.u[column.clone()].fill(0.0);
+            state.v[column].fill(0.0);
+            continue;
+        }
+        started += 1;
+        state.ubar.data[idx] = ubar;
+        state.vbar.data[idx] = vbar;
+        let (k, i) = (idx / nn, idx % nn);
+        let [x, y] =
+            mesh.reference_to_physical(ElementIndex::new(k), ops.nodes_r[i], ops.nodes_s[i]);
+        let ctx = ColumnContext3D {
+            time: 0.0,
+            node: idx,
+            position: (x, y),
+            bed: b,
+            eta,
+        };
+        let out = ParentColumn {
+            u: &mut u,
+            v: &mut v,
+            temp: &mut temp,
+            salt: &mut salt,
+        };
+        if start.column(&ctx, sigma, out) {
+            with_columns[idx] = true;
+            let (du, dv) = (
+                ubar - sigma.depth_average(&u),
+                vbar - sigma.depth_average(&v),
+            );
+            for l in 0..nl {
+                state.u[idx * nl + l] = u[l] + du;
+                state.v[idx * nl + l] = v[l] + dv;
+            }
+            state.temp[column.clone()].copy_from_slice(&temp);
+            state.salt[column].copy_from_slice(&salt);
+        } else {
+            state.u[column.clone()].fill(ubar);
+            state.v[column].fill(vbar);
+        }
+    }
+    (started, with_columns)
 }
 
 /// What a 3D run leaves for its report, on the CPU or a device.

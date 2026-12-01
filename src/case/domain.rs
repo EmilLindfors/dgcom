@@ -14,19 +14,20 @@
 //! (`Probe2D::in_open_water`), their current where the bed is that deep
 //! (`Probe2D::nearest_at_depth`).
 
+use std::path::Path;
 use std::sync::Arc;
 
 use super::patch::{DomainPatch, WholeMesh};
 use super::schema::{
     AtlasCorrection, AtmosphereSection, BathymetrySection, BedFor3D, BoundarySection, Case,
-    FarmSection, GaugeCorrection, MeshSection, Nesting, RasterKind, RiversSection, Sampling,
-    SideTag, Slopes3D, Station,
+    FarmSection, GaugeCorrection, MeshSection, Nesting, RasterKind, RiversSection, RunNesting,
+    Sampling, SideTag, Slopes3D, Station,
 };
 use super::{CaseError, CaseFile};
 use crate::analysis::{GaugeRecord, HarmonicAnalysis, TideGaugeStation};
 use crate::boundary::{
     BoundaryCoverage, GaugeAdjustment, NestingOptions, OceanModelState, ParentDatum,
-    ParentSeries2D, RunParent, TidalAtlas,
+    ParentSeries2D, RunChild, RunNestOptions, RunParent, SameMesh, TidalAtlas,
 };
 use crate::io::{
     AtmosphereReader, BedRaster, CoastlineData, CoordinateProjection, GeoBoundingBox,
@@ -91,9 +92,13 @@ pub struct Domain {
     pub rivers: Option<RiverSources>,
     /// `[mesh.patch]`: what was cut out of the whole mesh
     pub patch: Option<DomainPatch>,
-    /// `mesh.patch.whole_run`: the whole run's state at the patch's open
-    /// faces and band
+    /// Nested in a dgcom run (`[boundary.run]`, or a patch's
+    /// `mesh.patch.whole_run`): that run's state at the nested open faces
+    /// and their band
     pub run_parent: Option<RunParent>,
+    /// The parent run's state at the start at every node, of a run that
+    /// starts from it (`boundary.run.start = "run"`; not a resumed run)
+    pub run_start: Option<RunParent>,
     /// What was done to build it, line by line, for a log
     pub notes: Vec<String>,
 }
@@ -340,45 +345,83 @@ impl CaseFile {
                 )));
             }
         }
-        // Nested in the whole run's snapshots, from the restart's time (or
-        // the start) to the end
-        let run_parent = match (in_run, &patch) {
-            (Some(path), Some(cut)) => {
-                let spec = case.mesh.patch.as_ref().expect("a patch");
-                let path = self.resolve(path);
+        // Nested in a dgcom run's snapshots (a patch in its whole run, or
+        // `[boundary.run]`), from the restart's time (or the start) to the
+        // end
+        let mut run_start = None;
+        let nested_faces = |nest: &RunNesting| match &nest.tags {
+            None => true,
+            Some(tags) => tags.iter().any(|t| open_tags.contains(t)),
+        };
+        let run_parent = match case.run_nesting().filter(|nest| nested_faces(nest)) {
+            Some(nest) => {
+                let path = self.resolve(&nest.file);
+                let key = match nest.tags {
+                    None => "mesh.patch.whole_run",
+                    Some(_) => "boundary.run.file",
+                };
                 let t_start = match self.resume_path() {
                     Some(restart) => crate::io::restart_time(&restart)
                         .map_err(|e| CaseError::Io(format!("{}: {e}", restart.display())))?,
                     None => 0.0,
                 };
                 let t_end = 3600.0 * case.run.duration_hours;
-                let tags: Vec<_> = open_tags.iter().map(|t| t.boundary_tag()).collect();
-                let parent = RunParent::new(
-                    &path,
-                    &mesh,
-                    &ops,
-                    &cut.whole_elements,
-                    &tags,
-                    (1000.0 * spec.band_km, SpongeProfile::Cosine),
-                    (t_start, t_end),
-                )
-                .map_err(|e| {
-                    CaseError::Invalid(format!("mesh.patch.whole_run {}: {e}", path.display()))
-                })?;
-                let (frames, first, last) = parent.frames();
-                notes.push(format!(
-                    "patch: nested in the whole run's snapshots {}: {frames} frames over \
-                     {:.3}–{:.3} h at {} nodes (its open faces and a {} km band, {} min)",
-                    path.display(),
-                    first / 3600.0,
-                    last / 3600.0,
-                    parent.n_slots(),
-                    spec.band_km,
-                    spec.band_minutes
-                ));
+                // Every open face of a patch in its whole run; else the
+                // tags of the `[boundary.run]` entries the mesh has (a
+                // patch's cut can leave them out)
+                let tags: Vec<_> = match &nest.tags {
+                    None => open_tags.iter().map(|t| t.boundary_tag()).collect(),
+                    Some(tags) => tags
+                        .iter()
+                        .filter(|t| open_tags.contains(t))
+                        .map(|t| t.boundary_tag())
+                        .collect(),
+                };
+                let child = RunChild {
+                    mesh: &mesh,
+                    ops: &ops,
+                    bed: &bathymetry.data,
+                    whole_elements: patch.as_ref().map(|cut| cut.whole_elements.as_slice()),
+                    projection,
+                    clock: case.clock()?,
+                };
+                let options = RunNestOptions {
+                    band: (1000.0 * nest.band_km, SpongeProfile::Cosine),
+                    same_mesh: match nest.tags {
+                        None => SameMesh::Required,
+                        Some(_) => SameMesh::IfSo,
+                    },
+                    max_gap: 1000.0 * nest.max_gap_km,
+                    transport_scaling: (nest.transport_scaling > 1.0)
+                        .then_some(nest.transport_scaling),
+                    ramp: 3600.0 * nest.ramp_hours,
+                    ..RunNestOptions::default()
+                };
+                let parent = RunParent::new(&path, &child, &tags, &options, (t_start, t_end))
+                    .map_err(|e| CaseError::Invalid(format!("{key} {}: {e}", path.display())))?;
+                notes.extend(run_nest_notes(&parent, &path, &nest));
+                // The state it starts from, unless it resumes a restart
+                if nest.from_run && self.resume_path().is_none() {
+                    let start =
+                        RunParent::whole(&path, &child, &options, t_start).map_err(|e| {
+                            CaseError::Invalid(format!("{key} {}: {e}", path.display()))
+                        })?;
+                    let s = start.summary();
+                    notes.push(format!(
+                        "starts from the run's state at {:.3} h, at {} nodes ({} outside its \
+                         mesh by at most {:.0} m; {} where it is dry take the nearest wet \
+                         node's level, at rest)",
+                        t_start / 3600.0,
+                        s.slots,
+                        s.outside,
+                        s.largest_gap,
+                        s.dry
+                    ));
+                    run_start = Some(start);
+                }
                 Some(parent)
             }
-            _ => None,
+            None => None,
         };
         // A patch's stations: placed on the whole mesh, kept where they fall
         // in it
@@ -466,6 +509,7 @@ impl CaseFile {
             rivers: None,
             patch,
             run_parent,
+            run_start,
             notes,
         };
         if let Some(farm) = &case.farm {
@@ -1728,6 +1772,74 @@ fn read_parent(path: &std::path::Path, _profiles: bool) -> Result<OceanModelRead
          (on by default)",
         path.display()
     )))
+}
+
+/// What nesting in the run of `path` found, for the notes.
+fn run_nest_notes(parent: &RunParent, path: &Path, nest: &RunNesting) -> Vec<String> {
+    let s = parent.summary();
+    let band = format!(
+        "{} nodes (its open faces and a {} km band, {} min)",
+        s.slots, nest.band_km, nest.band_minutes
+    );
+    let hours = format!("{:.3}–{:.3} h", s.first / 3600.0, s.last / 3600.0);
+    if s.same_mesh {
+        return vec![format!(
+            "patch: nested in the whole run's snapshots {}: {} frames over {hours} at {band}",
+            path.display(),
+            s.frames
+        )];
+    }
+    let mut notes = vec![format!(
+        "nested in the run's snapshots {}: {} frames over {hours} of this run's time{} at \
+         {band}, the run's polynomial at this mesh's nodes{}{}",
+        path.display(),
+        s.frames,
+        if s.time_shift == 0.0 {
+            String::new()
+        } else {
+            format!(" ({:+.3} h of the run's)", s.time_shift / 3600.0)
+        },
+        match s.levels {
+            0 => String::new(),
+            n => format!(", its {n} σ-levels at this grid's layer depths"),
+        },
+        if nest.ramp_hours > 0.0 {
+            format!(", ramped from rest over {} h", nest.ramp_hours)
+        } else {
+            String::new()
+        },
+    )];
+    if s.outside > 0 {
+        notes.push(format!(
+            "nested in the run: {} of the {} nodes lie outside its mesh, by at most {:.0} m, and \
+             take its nearest point",
+            s.outside, s.slots, s.largest_gap
+        ));
+    }
+    if s.partly_dry + s.dry > 0 {
+        notes.push(format!(
+            "nested in the run: {} node-frames in an element of the run with a dry node took its \
+             nearest wet node, {} where it was dry the nearest wet node's level at rest (of {})",
+            s.partly_dry,
+            s.dry,
+            s.slots * s.frames
+        ));
+    }
+    if let Some((min, median, max)) = s.depth_ratios {
+        notes.push(format!(
+            "nested in the run: its still-water depth over this bed's at the open faces' nodes \
+             {min:.2}–{max:.2}, median {median:.2}{}",
+            if nest.transport_scaling > 1.0 {
+                format!(
+                    "; its velocity scaled to carry its transport, by at most {}",
+                    nest.transport_scaling
+                )
+            } else {
+                String::new()
+            }
+        ));
+    }
+    notes
 }
 
 /// The longitude/latitude box around a placed mesh, with a margin of 2 % of

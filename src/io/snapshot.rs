@@ -54,6 +54,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+use crate::io::LocalProjection;
 use crate::mesh::{BoundaryTag, ElementFace, Mesh2D, QuadMeshError};
 use crate::operators::DGOperators2D;
 use crate::solver::state::Solution3D;
@@ -130,6 +131,19 @@ impl SnapshotHeader {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Where the run's mesh lies on the Earth, if it was placed: the
+    /// projection of its `projection=local,<lat>,<lon>` metadata.
+    pub fn projection(&self) -> Option<LocalProjection> {
+        let (lat, lon) = self
+            .metadata("projection")?
+            .strip_prefix("local,")?
+            .split_once(',')?;
+        Some(LocalProjection::new(
+            lat.trim().parse().ok()?,
+            lon.trim().parse().ok()?,
+        ))
     }
 
     /// Nodes in a frame.
@@ -449,6 +463,160 @@ impl SnapshotWriter {
         self.out.write_all(&self.bytes)?;
         self.out.flush()?;
         Ok(())
+    }
+}
+
+/// A snapshot file of some of a run's elements: the frames of a region, so
+/// often that a whole run's file would be too large. It is a snapshot file
+/// like any other, of the mesh of the kept elements (the faces to the
+/// dropped ones walls) with their bed, the run's clock, metadata and
+/// σ-grid: a viewer replays it, and a box inside the region nests in it as
+/// in the whole run's file ([`crate::boundary::RunParent`]), with the same
+/// values, since each element keeps its nodes.
+pub struct RegionSnapshotWriter {
+    writer: SnapshotWriter,
+    /// The run's elements in the file, ascending
+    elements: Vec<usize>,
+    n_nodes: usize,
+    eta: Vec<f32>,
+    u: Vec<f32>,
+    v: Vec<f32>,
+    layers: [Vec<f32>; 4],
+}
+
+impl RegionSnapshotWriter {
+    /// A file at `path` of the elements of `mesh` that `keep` holds, of a
+    /// 3D run with `sigma` (its fields [`SOLUTION_3D_FIELDS`]) or a 2D one;
+    /// the rest as [`SnapshotWriter::create`]. `None` if no element is
+    /// kept (no file is written).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(
+        path: impl AsRef<Path>,
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        bathymetry: &[f64],
+        sigma: Option<&SigmaGrid>,
+        clock: Option<&ModelClock>,
+        metadata: &[(&str, &str)],
+        h_min: f64,
+        keep: impl Fn(crate::types::ElementIndex) -> bool,
+    ) -> Result<Option<Self>, SnapshotError> {
+        let (region, elements) = mesh.retain_elements(keep, BoundaryTag::Wall);
+        if elements.is_empty() {
+            return Ok(None);
+        }
+        let n = ops.n_nodes;
+        let bed: Vec<f64> = elements
+            .iter()
+            .flat_map(|&k| bathymetry[k * n..(k + 1) * n].iter().copied())
+            .collect();
+        let writer = SnapshotWriter::create_with(
+            path,
+            &region,
+            ops,
+            &bed,
+            clock,
+            metadata,
+            h_min,
+            SnapshotLayout {
+                surface: &[],
+                levels: sigma.map(|s| (s, &SOLUTION_3D_FIELDS[..])),
+            },
+        )?;
+        Ok(Some(Self::over(writer, elements, n)))
+    }
+
+    /// Continue the region's file at `path` of a stopped run, without its
+    /// frames after `keep_until` ([`SnapshotWriter::append`]); `elements`
+    /// are the run's elements in it, ascending.
+    pub fn append(
+        path: impl AsRef<Path>,
+        keep_until: f64,
+        h_min: f64,
+        elements: Vec<usize>,
+        ops: &DGOperators2D,
+    ) -> Result<Self, SnapshotError> {
+        let writer = SnapshotWriter::append(path, keep_until, h_min)?;
+        if writer.bed.len() != elements.len() * ops.n_nodes {
+            return Err(SnapshotError::Format(format!(
+                "the region's file has {} nodes, the region {} elements of {}",
+                writer.bed.len(),
+                elements.len(),
+                ops.n_nodes
+            )));
+        }
+        Ok(Self::over(writer, elements, ops.n_nodes))
+    }
+
+    fn over(writer: SnapshotWriter, elements: Vec<usize>, n_nodes: usize) -> Self {
+        let n = elements.len() * n_nodes;
+        let layer = n * writer.n_levels;
+        Self {
+            eta: vec![0.0; n],
+            u: vec![0.0; n],
+            v: vec![0.0; n],
+            layers: std::array::from_fn(|_| vec![0.0; layer]),
+            writer,
+            elements,
+            n_nodes,
+        }
+    }
+
+    /// The run's elements in the file, ascending.
+    pub fn elements(&self) -> &[usize] {
+        &self.elements
+    }
+
+    /// A 2D run's frame at `t`: the region's part of `q`, as
+    /// [`SnapshotWriter::write_state`] writes the whole.
+    pub fn write_state(&mut self, t: f64, q: &SWESolution2D) -> Result<(), SnapshotError> {
+        let [h, hu, hv] = &q.data;
+        let n = self.n_nodes;
+        for (e, &k) in self.elements.iter().enumerate() {
+            for i in 0..n {
+                let (from, to) = (k * n + i, e * n + i);
+                let (u, v) =
+                    SWEState2D::new(h[from], hu[from], hv[from]).velocity(self.writer.h_min);
+                self.eta[to] = (h[from] + self.writer.bed[to]) as f32;
+                self.u[to] = u as f32;
+                self.v[to] = v as f32;
+            }
+        }
+        self.writer
+            .write_fields(t, &self.eta, &self.u, &self.v, &[], &[])
+    }
+
+    /// A 3D run's frame at `t`: the region's part of `state`, as
+    /// [`SnapshotWriter::write_solution_3d`] writes the whole.
+    pub fn write_solution_3d(&mut self, t: f64, state: &Solution3D) -> Result<(), SnapshotError> {
+        let (n, nl) = (self.n_nodes, state.n_levels);
+        if nl != self.writer.n_levels {
+            return Err(SnapshotError::Format(format!(
+                "a state on {nl} levels, the region's file has {}",
+                self.writer.n_levels
+            )));
+        }
+        for (e, &k) in self.elements.iter().enumerate() {
+            let (from, to) = (k * n, e * n);
+            for i in 0..n {
+                self.eta[to + i] = state.eta.data[from + i] as f32;
+                self.u[to + i] = state.ubar.data[from + i] as f32;
+                self.v[to + i] = state.vbar.data[from + i] as f32;
+            }
+            let (from, to, len) = (from * nl, to * nl, n * nl);
+            for (out, field) in
+                self.layers
+                    .iter_mut()
+                    .zip([&state.u, &state.v, &state.temp, &state.salt])
+            {
+                for (o, &x) in out[to..to + len].iter_mut().zip(&field[from..from + len]) {
+                    *o = x as f32;
+                }
+            }
+        }
+        let [a, b, c, d] = &self.layers;
+        self.writer
+            .write_fields(t, &self.eta, &self.u, &self.v, &[], &[a, b, c, d])
     }
 }
 
