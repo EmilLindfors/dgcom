@@ -19,6 +19,12 @@
 //! the bed up to it across a whole pixel at every coast, which closes narrow
 //! sounds at 1 km resolution (it cut M2 at Mausund to 0.6 of the gauge's).
 //!
+//! An elevation model can carry a finer model of the land near its coast
+//! ([`BedRaster::with_fine_land`]: Kartverket's 1 m level, lidar land over a
+//! flat sea): inside it the coast and the land are the fine model's, and its
+//! sea is the coarse model's sea bed, extended under the coarse land where
+//! the fine model has water.
+//!
 //! [`crate::mesh::Bathymetry2D::from_raster`] projects a raster onto the
 //! element nodes ([`crate::mesh::Bathymetry2D::project`]), which does not
 //! alias it where elements are coarser than the pixels.
@@ -43,6 +49,30 @@ pub struct BedRaster {
     height: usize,
     bbox: GeoBoundingBox,
     land: Option<LandMask>,
+    /// A finer elevation model over part of the raster, which the
+    /// elevation is read from inside its extent ([`Self::with_fine_land`])
+    fine: Option<Box<BedRaster>>,
+}
+
+/// What [`BedRaster::with_fine_land`] did, for the run's log.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FineLand {
+    /// The fine model's pixels inside the raster
+    pub pixels: usize,
+    /// … of them land (above 0)
+    pub land: usize,
+    /// Its water where the coarse model has land, given the coarse sea bed
+    /// extended under that land
+    pub water_on_coarse_land: usize,
+    /// Its land where the coarse model has water
+    pub land_on_coarse_water: usize,
+    /// Its water with no coarse sea to extend (a pool inside the coarse
+    /// land): left at the coarse land's elevation, so land
+    pub water_left_dry: usize,
+    /// Its pixels with no data, which keep the coarse model's elevation
+    pub no_data: usize,
+    /// The fine model's pixel size (m, the shorter side)
+    pub pixel_size: f64,
 }
 
 /// The whole pixels of a raster touched by a window.
@@ -91,7 +121,7 @@ impl Crop {
 
     /// `value(row, col)` of every pixel in the crop, row-major (source
     /// raster indices).
-    fn values(&self, value: impl Fn(usize, usize) -> f64) -> Vec<f64> {
+    fn values(&self, mut value: impl FnMut(usize, usize) -> f64) -> Vec<f64> {
         self.rows
             .clone()
             .flat_map(|row| self.cols.clone().map(move |col| (row, col)))
@@ -146,6 +176,7 @@ impl BedRaster {
             height,
             bbox,
             land: None,
+            fine: None,
         }
     }
 
@@ -440,6 +471,166 @@ impl BedRaster {
     /// pixel to, so that a correction never moves the coast.
     pub const SHALLOWEST_SOUNDED: f64 = 1.0;
 
+    /// Take the coast and the land, where `fine` covers this elevation model,
+    /// from `fine`, a finer model of the land: Kartverket's 1 m level of the
+    /// topobathy service (`scripts/kartverket_topobathy.sh` at cells of 40 m
+    /// or less), whose land is lidar heights and whose sea is a flat 0
+    /// except inside surveyed projects. Call it last: the sea it gives is
+    /// this raster's as it stands (holes filled, datum moved, soundings in).
+    ///
+    /// Inside `fine`'s extent the elevation is read from a raster on its
+    /// pixels:
+    /// - its land (above 0) keeps its height, capped at `land_elevation`;
+    /// - its water (0 or below) takes this raster's sea bed, bilinear, with this raster's land pixels around `fine` first filled
+    ///   harmonically from its sea pixels ([`Self::fill_holes`]). Where the
+    ///   fine model has water and this one land, the sea runs on to the fine
+    ///   coast at the depth of the nearby sea pixels rather than ramping up
+    ///   to a land pixel's height across a pixel: at a steep coast the bed
+    ///   then stands at the coast as the chart's contours have it (at
+    ///   Kattholmen the 20 m contour lies 20–40 m off the shore), at a flat
+    ///   one it is shallow there already. Water with no coarse sea pixel to
+    ///   fill from (a pool inside the coarse land) stays at the coarse
+    ///   land's elevation, so land;
+    /// - a pixel with no data keeps this raster's elevation (a fine model
+    ///   whose coverage stops inside its extent does not flood the land
+    ///   beyond it).
+    ///
+    /// The fine model's own depths are not used: the 1 m level has them only
+    /// where a survey was released (finer depths are restricted in Norway),
+    /// in a datum it does not state. Outside `fine` nothing changes.
+    /// [`Self::resolution_over`] gives `fine`'s pixel size for elements over
+    /// it, so the projection onto the nodes resolves its coast.
+    ///
+    /// Returns `None` (and leaves the raster as it is) if `fine` does not
+    /// overlap it; replaces an earlier fine model.
+    pub fn with_fine_land(
+        &mut self,
+        fine: &GeoTiffBathymetry,
+        land_elevation: f64,
+    ) -> Option<FineLand> {
+        let (outer, theirs) = (self.bbox, *fine.bbox());
+        let window = GeoBoundingBox::new(
+            outer.min_lon.max(theirs.min_lon),
+            outer.min_lat.max(theirs.min_lat),
+            outer.max_lon.min(theirs.max_lon),
+            outer.max_lat.min(theirs.max_lat),
+        );
+        if window.min_lon >= window.max_lon || window.min_lat >= window.max_lat {
+            return None;
+        }
+        self.fine = None;
+        let crop = Crop::new(fine, &window);
+
+        // This raster's pixels around the fine model, two beyond it, with
+        // the land filled from the sea
+        let dlon = (outer.max_lon - outer.min_lon) / self.width as f64;
+        let dlat = (outer.max_lat - outer.min_lat) / self.height as f64;
+        let col0 = ((crop.bbox.min_lon - outer.min_lon) / dlon).floor() as isize - 2;
+        let col1 = ((crop.bbox.max_lon - outer.min_lon) / dlon).ceil() as isize + 2;
+        let row0 = ((outer.max_lat - crop.bbox.max_lat) / dlat).floor() as isize - 2;
+        let row1 = ((outer.max_lat - crop.bbox.min_lat) / dlat).ceil() as isize + 2;
+        let clamp = |v: isize, n: usize| v.clamp(0, n as isize) as usize;
+        let (col0, col1) = (clamp(col0, self.width), clamp(col1, self.width));
+        let (row0, row1) = (clamp(row0, self.height), clamp(row1, self.height));
+        let around: Vec<f64> = (row0..row1)
+            .flat_map(|row| (col0..col1).map(move |col| (row, col)))
+            .map(|(row, col)| self.pixel(row, col))
+            .collect();
+        let mut sea = Self::new(
+            GeoBoundingBox::new(
+                outer.min_lon + col0 as f64 * dlon,
+                outer.max_lat - row1 as f64 * dlat,
+                outer.min_lon + col1 as f64 * dlon,
+                outer.max_lat - row0 as f64 * dlat,
+            ),
+            col1 - col0,
+            row1 - row0,
+            around,
+        );
+        sea.fill_holes(|b| b >= 0.0);
+
+        let mut report = FineLand::default();
+        let (w, h) = (crop.width(), crop.height());
+        let (cell_lon, cell_lat) = (
+            (crop.bbox.max_lon - crop.bbox.min_lon) / w as f64,
+            (crop.bbox.max_lat - crop.bbox.min_lat) / h as f64,
+        );
+        let values = crop.values(|row, col| {
+            let lat = theirs.max_lat - (row as f64 + 0.5) * cell_lat;
+            let lon = theirs.min_lon + (col as f64 + 0.5) * cell_lon;
+            let coarse_land = self.is_land(lat, lon);
+            report.pixels += 1;
+            match fine.pixel(row, col) {
+                Some(z) if z > 0.0 => {
+                    report.land += 1;
+                    report.land_on_coarse_water += usize::from(!coarse_land);
+                    z.min(land_elevation)
+                }
+                None => {
+                    report.no_data += 1;
+                    self.elevation(lat, lon)
+                }
+                Some(_) => {
+                    report.water_on_coarse_land += usize::from(coarse_land);
+                    let b = sea.bilinear(lat, lon);
+                    report.water_left_dry += usize::from(b >= 0.0);
+                    b
+                }
+            }
+        });
+        let detail = Self::new(crop.bbox, w, h, values);
+        report.pixel_size = detail.pixel_size();
+        self.fine = Some(Box::new(detail));
+        Some(report)
+    }
+
+    /// The fine model inside whose extent the elevation is read, if any
+    /// ([`Self::with_fine_land`]).
+    fn fine_at(&self, lat: f64, lon: f64) -> Option<&Self> {
+        self.fine.as_deref().filter(|f| {
+            let b = &f.bbox;
+            (b.min_lon..b.max_lon).contains(&lon) && (b.min_lat..b.max_lat).contains(&lat)
+        })
+    }
+
+    /// The length (m) on which the bed varies over `area`: the fine model's
+    /// pixel size where `area` overlaps it ([`Self::with_fine_land`]), else
+    /// [`Self::pixel_size`]. The resolution to hand
+    /// [`crate::mesh::Bathymetry2D::project`] for an element over `area`.
+    pub fn resolution_over(&self, area: &GeoBoundingBox) -> f64 {
+        match self.fine.as_deref() {
+            Some(f)
+                if area.min_lon < f.bbox.max_lon
+                    && area.max_lon > f.bbox.min_lon
+                    && area.min_lat < f.bbox.max_lat
+                    && area.max_lat > f.bbox.min_lat =>
+            {
+                f.pixel_size().min(self.pixel_size())
+            }
+            _ => self.pixel_size(),
+        }
+    }
+
+    /// [`Self::resolution_over`] as a function of an element's vertices in
+    /// mesh coordinates (m) under `projection`, for
+    /// [`crate::mesh::Bathymetry2D::project`].
+    pub fn resolution<'a, P: CoordinateProjection>(
+        &'a self,
+        projection: &'a P,
+    ) -> impl Fn(&[[f64; 2]; 4]) -> f64 + 'a {
+        move |vertices| {
+            let mut area = GeoBoundingBox::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for &[x, y] in vertices {
+                let (lat, lon) = projection.xy_to_geo(x, y);
+                area.min_lon = area.min_lon.min(lon);
+                area.max_lon = area.max_lon.max(lon);
+                area.min_lat = area.min_lat.min(lat);
+                area.max_lat = area.max_lat.max(lat);
+            }
+            self.resolution_over(&area)
+        }
+    }
+
     /// Extent (outer pixel edges).
     pub fn bbox(&self) -> &GeoBoundingBox {
         &self.bbox
@@ -456,20 +647,29 @@ impl BedRaster {
         self.elevation[row * self.width + col]
     }
 
-    /// Bed elevation at a longitude/latitude: the land elevation in a land
-    /// cell of the mask, else bilinear between pixel centres. Points in the
-    /// outer half pixel, or outside the raster, take the value at the
-    /// nearest point of the centres' hull (and of the mask).
+    /// Bed elevation at a longitude/latitude: inside a fine model of the
+    /// land ([`Self::with_fine_land`]) bilinear between its pixel centres;
+    /// else the land elevation in a land cell of the mask, else bilinear
+    /// between pixel centres. Points in the outer half pixel, or outside the
+    /// raster, take the value at the nearest point of the centres' hull (and
+    /// of the mask).
     pub fn elevation(&self, lat: f64, lon: f64) -> f64 {
+        if let Some(fine) = self.fine_at(lat, lon) {
+            return fine.bilinear(lat, lon);
+        }
         match &self.land {
             Some(mask) if self.is_land_cell(mask, lat, lon) => mask.elevation,
             _ => self.bilinear(lat, lon),
         }
     }
 
-    /// Whether `(lat, lon)` is land: in a land cell of the mask, or, for an
+    /// Whether `(lat, lon)` is land: not below mean sea level in a fine
+    /// model of the land, else in a land cell of the mask, or, for an
     /// elevation model, not below mean sea level.
     pub fn is_land(&self, lat: f64, lon: f64) -> bool {
+        if let Some(fine) = self.fine_at(lat, lon) {
+            return fine.bilinear(lat, lon) >= 0.0;
+        }
         match &self.land {
             Some(mask) => self.is_land_cell(mask, lat, lon),
             None => self.bilinear(lat, lon) >= 0.0,
@@ -514,8 +714,8 @@ impl BedRaster {
     }
 
     /// The smaller side (m) of a pixel, or of a mask cell if finer, at the
-    /// raster's central latitude: the resolution to hand
-    /// [`crate::mesh::Bathymetry2D::project`].
+    /// raster's central latitude, not counting a fine model of the land
+    /// ([`Self::resolution_over`] does).
     pub fn pixel_size(&self) -> f64 {
         let (lat, lon) = self.bbox.center();
         let (m_per_deg_lat, m_per_deg_lon) = LocalProjection::new(lat, lon).scale_factors();
@@ -862,5 +1062,155 @@ mod tests {
     #[should_panic(expected = "12 values")]
     fn wrong_size_panics() {
         BedRaster::new(GeoBoundingBox::new(0.0, 0.0, 1.0, 1.0), 3, 3, vec![0.0; 12]);
+    }
+
+    /// 6 × 4 pixels of 0.1° × 0.01° over [8.0, 8.6] × [63.70, 63.74]: land
+    /// (+3 m) west of 8.2° E, the sea 10 m deeper with every column east of
+    /// it (−10 to −40 m).
+    fn coarse_coast() -> BedRaster {
+        let row = [3.0, 3.0, -10.0, -20.0, -30.0, -40.0];
+        let elevation = row.iter().cycle().take(24).copied().collect();
+        BedRaster::new(GeoBoundingBox::new(8.0, 63.70, 8.6, 63.74), 6, 4, elevation)
+    }
+
+    /// A finer model of the land over [8.1, 8.5] × [63.71, 63.73], 0.01° ×
+    /// 0.001° pixels: a flat 0 over the sea, the land at 1.5 m (and 30 m
+    /// on a cliff at 8.10–8.11° E). North of 63.72° N its coast is at
+    /// 8.15° E, 0.05° west of the coarse one; south of it at 8.28° E, east.
+    fn fine_coast() -> GeoTiffBathymetry {
+        let (w, h) = (40, 20);
+        let values: Vec<f32> = (0..h)
+            .flat_map(|row| (0..w).map(move |col| (row, col)))
+            .map(|(row, col)| {
+                let lat = 63.73 - (row as f64 + 0.5) * 0.001;
+                let lon = 8.1 + (col as f64 + 0.5) * 0.01;
+                let coast = if lat > 63.72 { 8.15 } else { 8.28 };
+                match (lon < coast, col) {
+                    (true, 0) => 30.0,
+                    (true, _) => 1.5,
+                    (false, _) => 0.0,
+                }
+            })
+            .collect();
+        GeoTiffBathymetry::from_pixels(
+            GeoBoundingBox::new(8.1, 63.71, 8.5, 63.73),
+            w,
+            h,
+            &values,
+            -9999.0,
+        )
+    }
+
+    /// Where the fine model reaches, the coast and the land are its own and
+    /// its water has the coarse sea bed, run on under the coarse land to its
+    /// coast; elsewhere nothing changes.
+    #[test]
+    fn a_fine_land_model_moves_the_coast_where_it_reaches() {
+        let before = coarse_coast();
+        let mut r = coarse_coast();
+        let report = r.with_fine_land(&fine_coast(), 5.0).unwrap();
+
+        // North: the fine coast lies west of the coarse one (its bilinear
+        // 0 m line, 8.173° E). Its water on the coarse land takes the sea bed
+        // next to it (−10 m, the only sea the coarse land is filled from),
+        // not a ramp up to +3 m
+        assert!(before.is_land(63.725, 8.165) && before.elevation(63.725, 8.165) > 1.0);
+        assert!(!r.is_land(63.725, 8.165));
+        let run_on = r.elevation(63.725, 8.165);
+        assert!((run_on + 10.0).abs() < 0.01, "{run_on}");
+        assert!(r.is_land(63.725, 8.12));
+        // South: it lies east of the coarse one, and its land keeps its height
+        assert!(!before.is_land(63.7155, 8.255));
+        assert!((r.elevation(63.7155, 8.255) - 1.5).abs() < 1e-9);
+        // … capped at the land elevation
+        assert!((r.elevation(63.7155, 8.105) - 5.0).abs() < 1e-9);
+        // Its water away from the coarse land is the coarse sea bed
+        for (lat, lon) in [(63.7155, 8.355), (63.7255, 8.425)] {
+            assert!((r.elevation(lat, lon) - before.elevation(lat, lon)).abs() < 1e-9);
+        }
+        // Outside the fine model nothing changes
+        for (lat, lon) in [(63.735, 8.05), (63.705, 8.55), (63.735, 8.45)] {
+            assert_eq!(r.elevation(lat, lon), before.elevation(lat, lon));
+            assert_eq!(r.is_land(lat, lon), before.is_land(lat, lon));
+        }
+
+        assert_eq!(report.pixels, 800);
+        // North 10 rows × 5 land columns, south 10 × 18
+        assert_eq!(report.land, 10 * 5 + 10 * 18);
+        // North: the columns between 8.15 and the coarse 0 m line at 8.173
+        // (2); south: from it to 8.28 (11)
+        assert_eq!(report.water_on_coarse_land, 10 * 2);
+        assert_eq!(report.land_on_coarse_water, 10 * 11);
+        assert_eq!(report.water_left_dry, 0);
+        assert_eq!(report.no_data, 0);
+
+        // The resolution is the fine model's over it, the coarse one's away
+        let over = |w, s, e, n| r.resolution_over(&GeoBoundingBox::new(w, s, e, n));
+        let fine = over(8.30, 63.715, 8.31, 63.716);
+        assert!((fine - 111.0).abs() < 1.0, "{fine}");
+        assert_eq!(over(8.51, 63.735, 8.59, 63.739), r.pixel_size());
+        assert!((r.pixel_size() - 1113.0).abs() < 5.0);
+    }
+
+    /// Water of the fine model with no coarse sea around to run on from (a
+    /// pool in the coarse land) stays at the coarse land's elevation, so
+    /// land; a fine model beside the raster changes nothing.
+    #[test]
+    fn fine_water_without_coarse_sea_stays_land() {
+        let land = || BedRaster::new(GeoBoundingBox::new(8.0, 63.70, 8.6, 63.74), 6, 4, vec![3.0; 24]);
+        let mut r = land();
+        let report = r.with_fine_land(&fine_coast(), 5.0).unwrap();
+        assert_eq!(report.water_left_dry, report.pixels - report.land);
+        assert!(r.is_land(63.725, 8.45));
+        assert!((r.elevation(63.725, 8.45) - 3.0).abs() < 1e-9);
+
+        let mut away = land();
+        let elsewhere = GeoTiffBathymetry::from_pixels(
+            GeoBoundingBox::new(9.0, 63.71, 9.1, 63.72),
+            2,
+            2,
+            &[1.0; 4],
+            -9999.0,
+        );
+        assert!(away.with_fine_land(&elsewhere, 5.0).is_none());
+        assert!(away.fine.is_none());
+    }
+
+    /// A pixel of the fine model with no data keeps the coarse model's
+    /// elevation: a fine model whose coverage stops inside its extent does
+    /// not flood the coarse land beyond it, nor move its sea.
+    #[test]
+    fn fine_pixels_without_data_keep_the_coarse_elevation() {
+        let before = coarse_coast();
+        let full = fine_coast();
+        let gap = |col: usize| col < 3 || (30..33).contains(&col);
+        let values: Vec<f32> = (0..20)
+            .flat_map(|row| (0..40).map(move |col| (row, col)))
+            .map(|(row, col)| match gap(col) {
+                true => -9999.0,
+                false => full.pixel(row, col).unwrap() as f32,
+            })
+            .collect();
+        let gappy = GeoTiffBathymetry::from_pixels(
+            GeoBoundingBox::new(8.1, 63.71, 8.5, 63.73),
+            40,
+            20,
+            &values,
+            -9999.0,
+        );
+        let mut r = coarse_coast();
+        let report = r.with_fine_land(&gappy, 5.0).unwrap();
+        assert_eq!(report.pixels, 800);
+        assert_eq!(report.no_data, 20 * 6);
+        // The coarse land under the gap stays land at its height (3 m), in
+        // the north and the south
+        for lat in [63.712, 63.725] {
+            assert!(r.is_land(lat, 8.115));
+            let (now, was) = (r.elevation(lat, 8.115), before.elevation(lat, 8.115));
+            assert!((now - was).abs() < 1e-9, "{now} {was}");
+        }
+        // The coarse sea under the gap stays the coarse sea
+        let (now, was) = (r.elevation(63.72, 8.415), before.elevation(63.72, 8.415));
+        assert!((now - was).abs() < 1e-9, "{now} {was}");
     }
 }

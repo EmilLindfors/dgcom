@@ -17,6 +17,11 @@ examples/froya_real_data.rs (`mesh=`).
 
 1. Land is where the model is above 0 m. Water not connected to the edge of
    the box (lakes, and sea pockets cut off at this resolution) becomes land.
+   With `fine_land=<file>`, a finer model of the land (Kartverket's 1 m
+   level from scripts/kartverket_topobathy.sh at cells of 40 m or less:
+   lidar land over a flat 0) takes the place of the model's land inside its
+   extent, as `[bathymetry.raster.fine_land]` does for the bed (the same
+   file there, or the coast and the bed disagree).
 2. Land features narrower than `min_land` (m) are removed (an opening of the
    land polygons: erode, then dilate): skerries and thin points the mesh
    cannot resolve. They stay in the bed as shoals, which the wet/dry scheme
@@ -60,6 +65,12 @@ examples/froya_real_data.rs (`mesh=`).
    passes.
 5. Boundary curves on the box are the physical group "open", the rest
    "coast"; the water is "water".
+6. Every quad is checked: one folded over its neighbours stops the script.
+   Gmsh's quad algorithm (`algorithm=8`, Frontal-Delaunay for quads, the
+   default) folded a triangle 10 km from Kattholmen in the Mausund box with
+   `fine_land=` (the coast's nodes all moved along the ring, whatever the
+   smoothing, recombination or size); `algorithm=6` (Frontal-Delaunay)
+   meshed the same geometry cleanly.
 
 Coordinates are the example's local projection (`io::LocalProjection` centred
 on the box), in metres.
@@ -70,7 +81,8 @@ Usage:
         [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat] [farm_size=50] \\
         [farm_radius=1000] [pen=lon,lat] [pen_size=4] [pen_radius=40] [rivers=data/froya_rivers.nc] [river_size=50] [river_radius=1000] \\
         [river_min_water=2·river_size] [keep=lon,lat] [keep_size=25] [keep_radius=1000] \\
-        [keep_min_land=2·keep_size] [keep_min_water=2·keep_size] [keep_min_island=keep_min_land²] \\
+        [keep_min_land=2·keep_size] [keep_min_water=2·keep_size] [keep_min_island=keep_min_land²] \
+        [fine_land=data/kattholmen_topobathy_2m.tif] [algorithm=8] \\
         [recombine_quality=0.3] [smooth=5] [out=data/froya_coast.msh]
 """
 
@@ -96,8 +108,34 @@ def local_projection(lat0, lon0):
     return lambda lon, lat: ((lon - lon0) * per_lon, (lat - lat0) * per_lat)
 
 
-def land_polygons(dem, bbox, project):
+def land_polygons(dem, bbox, project, fine_land=None):
     """Land of the elevation model inside `bbox` as polygons in metres, with
+    unconnected water filled; with `fine_land`, a finer model of the land
+    (`fine_land=`), its land in place of the model's inside its extent,
+    except where it has no data (the model's land stays there, as the
+    case's `[bathymetry.raster.fine_land]` keeps the raster's elevation)."""
+    land = model_land(dem, bbox, project)
+    if fine_land is None:
+        return land
+    with rasterio.open(fine_land) as src:
+        b = src.bounds
+    window = [max(bbox[0], b.left), max(bbox[1], b.bottom), min(bbox[2], b.right), min(bbox[3], b.top)]
+    if window[0] >= window[2] or window[1] >= window[3]:
+        sys.exit(f"fine_land={fine_land} ({b}) does not overlap the box {bbox}")
+    (wx0, wy0), (wx1, wy1) = project(window[0], window[1]), project(window[2], window[3])
+    gaps = no_data(fine_land, window, project)
+    inside = box(wx0, wy0, wx1, wy1).difference(gaps)
+    fine = model_land(fine_land, window, project)
+    print(
+        f"fine land {fine_land} over {window}: land {fine.intersection(inside).area / 1e6:.3f} km², "
+        f"the model's {land.intersection(inside).area / 1e6:.3f} km² there; "
+        f"no data (the model's kept) {gaps.area / 1e6:.3f} km²"
+    )
+    return land.difference(inside).union(fine.intersection(inside))
+
+
+def model_land(dem, bbox, project):
+    """Land of one elevation model inside `bbox` as polygons in metres, with
     unconnected water filled."""
     with rasterio.open(dem) as src:
         window = rasterio.windows.from_bounds(*bbox, transform=src.transform)
@@ -108,9 +146,26 @@ def land_polygons(dem, bbox, project):
     labels, _ = ndimage.label(~land)
     edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
     land |= ~np.isin(labels, edge[edge > 0])
+    return mask_polygons(land, transform, project)
+
+
+def no_data(dem, bbox, project):
+    """The pixels of one elevation model inside `bbox` with no data (its
+    no-data value, not finite, or outside the file) as polygons in metres."""
+    with rasterio.open(dem) as src:
+        window = rasterio.windows.from_bounds(*bbox, transform=src.transform)
+        z = src.read(1, window=window, boundless=True, masked=True)
+        transform = src.window_transform(window)
+    missing = np.ma.getmaskarray(z) | ~np.isfinite(np.ma.getdata(z))
+    return mask_polygons(missing, transform, project)
+
+
+def mask_polygons(mask, transform, project):
+    """The true pixels of `mask` (on the raster grid `transform`) as
+    polygons in metres."""
     polygons = [
         shape(geom)
-        for geom, value in rasterio.features.shapes(land.astype(np.uint8), transform=transform)
+        for geom, value in rasterio.features.shapes(mask.astype(np.uint8), transform=transform)
         if value == 1
     ]
     to_xy = lambda coords: np.column_stack(project(coords[:, 0], coords[:, 1]))
@@ -201,7 +256,9 @@ def main(opts):
     near_keeps = unary_union([shapely.Point(k).buffer(keep_radius) for k in keeps])
 
     opened = lambda w, width: w.buffer(-0.5 * width, quad_segs=2).buffer(0.5 * width, quad_segs=2)
-    raw_land = land_polygons(opts.get("dem", "data/froya_topobathy.tif"), bbox, project)
+    raw_land = land_polygons(
+        opts.get("dem", "data/froya_topobathy.tif"), bbox, project, opts.get("fine_land")
+    )
     # Land narrower than min_land: removed (erode, then dilate the land);
     # near the kept points only land narrower than keep_min_land
     land = opened(raw_land, min_land)
@@ -404,7 +461,7 @@ def main(opts):
     if mesher == "qs":
         gmsh.option.setNumber("Mesh.Algorithm", 11)
     else:
-        gmsh.option.setNumber("Mesh.Algorithm", 8)
+        gmsh.option.setNumber("Mesh.Algorithm", int(opts.get("algorithm", 8)))
         gmsh.option.setNumber("Mesh.RecombineAll", 1)
         gmsh.option.setNumber("Mesh.Smoothing", 5)
         # Blossom (1): subdivision turns any triangle left into quads
