@@ -16,10 +16,11 @@
 # relaxes to them and, in the layers, to the parent's shear, T and S at this
 # grid's layer depths (`[boundary.run]`, `docs/nesting-in-a-run.md`), and
 # the box starts from the parent's state. The parent's ebb comes up along
-# the island's south-east shore, leaves it at the headland 120 m south-west
-# of the frame and crosses the farm; the box follows it (the level's spread
-# across the box within 2 cm of the parent's, `notes/farm.md`, "The pen box
-# nested in a farm-scale run").
+# the island's south-east shore and splits around the farm: a branch of
+# up to 1 m/s follows the island's shore past the north-west pen, the main
+# stream passes east of the farm (`notes/farm.md`, "The headland in the
+# finer model"); the box follows it ("The pen box nested in a farm-scale
+# run").
 #
 # Until 2026-12-01 the box took one NorKyst-800 cell's hourly level and
 # current at every face (`[boundary.series]` with
@@ -30,23 +31,27 @@
 # The bed is the parent's: Kartverket's 50 m topobathy as the parent cuts it
 # (`data/froya_topobathy.tif`), moved from chart datum to mean sea level and
 # kriged to the farms' measured MOM-B depths (24–65 m under the frame, where
-# the raster has 11–46 m). On the box's own 50 m file of the same model
-# (`kattholmen_topobathy_50m.tif`, another pixel grid) the headland lies a
-# pixel elsewhere, and the box then ran the ebb along the island's shore
-# where its parent crosses the farm: a nested box takes its parent's bed
-# inputs.
+# the raster has 11–46 m), with the coast and the land of Kartverket's lidar
+# (its 1 m level at 2 m, `[bathymetry.raster.fine_land]`; the mesh's coast
+# from the same file). Until 2026-12-02 both runs took the 50 m model's
+# coast, which put a headland 45–65 m into the water 120 m south-west of the
+# frame and sent the parent's ebb across the farm: the box then followed it,
+# and on its own 50 m file's coast (another pixel grid) it ran the ebb along
+# the shore instead. A nested box takes its parent's bed inputs.
 #
 # The inputs, fetched once (`notes/farm.md`, "Pen scale"), besides the
 # parent's (`kattholmen_parent.toml`):
 #
 #   ./scripts/fiskeridir_site.sh 14042                                  # data/sites/14042.txt
 #   ./scripts/kartverket_topobathy.sh 8.60 63.84 8.75 63.90 50 data/kattholmen_topobathy_50m.tif
+#   ./scripts/kartverket_topobathy.sh 8.648 63.8575 8.710 63.8845 2 data/kattholmen_topobathy_2m.tif
 #   uv run scripts/farm_survey_depths.py data/kattholmen_topobathy_50m.tif output/farm_depths \
 #       8.60,63.84,8.75,63.90 1.434 5014 && cp output/farm_depths/soundings.csv data/kattholmen_soundings.csv
-#   uv run scripts/gmsh_coastline_mesh.py dem=data/kattholmen_topobathy_50m.tif \
+#   uv run scripts/gmsh_coastline_mesh.py dem=data/froya_topobathy.tif \
+#       fine_land=data/kattholmen_topobathy_2m.tif \
 #       bbox=8.66666,63.86561,8.69134,63.87639 coast=25 far=50 dist=350 min_island=2000 \
 #       farm=8.6790,63.8710 farm_size=10 farm_radius=220 pen=8.67803,63.87221 pen_size=4.5 \
-#       pen_radius=35 out=data/kattholmen_pen.msh
+#       pen_radius=35 out=data/kattholmen_pen_fine.msh
 #
 # The parent's run, then the box's; and both without the farm:
 #
@@ -76,7 +81,7 @@ duration_hours = 13.5            # the flood from low water, then the ebb
 
 [mesh]
 order = 2
-gmsh = "../../data/kattholmen_pen.msh"
+gmsh = "../../data/kattholmen_pen_fine.msh"
 origin = { lat = 63.871, lon = 8.679 }   # the box's centre, the mesh's projection
 
 [bathymetry.raster]
@@ -90,6 +95,8 @@ crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box, as the parent's
 file = "../../data/kattholmen_soundings.csv"
 range_m = 800.0
 noise_m = 3.0
+[bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar
+file = "../../data/kattholmen_topobathy_2m.tif"
 
 [physics]
 coriolis = { latitude = 63.871 }

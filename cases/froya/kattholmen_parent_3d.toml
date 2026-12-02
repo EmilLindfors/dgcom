@@ -1,6 +1,7 @@
 # The parent of the Kattholmen pen box (`kattholmen_pen_3d.toml`), in
 # 3D: the Mausund box (22 x 19 km) on the coastline mesh that keeps
-# Kattholmen island and its neighbours, over the pen box's window.
+# Kattholmen island and its neighbours, on the lidar's coast within 1.5 km
+# of the farm, over the pen box's window.
 #
 # `kattholmen_parent.toml` in 3D: 16 sigma-levels started from NorKyst v3's
 # own columns, with local time steps in the 3D stages and the barotropic
@@ -27,7 +28,7 @@ duration_hours = 26.0            # to 20:00 on the 24th: the box ends 19:30
 
 [mesh]
 order = 2
-gmsh = "../../data/mausund_kattholmen_island.msh"
+gmsh = "../../data/mausund_kattholmen_fine.msh"
 origin = { lat = 63.865, lon = 8.675 }   # the Mausund box's centre
 
 [bathymetry.raster]
@@ -41,6 +42,8 @@ crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box: the filled holes dep
 file = "../../data/kattholmen_soundings.csv"   # the pen box's: the same measured bed
 range_m = 800.0
 noise_m = 3.0
+[bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar
+file = "../../data/kattholmen_topobathy_2m.tif"
 
 [bathymetry.slopes_3d]
 thin_depth_m = 1.0                       # the 3D parent's bed, and the pen box's

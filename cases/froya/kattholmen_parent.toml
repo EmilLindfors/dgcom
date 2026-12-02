@@ -6,13 +6,16 @@
 # coast as it is within 1.3 km of the farm (`keep=`: land down to 50 m wide
 # and islands down to 2,000 m², at 40 m quads, 20 m over the farm), where
 # `mausund_kattholmen.msh` has open water in place of the island 100 m west
-# of the frame; (2) the bed takes the pen box's inputs, the sea part moved
+# of the frame, and takes it within 1.5 km from Kartverket's lidar
+# (`fine_land=`); (2) the bed takes the pen box's inputs, the sea part moved
 # from chart datum to mean sea level and kriged to the farms' measured
-# depths; (3) it runs 2025-08-23 18:00 to 2025-08-24 20:00 UTC, twelve hours
-# before the pen box's start for the island's lee to spin up, nested in
-# NorKyst v3 with its tide corrected at Mausund, and writes a frame every
-# 2 minutes for the box to nest in (`[boundary.run]`,
-# `docs/nesting-in-a-run.md`).
+# depths, and the lidar's coast and land (`[bathymetry.raster.fine_land]`:
+# the 50 m model put a headland 45–65 m into the water south-west of the
+# farm, `notes/farm.md`, "The headland in the finer model"); (3) it runs
+# 2025-08-23 18:00 to 2025-08-24 20:00 UTC, twelve hours before the pen
+# box's start for the island's lee to spin up, nested in NorKyst v3 with
+# its tide corrected at Mausund, and writes a frame every 2 minutes for
+# the box to nest in (`[boundary.run]`, `docs/nesting-in-a-run.md`).
 #
 # The quick test of the nesting only: at this farm a 2D run's depth-mean
 # current is several times a 3D run's (`notes/farm.md`), so the pen is judged
@@ -22,7 +25,8 @@
 #   uv run scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95 \
 #       keep=8.6790,63.8710 keep_radius=1300 keep_size=40 keep_min_land=50 \
 #       keep_min_water=50 keep_min_island=2000 farm=8.6790,63.8710 farm_size=20 \
-#       farm_radius=220 out=data/mausund_kattholmen_island.msh
+#       farm_radius=220 fine_land=data/kattholmen_topobathy_2m.tif algorithm=6 \
+#       out=data/mausund_kattholmen_fine.msh
 #   cargo run --release --example norkyst_nesting_subset -- \
 #       bbox=8.45,63.78,8.90,63.95 start=2025-08-23 hours=48 profiles=1 \
 #       out=data/mausund_norkyst_3d_2025-08-23.nc
@@ -38,7 +42,7 @@ duration_hours = 26.0            # to 20:00 on the 24th: the box ends 19:30
 
 [mesh]
 order = 2
-gmsh = "../../data/mausund_kattholmen_island.msh"
+gmsh = "../../data/mausund_kattholmen_fine.msh"
 origin = { lat = 63.865, lon = 8.675 }   # the Mausund box's centre
 
 [bathymetry.raster]
@@ -52,6 +56,8 @@ crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box: the filled holes dep
 file = "../../data/kattholmen_soundings.csv"   # the pen box's: the same measured bed
 range_m = 800.0
 noise_m = 3.0
+[bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar
+file = "../../data/kattholmen_topobathy_2m.tif"
 
 [bathymetry.slopes_3d]
 thin_depth_m = 1.0                       # the 3D parent's bed, and the pen box's
