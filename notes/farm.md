@@ -325,12 +325,13 @@ Route 2 of the section above, built 2026-11-30 and run to 2026-12-01. How to use
   | NorKyst's cell's centre: mean speed; mean vector | 0.08 m/s; 0.06 towards 91° | 0.16; 0.16 towards 116° |
 
   The ebb splits around the farm (`output/shore/speed_parents_1630.png`): a west branch of 0.8–1.0 m/s along the island's shore past the pen, the main stream east of the farm, and the farm's centre in the slow water between them. The old parent's one stream across the farm ("0.33 m/s towards 30°", F.5 (2)) was the 50 m raster's headland. So the answer to F.5 (1) is the shore: the ebb follows the island and passes the north-west pen.
-- **The pen box on the lidar coast, nested in it (run B).** The box on the lidar coast nested in the new parent, and the pair again without the farm (`farm.drag_share = 0`, `output/shore/run_open_b.sh`), the box's whole tide (06:00–19:30 UTC) on the GPU (190 and 121 min, sharing the card). Against its parent, beside the shipped box against its own:
+- **The pen box on the lidar coast, nested in it (run B).** The box on the lidar coast nested in the new parent, and the pair again without the farm (`farm.drag_share = 0`, `output/shore/run_open_b.sh`), the box's whole tide (06:00–19:30 UTC) on the GPU (190 and 121 min, sharing the card). The parent's run repeated by accident (a queued script of the first launch) reproduced it to the last digit (the gauge's RMSE 0.02788904166237927 both times, 3,379 steps). Against its parent, beside the shipped box against its own:
 
   | | box on the lidar coast (its parent) | shipped box (its parent) |
   |---|---|---|
   | flood, 1–6.5 h: ū RMS apart | 0.031 m/s | 0.037 |
   | ebb, 7–13 h: ū RMS apart | 0.157 m/s | 0.148 |
+  | ebb: ū RMS apart farther than 260 m from the farm's centre | 0.112 m/s | 0.101 |
   | ebb: the flank's largest speed | 1.02 m/s (1.00) | 0.11 (0.08) |
   | ebb: the pen's largest speed | 0.72 m/s (0.69) | 0.21 (0.14) |
   | ebb: the farm's centre, largest speed | 0.24 m/s (0.32) | 0.65 (0.58) |
