@@ -1157,7 +1157,14 @@ mod tests {
     /// land; a fine model beside the raster changes nothing.
     #[test]
     fn fine_water_without_coarse_sea_stays_land() {
-        let land = || BedRaster::new(GeoBoundingBox::new(8.0, 63.70, 8.6, 63.74), 6, 4, vec![3.0; 24]);
+        let land = || {
+            BedRaster::new(
+                GeoBoundingBox::new(8.0, 63.70, 8.6, 63.74),
+                6,
+                4,
+                vec![3.0; 24],
+            )
+        };
         let mut r = land();
         let report = r.with_fine_land(&fine_coast(), 5.0).unwrap();
         assert_eq!(report.water_left_dry, report.pixels - report.land);

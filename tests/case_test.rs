@@ -1531,7 +1531,10 @@ fn a_fine_land_model_moves_the_coast_and_the_bay_stays_at_rest() {
     )
     .unwrap();
     let err = CaseFile::read(&path, &[]).err().unwrap().to_string();
-    assert!(err.contains("fine_land is for a \"topobathy\" raster"), "{err}");
+    assert!(
+        err.contains("fine_land is for a \"topobathy\" raster"),
+        "{err}"
+    );
 }
 
 /// `[bathymetry.raster.soundings]` deepens the bay near a station that
