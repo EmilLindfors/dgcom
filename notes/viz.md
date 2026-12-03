@@ -187,6 +187,75 @@ A static page beside the Bevy viewer for one pen of a pen-scale 3D run (`notes/f
 
 Asked for while the pen box's parent was being meshed: the plots that put the box's mesh beside the parent's (`output/nest/mesh_plot.py`) as a view of the viewer. `viz/src/mesh_lines.rs`: X (Overlays → Mesh) draws every element's four edges on the water as ribbons two pixels wide (the contours' way; they ride the surface and follow the camera's distance; an edge two elements share is drawn once), and `--mesh-of FILE` draws the mesh of another run's snapshot file over them in orange at the water's mean level, each run placed through its own projection (only its edges within half the domain's size around it). For a nested box, `--mesh-of` its parent's file shows the parent's elements under the box's and where the two coasts part (the parent has no lines where it has land): `dg-viz --replay output/nest/pen_nested_3d/kattholmen_pen_nested_3d.dgsnap --mesh-of output/nest/parent_3d/kattholmen_parent_3d_pen.dgsnap` (`output/nest/figs/viewer_mesh.png`). The ribbons are rebuilt when the field changes: 14.8k segments on the pen box, not timed. Not done: the other run's field (its speed or level beside the box's, as `output/nest/speed_maps.py` plots them), which would need its frames read and interpolated as a second playback.
 
+### The farm in Blender (2026-12-03, F.5's pen in a picture)
+
+Asked for 2026-12-03: a more realistic pen and site, with a feed barge, modelled in Blender through its MCP server. Two scripts, so any site file rebuilds it:
+
+- `scripts/blender/site_terrain.py SITE OUT fine.tif coarse.tif soundings=…` (uv): the site in `io::LocalProjection` metres about the frame's centre (`site.json`: frame, cells and grid nodes as `FarmSite::frame_cells`, cage centres, mooring lines with the bed at each anchor, the raft) and `terrain.npz`: lidar land (`data/kattholmen_topobathy_2m.tif`) over the 50 m bed plus the MOM-B stations' residual (Gaussian, 150 m), 4 m within 1.3 km; the 50 m model alone at 25 m out to 7 km. At Kattholmen the soundings take the raster's bed under the cages from 11–46 m to 33–66 m.
+- `scripts/blender/salmon_farm.py` (in Blender: `exec` it and call `build(site_dir)`; headless `blender -b -P … -- build DIR save=FILE.blend`, `-- render CAMS out=DIR`): the pen as one template instanced at each cage centre (two 500 mm pipes, a bracket every 2.5 m with a stanchion, the 160 mm handrail, a walkway, jump-net poles, the net to 20 m and a 12 m cone, ropes, a sinker tube on 16 lines, a weight at the tip, a bird net on a mast from the central float with the feed spreader, two lamps, the dead-fish lift's hose); the mooring as the grid of ropes 7 m down with a plate under a buoy at each node, eight bridles per pen and an anchor line from each edge node (the certificate's four where they leave a node, the rest 4 × the depth long, ending at a rock bolt where they reach the shore: 16 lines); a generic 30 × 13 m barge (silo house with eight hatches, accommodation and control room, mast, crane, railings) at the raft point along its line, a catamaran workboat alongside, eight feed lines from the barge up the grid's middle line to the pens; the terrain; the sea as a box of water that absorbs (red gone in metres) and scatters forward (dark from above, glowing from inside), its waves a bump that fades out by 850 m (at grazing angles bumped normals sent reflection rays under the surface, lighting the islands' flanks past the volume: bright cones under every island); a sky and sun; a school of 16,000 salmon of 0.60–0.78 m in the south-west pen, four individuals of the Procedural Fish add-on's `salmonid/atlantic_salmon` (each one joined mesh, ≈ 50k vertices) instanced by geometry nodes, circling one way at 1.5–17 m. `export_gltf(dir)` writes `pen.glb` (1.1 MB, without the nets) and `barge.glb` (0.3 MB) for a viewer.
+- Sizes from builders' figures where they give them (500 mm pipes, 160 mm handrail, brackets 1.5–2.5 m apart; a 450 t barge is 22 × 12 m, a 400 t one 31.5 × 12 m); heights above the water no sheet gives are guesses, flagged in `PEN`. The frame's grid depth (7 m) and the certificate's missing anchor lines are typical, not Kattholmen's.
+- Cycles on the RTX 4060 (OptiX): a 960 × 540 preview at 48 samples in 3 s above water, 32 s underwater (the volume and the fish). Outputs (git-ignored): `output/blender/kattholmen/` (`kattholmen.blend` 59 MB, `renders/`, `gltf/`).
+- Found on the way: the viewer's frame (`site.rs`) floats pipes along the frame's sides and between its cells; a Norwegian grid is ropes 5–10 m down with a buoy over each coupling plate, so on the surface there are only the buoys (Parked below).
+
+#### The nets in the run's currents (2026-12-03)
+
+Asked for the same day: the pens animated, to show how the currents move them. The nets now hang in a run's currents, quasi-statically, frame by frame, and the Blender model plays them with the run's tide.
+
+- **The currents:** `examples/pen_currents.rs <run> <out>` samples a 3D run's snapshot around each cage (`cage=` metadata) on a 3 m grid out to 9 m past the net, every 2 m down to twice the net's depth, per frame (NumPy arrays and `currents.json`). It reads columns with `analysis::VelocityColumn`, `NetExchange`'s column made public (the element polynomial at the layer centres, linear in depth between them; also the surface η). On `output/shore/runs/pen_3d_fine` (the pen box nested in the lidar-coast parent, 13.5 h from 06:00 UTC on 24 Aug 2025): 82 frames, 8 pens, 69 MB, in under a second.
+- **The nets:** `scripts/blender/net_motion.py` (numpy; runs in Blender too). Each pen is a cable net found by dynamic relaxation (Barnes 1999) with kinetic damping:
+  - netting bars on 64 meridians and 30 rings (tension only, 1 % in compression so folds stay smooth), the 16 vertical ropes and two hoop ropes;
+  - the sinker tube, as a ring of bars with a rotation-free discrete bending term (EI of a 315 mm SDR11 pipe), on 16 chains from the collar;
+  - the lines from the wall's bottom to the tube, and the weight under the cone.
+
+  Loads:
+  - weights in water: tube 60 kg/m, netting 0.08 kg/m², weight 300 kg. These are typical figures, not Kattholmen's.
+  - Løland's drag on each panel at the run's current there, the coefficient the run itself took out of the water (`cage.rs`), with no lift, as in the run;
+  - cross-flow drag on the tube.
+
+  Each solved frame is relaxed from the previous one: 2500 steps, or until no free node has 2 N left. Every third video frame is solved, and Blender's Mesh Cache interpolates between them. Nodes are held 0.3 m over the bed under the pen's centre.
+- **The check** (`net_motion.py check`): one pen in a uniform current, from still water (47,182 m³ in the net; the drawn 46,417, the weight pulls the cone into a steeper funnel).
+
+  | current (m/s) | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 0.7 |
+  |---|---|---|---|---|---|---|
+  | volume kept | 0.98 | 0.95 | 0.89 | 0.80 | 0.70 | 0.52 |
+  | tube downstream / up (m) | 0.8 / 0.0 | 3.1 / 0.2 | 6.3 / 0.9 | 9.5 / 2.2 | 12.2 / 4.0 | 15.7 / 7.2 |
+  | drag (kN) | 6 | 24 | 52 | 86 | 123 | 199 |
+
+  - At 0.5 m/s the drag is the undeformed netting's ½ρ U² R d (2π·0.04 + 4c) ≈ 112 kN plus the tube's 10.
+  - Lader et al. (2008, Aquacult. Eng. 38, full-scale) estimated 20 % of the volume lost at 0.13 m/s at Varaldsøy, which had lighter weighting. A 60 kg/m tube holds the net better, so the losses here are on the low side, and the tube's weight is the assumption that sets them.
+  - Two numerical points found on the way:
+    - Fictitious masses of 0.6 Σk (Barnes's bound with little margin) were unstable with the tension-only bars; 1.2 Σk is stable.
+    - Second-neighbour bars do not give a near-straight ring any bending stiffness: the tube sagged 0.5 m between chains like a cable until the bending term (6 cm now, about a beam's).
+  - Convergence on the strongest ebb hour: 2500 steps leave the slack folds within 0.8 m (99th percentile) of a 15,000-step relaxation, and the volume within 0.3 %.
+- **In Blender:**
+  - `build(site_dir, motion=DIR)` leaves the moving parts out of the pen template (`build_pen(moving=True)`: the net under the water, the ropes and sinker, the lift's hose). It draws them per pen with a Mesh Cache modifier on each part's PC2 file, the lines through a "Lines to tubes" node group, and hangs everything afloat from an empty `Tide` keyed at the run's mean η.
+  - Blender's PC2 reader ignores the header's start and sampling: a frame reads sample `frame·scale − frame_start`, so both are `1/every`.
+  - In Blender 5.2 geometry-node inputs are `mod.properties.inputs.<identifier>.value`, and Curve to Mesh no longer scales the profile by the curve's radius (the ropes came out 1 m thick).
+  - `Cam nets` sits under water west of the western column's two northern pens, across the shore current. Its water is cleared 30× (`CLARITY`): at the coastal clarity of the other shots the nets fade out within about 10 m, and the camera is 80 m from them.
+  - `-- animate nets out=DIR` renders headless. `scripts/blender/motion_video.py` writes the frames as an mp4, overlaid with:
+    - the local time and the tide;
+    - a plan of the farm: each pen's current (mean over the net) and the volume it has lost, in the dataviz skill's sequential blue on its dark surface;
+    - the camera's wedge and the island's shore;
+    - the volume kept at each pen in the picture.
+  - Cycles on the RTX 4060: 9 s a frame at 1280 × 720 with 32 samples, against 16 s with 64 and no visible difference after the denoiser. Persistent data saves under 1 s. The 600 frames take 1.5 h.
+  - The video (git-ignored): `output/blender/kattholmen/kattholmen_nets.mp4`, 24 s at 1,875× (1280 × 720, 25 fps, 29 MB), from `Cam nets` on pens 1 and 3. Rendered 2026-12-03 in 1 h 36 min headless beside a keep-awake script; the overlay and encoding take 27 s.
+- **Kattholmen over 12.5 h** (`pen_3d_fine`, 07:00–19:30 UTC on 24 Aug 2025, 201 solved samples, 26 s each for the 8 pens; 186 stopped at the step cap, within the convergence check above). The ebb along the island's shore moves the western column. The eastern pens barely move.
+
+  | pen | 1 (NW) | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+  |---|---|---|---|---|---|---|---|---|
+  | volume kept, least | 0.65 | 0.91 | 0.69 | 0.95 | 0.90 | 0.96 | 0.96 | 0.92 |
+  | at (h) | 10.5 | 10.2 | 10.5 | 10.6 | 7.5 | 6.3 | 5.7 | 6.3 |
+  | current then (m/s, mean over the net) | 0.64 | 0.25 | 0.58 | 0.14 | 0.19 | 0.16 | 0.15 | 0.27 |
+  | drag, most (kN) | 135 | 36 | 126 | 19 | 31 | 16 | 12 | 31 |
+  | tube moved, most (m) | 12.8 | 4.5 | 10.8 | 2.6 | 3.4 | 1.9 | 1.6 | 4.0 |
+
+  The drag on the deformed nets against the nets in their still shape in the same currents, which is the run's assumption:
+  - pens 1 and 3 at the ebb's peak: 0.68 and 0.70 (135 kN against 198, 126 against 181);
+  - pens 1 and 3, mean while the still shape takes over 20 kN: 0.76 and 0.82;
+  - the farm's impulse over the window: 0.82.
+
+  The currents are the run's, made with the still shape's drag. A coupled run would let more water through the western pens, so these ratios are a first estimate (Parked in `notes/farm.md`).
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -213,8 +282,13 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.3** The photo view costs ≈ 15 ms a frame over the chart view (21.6 against 5.4 ms at 4000 × 2250 on an RTX 4060 Laptop, `dg-viz --frame-times`): bake the waves into a tiled height/slope texture once per frame if a slower GPU or more waves need it. Make the wave-group noise periodic over the hourly `misc.z` wrap.
 - **F.3** Reflections of land, cages and frame (SSR or a planar reflection) and shadows for low sun; shallow-water optics (caustics, bed refraction, swash foam).
 - **F.3** Particle trails, and a density field instead of points for 10⁵+ particles.
+- **F.3** The viewer's pens and raft from the Blender model (2026-12-03): load `scripts/blender/salmon_farm.py`'s `pen.glb` (scaled to the cage's radius) in `cages.rs` in place of the torus collar, and `barge.glb` in `site.rs` in place of the 24 × 10 × 3 m box raft; draw the frame as the submerged rope grid with a buoy over each node (`site.rs` floats pipes along the frame's sides and cells, which Norwegian grids do not have).
+- **F.3** Salmon in the viewer's pens (unblocked 2026-12-03: the Procedural Fish add-on has `salmonid/atlantic_salmon`, and `salmon_farm.py` joins its parts into one mesh per individual): a circling school as instances of a few exported fish, deeper by day.
+- **F.5** The moving nets (2026-12-03) leave out: the panels' lift (as the run does), the collar's and the grid's give (the collar is fixed in plan, so the bridles take nothing), the fish, and the lift's pump hose's own drag. The anchor lines ride the tide with everything else afloat (±0.9 m at their bed ends). The cone's depth is the drawn one, so the weights of pens 6 and 7 rest on the bed: the site's real net depths would change that.
+- **F.5** `net_motion.py` is numpy at 26 s per solved sample for 8 pens (2500 relaxation steps). A 3-day window or a finer net wants it in Rust beside `cage.rs`, which a coupled drag (`notes/farm.md`, F.1 net deformation) would need anyway.
+- **F.5** Cycles warns "Maximum number of closures exceeded: 77 > 64" on every frame of the Kattholmen scene: find the shader (the sea's volume over the bumped surface, or the salmon's) and cut its closures, since Cycles drops the ones past 64.
 
 ### Dropped
 
 - **F.3** Low priority: a bucket grid for terrain boundary snapping (0.2 s at 7k segments); `bracket` returning nothing on a far seek until both frames arrive. *(Dropped 2026-11-15: low priority, as the line says.)*
-- **F.3** Blocked: salmon in the cages (pfish-bevy, once the add-on has a salmon). *(Dropped 2026-11-15: blocked outside the project.)*
+- **F.3** Blocked: salmon in the cages (pfish-bevy, once the add-on has a salmon). *(Dropped 2026-11-15: blocked outside the project. Back under Parked 2026-12-03: the add-on has a salmon.)*

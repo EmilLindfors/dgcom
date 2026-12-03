@@ -154,6 +154,44 @@ Not needed for this goal: P0.11/P2.7 (GPU, MPI), P3.2, P5.2–P5.4, most of P6 a
     - Done 2026-09-28: the tide ramps up over 1 h in `examples/local_time_stepping_farm.rs` (`ramp=`) and in the viewer (`--ramp`). At 15 min, local stepping still does 2.60× less RHS work, and local and global agree to 1.6e-6 m/s.
     - To do: run farm cases with viscosity (affordable under LTS since 2026-09-28: `local_time_stepping_farm nu=1`, 2.1× the inviscid LTS cost), and choose ν (constant 1–10 m²/s or Smagorinsky with a background: at these shears Smagorinsky alone gives ν ≈ (0.1·20 m)²·|S| ≈ 5e-4 m²/s, i.e. nothing; the combination is `HorizontalViscosity2D::smagorinsky(cs).with_background(nu)` since 2026-10-02, P2.5). The real-site case (Kattholmen, 2026-10-24, below) ran with ν = 1 m²/s; the sweep there (2026-10-25) chose `cs=0.1 nu=0.1`, because ν ≥ 1 sets the farm's current.
 
+### The farm's structure: the nets' shape and the moorings (F.1, 2026-12-03)
+
+Asked 2026-12-03: "the point is to create real simulations that can be used in production", so the nets' deformation goes on the list (it was parked as "net deformation in strong currents"), and the farm needs its moorings, which Fiskeridirektoratet has for every site.
+
+**The nets' shape.** The run's drag keeps each net's still shape (`source/swe_2d/cage.rs`).
+- **Measured on Kattholmen:** the nets were hung in the run's own currents (`scripts/blender/net_motion.py`; method, check and figures in `notes/viz.md`, "The nets in the run's currents"). That model is a cable net under Løland's panels, with a 60 kg/m sinker tube and a 300 kg weight, which are typical figures.
+  - Pens 1 and 3 keep 0.65 and 0.69 of their volume on the ebb's peak (0.64 and 0.58 m/s mean over the net).
+  - There they take 0.68 and 0.70 of the still shape's drag (135 kN against 198, 126 against 181).
+  - The farm's impulse over the 12.5 h is 0.82 of the still shape's.
+- **Consequences:** the run slows the shore branch past the north-west pen with drag the nets do not take, and its pen figures (inflow, flushing in `NetExchange`) count a volume that is not there.
+- **Uniform current, one pen:** volume kept 0.98, 0.95, 0.89, 0.80, 0.70 and 0.52 at 0.1–0.5 and 0.7 m/s.
+- **Caveat:** the currents were made with the still shape's drag, so a coupled run would push more water through the western pens and deform them a little more.
+
+**The moorings in NYTEK.** Fiskeridirektoratet's NYTEK feature service carries the installation certificates' geometry (`scripts/fiskeridir_site.sh`). Its layers are 7 (lines) and 8 (areas); layer 6, the anchor points, is empty for Kattholmen. Surveyed 2026-12-03:
+- 1,090 sites have lines.
+- **637 sites, current format:** every line, a median of 33 per site (p10 17, p90 46, at most 63). Each line has its top (where it leaves the frame or raft), its bottom end, the bottom's depth (0–1,243 m, median 47), what it ends in (`ANCHOR` 13,119 lines, `BOLT` 7,673), its id in the certificate, the unit it holds (`PRODUCTION_UNIT`, `RAFT`) and the unit's system (`FRAME_MOORING` 80 %, `CATENARY` 12 %, `OTHER`, `TAUT_MOORING`, `SINGLE_POINT_MOORING`, `DYNAMIC_POSITIONING`).
+- **453 sites, older format:** only the main lines' two ends, each listed twice. Kattholmen's 2022 certificate is one: 4 farm lines and 1 raft line.
+- **Certificates:** one per site, all `ISSUED`.
+- **Areas:** an older certificate has one area, the frame. A current one has an area per unit.
+  - 626 sites have one production unit and 8 have two (Grøttingsøy, 12435).
+  - 285 rafts have their own area, and NYTEK may list a raft's area first. The script took the first area, so for such a site its `boundary` was the raft's 50 m pad. Fixed 2026-12-03 (below).
+- **Near Kattholmen:** 32 of the 57 sites with lines in the Frøya box have every line. The nearest is Grøttingsøy (12435, 5 km west, certificate 2026-11-16): 40 farm lines on a 7 × 2-cell frame, about 1 km × 200 m, and 8 raft lines. Two sites 2 km west of Kattholmen have 10 each (25315, 26835).
+
+**Read since 2026-12-03:**
+- `io::Mooring` carries `depth`, `end` (`MooringEnd::{Anchor, Bolt}`), `id` and `system` (`MooringSystem`), as `key=value` after the kind in the site file's `mooring` line.
+- `fiskeridir_site.sh` writes them. It takes the production unit nearest the register position as the frame, and keeps the lines of that frame and of its raft (a raft's line goes with the frame nearest the raft's area).
+- `scripts/blender/site_terrain.py` passes them into `site.json`.
+
+**The plan (TODO F.1, the two lines):**
+1. **The net in the run.** Port the relaxation to Rust beside `cage.rs`: per cage, a cable net of the case's build (net depth, cone, sinker kg/m, weight, from `[farm]` or the site file's `cage` line), solved quasi-statically from the run's currents at the net every N steps or output frames. Its drag then goes into the run per layer in place of the still shape's `net_fraction`, and its volume into `NetExchange`.
+   - First check whether a drag factor by speed (the uniform table above) gives the coupled drag within a few per cent: it is far cheaper.
+   - Gates: the uniform-current table against Løland's undeformed drag at low speed, volume loss against Lader et al. (2008) and Moe-Føre et al., momentum conserved (the drag is a sink), and the GPU path.
+2. **The moorings.** Hold each collar on bridles to the frame's grid of ropes. The grid's coupling plates hang on buoys, and the anchor lines run from the certificate's tops to its bottoms at its depths.
+   - NYTEK has no line make-up (chain, rope, length on the bed, pretension), so a case file gives it per site or a typical one.
+   - What the run gives: each line's tension and the frame's offset beside the currents, which are the figures an operator checks against the certificate's capacity (NS 9415).
+   - Quasi-static in current. Waves on the structure come later, from the spectral wave model.
+   - The first case is Grøttingsøy, which has every line.
+
 ## Pen scale: the water in and around one pen (F.5)
 
 Asked for 2026-11-30: the flow in 3D in a pen at a real site, the fish's immediate environment, to carry dissolved oxygen and the like later. Built 2026-11-30 (PR #309, branch `claude/salmon-pen-flow-viz-s6k3jt`): `cases/froya/kattholmen_pen_3d.toml`, `dgcom::analysis::NetExchange` with `examples/pen_exchange.rs`, and the viewer's pen panel (`viz/src/pen.rs`, E; `notes/viz.md`). The device runs the case only without the 2D module's viscosity (`--set physics.viscosity_m2_s=0`; `notes/gpu.md`, Parked). The first version's browser page (`viz/pen/index.html`, three.js, fed by `examples/pen_fields.rs`) is gone: the Bevy viewer is the one viewer (asked 2026-11-30).
@@ -344,6 +382,7 @@ Route 2 of the section above, built 2026-11-30 and run to 2026-12-01. How to use
 
 ### F.5 Out of TODO.md (parked, 2026-11-30)
 
+- **F.1** (2026-12-03) `FarmSite` holds one frame: 8 of the 1,088 NYTEK sites with areas have two production units (Grøttingsøy, 12435), and `fiskeridir_site.sh` keeps the one nearest the register position with its lines. Read each unit as its own frame, and the rafts' areas (285 sites) as where the barge is, in place of the point on its first line.
 - **F.5** (2026-12-02) The rocks 300–350 m south of the farm's centre (about 8.6778° E, 63.8679° N: lidar islets of a few hundred m² inside the chart's coast and its 10 m contour) sit at the apex where the parent's ebb splits around the farm on the lidar coast. Both meshes drop them (`min_island = 2000` m², `keep_min_island = 2000`), so they stand in the bed only as a 1–10 m shoal at 25–40 m node spacing. A mesh that keeps them (a smaller `keep_min_island` near the farm) would say whether they set where the split lies.
 - **F.5** (2026-12-02) Since the pen box takes its parent's raster and the lidar's coast, its own 50 m file (`data/kattholmen_topobathy_50m.tif`) serves only the soundings command's report (`stations.csv`'s raster column; `soundings.csv` holds the depths as sounded): give that command the parent's raster and drop the file from the pen box's inputs.
 - **F.5** (2026-12-01) `transport_scaling` on by default for a box nested in a run? Off, the south face's current is 0.04–0.06 m/s under the parent's where the box's bed is shallower or deeper than the parent's at the face (the depth ratio 0.64–2.63 at the faces' nodes on one raster, from two meshes' sampling and the 3D smoothing); on (`transport_scaling = 3`), 0.010 m/s ("Transport scaling" above), with the interior unchanged within the runs' own noise. The user's call: it changes what every nested box takes.
@@ -373,7 +412,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.1** Net-made wake TKE (`P = Σ λ_l |u_l|²`) as a source in GLS's `k` and `ψ` per caged layer (Beudin et al. 2017, `c_ψ4`).
 - **F.1** Compare the cage wake with a farm survey or flume data before trusting the default a = 4/(πR) (Løland's r = 1 − 0.46 C_d is left to the resolved flow).
 - **F.1** Angle dependence C_d(θ) and the lift term, for square cages in oblique flow.
-- **F.1** Net deformation in strong currents (the net lifts, d_net shrinks).
+- **F.1** (folded into `TODO.md` 2026-12-03: the cages' drag from their nets' deformed shape; "The farm's structure" above) Net deformation in strong currents (the net lifts, d_net shrinks). Measured 2026-12-03 (`notes/viz.md`, "The nets in the run's currents"): with a 60 kg/m sinker tube, Kattholmen's deformed nets take 0.68–0.70 of the still shape's drag at pens 1 and 3 on the ebb's peak (0.64 and 0.58 m/s), and 0.82 of the farm's impulse over 12.5 h; a pen keeps 0.89 of its volume at 0.3 m/s and 0.70 at 0.5. A first fix is a drag factor by speed from `net_motion.py check` (or a coupled pass: the run's drag from the solved shapes), so the shore branch past the north-west pen is not slowed by drag the nets do not take. The factor depends on the tube's weight in water, which is typical here, not the site's.
 
 ### Dropped
 

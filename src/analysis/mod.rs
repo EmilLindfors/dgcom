@@ -68,7 +68,7 @@ pub use harmonic::{HarmonicAnalysis, Inference, InferenceSource, ReferenceConsta
 pub use metrics::{
     ComparisonMetrics, ConstituentComparison, ConstituentComparisonSummary, compare_harmonics,
 };
-pub use net_exchange::{LayeredVelocity, NetExchange, PenWater};
+pub use net_exchange::{LayeredVelocity, NetExchange, PenWater, VelocityColumn};
 pub use stability::{StabilityMonitor, StabilityStatus, StabilityThresholds, StabilityWarning};
 pub use tide_gauge::{
     DailySkill, GaugeComparison, GaugeRecord, ModelExtractor, PrecomputedExtractor, SkillScore,
