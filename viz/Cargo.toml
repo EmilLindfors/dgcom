@@ -3,7 +3,7 @@ name = "dg-viz"
 version = "0.1.0"
 edition = "2024"
 description = "3D viewer for dgcom coastal simulations, built on Bevy"
-license = "PolyForm-Noncommercial-1.0.0"
+license-file = "../LICENSE.md"
 publish = false
 default-run = "dg-viz"
 

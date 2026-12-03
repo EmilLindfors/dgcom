@@ -1,8 +1,6 @@
 Required Notice: Copyright 2026 Emil Tomson Lindfors (https://github.com/EmilLindfors/dgcom)
 
-# PolyForm Noncommercial License 1.0.0
-
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+# DGCOM Noncommercial License 1.0.0
 
 ## Acceptance
 
@@ -18,7 +16,7 @@ The licensor grants you an additional copyright license to distribute copies of 
 
 ## Notices
 
-You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
+You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
 
 > Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
 
@@ -40,7 +38,11 @@ Personal use for research, experiment, and testing for the benefit of public kno
 
 ## Noncommercial Organizations
 
-Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
+Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution for its own research or teaching is use for a permitted purpose, whether the organization funds that research or teaching itself or it is funded by grants, as long as the use is not [paid work](#paid-work).
+
+## Paid Work
+
+Despite anything else in these terms, using the software to do work for someone else in return for payment or any other compensation, such as commissioned or contract research, studies, assessments, consulting, or services, is not use for a permitted purpose, whoever does the work and whoever it is done for.  Research funded by a grant is not paid work, unless the funder, or anyone else who pays toward the research, gets rights to use its results commercially.
 
 ## Fair Use
 

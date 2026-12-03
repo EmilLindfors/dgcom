@@ -55,13 +55,15 @@ Notable changes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-DGCOM is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, change and share it for any noncommercial purpose, for example:
+DGCOM is source-available under the [DGCOM Noncommercial License 1.0.0](LICENSE.md). You may use, change and share it for any noncommercial purpose, for example:
 
 - research, experiment and testing for the benefit of public knowledge;
 - personal study and hobby projects;
-- use by charitable organizations, educational institutions, public research organizations, environmental protection organizations and government institutions, whatever their funding.
+- research and teaching at universities, public research institutes and other public or charitable organizations, funded by the organization itself or by grants.
 
-Any other use needs a commercial license from the copyright holder: for example, a company running it in its operations, products, services or consulting. To ask about one, contact Emil Tomson Lindfors through [GitHub](https://github.com/EmilLindfors).
+Paid work is not covered, whoever does it: commissioned or contract research, studies, assessments, consulting or services done for someone else. Research funded by a grant counts as paid work when the funder, or anyone else who pays toward it, gets rights to use the results commercially.
+
+That work, and any other commercial use (for example a company running DGCOM in its operations, products or services), needs a commercial license from the copyright holder. To ask about one, contact Emil Tomson Lindfors through [GitHub](https://github.com/EmilLindfors).
 
 The license text in [LICENSE.md](LICENSE.md) is what applies; this summary does not change it. Versions before 2026-12-03 (up to commit `54050b8`) were published under the MIT license, and copies received under it keep it.
 

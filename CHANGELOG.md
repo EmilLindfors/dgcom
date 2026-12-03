@@ -69,9 +69,11 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
-- **License: PolyForm Noncommercial 1.0.0, in place of MIT (2026-12-03).**
-  - DGCOM is now source-available: free for any noncommercial purpose (research, education, personal study, and use by public research organizations, charities and government institutions), and every other use needs a commercial license from the copyright holder.
-  - The files: `LICENSE.md` (the license's text unchanged, with the required copyright notice), the `license` field of the three crates (`PolyForm-Noncommercial-1.0.0`), the README's "License" section, and `CONTRIBUTING.md` (outside contributions need a contributor license agreement).
+- **License: the DGCOM Noncommercial License 1.0.0, in place of MIT (2026-12-03).**
+  - DGCOM is now source-available. It is free for any noncommercial purpose: research, personal study, and research and teaching at universities, public research institutes and other public or charitable organizations, funded by themselves or by grants.
+  - Paid work is excluded whoever does it: commissioned or contract research, studies, consulting and services. Grant-funded research counts as paid work when a funder gets commercial rights to its results. That work, and every other commercial use, needs a commercial license from the copyright holder.
+  - The license is PolyForm Noncommercial 1.0.0 with two changes: its "Noncommercial Organizations" section is limited to the organization's own research and teaching, and a new "Paid Work" section is added. The PolyForm project requires a changed text to drop its name, so it is renamed.
+  - The files: `LICENSE.md` (with the required copyright notice), `license-file` in the three crates (a custom license has no SPDX id), the README's "License" section, and `CONTRIBUTING.md` (outside contributions need a contributor license agreement).
   - Versions up to commit `54050b8` were published under MIT, and copies received under it keep it.
 
 - **The 3D step's internal-wave speed is a bound on the first mode's, not the WKB estimate (P4.5 and P1.3, `notes/3d-numerics.md` "The internal-wave speed of the step's bound", 2026-11-30). Every 3D run's step and bits change (CPU and device alike).**
