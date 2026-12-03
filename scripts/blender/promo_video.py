@@ -288,13 +288,16 @@ def main(argv):
     writer = imageio_ffmpeg.write_frames(str(out), size, fps=FPS, codec="libx264", quality=9, macro_block_size=8, output_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
     writer.send(None)
     total = 0
+    timeline = []
     tail = []  # the previous shot's last FADE frames, for the cross-fade
     black = Image.new("RGB", size, (0, 0, 0))
     for k, (name, (a, b)) in enumerate(CUT):
         frames = shot_frames(name, a, b)
         # the shot's first FADE frames blend over the previous one's last
         head, fading = [], bool(tail)
+        start, count = (total if fading else total + len(tail)), 0
         for f, img in frames:
+            count += 1
             if stills and f == (a + b) // 2:
                 img.save(stills / f"{name}.jpg", quality=92)
             if fading:
@@ -318,11 +321,16 @@ def main(argv):
                 writer.send(img.tobytes())
                 total += 1
             tail = head
-        print(f"{name}: {b - a + 1} frames", flush=True)
+        if count:
+            timeline.append({"shot": name, "start": start, "end": start + count})
+        print(f"{name}: {count} frames", flush=True)
     for i, img in enumerate(tail):
         writer.send(Image.blend(img, black, ease((i + 1) / len(tail))).tobytes())
         total += 1
     writer.close()
+    # where each shot sits in the film (video frames, cross-fades overlap),
+    # for `promo_audio.py`
+    out.with_suffix(".timeline.json").write_text(json.dumps({"fps": FPS, "fade": FADE, "frames": total, "shots": timeline}, indent=1))
     print(f"{total} frames ({total / FPS:.1f} s) to {out}")
 
 
