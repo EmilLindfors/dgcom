@@ -736,6 +736,26 @@ pub struct Raster {
     /// filled and its datum moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soundings: Option<Soundings>,
+    /// For `"topobathy"`: a finer model of the land near the coast, whose
+    /// coast and land replace the raster's where it reaches, last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fine_land: Option<FineLandModel>,
+}
+
+/// `[bathymetry.raster.fine_land]`: a finer elevation model of the land
+/// over part of the raster, Kartverket's 1 m level of the topobathy service
+/// (`scripts/kartverket_topobathy.sh` at cells of 40 m or less: lidar land
+/// heights, a flat 0 over the sea). Where it reaches, its 0 m line is the
+/// coast and its heights the land (capped at `land_elevation_m`); its water
+/// takes the raster's sea bed, run on under the raster's land to its coast
+/// (`BedRaster::with_fine_land`). Its own depths are not used. A mesh made
+/// for it takes its coast from it too (`scripts/gmsh_coastline_mesh.py
+/// fine_land=`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FineLandModel {
+    /// The GeoTIFF (longitude/latitude, elevations in m).
+    pub file: PathBuf,
 }
 
 /// `[bathymetry.raster.soundings]`: measured depths at points (a survey's
@@ -2594,6 +2614,13 @@ impl Case {
                          the raster's sea datum (m, ≥ 0), not {}",
                         r.sea_datum_m
                     ));
+                }
+                if r.kind == RasterKind::Bathymetry && r.fine_land.is_some() {
+                    return invalid(
+                        "bathymetry.raster.fine_land is for a \"topobathy\" raster; a \
+                         \"bathymetry\" raster takes its coast from `coastline`"
+                            .into(),
+                    );
                 }
                 if let Some(s) = &r.soundings {
                     if !positive(s.range_m) {

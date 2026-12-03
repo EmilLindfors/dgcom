@@ -14,9 +14,12 @@
 # flat water surface (0) elsewhere (measured 2026-09-26: square cells of 40 m
 # get the 1 m level, 42 m the 50 m model). So cells of 50 m and up give the
 # 50 m model, for the solver; cells of 40 m and below give the 1 m level, with a
-# warning: it is land detail for the viewer, layered over the 50 m model
-# (`dg-viz --terrain coarse.tif,fine.tif`), not a bed (`froya_real_data` rejects
-# it). Around the Kattholmen farm it is 17 % lidar land and 83 % flat 0.
+# warning: it is land detail, not a bed by itself (`froya_real_data` rejects
+# it). The viewer layers it over the 50 m model (`dg-viz --terrain
+# coarse.tif,fine.tif`), and a case takes its coast and land from it over the
+# 50 m model's sea (`[bathymetry.raster.fine_land]`, and the mesh's coast with
+# `gmsh_coastline_mesh.py fine_land=`). Around the Kattholmen farm it is 17 %
+# lidar land and 83 % flat 0.
 # Cells between 40 and 50 m are refused: which level they get is not known.
 # One request is at most 3840 x 2160 pixels.
 #
@@ -51,7 +54,7 @@ OUT="${6:-data/topobathy_${MIN_LON}_${MIN_LAT}_${MAX_LON}_${MAX_LAT}.tif}"
 # central latitude, and a check against the service limits
 read -r WIDTH HEIGHT < <(awk -v a="$MIN_LON" -v b="$MIN_LAT" -v c="$MAX_LON" -v d="$MAX_LAT" -v cell="$CELL" 'BEGIN {
     if (cell > 40 && cell < 50) { print "cells between 40 and 50 m may get either level: use >= 50 m (the 50 m model) or <= 40 m (the 1 m level)" > "/dev/stderr"; exit 1 }
-    if (cell <= 40) { print "cells <= 40 m get the 1 m level: lidar land and surveyed depths, a flat 0 over unsurveyed sea (land detail for the viewer, not a bed)" > "/dev/stderr" }
+    if (cell <= 40) { print "cells <= 40 m get the 1 m level: lidar land and surveyed depths, a flat 0 over unsurveyed sea (land detail for dg-viz --terrain or a case bathymetry.raster.fine_land, not a bed)" > "/dev/stderr" }
     pi = atan2(0, -1); lat = (b + d) / 2 * pi / 180
     w = int((c - a) * 111320 * cos(lat) / cell + 0.5); h = int((d - b) * 111320 / cell + 0.5)
     if (w < 1 || h < 1) { print "empty box" > "/dev/stderr"; exit 1 }

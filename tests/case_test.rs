@@ -1490,6 +1490,53 @@ fn a_topobathy_sea_in_chart_datum_is_lowered_to_mean_sea_level() {
     );
 }
 
+/// `[bathymetry.raster.fine_land]`: a finer model of the land whose coast
+/// lies east of the bay's (8.16°E against 8.133) opens water where the bay's
+/// raster has land, and the bay stays at rest; it is for a "topobathy"
+/// raster only (the values: `io::bed_raster`'s unit tests).
+#[test]
+fn a_fine_land_model_moves_the_coast_and_the_bay_stays_at_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = bay_case(dir.path(), "").unwrap().build_domain().unwrap();
+    // Lidar land east of 8.16°E (a flat 0 over the sea) over the bay's south
+    write_raster(
+        &dir.path().join("fine.tif"),
+        [8.08, 63.5, 8.2, 63.56],
+        (120, 60),
+        |lon, _| if lon > 8.16 { 2.0 } else { 0.0 },
+    );
+    let extra = "[bathymetry.raster.fine_land]\nfile = \"fine.tif\"";
+    let file = bay_case(dir.path(), extra).unwrap();
+    let fine = file.build_domain().unwrap();
+    assert!(
+        fine.notes.iter().any(|n| n.starts_with("fine land")),
+        "{:?}",
+        fine.notes
+    );
+    assert!(
+        fine.mesh.n_elements > plain.mesh.n_elements,
+        "water east of the bay's coast: {} elements against {}",
+        fine.mesh.n_elements,
+        plain.mesh.n_elements
+    );
+    let (speed, eta, _) = rest_departure(&file);
+    assert!(speed < 1e-9 && eta < 1e-9, "|u| {speed}, |η| {eta}");
+
+    let path = dir.path().join("case.toml");
+    std::fs::write(
+        &path,
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("kind = \"topobathy\"", "kind = \"bathymetry\""),
+    )
+    .unwrap();
+    let err = CaseFile::read(&path, &[]).err().unwrap().to_string();
+    assert!(
+        err.contains("fine_land is for a \"topobathy\" raster"),
+        "{err}"
+    );
+}
+
 /// `[bathymetry.raster.soundings]` deepens the bay near a station that
 /// measures 30 m where the raster has 15.5, the bay still holds still
 /// water, and a station is never exact: `noise_m` must be positive.

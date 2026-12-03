@@ -357,7 +357,7 @@ impl Scenario {
             &ops,
             &grid_geom,
             raster.sampler(&projection),
-            raster.pixel_size(),
+            raster.resolution(&projection),
         );
         grid_bed.raise_isolated_wet_nodes(&grid, &ops, &grid_geom, 0.0);
         let has_water = |k: ElementIndex| grid_bed.element(k).iter().any(|&b| b < 0.0);

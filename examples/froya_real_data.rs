@@ -1573,7 +1573,7 @@ impl Domain {
         let ops = DGOperators2D::new(opts.order);
         let grid_geom = GeometricFactors2D::compute(&grid, &ops);
         let mut grid_bed = if opts.project_bed {
-            Bathymetry2D::project(&grid, &ops, &grid_geom, bed, resolution)
+            Bathymetry2D::project(&grid, &ops, &grid_geom, bed, |_| resolution)
         } else {
             Bathymetry2D::from_function(&grid, &ops, &grid_geom, bed)
         };

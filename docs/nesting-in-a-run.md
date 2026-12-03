@@ -32,6 +32,13 @@ The measurements below are from 2026-11-30 (`notes/farm.md`, F.5).
      different pixel grids are not the same raster: at Kattholmen they
      put a headland a pixel apart, and the box then routed the ebb along
      a shore its parent's water leaves (below).
+   - Where the coast near the box matters at the scale of a pixel, take
+     it from a finer model of the land in both runs: the same file in
+     `[bathymetry.raster.fine_land]` and in the meshes
+     (`gmsh_coastline_mesh.py fine_land=`; Kartverket's 1 m level of
+     lidar land, `kartverket_topobathy.sh` at 2 m). At Kattholmen the
+     50 m raster's headland was not the coast's
+     (`notes/farm.md`, "The headland in the finer model").
    - `[[output.region]]`: the elements around the box in a snapshot file
      of their own, every minute or two. The whole 3D state so often is
      gigabytes per model hour; the region is all the box reads.
@@ -194,7 +201,18 @@ ends at 9.67 h, so the ebb's columns are 7–9.67 h):
 
 The series' jet along the island is gone, the level's spread stays within
 2 cm of the parent's over the whole tide, and the box sends the ebb across
-the farm as its parent does. What it taught:
+the farm as its parent does.
+
+Both runs then had the 50 m model's coast, whose headland 120 m
+south-west of the farm's frame was not the coast's. On Kartverket's lidar
+coast in both (2026-12-02, `[bathymetry.raster.fine_land]`) the parent's
+ebb splits around the farm and follows the island's shore past the pen,
+and the box follows that: 1.02 m/s at most at the shore beside the pen for
+the parent's 1.00, the current over the box 0.031 m/s RMS apart on the
+flood and 0.157 on the ebb (0.037 and 0.148 on the old coast). Its level's
+spread reaches 18 cm for the parent's 10.9, at single nodes of the
+island's steep new shore (`notes/farm.md`, "The headland in the finer
+model"). What it taught:
 
 - **The box takes its parent's raster.** In the first full run the box
   had its own 50 m file of the same elevation model, on another pixel

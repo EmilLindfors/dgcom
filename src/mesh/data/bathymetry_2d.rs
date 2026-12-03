@@ -591,10 +591,12 @@ impl Bathymetry2D {
     ///
     /// with the orthonormal Legendre modes φ_m. The right side is integrated
     /// by composite Gauss–Legendre quadrature on sub-cells no longer than
-    /// `resolution / 2` (N + 2 points per sub-cell and direction, at most
+    /// half the resolution (N + 2 points per sub-cell and direction, at most
     /// [`Self::MAX_PROJECTION_SUBCELLS`] sub-cells per direction), where
-    /// `resolution` is the length (m) on which `f` varies, the pixel size for
-    /// a raster.
+    /// `resolution(vertices)` is the length (m) on which `f` varies over the
+    /// element with those vertices: the pixel size for a raster, the finer
+    /// one where a raster carries a finer model
+    /// ([`crate::io::BedRaster::resolution`]).
     ///
     /// Properties:
     /// - Exact for `f` in Q_N (e.g. linear fields on any quadrilateral).
@@ -613,20 +615,17 @@ impl Bathymetry2D {
     ///   (it jetted at 8 m/s in the Frøya run). Coincident nodes are
     ///   therefore averaged ([`Self::make_continuous`]), which keeps the
     ///   bounds, the total volume and the exactness for Q_N.
-    pub fn project<F>(
+    pub fn project<F, R>(
         mesh: &Mesh2D,
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         f: F,
-        resolution: f64,
+        resolution: R,
     ) -> Self
     where
         F: Fn(f64, f64) -> f64,
+        R: Fn(&[[f64; 2]; 4]) -> f64,
     {
-        assert!(
-            resolution > 0.0 && resolution.is_finite(),
-            "projection resolution must be positive, got {resolution}"
-        );
         let n_1d = ops.n_1d;
         let n = ops.n_nodes;
         let (gauss_x, gauss_w) = gauss_legendre_nodes_weights(ops.order + 2);
@@ -671,6 +670,12 @@ impl Bathymetry2D {
         let mut phi = vec![0.0; n];
         for k in ElementIndex::iter(mesh.n_elements) {
             let verts = mesh.element_vertices(k);
+            let resolution = resolution(&verts);
+            assert!(
+                resolution > 0.0 && resolution.is_finite(),
+                "projection resolution must be positive, got {resolution} in element {}",
+                k.as_usize()
+            );
             let dist = |a: usize, b: usize| {
                 let [xa, ya] = verts[a];
                 let [xb, yb] = verts[b];
@@ -1466,8 +1471,9 @@ impl Bathymetry2D {
 
     /// Bed from a merged elevation raster (bathymetry and land,
     /// [`crate::io::BedRaster`]), projected onto the nodes
-    /// ([`Self::project`], at the raster's pixel size) through the map
-    /// `projection` from mesh coordinates to longitude/latitude.
+    /// ([`Self::project`], at the raster's resolution over each element)
+    /// through the map `projection` from mesh coordinates to
+    /// longitude/latitude.
     ///
     /// Nodes on land get the raster's land elevation, so `WetDry` treats them
     /// as dry shore; nodes beyond the raster take its edge values.
@@ -1483,7 +1489,7 @@ impl Bathymetry2D {
             ops,
             geom,
             raster.sampler(projection),
-            raster.pixel_size(),
+            raster.resolution(projection),
         )
     }
 
@@ -2162,7 +2168,7 @@ mod tests {
                         .map(|a| x.powi(a as i32) * y.powi((order - a) as i32))
                         .sum::<f64>()
             };
-            let bathy = Bathymetry2D::project(&mesh, &ops, &geom, f, 0.2);
+            let bathy = Bathymetry2D::project(&mesh, &ops, &geom, f, |_| 0.2);
             let error = nodal_error(&bathy, &mesh, &ops, f);
             assert!(error < 1e-11, "N = {order}: {error:e}");
         }
@@ -2178,7 +2184,7 @@ mod tests {
         for order in 1..=4 {
             let (mesh, ops, geom) =
                 setup(Mesh2D::uniform_rectangle(0.0, 1.0, 0.0, 1.0, 3, 3), order);
-            let bathy = Bathymetry2D::project(&mesh, &ops, &geom, f, 0.034);
+            let bathy = Bathymetry2D::project(&mesh, &ops, &geom, f, |_| 0.034);
             // The total volume is the data's (element volumes move between
             // neighbours when coincident nodes are averaged)
             let volume: f64 = ElementIndex::iter(mesh.n_elements)
@@ -2251,7 +2257,7 @@ mod tests {
             -50.0 + 10.0 * (k * x + 0.3).sin() * (k * y + 0.7).sin()
         };
         let sampled = Bathymetry2D::from_function(&mesh, &ops, &geom, ripple);
-        let projected = Bathymetry2D::project(&mesh, &ops, &geom, ripple, 0.13 / 4.0);
+        let projected = Bathymetry2D::project(&mesh, &ops, &geom, ripple, |_| 0.13 / 4.0);
         let spread =
             |b: &Bathymetry2D| b.data.iter().map(|&v| (v + 50.0).abs()).fold(0.0, f64::max);
         assert!(spread(&sampled) > 5.0, "sampled: {}", spread(&sampled));
@@ -2270,7 +2276,7 @@ mod tests {
                 .iter()
                 .map(|&n| {
                     let (mesh, ops, geom) = setup(distorted_mesh(n), order);
-                    let bathy = Bathymetry2D::project(&mesh, &ops, &geom, f, 0.25 / n as f64);
+                    let bathy = Bathymetry2D::project(&mesh, &ops, &geom, f, |_| 0.25 / n as f64);
                     nodal_error(&bathy, &mesh, &ops, f)
                 })
                 .collect();
@@ -2413,13 +2419,13 @@ mod tests {
     fn test_select_elements_follows_retain_elements() {
         let (mesh, ops, geom) = setup(distorted_mesh(3), 2);
         let bed = |x: f64, y: f64| x - 0.5 + 0.1 * y;
-        let bathy = Bathymetry2D::project(&mesh, &ops, &geom, bed, 0.1);
+        let bathy = Bathymetry2D::project(&mesh, &ops, &geom, bed, |_| 0.1);
         let wet = |e: ElementIndex| bathy.element(e).iter().any(|&b| b < 0.0);
         let (water, kept) = mesh.retain_elements(wet, crate::mesh::BoundaryTag::Wall);
         let selected = bathy.select_elements(&kept);
         assert!(water.n_elements < mesh.n_elements);
         let water_geom = GeometricFactors2D::compute(&water, &ops);
-        let direct = Bathymetry2D::project(&water, &ops, &water_geom, bed, 0.1);
+        let direct = Bathymetry2D::project(&water, &ops, &water_geom, bed, |_| 0.1);
         for (field, reference) in [
             (&selected.data, &direct.data),
             (&selected.gradient_x, &direct.gradient_x),

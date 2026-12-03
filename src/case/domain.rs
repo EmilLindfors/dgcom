@@ -1408,7 +1408,8 @@ impl CaseFile {
             let sampler = raster.sampler(projection);
             match b.raster.as_ref().expect("validated").sampling {
                 Sampling::Projected => {
-                    Bathymetry2D::project(&grid, &ops, &grid_geom, sampler, raster.pixel_size())
+                    let resolution = raster.resolution(projection);
+                    Bathymetry2D::project(&grid, &ops, &grid_geom, sampler, resolution)
                 }
                 Sampling::Point => Bathymetry2D::from_function(&grid, &ops, &grid_geom, sampler),
             }
@@ -1609,6 +1610,34 @@ impl CaseFile {
             raster.pixel_size(),
             100.0 * raster.water_fraction()
         ));
+        if let Some(fine) = &spec.fine_land {
+            let file = self.resolve(&fine.file);
+            let tiff = GeoTiffBathymetry::load(&file)
+                .map_err(|e| CaseError::Io(format!("{}: {e}", file.display())))?;
+            let r = raster
+                .with_fine_land(&tiff, spec.land_elevation_m)
+                .ok_or_else(|| {
+                    CaseError::Invalid(format!(
+                        "{}: the fine land model covers {:?}, not the raster's {:?}",
+                        file.display(),
+                        tiff.bbox(),
+                        raster.bbox()
+                    ))
+                })?;
+            notes.push(format!(
+                "fine land {}: {} pixels of {:.1} m, {:.1} % land; its water on the raster's \
+                 land {} pixels (the sea run on under it), its land on the raster's water {}, \
+                 water left dry with no sea to run on from {}, no data (the raster's kept) {}",
+                file.display(),
+                r.pixels,
+                r.pixel_size,
+                100.0 * r.land as f64 / r.pixels as f64,
+                r.water_on_coarse_land,
+                r.land_on_coarse_water,
+                r.water_left_dry,
+                r.no_data
+            ));
+        }
         Ok(raster)
     }
 }
