@@ -101,9 +101,10 @@ class Captions:
         if nets_cam.exists():
             camera = json.loads(nets_cam.read_text())
             note = (
-                "Nets: a cable model under Løland's drag in the run's own currents; sinker tube 60 kg/m and\n"
-                "cone weight 300 kg are typical figures, not the site's. The water is drawn clear to show the nets\n"
-                "whole: coastal water hides them past about 10 m. 11.8 h of the run in 15 s."
+                f"Nets: a cable model under Løland's drag in the run's own currents{mv.averaged(motion)};\n"
+                "sinker tube 60 kg/m and cone weight 300 kg are typical figures, not the site's.\n"
+                "The water is drawn clear to show the nets whole: coastal water hides them past about 10 m.\n"
+                "11.8 h of the run in 15 s."
             )
             self.nets = mv.Overlay(motion, site, terrain, camera, size, utc_offset, note)
 

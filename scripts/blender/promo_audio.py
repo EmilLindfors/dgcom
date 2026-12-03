@@ -35,7 +35,10 @@ The music (`music=`, any format ffmpeg reads) is trimmed from
 the ambience sits `sfx_db` under it (alone, at 0 dB, without music). The mix
 is brought to −16 LUFS (ITU-R BS.1770-4, measured here) by one gain, its few
 peaks above −2 dBTP held by a limiter, and encoded (AAC, 192 kb/s) beside
-the film's untouched video.
+the film's untouched video. An ambience alone comes out quieter: its slaps
+and splash stand some 20 dB over its loudness, where −16 LUFS under −2 dBTP
+leaves 14, so the gain stops where the limiter takes at most 3.5 dB off a
+peak (the music's mix needed 3.4) rather than flatten them.
 """
 
 import json
@@ -54,6 +57,7 @@ SR = 48000
 TAU = 2 * np.pi
 LUFS = -16.0  # integrated loudness: a usual target online (broadcast's EBU R128 is −23)
 CEILING = -2.0  # dBTP before AAC: under −1.5 after it (the encoder added 0.1 dB here)
+MAX_CUT = 3.5  # dB the limiter may take off a peak; beyond it the whole mix comes down
 
 
 # --- signals --------------------------------------------------------------
@@ -117,14 +121,18 @@ def loudness(x):
     return lk(z[lk(z) > lk(z.mean()) - 10].mean())
 
 
+def true_peak(x):
+    """Each sample's peak over the channels, 4× oversampled (BS.1770-4 Annex 2)."""
+    up = resample_poly(x, 4, 1, axis=-1)
+    return np.abs(up).max(axis=0)[: 4 * x.shape[1]].reshape(-1, 4).max(axis=1)
+
+
 def true_peak_limit(x, db):
     """Hold the true peak (4× oversampled, BS.1770-4 Annex 2) under `db`
     dBTP: each sample's required gain, its minimum over ±20 ms, averaged
     over 20 ms (never above the required gain, so no overshoot). Returns
     the signal and the deepest cut in dB."""
-    up = resample_poly(x, 4, 1, axis=-1)
-    peak = np.abs(up).max(axis=0)[: 4 * x.shape[1]].reshape(-1, 4).max(axis=1)
-    need = np.minimum(1.0, 10 ** (db / 20) / np.maximum(peak, 1e-12))
+    need = np.minimum(1.0, 10 ** (db / 20) / np.maximum(true_peak(x), 1e-12))
     if need.min() >= 1.0:
         return x, 0.0
     w = int(0.02 * SR)
@@ -391,9 +399,12 @@ def main(argv):
     # one gain to −16 LUFS, then the few peaks above the ceiling held: the
     # mix's own dynamics stay (ffmpeg's one-pass loudnorm compressed the
     # whole film and still landed 1 LU off). The ceiling leaves room for
-    # the AAC encoder's overshoot.
+    # the AAC encoder's overshoot. The limiter's deepest cut falls dB for dB
+    # with the gain, so the gain stops short of −16 LUFS where that cut
+    # would pass MAX_CUT.
     before = loudness(mix)
-    mix *= 10 ** ((LUFS - before) / 20)
+    gain = min(LUFS - before, CEILING + MAX_CUT - 20 * np.log10(true_peak(mix).max()))
+    mix *= 10 ** (gain / 20)
     mix, cut = true_peak_limit(mix, CEILING)
     wav = Path(opts.get("wav", out.with_suffix(".wav")))
     wavfile.write(wav, SR, mix.T.astype(np.float32))
@@ -403,7 +414,8 @@ def main(argv):
          "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
         check=True,
     )
-    print(f"mix at {before:.1f} LUFS -> {loudness(mix):.1f} (peaks cut by up to {cut:.1f} dB to {CEILING} dBTP)")
+    held = f", held under {LUFS:.0f} by its peaks" if gain < LUFS - before else ""
+    print(f"mix at {before:.1f} LUFS -> {loudness(mix):.1f}{held} (peaks cut by up to {cut:.1f} dB to {CEILING} dBTP)")
     print(f"{n / SR:.1f} s of sound ({'music and ' if 'music' in opts else ''}ambience) to {out}; the mix in {wav}")
 
 

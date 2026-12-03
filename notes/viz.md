@@ -254,7 +254,26 @@ Asked for the same day: the pens animated, to show how the currents move them. T
   - pens 1 and 3, mean while the still shape takes over 20 kN: 0.76 and 0.82;
   - the farm's impulse over the window: 0.82.
 
-  The currents are the run's, made with the still shape's drag. A coupled run would let more water through the western pens, so these ratios are a first estimate (Parked in `notes/farm.md`).
+  The currents are the run's, made with the still shape's drag. A coupled run would let more water through the western pens, so these ratios are a first estimate (Parked in `notes/farm.md`). The table and the ratios are the instantaneous solve (`smooth_min=0`, kept in `output/blender/kattholmen/motion_instant`).
+- **The current averaged in time** (2026-12-03; asked: "they move way too quickly in the video").
+  - **Why they did.** The run's current at the north-west pen swings between 0.2 and 0.76 m/s within 5–10 minutes on the ebb, half its variance at periods under 30 minutes (`notes/farm.md`, "The pen's current in time"), and the run writes its fields every 10 minutes, which alias it. Solved instant by instant, at 1,875× (2,840× in the film) a 10-minute swing plays in 0.3 s (0.2 s): pen 1's net nodes moved up to 2.6 m between solved samples (99th percentile), and turned back about as often as they went on.
+  - **The net is not the slow part.** A net moving through the water drags less, so it settles in about 2x/u (x its offset, u the current): 30–60 s here, against the snapshots' 10 minutes. The quasi-static solve stays.
+  - **What changed.** `net_motion.py smooth_min=` (default 20): each point's current is the Gaussian mean (σ in minutes) of q = u|u|, taken back to the current that drags as much, q̄/√|q̄|. The net takes the window's mean load, so its shape is about the window's mean shape. On the station's 5-minute series, the mean from the 10-minute frames is within 0.021 m/s RMS of the one from the 5-minute samples (0.054 at most), and it changes 0.018 m/s per 10 minutes against the raw 0.095.
+  - **The nets, instantaneous → averaged** (the same 201 samples over 12.5 h):
+
+    | | pen 1 | pen 3 | all eight |
+    |---|---|---|---|
+    | node step between samples, 99th percentile (m) | 2.62 → 0.54 | 2.92 → 0.54 | 1.1–2.9 → 0.23–0.54 |
+    | its change from one step to the next, 99th percentile (m) | 2.79 → 0.18 | 3.12 → 0.22 | 1.3–3.1 → 0.12–0.22 |
+    | node steps turning back | 0.18 → 0.02 | 0.16 → 0.03 | 0.16–0.19 → 0.02–0.04 |
+    | volume kept, least | 0.65 → 0.69 | 0.69 → 0.81 | |
+    | drag, most (kN) | 135 → 115 | 126 → 82 | |
+    | tube moved, most (m) | 12.8 → 11.4 | 10.8 → 7.9 | |
+
+    Pen 3's least volume was a 10-minute swing. Samples at the 2,500-step cap: 142 of 201, against 186. The solve took 25 minutes on one core, 7 s a sample at the cap, where the first one's took 26 s (not looked into).
+  - The captions say it: "averaged over 50 minutes" (σ√(2π), the Gaussian's area as a boxcar's width; `motion_video.averaged`).
+  - **In the film's frames** (the nets shot rendered again on the 3090, 71 minutes as before): the mean change from one frame to the next, over the band of rows that holds the nets, 1.36 → 1.22 grey levels; its 95th percentile 1.83 → 1.61 and its most 2.10 → 1.69; the change in it from one frame to the next, 95th percentile, 0.16 → 0.05. Most of what remains is the surface, the denoiser and the camera. The old frames are in `output/promo/frames/nets_instant`. The standalone video (`kattholmen_nets.mp4`, 600 frames on the laptop's 4060 in 79 minutes, 8 s a frame; the old one kept as `kattholmen_nets_instant.mp4`): 95th percentile 0.51 → 0.37, most 0.59 → 0.40, the change in it 0.07 → 0.01.
+  - For production figures take `smooth_min=0`: the window's mean load is not its peak.
 
 ### The site's film (2026-12-03, F.5)
 
@@ -265,7 +284,7 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
   - current: the run's surface current as streaks, 06:50–18:50 UTC in 12 s;
   - collar: along the south-west pen's walkway;
   - school: inside that pen, among the salmon;
-  - nets: pens 1 and 3, 07:00–18:50 UTC in 15 s, the water cleared;
+  - nets: pens 1 and 3, 07:00–18:50 UTC in 15 s, the water cleared; since the evening of 2026-12-03 in the run's currents averaged over 50 minutes ("The current averaged in time" above);
   - outro: up and away at sunset, as the ebb's streaks return.
 - **Two clocks per shot.**
   - Picture seconds (the scene frame over 25 fps) move the waves, the fish and the camera.
@@ -330,8 +349,10 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
   - The captions say what is assumed: the pens, moorings, barge and fish are generic models; the nets' weights are typical figures; the water in the nets shot is drawn clear.
   - The company is not named.
   - Output (git-ignored), 57.0 s (1,425 frames at 25 fps):
-    - `output/promo/kattholmen_promo.mp4`, the master: x264 at imageio's quality 9, 569 MB;
-    - `output/promo/kattholmen_promo_share.mp4`, to send: re-encoded at CRF 18, 96 MB (13.5 Mb/s; the streaks and the water's noise cost bits).
+    - `output/promo/kattholmen_promo.mp4`, the master: x264 at imageio's quality 9, 567 MB;
+    - `output/promo/kattholmen_promo_share.mp4`, to send: re-encoded at CRF 18, 91 MB (12.7 Mb/s; the streaks and the water's noise cost bits);
+    - `output/promo/kattholmen_promo_small.mp4`, CRF 27, 27 MB, for a chat;
+    - the cut with the music and the instantaneous nets in `output/promo/old_music/`.
 - **Sound** (`scripts/blender/promo_audio.py`, `promo_music.py`; asked the same day, "what about music and sound effects?").
   - **Synthesised ambience**, nothing recorded or licensed:
     - wind and the distant sea for the aerial and outro;
@@ -349,8 +370,10 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
     - The brief now bans build-ups, risers, strings, fanfares and big finishes (`style=chiptune|lofi|documentary`).
     - Take 10 is started 2.5 s in: it is quiet under the title, comes in on the cut to the current shot, dips as the nets shot begins and ends with the film.
     - Lyria's output carries Google's SynthID watermark.
-  - **The mix.** The ambience sits 8 dB under the music and is high-passed at 25 Hz. The whole is measured to ITU-R BS.1770-4 (`loudness`, within 0.1 LU of ffmpeg's `ebur128`), brought to −16 LUFS by one gain, and a true-peak limiter holds −2 dBTP. The result is AAC at 192 kb/s beside the untouched video.
-    - **Measured on the film:** −16.1 LUFS, −2.0 dBTP, LRA 7.6 LU. The limiter cut the plunge's transients by up to 3.4 dB.
+    - **Dropped the same day.** After a viewing the music was "mostly annoying": the film carries the ambience alone (`promo_audio.py` without `music=`, the ambience at 0 dB). `promo_music.py` stays for a film that asks for music.
+  - **The mix.** The ambience is high-passed at 25 Hz (with the music it sat 8 dB under it). The whole is measured to ITU-R BS.1770-4 (`loudness`, within 0.1 LU of ffmpeg's `ebur128`), brought to −16 LUFS by one gain, and a true-peak limiter holds −2 dBTP. The gain stops short of −16 LUFS where the limiter would take more than 3.5 dB off a peak (`MAX_CUT`). The result is AAC at 192 kb/s beside the untouched video.
+    - **Measured on the film, the ambience alone:** −21.7 LUFS, −2.0 dBTP, LRA 12.1 LU, the limiter's deepest cut 3.5 dB. Per shot (without the cross-fades): aerial −26.7, current −23.9, collar −19.0, school −23.0, nets −21.9, outro −29.3 LUFS.
+    - **Why not −16.** The ambience's slaps, splash and surfacing stand some 20 dB over its loudness, where −16 LUFS under −2 dBTP leaves 14. Brought to −16 the limiter cut the collar's slaps by up to 8.9 dB, the plunge by 7.3 and the surfacing by 7.7: their attacks flattened. With the music, which set the loudness: −16.1 LUFS, LRA 7.6 LU, the plunge cut by up to 3.4 dB. On YouTube, which turns loud videos down to about −14 LUFS and leaves quiet ones, it plays some 8 dB under music.
     - **ffmpeg's one-pass `loudnorm` came first.** It landed at −15.0 LUFS and −0.4 dBTP after AAC and compressed the whole film. The plunge peaked 11 dB over everything else: its bubbles' level was an RMS over the whole film (16 dB too loud within their 1.5 s burst), and the splash's over 1.6 s (it decays in 0.18 s). Both are now set over their own span.
   - Checked by spectrogram, spectrum and loudness only, not by ear on this side.
     - With `fscale=log`, ffmpeg's `showspectrumpic` draws a line near 1.1 kHz on any noise, pink noise included: a display artefact, not a tone.
