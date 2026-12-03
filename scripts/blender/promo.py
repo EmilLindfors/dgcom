@@ -23,9 +23,10 @@ the streak directories copy elsewhere as a tree. Then render a shot
     blender -b output/blender/kattholmen/promo.blend -P scripts/blender/promo.py -- \\
         shot aerial out=output/promo/frames/aerial [frames=1-200] [size=1920x1080] [samples=N]
 
-A frame takes 2.5 s above water and 11 s under it at 1920 × 1080 on an RTX
-3090 (the shots' own samples; the run's 11.8 h of nets, 375 frames, in
-about an hour).
+A frame at 1920 × 1080 on an RTX 3090, with the shots' own samples
+(2026-12-03, Blender 5.2.2): aerial 2.6 s, current 3.8 s, outro 3.6 s,
+collar 8.1 s, school 10.6 s, nets 11.4 s. The film's 1,500 frames took
+2.9 h, the nets' 375 (the run's 11.8 h) 71 minutes of it.
 
 `scripts/blender/promo_video.py` cuts the frames into the film, with its
 titles and captions.

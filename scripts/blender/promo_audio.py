@@ -33,8 +33,9 @@ f(t) = f₀(1 + σt), σ = ξd, damping d = 0.13f₀ + 0.0072f₀^1.5, ξ = 0.1.
 The music (`music=`, any format ffmpeg reads) is trimmed from
 `music_start` seconds to the film's length and faded out over its last 3 s;
 the ambience sits `sfx_db` under it (alone, at 0 dB, without music). The mix
-is brought to −16 LUFS (EBU R128, ffmpeg's `loudnorm`) as it is encoded
-(AAC, 192 kb/s) beside the film's untouched video.
+is brought to −16 LUFS (ITU-R BS.1770-4, measured here) by one gain, its few
+peaks above −2 dBTP held by a limiter, and encoded (AAC, 192 kb/s) beside
+the film's untouched video.
 """
 
 import json
@@ -46,10 +47,13 @@ from pathlib import Path
 import imageio_ffmpeg
 import numpy as np
 from scipy.io import wavfile
-from scipy.signal import butter, fftconvolve, sosfilt
+from scipy.ndimage import minimum_filter1d, uniform_filter1d
+from scipy.signal import butter, fftconvolve, lfilter, resample_poly, sosfilt
 
 SR = 48000
 TAU = 2 * np.pi
+LUFS = -16.0  # integrated loudness: a usual target online (broadcast's EBU R128 is −23)
+CEILING = -2.0  # dBTP before AAC: under −1.5 after it (the encoder added 0.1 dB here)
 
 
 # --- signals --------------------------------------------------------------
@@ -94,6 +98,38 @@ def stereo(rng, n, one, width=0.6):
 def rms_to(x, db):
     r = np.sqrt(np.mean(x**2))
     return x * (10 ** (db / 20) / r) if r > 0 else x
+
+
+def loudness(x):
+    """Integrated loudness of a 48 kHz stereo signal in LUFS (ITU-R
+    BS.1770-4): K-weighted (its two biquads at 48 kHz), mean power in 400 ms
+    blocks every 100 ms, gated at −70 LUFS, then 10 LU under the mean."""
+    assert SR == 48000, "the K-weighting coefficients are for 48 kHz"
+    shelf = ([1.53512485958697, -2.69169618940638, 1.19839281085285], [1.0, -1.69065929318241, 0.73248077421585])
+    rlb = ([1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621])
+    y = lfilter(*rlb, lfilter(*shelf, x, axis=-1), axis=-1)
+    c = np.concatenate([np.zeros((y.shape[0], 1)), np.cumsum(y**2, axis=-1)], axis=-1)
+    B, step = int(0.4 * SR), int(0.1 * SR)
+    i = np.arange(0, y.shape[1] - B + 1, step)
+    z = ((c[:, i + B] - c[:, i]) / B).sum(axis=0)
+    lk = lambda p: -0.691 + 10 * np.log10(p)
+    z = z[lk(np.maximum(z, 1e-20)) > -70]
+    return lk(z[lk(z) > lk(z.mean()) - 10].mean())
+
+
+def true_peak_limit(x, db):
+    """Hold the true peak (4× oversampled, BS.1770-4 Annex 2) under `db`
+    dBTP: each sample's required gain, its minimum over ±20 ms, averaged
+    over 20 ms (never above the required gain, so no overshoot). Returns
+    the signal and the deepest cut in dB."""
+    up = resample_poly(x, 4, 1, axis=-1)
+    peak = np.abs(up).max(axis=0)[: 4 * x.shape[1]].reshape(-1, 4).max(axis=1)
+    need = np.minimum(1.0, 10 ** (db / 20) / np.maximum(peak, 1e-12))
+    if need.min() >= 1.0:
+        return x, 0.0
+    w = int(0.02 * SR)
+    g = uniform_filter1d(minimum_filter1d(need, 2 * w + 1), w)
+    return x * g, -20 * np.log10(g.min())
 
 
 def reverb(x, rng, seconds=1.4, lowpass=2000.0, wet=0.35):
@@ -222,11 +258,20 @@ def plunge(rng, n, at):
     t = np.arange(L) / SR
     splash = band(rng.standard_normal((2, L)), 400, 5000) * (np.minimum(t / 0.01, 1) * np.exp(-t / 0.18))
     roar = band(rng.standard_normal((2, L)), 60, 600) * (np.minimum(t / 0.05, 1) * np.exp(-t / 0.6))
-    seg = rms_to(splash, -14) + rms_to(roar, -18)
+    # levels over the 1.6 s; the splash's first 0.2 s carry 89 % of it, 8.5 dB
+    # above. With the splash at −14, the roar at −18 and the burst below
+    # scaled over the whole film, the plunge peaked 11 dB over everything
+    # else (a jolt, and the loudness normalisation compressed the whole mix
+    # around it); now about 2 dB over the music's peaks.
+    seg = rms_to(splash, -23) + rms_to(roar, -22)
     out[:, i0 : i0 + L] += seg[:, : max(0, min(L, n - i0))]
+    # the burst's level over its own 1.5 s (over the whole film it came out
+    # 16 dB louder in the burst, and depended on the film's length)
     times = at + rng.exponential(0.4, 60)
-    out += rms_to(bubbles(rng, n, times, 500, 4000), -26) if len(times) else 0
-    return out
+    burst = bubbles(rng, n, times, 500, 4000)
+    j = slice(int(at * SR), int((at + 1.5) * SR))
+    r = np.sqrt(np.mean(burst[:, j] ** 2))
+    return out + (burst * 10 ** (-26 / 20) / r if r > 0 else 0)
 
 
 def surfacing(rng, n, at):
@@ -343,15 +388,22 @@ def main(argv):
         mix = music + rms_to(sfx, -20) * 10 ** (float(opts.get("sfx_db", -8)) / 20)
     else:
         mix = rms_to(sfx, -20)
-    mix /= max(1.0, np.abs(mix).max() / 0.98)
+    # one gain to −16 LUFS, then the few peaks above the ceiling held: the
+    # mix's own dynamics stay (ffmpeg's one-pass loudnorm compressed the
+    # whole film and still landed 1 LU off). The ceiling leaves room for
+    # the AAC encoder's overshoot.
+    before = loudness(mix)
+    mix *= 10 ** ((LUFS - before) / 20)
+    mix, cut = true_peak_limit(mix, CEILING)
     wav = Path(opts.get("wav", out.with_suffix(".wav")))
     wavfile.write(wav, SR, mix.T.astype(np.float32))
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     subprocess.run(
         [ffmpeg, "-y", "-v", "error", "-i", str(film), "-i", str(wav), "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-         "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", str(SR), "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
+         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
         check=True,
     )
+    print(f"mix at {before:.1f} LUFS -> {loudness(mix):.1f} (peaks cut by up to {cut:.1f} dB to {CEILING} dBTP)")
     print(f"{n / SR:.1f} s of sound ({'music and ' if 'music' in opts else ''}ambience) to {out}; the mix in {wav}")
 
 
