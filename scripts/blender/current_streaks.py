@@ -11,7 +11,7 @@ cache, as the nets are).
 usage: uv run scripts/blender/current_streaks.py SITE_DIR OUT_DIR FIELD_DIR [FIELD_DIR…]
            [from_utc=2025-08-24T09:00] [to_utc=2025-08-24T17:00] [frames=300]
            [fps=25] [particles=6000] [trail=12] [flow_speedup=250]
-           [life=2.5] [region=x0,y0,x1,y1] [seed=1] [preview=FRAME,FRAME…]
+           [life=2.5] [region=x0,y0,x1,y1] [smooth_min=20] [seed=1] [preview=FRAME,FRAME…]
 
 Each FIELD_DIR is `pen_currents … field=` output (`field.json`,
 `field_u.npy`, `field_v.npy`); where several cover a point the first wins
@@ -30,6 +30,17 @@ a random wet point of `region` (site metres; default: the fields' common
 extent), and dies where the current is not known (land, outside the fields)
 or at the end of its life; its trail then shrinks to its head, so nothing
 pops.
+
+The current, averaged in time. The pen box's current swings by a third of
+its speed within 10 minutes (eddies; `notes/farm.md`, "The pen's current in
+time"), against 0.024 m/s per 10 minutes from the tide. At a time-lapse's
+3,600× each swing plays in a sixth of a second and the streaks shimmer.
+With `smooth_min` (σ in minutes; 0 for the instants) each moment's current
+is the Gaussian mean of the grid's frames, linear between them (each
+frame's weight its hat function against the Gaussian, so the parent's
+hourly frames blend without kinks), over the points wet at that moment: a
+plain mean of the velocity, as the streaks draw the current (the nets take
+the mean of their drag, `net_motion.py`).
 
 Written to OUT_DIR: `streaks.pc2` (the trails' vertices per video frame,
 `particles × trail` points, z 0), `streaks.json` (counts, the clocks, each
@@ -50,7 +61,7 @@ class Field:
     """One `pen_currents … field=` grid in site metres, its frames in Unix
     time."""
 
-    def __init__(self, directory, site):
+    def __init__(self, directory, site, smooth_s=0.0):
         d = Path(directory)
         meta = json.loads((d / "field.json").read_text())
         self.u = np.load(d / "field_u.npy")  # [frame][j][i]
@@ -65,6 +76,8 @@ class Field:
         self.inv = np.linalg.inv(np.column_stack([self.ei, self.ej]))
         self.nx, self.ny = nx, ny
         self.unix = meta["epoch_unix"] + np.array(meta["times"], float)
+        self.smooth_s = smooth_s
+        self._weights = {}
 
     def extent(self):
         corners = [self.p0, self.p0 + (self.nx - 1) * self.ei, self.p0 + (self.ny - 1) * self.ej]
@@ -75,12 +88,51 @@ class Field:
     def covers(self, unix):
         return self.unix[0] <= unix <= self.unix[-1]
 
+    def time_weights(self, unix):
+        """[(frame, weight)] of the current at `unix`: the Gaussian mean
+        (σ = `smooth_s`) of the frames' linear interpolation, so each frame
+        weighs its hat function against the Gaussian; within the record,
+        normalised."""
+        if unix not in self._weights:
+            sig = self.smooth_s
+            step = min(sig, np.diff(self.unix).min()) / 20
+            t = np.arange(max(unix - 4 * sig, self.unix[0]), min(unix + 4 * sig, self.unix[-1]) + step, step)
+            t = t[t <= self.unix[-1]]
+            k = np.interp(t, self.unix, np.arange(len(self.unix)))
+            k0 = np.minimum(k.astype(int), len(self.unix) - 2)
+            g = np.exp(-0.5 * ((t - unix) / sig) ** 2)
+            w = np.zeros(len(self.unix))
+            np.add.at(w, k0, g * (1 - (k - k0)))
+            np.add.at(w, k0 + 1, g * (k - k0))
+            w /= w.sum()
+            self._weights[unix] = [(int(i), float(w[i])) for i in np.flatnonzero(w > 1e-4)]
+        return self._weights[unix]
+
     def sample(self, P, unix):
         """(u, v) at site points P (n, 2) at Unix time `unix`; NaN where the
-        grid has no water at any of the four nodes around a point."""
+        grid has no water at any of the four nodes around a point. With
+        `smooth_s`, the mean in time over the frames where those nodes are
+        wet, where they are wet at `unix`."""
+        out = self._at(P, self._frames_at(unix))
+        if self.smooth_s <= 0:
+            return out
+        num = np.zeros_like(out)
+        den = np.zeros(len(P))
+        for frame, wt in self.time_weights(unix):
+            q = self._at(P, [(frame, 1.0)])
+            ok = ~np.isnan(q[:, 0])
+            num[ok] += wt * q[ok]
+            den[ok] += wt
+        wet = ~np.isnan(out[:, 0])
+        out[wet] = num[wet] / den[wet, None]
+        return out
+
+    def _frames_at(self, unix):
         k = np.interp(unix, self.unix, np.arange(len(self.unix)))
         k0 = min(int(k), len(self.unix) - 2)
-        w = k - k0
+        return [(k0, 1 - (k - k0)), (k0 + 1, k - k0)]
+
+    def _at(self, P, frames):
         ij = (P - self.p0) @ self.inv.T
         i, j = ij[:, 0], ij[:, 1]
         inside = (i >= 0) & (j >= 0) & (i < self.nx - 1) & (j < self.ny - 1)
@@ -90,7 +142,7 @@ class Field:
         out = np.full((len(P), 2), np.nan)
         for comp, arr in enumerate((self.u, self.v)):
             val = 0.0
-            for frame, wt in ((k0, 1 - w), (k0 + 1, w)):
+            for frame, wt in frames:
                 g = arr[frame]
                 q = g[j0, i0] * (1 - fi) * (1 - fj) + g[j0, i0 + 1] * fi * (1 - fj) + g[j0 + 1, i0] * (1 - fi) * fj + g[j0 + 1, i0 + 1] * fi * fj
                 val = val + wt * q
@@ -99,8 +151,8 @@ class Field:
 
 
 class Fields:
-    def __init__(self, dirs, site):
-        self.fields = [Field(d, site) for d in dirs]
+    def __init__(self, dirs, site, smooth_s=0.0):
+        self.fields = [Field(d, site, smooth_s) for d in dirs]
 
     def sample(self, P, unix):
         out = np.full((len(P), 2), np.nan)
@@ -127,9 +179,9 @@ def write_pc2(path, frames, start=1.0, sampling=1.0):
         f.write(frames.tobytes())
 
 
-def run(site_dir, out_dir, field_dirs, from_utc, to_utc, frames=300, fps=25, particles=6000, trail=12, flow_speedup=250.0, life=2.5, region=None, seed=1, preview=()):
+def run(site_dir, out_dir, field_dirs, from_utc, to_utc, frames=300, fps=25, particles=6000, trail=12, flow_speedup=250.0, life=2.5, region=None, smooth_min=20.0, seed=1, preview=()):
     site = json.loads((Path(site_dir) / "site.json").read_text())
-    fields = Fields(field_dirs, site)
+    fields = Fields(field_dirs, site, 60.0 * smooth_min)
     lo, hi = fields.extent()
     if region is not None:
         lo, hi = np.maximum(lo, region[:2]), np.minimum(hi, region[2:])
@@ -204,6 +256,7 @@ def run(site_dir, out_dir, field_dirs, from_utc, to_utc, frames=300, fps=25, par
         "frames": frames,
         "fps": fps,
         "flow_speedup": flow_speedup,
+        "smooth_min": smooth_min,
         "from_utc": from_utc,
         "to_utc": to_utc,
         "region": [*map(float, lo), *map(float, hi)],
@@ -253,6 +306,7 @@ def main(argv):
         flow_speedup=float(opts.get("flow_speedup", 250)),
         life=float(opts.get("life", 2.5)),
         region=region,
+        smooth_min=float(opts.get("smooth_min", 20.0)),
         seed=int(opts.get("seed", 1)),
         preview=tuple(int(x) for x in opts.get("preview", "").split(",") if x),
     )

@@ -299,6 +299,13 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
   - A particle lives 2.5 s ± 40 % and dies on land or outside the fields; its trail then shrinks to its head.
   - Drawn as ribbons coloured blue → white by speed (0–0.8 m/s) and faded below 0.1 m/s.
   - On the ebb they show the split around the farm (`notes/farm.md`, "The headland in the finer model").
+  - **Averaged in time** (2026-12-03 evening; asked: "the currents look too fast as well in the current shot"). `current_streaks.py smooth_min=` (default 20): each moment's current is the Gaussian mean of the frames' linear interpolation (each frame weighs its hat function against the Gaussian, so the parent's hourly frames blend without kinks), a plain mean of the velocity. In the box the current changed 0.108 m/s RMS per 10 minutes, of which the tide (M2 to M8 fitted at each point) 0.024: at 3,600× each 10-minute swing played in a sixth of a second.
+    - At fixed points 40 m apart, per video frame, instantaneous → averaged:
+      - in the box: the change, 95th percentile, 0.053 → 0.012 m/s; its change from frame to frame 0.028 → 0.0011; the sharpest turns (99th percentile) 19° → 4°;
+      - outside it (the parent's hourly frames): 0.016 → 0.013 m/s; the kinks at each hour 0.0014 → 0.0007.
+    - The streaks' heads turn 9.0° → 4.7° a frame (99th percentile). The rest is their path's own curvature.
+    - What remains is the tide at 3,600× and the streaks' own 250×. About slack the current turns 33–44° a second of video (90th percentile). In the rendered frames around the farm, the change from one frame to the next fell only 7 % (2.28 → 2.13 grey levels; the shot rendered again on the 3090 in 19 minutes): most of it is the streaks sliding along, which the mean leaves as it was. Slower would take fewer hours per second (the ebb alone, 6 h in 12 s), or slower streaks (`flow_speedup` 125 with `trail` 24 keeps their length; the mesh doubles, so `promo.py prepare` again).
+    - `smooth_min=0` gives the old streaks bit for bit (kept in `output/promo/streaks_current_instant`, their frames in `frames/current_instant`).
 - **Fixed so it looks real:**
   - **Salmon.** They were a rigid school in one pen. Now:
     - every pen holds 16,000;

@@ -219,7 +219,7 @@ class Captions:
             self.lower_third(
                 d,
                 "The current around the farm, from a dgcom 3D run",
-                ["Elements 4.5 m across at the pens, in a box nested in a run of the sound, nested in NorKyst-800.", "Kattholmen, Frøya: on the ebb the stream splits around the farm. 12 h in 12 s."],
+                ["Elements 4.5 m across at the pens, in a box nested in a run of the sound, nested in NorKyst-800.", "Kattholmen, Frøya: on the ebb the stream splits around the farm. 12 h in 12 s, averaged over 50 minutes."],
                 fade_window(f, 25, n - 10),
             )
         elif shot == "collar":
