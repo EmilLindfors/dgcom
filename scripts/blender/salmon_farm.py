@@ -18,6 +18,17 @@ Headless:
 The salmon come from the Procedural Fish add-on (its `salmonid/atlantic_salmon`
 preset); without it, leave `salmon` out of `build(parts=...)`.
 
+The nets in a run's currents: `build(site_dir, motion=DIR)` with the output of
+`net_motion.py` (from `examples/pen_currents.rs`) draws each pen's net, ropes,
+sinker tube, chains, weight and lift hose as that solve moved them, frame by
+frame (Mesh Cache modifiers), and hangs everything afloat from the run's tide;
+then, headless, `-- animate nets out=DIR` renders the frames and
+`motion_video.py` writes them as a video with the time, the tide and the
+farm's currents over them:
+
+    blender -b -P scripts/blender/salmon_farm.py -- build output/blender/kattholmen         motion=output/blender/kattholmen/motion save=motion.blend
+    blender -b motion.blend -P scripts/blender/salmon_farm.py -- animate nets out=DIR
+
 Units are metres; x east, y north, z up from mean sea level, the origin at the
 frame's centre (`io::LocalProjection` there, as `site.json` gives it).
 
@@ -59,36 +70,27 @@ import math
 import sys
 from pathlib import Path
 
+import importlib
+
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+# the pen's sizes and the nets' motion are plain Python beside this file
+# (reloaded, so that a running Blender takes their changes)
+HERE = Path(globals().get("__file__") or "scripts/blender/salmon_farm.py").resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import pen_design  # noqa: E402
+import net_motion  # noqa: E402
+
+importlib.reload(pen_design)
+importlib.reload(net_motion)
+from pen_design import PEN, pen_dims  # noqa: E402
+
 TAU = 2.0 * math.pi
 
 # --- parameters ---------------------------------------------------------
-
-PEN = {
-    "circumference": 160.0,  # along the inner floating pipe (m)
-    "pipe_d": 0.50,  # floating pipes (m)
-    "pipe_spacing": 0.95,  # inner to outer pipe, centre to centre (m)
-    "pipe_z": 0.05,  # pipe centres above the water (m): about half under
-    "bracket_spacing": 2.5,  # along the inner pipe (m)
-    "stanchion_d": 0.14,
-    "handrail_d": 0.16,
-    "handrail_h": 1.0,  # handrail above the pipes' top (m), a guess
-    "jump_net_h": 1.2,  # jump net's top above the handrail (m), a guess
-    "jump_pole_every": 2,  # a jump-net pole on every n-th bracket
-    "net_inset": 0.45,  # net inside the inner pipe's centre line (m)
-    "net_depth": 20.0,  # the wall (m), `CageGrid::RING_160M.net_depth`
-    "cone_depth": 12.0,  # the cone below the wall (m), a guess
-    "net_ropes": 16,  # vertical ropes on the net
-    "sinker_d": 0.40,  # sinker tube (m)
-    "sinker_below": 1.5,  # sinker tube below the wall's bottom (m)
-    "sinker_lines": 16,
-    "bird_net_rise": 4.0,  # the mast's top above the jump net (m), a guess
-    "bird_net_ropes": 16,
-    "lights": 2,
-}
 
 GRID = {
     "depth": 7.0,  # the frame ropes and coupling plates (m)
@@ -571,29 +573,10 @@ def sag(a, b, sag_m, n=12):
 # --- the pen --------------------------------------------------------------
 
 
-def pen_dims(P=PEN):
-    R1 = P["circumference"] / TAU
-    d = {
-        "R1": R1,
-        "R2": R1 + P["pipe_spacing"],
-        "rp": 0.5 * P["pipe_d"],
-        "zp": P["pipe_z"],
-    }
-    d["top"] = d["zp"] + d["rp"]
-    d["zh"] = d["top"] + P["handrail_h"]
-    d["zj"] = d["zh"] + P["jump_net_h"]
-    d["Rn"] = R1 - P["net_inset"]
-    d["Rj"] = R1 - 0.25
-    d["D"] = P["net_depth"]
-    d["tip"] = -(P["net_depth"] + P["cone_depth"])
-    d["zs"] = -(P["net_depth"] + P["sinker_below"])
-    d["Rs"] = d["Rn"] + 0.3
-    d["apex"] = d["zj"] + P["bird_net_rise"]
-    return d
-
-
-def build_pen(collection, mats, P=PEN):
-    """One pen about the origin, each kind of part one object."""
+def build_pen(collection, mats, P=PEN, moving=False):
+    """One pen about the origin, each kind of part one object; `moving`
+    leaves out the parts the current moves (the net under the water, its
+    ropes and sinker, the lift's hose), which `build_motion` draws per pen."""
     d = pen_dims(P)
     R1, R2, rp, zp, top, zh, zj = (d[k] for k in ("R1", "R2", "rp", "zp", "top", "zh", "zj"))
     Rn, Rj, D, tip, zs, Rs = (d[k] for k in ("Rn", "Rj", "D", "tip", "zs", "Rs"))
@@ -636,15 +619,19 @@ def build_pen(collection, mats, P=PEN):
     col.build("Pen collar", collection, mats)
     walk.build("Pen walkway", collection, mats)
 
-    # the net: jump net up to the poles, wall, cone
-    profile = [(Rj, zj), (R1 - 0.08, zh - 0.05), (Rn, zp - 0.4)]
+    # the net: jump net up to the poles, then under the water the wall and
+    # the cone
+    profile = [(Rj, zj), (R1 - 0.08, zh - 0.05), (Rn, d["z_net"])]
     for z in np.linspace(zp - 1.4, -D, 12):
         profile.append((Rn, z))
     for t in np.linspace(0, 1, 10)[1:]:
         profile.append((Rn * (1 - t) + 0.4 * t, -D + (tip + D) * t))
+    jump = Builder()
+    jump.revolve(profile[:3], "net", seg=seg)
+    jump.build("Pen jump net", collection, mats)
     net = Builder()
-    net.revolve(profile, "net", seg=seg)
-    net.build("Pen net", collection, mats)
+    net.revolve(profile[2:], "net", seg=seg)
+    moved = [net.build("Pen net", collection, mats)]
 
     # ropes on the net: vertical, a ring at the waterline, the wall's middle
     # and its bottom
@@ -667,7 +654,7 @@ def build_pen(collection, mats, P=PEN):
     # the weight at the cone's tip
     ropes.tube([(0, 0, tip), (0, 0, tip - 1.2)], 0.03, "rope_net", seg=6)
     ropes.cylinder((0, 0, tip - 1.2), (0, 0, tip - 2.6), 0.5, "chain", seg=16)
-    ropes.build("Pen ropes and sinker", collection, mats)
+    moved.append(ropes.build("Pen ropes and sinker", collection, mats))
 
     # bird net over the top: a tent from the jump-net poles to the mast,
     # dipping between its ropes
@@ -708,17 +695,24 @@ def build_pen(collection, mats, P=PEN):
         mid.cylinder((x, y, zl + 0.45), (x, y, zl - 0.45), 0.16, "lamp", seg=12)
     # the dead-fish lift: a hose from the cone's tip, up the cone and the
     # wall outside the net, to a separator on the walkway
-    a = math.radians(200)
+    a = math.radians(P["lift_angle"])
     c, s = math.cos(a), math.sin(a)
     hose = [(0.3 * c, 0.3 * s, tip + 0.3)]
     for r, z in reversed(profile[3:]):
         hose.append(((r + 0.12) * c, (r + 0.12) * s, z))
     hose += [((R1 - 0.1) * c, (R1 - 0.1) * s, zh - 0.3), ((R1 + 0.3) * c, (R1 + 0.3) * s, top + 0.5)]
-    mid.tube(hose, 0.07, "feed_hose", seg=8)
+    lift = Builder()
+    lift.tube(hose, 0.07, "feed_hose", seg=8)
     sc = np.array([(R1 + 0.5) * c, (R1 + 0.5) * s, top + 0.5])
     mid.box(sc, (0.9, 0.7, 0.8), "steel", rot=np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]))
     mid.build("Pen centre and lift", collection, mats)
+    moved.append(lift.build("Pen lift hose", collection, mats))
     steel.build("Pen jump-net poles", collection, mats)
+    if moving:
+        for obj in moved:
+            data = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.meshes.remove(data)
     return d
 
 
@@ -1425,11 +1419,19 @@ def setup_cameras(site, barge_at, collection):
         18,
         collection,
     )
+    # under water west of the western column's two northern pens, across
+    # the shore current, from below their nets' tops (`set_water` clears the
+    # water for it: `CLARITY`)
+    west = sorted((c for c in cages if c[0] < np.mean([q[0] for q in cages])), key=lambda c: -c[1])[:2]
+    mid = 0.5 * (west[0] + west[1])
+    cams["nets"] = _camera("Cam nets", (mid[0] - 82, mid[1] - 1, -17.0), (mid[0] + 1, mid[1] - 7, -12.0), 18, collection)
     return cams
 
 
-def build(site_dir, quality="preview", parts=("terrain", "sea", "pens", "mooring", "barge", "feed", "salmon")):
-    """Build (or rebuild) the site from `site_dir` (site.json, terrain.npz)."""
+def build(site_dir, quality="preview", parts=("terrain", "sea", "pens", "mooring", "barge", "feed", "salmon"), motion=None):
+    """Build (or rebuild) the site from `site_dir` (site.json, terrain.npz);
+    with `motion` (a `net_motion.py` output directory) the nets move with the
+    run's currents and everything afloat with its tide (`build_motion`)."""
     site_dir = Path(site_dir)
     site = json.loads((site_dir / "site.json").read_text())
     _clear(ROOT)
@@ -1452,7 +1454,7 @@ def build(site_dir, quality="preview", parts=("terrain", "sea", "pens", "mooring
     frame_angle = math.atan2(*(corners[1] - corners[0])[::-1])
     if "pens" in parts:
         template = _collection("Pen template", root)
-        build_pen(template, mats)
+        build_pen(template, mats, moving=motion is not None)
         template.hide_render = False
         lc = bpy.context.view_layer.layer_collection.children[ROOT].children["Pen template"]
         lc.exclude = True
@@ -1484,6 +1486,8 @@ def build(site_dir, quality="preview", parts=("terrain", "sea", "pens", "mooring
         sw = min(range(len(cages)), key=lambda k: cages[k][0] + cages[k][1])
         build_salmon(site, d, sw, _collection("Salmon", root))
         report["salmon"] = SALMON["count"]
+    if motion is not None:
+        report["motion"] = build_motion(site, motion, root, mats)
     cams = setup_cameras(site, at, _collection("Cameras", root))
     setup_world()
     setup_render(quality)
@@ -1527,8 +1531,203 @@ def export_gltf(out_dir):
     return written
 
 
+# --- the nets in motion ---------------------------------------------------
+
+MOTION_PARTS = {  # net_motion's part: object name, material
+    "net": ("Net", "net"),
+    "ropes": ("Net ropes", "rope_net"),
+    "tube": ("Sinker tube", "hdpe"),
+    "chains": ("Sinker chains", "chain"),
+    "weight": ("Net weight", "chain"),
+    "hose": ("Lift hose", "feed_hose"),
+}
+# what floats, and so rises and falls with the tide
+AFLOAT = ("Sea", "Pens", "Nets in motion", "Mooring", "Feed barge", "Feed lines", "Salmon")
+
+
+def _tube_nodes():
+    """Geometry nodes: a mesh's edges as round tubes of a radius, in a
+    material."""
+    ng = bpy.data.node_groups.get("Lines to tubes")
+    if ng is not None:
+        return ng
+    ng = bpy.data.node_groups.new("Lines to tubes", "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket("Radius", in_out="INPUT", socket_type="NodeSocketFloat")
+    ng.interface.new_socket("Material", in_out="INPUT", socket_type="NodeSocketMaterial")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    n, L = ng.nodes, ng.links
+    gin, gout = n.new("NodeGroupInput"), n.new("NodeGroupOutput")
+    to_curve = n.new("GeometryNodeMeshToCurve")
+    circle = n.new("GeometryNodeCurvePrimitiveCircle")
+    circle.inputs["Resolution"].default_value = 8
+    to_mesh = n.new("GeometryNodeCurveToMesh")
+    to_mesh.inputs["Fill Caps"].default_value = True
+    smooth = n.new("GeometryNodeSetShadeSmooth")
+    mat = n.new("GeometryNodeSetMaterial")
+    L.new(gin.outputs["Geometry"], to_curve.inputs["Mesh"])
+    L.new(gin.outputs["Radius"], circle.inputs["Radius"])
+    L.new(to_curve.outputs["Curve"], to_mesh.inputs["Curve"])
+    L.new(circle.outputs["Curve"], to_mesh.inputs["Profile Curve"])
+    L.new(to_mesh.outputs["Mesh"], smooth.inputs["Geometry"])
+    L.new(smooth.outputs["Geometry"], mat.inputs["Geometry"])
+    L.new(gin.outputs["Material"], mat.inputs["Material"])
+    L.new(mat.outputs["Geometry"], gout.inputs["Geometry"])
+    return ng
+
+
+def _edge_mesh(name, verts, edges, collection):
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(verts))
+    mesh.vertices.foreach_set("co", np.asarray(verts, np.float32).ravel())
+    mesh.edges.add(len(edges))
+    mesh.edges.foreach_set("vertices", np.asarray(edges, np.int32).ravel())
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    return obj
+
+
+def build_motion(site, motion_dir, root, mats):
+    """Each pen's net, ropes, sinker tube, chains, weight and lift hose as
+    `net_motion.py` moved them (a Mesh Cache modifier on each part's PC2
+    file, linear between its solved frames), the timeline at its frames, and
+    the tide: an empty `Tide` at the run's surface that everything afloat
+    (`AFLOAT`) hangs from."""
+    motion_dir = Path(motion_dir).resolve()
+    meta = json.loads((motion_dir / "motion.json").read_text())
+    net = net_motion.PenNet(loads=meta["loads"])
+    parts = {p: len(net.vertices(net.rest, p)) for p in net_motion.PARTS}
+    if parts != meta["parts"]:
+        raise ValueError(f"{motion_dir} was solved on another net ({meta['parts']} against {parts})")
+    every = meta["every"]
+    col = _collection("Nets in motion", bpy.data.collections[ROOT])
+    tubes = _tube_nodes()
+    sockets = {i.name: i.identifier for i in tubes.interface.items_tree if i.in_out == "INPUT"}
+    radius = dict(net_motion.PARTS, tube=0.5 * PEN["sinker_d"])
+    for k, cage in enumerate(site["cages"]):
+        for part, (label, mat) in MOTION_PARTS.items():
+            name = f"{label} {k + 1}"
+            V = net.vertices(net.rest, part)
+            if part == "net":
+                b = Builder()
+                faces = [tuple(f) for f in net.quads] + [tuple(f) for f in net.tris]
+                uvs = [u.tolist() for u in net.uv_quads] + [u.tolist() for u in net.uv_tris]
+                b.add(V, faces, mat, True, uvs)
+                obj = b.build(name, col, mats)
+            else:
+                obj = _edge_mesh(name, V, net.lines[part][3], col)
+                mod = obj.modifiers.new("Tubes", "NODES")
+                mod.node_group = tubes
+                inputs = mod.properties.inputs  # Blender 5's modifier inputs
+                getattr(inputs, sockets["Radius"]).value = radius[part]
+                getattr(inputs, sockets["Material"]).value = mats[mat]
+            obj.location = (*cage["centre"], 0.0)
+            cache = obj.modifiers.new("Motion", "MESH_CACHE")
+            cache.cache_format = "PC2"
+            cache.filepath = str(motion_dir / f"{part}_{k + 1}.pc2")
+            cache.interpolation = "LINEAR"
+            # Blender reads sample `frame·scale − frame_start`: frame 1 + every·k is sample k
+            cache.frame_scale = 1.0 / every
+            cache.frame_start = 1.0 / every
+            # the cache before the tubes
+            while obj.modifiers[0] != cache:
+                with bpy.context.temp_override(object=obj):
+                    bpy.ops.object.modifier_move_up(modifier=cache.name)
+    scene = bpy.context.scene
+    scene.frame_start, scene.frame_end = 1, meta["n_frames"]
+    scene.render.fps = meta["fps"]
+    _tide(meta)
+    return {"pens": len(site["cages"]), "frames": meta["n_frames"]}
+
+
+def _tide(meta):
+    """The empty `Tide` at the run's surface (the pens' mean), keyed at the
+    solved frames, linear between; everything afloat its child."""
+    root = bpy.data.collections[ROOT]
+    tide = bpy.data.objects.get("Tide")
+    if tide is None:
+        tide = bpy.data.objects.new("Tide", None)
+        root.objects.link(tide)
+    tide.animation_data_clear()
+    prefs = bpy.context.preferences.edit
+    interp = prefs.keyframe_new_interpolation_type
+    prefs.keyframe_new_interpolation_type = "LINEAR"
+    try:
+        for f in meta["frames"]:
+            tide.location = (0.0, 0.0, float(np.mean(f["eta"])))
+            tide.keyframe_insert("location", index=2, frame=f["frame"])
+    finally:
+        prefs.keyframe_new_interpolation_type = interp
+    for name in AFLOAT:
+        col = bpy.data.collections.get(name)
+        if col is None:
+            continue
+        for obj in col.all_objects:
+            if obj.parent is None:
+                obj.parent = tide
+                obj.matrix_parent_inverse.identity()
+    return tide
+
+
+def set_water(clarity=1.0):
+    """The sea's absorption and scattering over `clarity` (1: coastal water,
+    about 10 m to see; 5: a picture's water, the nets seen whole)."""
+    nt = bpy.data.materials["Sea"].node_tree
+    for node in nt.nodes:
+        if node.type == "VOLUME_ABSORPTION":
+            node.inputs["Density"].default_value = 0.5 / clarity
+        elif node.type == "VOLUME_SCATTER":
+            node.inputs["Density"].default_value = 0.15 / clarity
+
+
+def _camera_info(name, label_z=1.0, reach=1.5):
+    """Camera `name` in plan (location, direction, horizontal field of view)
+    and where the tops of the pens nearest it (within `reach` times the
+    nearest's distance) fall in its picture (0–1 from the top left), for
+    `motion_video.py`."""
+    from bpy_extras.object_utils import world_to_camera_view
+
+    scene = bpy.context.scene
+    bpy.context.view_layer.update()  # the camera's matrix after a move
+    cam = bpy.data.objects[f"Cam {name}"]
+    forward = cam.matrix_world.to_3x3() @ Vector((0.0, 0.0, -1.0))
+    seen = []
+    for obj in bpy.data.collections["Pens"].objects:
+        x, y, _ = obj.matrix_world.translation
+        p = world_to_camera_view(scene, cam, Vector((x, y, label_z)))
+        if p.z > 0 and 0.05 < p.x < 0.95 and 0.05 < p.y < 0.95:
+            seen.append((p.z, obj.name.split()[-1], [p.x, 1.0 - p.y]))
+    near = min((z for z, _, _ in seen), default=0.0)
+    pens = {k: xy for z, k, xy in seen if z <= reach * near}
+    return {
+        "name": name,
+        "location": list(cam.location),
+        "direction": list(forward),
+        "fov": cam.data.angle_x,
+        "pens": pens,
+    }
+
+
+def render_animation(name, out_dir, frames=None, quality=None):
+    """Camera `name`'s frames (default: the timeline) as PNGs in `out_dir`."""
+    scene = bpy.context.scene
+    if quality:
+        setup_render(quality)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "camera.json").write_text(json.dumps(_camera_info(name), indent=1))
+    frames = frames or range(scene.frame_start, scene.frame_end + 1)
+    for f in frames:
+        scene.frame_set(f)
+        render(name, (out / f"{name}_{f:04d}.png").resolve())
+        print("rendered", name, f, flush=True)
+
+
 # exposure (EV) per camera over the scene's: underwater a camera opens up
-EXPOSURE = {"under": 2.7}
+EXPOSURE = {"under": 2.7, "nets": 0.5}
+# the water's clarity per camera (`set_water`): the nets seen whole
+CLARITY = {"nets": 30.0}
 
 
 def render(name, path, quality=None):
@@ -1539,22 +1738,36 @@ def render(name, path, quality=None):
     scene.render.filepath = str(path)
     base = scene.view_settings.exposure
     scene.view_settings.exposure = base + EXPOSURE.get(name, 0.0)
+    set_water(CLARITY.get(name, 1.0))
     try:
         bpy.ops.render.render(write_still=True)
     finally:
         scene.view_settings.exposure = base
+        set_water(1.0)
 
 
 def _main(argv):
-    """`build SITE_DIR [save=FILE.blend] [render=CAMS] [preview]`, or
-    `render CAMS out=DIR [preview]` on the open file (`blender -b FILE -P ...`)."""
+    """`build SITE_DIR [motion=DIR] [save=FILE.blend] [render=CAMS] [preview]`;
+    on the open file (`blender -b FILE -P ...`) `render CAMS out=DIR
+    [preview]`, or `animate CAM out=DIR [frames=FIRST-LAST] [size=1280x720]
+    [samples=32]`."""
     flags = [a for a in argv if "=" not in a]
     opts = dict(a.split("=", 1) for a in argv if "=" in a)
     quality = "preview" if "preview" in flags else "render"
     flags = [f for f in flags if f != "preview"]
+    if flags[0] == "animate":
+        setup_render(quality)
+        scene = bpy.context.scene
+        w, h = (int(x) for x in opts.get("size", "1280x720").split("x"))
+        scene.render.resolution_x, scene.render.resolution_y = w, h
+        scene.render.resolution_percentage = 100
+        scene.cycles.samples = int(opts.get("samples", 32))
+        first, last = (int(x) for x in opts.get("frames", f"{scene.frame_start}-{scene.frame_end}").split("-"))
+        render_animation(flags[1], Path(opts["out"]).resolve(), range(first, last + 1))
+        return
     if flags[0] == "build":
         site_dir = Path(flags[1])
-        print(build(site_dir, quality))
+        print(build(site_dir, quality, motion=opts.get("motion")))
         if "save" in opts:
             bpy.ops.wm.save_as_mainfile(filepath=str(Path(opts["save"]).resolve()))
         out = site_dir

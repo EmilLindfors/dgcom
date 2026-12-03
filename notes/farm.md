@@ -373,7 +373,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.1** Net-made wake TKE (`P = Σ λ_l |u_l|²`) as a source in GLS's `k` and `ψ` per caged layer (Beudin et al. 2017, `c_ψ4`).
 - **F.1** Compare the cage wake with a farm survey or flume data before trusting the default a = 4/(πR) (Løland's r = 1 − 0.46 C_d is left to the resolved flow).
 - **F.1** Angle dependence C_d(θ) and the lift term, for square cages in oblique flow.
-- **F.1** Net deformation in strong currents (the net lifts, d_net shrinks).
+- **F.1** Net deformation in strong currents (the net lifts, d_net shrinks). Measured 2026-12-03 (`notes/viz.md`, "The nets in the run's currents"): with a 60 kg/m sinker tube, Kattholmen's deformed nets take 0.68–0.70 of the still shape's drag at pens 1 and 3 on the ebb's peak (0.64 and 0.58 m/s), and 0.82 of the farm's impulse over 12.5 h; a pen keeps 0.89 of its volume at 0.3 m/s and 0.70 at 0.5. A first fix is a drag factor by speed from `net_motion.py check` (or a coupled pass: the run's drag from the solved shapes), so the shore branch past the north-west pen is not slowed by drag the nets do not take. The factor depends on the tube's weight in water, which is typical here, not the site's.
 
 ### Dropped
 

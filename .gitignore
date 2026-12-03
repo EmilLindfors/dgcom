@@ -18,3 +18,6 @@ perf.data.old
 
 # Private notes (correspondence); never committed
 notes/private/
+
+# Python bytecode (scripts/blender imports its siblings)
+__pycache__/

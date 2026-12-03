@@ -81,8 +81,7 @@ pub struct NetExchange {
     around: Vec<Probe2D>,
     /// The profiles' depths (m below the surface)
     depths: Vec<f64>,
-    /// The layer centres' depths per unit column depth, from the surface down
-    unit_depths: Vec<f64>,
+    column: VelocityColumn,
 }
 
 impl NetExchange {
@@ -150,7 +149,7 @@ impl NetExchange {
             inside,
             around,
             depths: (0..n_depths).map(|k| k as f64 * PROFILE_STEP).collect(),
-            unit_depths: sigma.sigma_rho().iter().rev().map(|s| -s).collect(),
+            column: VelocityColumn::new(sigma),
         }
     }
 
@@ -174,15 +173,11 @@ impl NetExchange {
     /// # Panics
     /// If the fields' lengths do not match the mesh and the layers.
     pub fn evaluate(&self, fields: LayeredVelocity<'_>) -> PenWater {
-        let nl = self.unit_depths.len();
-        assert_eq!(fields.u.len(), fields.eta.len() * nl, "u is [node][level]");
-        assert_eq!(fields.v.len(), fields.u.len(), "v is [node][level]");
-        assert_eq!(fields.bed.len(), fields.eta.len(), "a bed per node");
-        let mut column = Column::new(nl);
+        let mut column = self.column.clone();
 
         let mut inflow = 0.0;
         for (probe, normal) in &self.net {
-            if column.read(probe, fields, &self.unit_depths) {
+            if column.read(probe, fields) {
                 for &d in &self.panel_depths {
                     if let Some([u, v]) = column.at(d) {
                         inflow += (-(u * normal[0] + v * normal[1])).max(0.0) * self.panel_area;
@@ -212,11 +207,11 @@ impl NetExchange {
         &self,
         columns: &[Probe2D],
         fields: LayeredVelocity<'_>,
-        column: &mut Column,
+        column: &mut VelocityColumn,
     ) -> (Vec<f64>, f64) {
         let mut sums = vec![(0.0, 0usize); self.depths.len()];
         for probe in columns {
-            if !column.read(probe, fields, &self.unit_depths) {
+            if !column.read(probe, fields) {
                 continue;
             }
             for (&d, sum) in self.depths.iter().zip(&mut sums) {
@@ -238,17 +233,29 @@ impl NetExchange {
     }
 }
 
-/// One column's velocity at its layer centres, from the surface down.
-struct Column {
+/// A water column's horizontal velocity over depth at one point of a 3D
+/// run's fields: the element polynomial's ([`Probe2D`]) at the layer
+/// centres, linear in depth between them and held above the top centre and
+/// below the bottom one ([`VelocityColumn::at`]), as [`NetExchange`] samples
+/// the net and the water around it.
+#[derive(Clone, Debug)]
+pub struct VelocityColumn {
+    /// The layer centres' depths per unit column depth, from the surface down
+    unit_depths: Vec<f64>,
+    surface: f64,
     depth: f64,
     /// The layer centres' depths (m), from the surface down
     at: Vec<f64>,
     velocity: Vec<[f64; 2]>,
 }
 
-impl Column {
-    fn new(n_levels: usize) -> Self {
+impl VelocityColumn {
+    /// A column of the layers `sigma`, not yet read.
+    pub fn new(sigma: &SigmaGrid) -> Self {
+        let n_levels = sigma.sigma_rho().len();
         Self {
+            unit_depths: sigma.sigma_rho().iter().rev().map(|s| -s).collect(),
+            surface: 0.0,
             depth: 0.0,
             at: vec![0.0; n_levels],
             velocity: vec![[0.0; 2]; n_levels],
@@ -256,22 +263,30 @@ impl Column {
     }
 
     /// Read the column at `probe` from `fields`; false if it is shallower
-    /// than [`MIN_COLUMN`].
-    fn read(&mut self, probe: &Probe2D, fields: LayeredVelocity<'_>, unit_depths: &[f64]) -> bool {
+    /// than [`MIN_COLUMN`] (or dry), and then the column is not changed.
+    ///
+    /// # Panics
+    /// If the fields' lengths do not match each other and the layers.
+    pub fn read(&mut self, probe: &Probe2D, fields: LayeredVelocity<'_>) -> bool {
+        let nl = self.unit_depths.len();
+        assert_eq!(fields.u.len(), fields.eta.len() * nl, "u is [node][level]");
+        assert_eq!(fields.v.len(), fields.u.len(), "v is [node][level]");
+        assert_eq!(fields.bed.len(), fields.eta.len(), "a bed per node");
         let w = probe.weights();
         let first = probe.element().as_usize() * w.len();
-        let depth: f64 = w
-            .iter()
-            .enumerate()
-            .map(|(i, wi)| wi * (f64::from(fields.eta[first + i]) - fields.bed[first + i]))
-            .sum();
+        let (mut surface, mut depth) = (0.0, 0.0);
+        for (i, wi) in w.iter().enumerate() {
+            let eta = f64::from(fields.eta[first + i]);
+            surface += wi * eta;
+            depth += wi * (eta - fields.bed[first + i]);
+        }
         // NaN (a dry element's) fails too
         if depth.is_nan() || depth < MIN_COLUMN {
             return false;
         }
+        self.surface = surface;
         self.depth = depth;
-        let nl = unit_depths.len();
-        for (k, unit) in unit_depths.iter().enumerate() {
+        for (k, unit) in self.unit_depths.iter().enumerate() {
             // From the surface down: level nl − 1 − k
             let level = nl - 1 - k;
             let mut velocity = [0.0; 2];
@@ -286,8 +301,19 @@ impl Column {
         true
     }
 
-    /// The velocity `d` m below the surface, `None` below the bed.
-    fn at(&self, d: f64) -> Option<[f64; 2]> {
+    /// The surface `η` (m) of the column last read.
+    pub fn surface(&self) -> f64 {
+        self.surface
+    }
+
+    /// The depth `η − B` (m) of the column last read.
+    pub fn depth(&self) -> f64 {
+        self.depth
+    }
+
+    /// The velocity east and north (m/s) `d` m below the surface of the
+    /// column last read, `None` below the bed.
+    pub fn at(&self, d: f64) -> Option<[f64; 2]> {
         if d > self.depth {
             return None;
         }
@@ -435,6 +461,52 @@ mod tests {
         });
         assert_eq!(still.inflow, 0.0);
         assert_eq!(still.flushing_time, f64::INFINITY);
+    }
+
+    /// A column reads the surface and the depth at its point and the layers'
+    /// velocity over depth; below its bed there is none, and a column under
+    /// [`MIN_COLUMN`] is not read.
+    #[test]
+    fn a_column_reads_the_surface_the_depth_and_the_layers() {
+        let setup = Setup::new();
+        let (mut eta, bed, u, v) = setup.fields(|x, _| 20.0 + 0.1 * x, |l| [l as f64, -1.0]);
+        eta.fill(0.5);
+        let fields = LayeredVelocity {
+            eta: &eta,
+            bed: &bed,
+            u: &u,
+            v: &v,
+        };
+        let locator = PointLocator2D::new(&setup.mesh);
+        let probe = Probe2D::at(&locator, &setup.ops, [103.0, 51.0]).expect("in the mesh");
+        let mut column = VelocityColumn::new(&setup.sigma);
+        assert!(column.read(&probe, fields));
+        assert!((column.surface() - 0.5).abs() < 1e-12);
+        let depth = 0.5 + 20.0 + 10.3;
+        assert!((column.depth() - depth).abs() < 1e-9, "{}", column.depth());
+        let near = |a: Option<[f64; 2]>, b: [f64; 2]| {
+            a.is_some_and(|a| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9)
+        };
+        // The top layer held above its centre, the bottom one below its own
+        assert!(near(column.at(0.0), [(N_LEVELS - 1) as f64, -1.0]));
+        assert!(near(column.at(depth - 0.01), [0.0, -1.0]));
+        // Halfway between the top two centres
+        let half = 1.0 / N_LEVELS as f64 * depth;
+        assert!(near(column.at(half), [N_LEVELS as f64 - 1.5, -1.0]));
+        assert_eq!(column.at(depth + 0.01), None);
+
+        let (eta, bed, u, v) = setup.fields(|_, _| 0.2, |_| [1.0, 0.0]);
+        let shallow = LayeredVelocity {
+            eta: &eta,
+            bed: &bed,
+            u: &u,
+            v: &v,
+        };
+        assert!(!column.read(&probe, shallow));
+        assert!(
+            (column.depth() - depth).abs() < 1e-9,
+            "a shallow column leaves it"
+        );
     }
 
     /// Below the bed nothing counts: over a 10 m bed a 20 m net takes in
