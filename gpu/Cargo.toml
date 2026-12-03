@@ -2,7 +2,7 @@
 name = "dgcom-gpu"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license-file = "../LICENSE.md"
 description = "dgcom's GPU kernels (P2.7, notes/gpu.md): Rust on NVIDIA's cuda-oxide"
 publish = false
 
