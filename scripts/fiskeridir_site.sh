@@ -8,7 +8,10 @@
 #   certificate of an accredited inspection body): the site boundary polygon
 #   of the mooring frame and the mooring lines, from Fiskeridirektoratet's
 #   NYTEK feature service. NYTEK's coordinates are not quality controlled by
-#   Fiskeridirektoratet.
+#   Fiskeridirektoratet. A certificate in its current format (637 of the
+#   1,090 sites with lines in 2026-12) has every line, with its bottom
+#   depth, anchor or bolt, id and the unit's mooring system; an older one
+#   only the main lines' ends.
 #
 # Neither source gives the cages themselves: the reader lays them out on the
 # frame (`FarmSite::cage_layout`), or the file can be given `cage` lines by
@@ -59,30 +62,104 @@ if entry.get("capacity") is not None:
 species = ", ".join(s["latinName"] for s in entry.get("speciesLimitations") or [])
 if species:
     lines.append(f"# species: {species}")
-if boundary:
-    attributes = boundary[0]["attributes"]
+import math
+
+def ring_of(feature):
+    ring = feature["geometry"]["rings"][0]
+    return ring[:-1] if ring[0] == ring[-1] else ring
+
+def metres(lon, lat, lat0=entry["latitude"]):
+    return (lon * 111320.0 * math.cos(math.radians(lat0)), lat * 110574.0)
+
+def distance(point, ring):
+    """Metres from `point` to the polygon `ring` (0 inside)."""
+    x, y = metres(*point)
+    pts = [metres(*q) for q in ring]
+    inside, best = False, math.inf
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]):
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+        dx, dy = x1 - x0, y1 - y0
+        t = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy or 1.0)))
+        best = min(best, math.hypot(x - x0 - t * dx, y - y0 - t * dy))
+    return 0.0 if inside else best
+
+# An older certificate has one area, the frame; a current one an area per
+# unit (`areatype`): production units (frames) and rafts. The file holds one
+# frame: the production unit nearest the register position.
+frames = [f for f in boundary if f["attributes"].get("areatype") in (None, "PRODUCTION_UNIT")]
+rafts = [f for f in boundary if f["attributes"].get("areatype") == "RAFT"]
+frame = None
+if frames:
+    here = (entry["longitude"], entry["latitude"])
+    frames.sort(key=lambda f: distance(here, ring_of(f)))
+    frame = frames[0]
+    attributes = frame["attributes"]
     lines.append(
         f"# NYTEK certificate from {attributes.get('sertif_fra_dato')} by "
         f"{attributes.get('inspeksjonsorgan')}"
     )
-    ring = boundary[0]["geometry"]["rings"][0]
-    if ring[0] == ring[-1]:
-        ring = ring[:-1]
+    if len(frames) > 1:
+        lines.append(
+            f"# the site has {len(frames)} production units: this file holds the one nearest the "
+            "register position, and the lines of it and its raft"
+        )
+        print(f"warning: site {site} has {len(frames)} production units; kept the nearest", file=sys.stderr)
+    ring = ring_of(frame)
     lines += [f"boundary {lon:.7f} {lat:.7f}" for lon, lat in ring]
 else:
     print(f"warning: no NYTEK boundary for site {site}", file=sys.stderr)
-seen = set()
+
+def unit_of(top, raft):
+    """The frame a line's top belongs to: its own frame, or for a raft's
+    line the frame nearest the raft area it leaves."""
+    if len(frames) < 2:
+        return frame
+    if raft and rafts:
+        pad = min(rafts, key=lambda r: distance(top, ring_of(r)))
+        top = ring_of(pad)[0]
+    return min(frames, key=lambda f: distance(top, ring_of(f)))
+SYSTEMS = {
+    "FRAME_MOORING": "frame",
+    "CATENARY": "catenary",
+    "TAUT_MOORING": "taut",
+    "SINGLE_POINT_MOORING": "single_point",
+    "DYNAMIC_POSITIONING": "dynamic_positioning",
+    "OTHER": "other",
+}
+seen, rows = set(), []
 for feature in moorings:
     a = feature["attributes"]
-    key = (a["top_lng"], a["top_lat"], a["bottom_lng"], a["bottom_lat"])
-    if key in seen:
+    line_id = "_".join((a.get("lineid") or "").split())
+    key = (a["top_lng"], a["top_lat"], a["bottom_lng"], a["bottom_lat"], line_id)
+    if key in seen:  # the older format lists every line twice
         continue
     seen.add(key)
-    kind = "raft" if "Raft" in (a.get("koord_besk") or "") else "farm"
-    lines.append(
+    raft = a.get("moring_mooredunittype") == "RAFT" or "Raft" in (a.get("koord_besk") or "")
+    if unit_of((a["top_lng"], a["top_lat"]), raft) is not frame:
+        continue
+    extra = []
+    if a.get("bottom_depth") is not None:
+        depth = float(a["bottom_depth"])
+        extra.append(f"depth={depth:g}")
+    if a.get("bottom_attachmenttype") in ("ANCHOR", "BOLT"):
+        extra.append(f"end={a['bottom_attachmenttype'].lower()}")
+    if line_id:
+        extra.append(f"id={line_id}")
+    if a.get("moring_type") in SYSTEMS:
+        extra.append(f"system={SYSTEMS[a['moring_type']]}")
+    rows.append((raft, line_id, (
         f"mooring {a['top_lng']:.7f} {a['top_lat']:.7f} "
-        f"{a['bottom_lng']:.7f} {a['bottom_lat']:.7f} {kind}"
+        f"{a['bottom_lng']:.7f} {a['bottom_lat']:.7f} {'raft' if raft else 'farm'} " + " ".join(extra)
+    ).rstrip()))
+if rows:
+    n_raft = sum(r[0] for r in rows)
+    current = any("depth=" in r[2] for r in rows)
+    lines.append(
+        f"# moorings: {len(rows) - n_raft} lines on the farm, {n_raft} on the raft"
+        + ("" if current else " (an older certificate: its main lines only, ends without depths)")
     )
+lines += [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))]
 open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
-print(f"{out}: {entry['name']}, {len(boundary and ring)} boundary points, {len(seen)} mooring lines")
+print(f"{out}: {entry['name']}, {len(boundary and ring)} boundary points, {len(rows)} mooring lines")
 PY

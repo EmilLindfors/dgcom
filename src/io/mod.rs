@@ -125,8 +125,8 @@ pub use constituent_reader::{
     parse_constituents, read_constituent_file,
 };
 pub use farm_site::{
-    CageGrid, FarmSite, FarmSiteError, FrameCells, Mooring, MooringKind, SiteCage,
-    parse_farm_site_str, read_farm_site_file,
+    CageGrid, FarmSite, FarmSiteError, FrameCells, Mooring, MooringEnd, MooringKind, MooringSystem,
+    SiteCage, parse_farm_site_str, read_farm_site_file,
 };
 pub use field_series::{FieldSeries, TimeInterpolation, TimeStencil};
 pub use geo_grid::{

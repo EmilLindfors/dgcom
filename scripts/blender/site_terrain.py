@@ -77,11 +77,17 @@ def read_site(path):
         elif key == "boundary":
             site["boundary"].append([float(rest[0]), float(rest[1])])
         elif key == "mooring":
+            # after the kind, key=value: depth (of the bottom end, m), end
+            # (anchor or bolt), id, system (`io::farm_site`)
+            extra = dict(w.split("=", 1) for w in rest[5:])
+            if "depth" in extra:
+                extra["depth"] = float(extra["depth"])
             site["moorings"].append(
                 {
                     "from": [float(rest[0]), float(rest[1])],
                     "to": [float(rest[2]), float(rest[3])],
                     "kind": rest[4] if len(rest) > 4 else "farm",
+                    **extra,
                 }
             )
         elif key == "cage":
@@ -286,7 +292,8 @@ def main(argv):
         a = list(map(float, to_xy(*mo["from"])))
         b = list(map(float, to_xy(*mo["to"])))
         z = float(bed_at(*b)[0])
-        moorings.append({"from": a, "to": b, "kind": mo["kind"], "anchor_z": z})
+        reported = {k: mo[k] for k in ("depth", "end", "id", "system") if k in mo}
+        moorings.append({"from": a, "to": b, "kind": mo["kind"], "anchor_z": z, **reported})
         if mo["kind"] == "raft" and raft is None:
             raft = {"at": a, "toward": b}
     flat_nodes = [p for row in nodes for p in row]
@@ -311,7 +318,11 @@ def main(argv):
     )
     for mo in moorings:
         a, b = np.array(mo["from"]), np.array(mo["to"])
-        print(f"  {mo['kind']:5s} {a.round(1)} -> {b.round(1)}: {np.hypot(*(b - a)):.0f} m, anchor at {mo['anchor_z']:.1f} m")
+        said = f" (the certificate: {mo['depth']:g} m, {mo.get('end', '?')})" if "depth" in mo else ""
+        print(
+            f"  {mo['kind']:5s} {mo.get('id', ''):5s} {a.round(1)} -> {b.round(1)}: {np.hypot(*(b - a)):.0f} m, "
+            f"anchor at {mo['anchor_z']:.1f} m{said}"
+        )
 
 
 if __name__ == "__main__":

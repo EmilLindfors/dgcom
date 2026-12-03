@@ -16,13 +16,21 @@
 //! boundary 8.6808167 63.8693333
 //! boundary 8.6772667 63.8693667
 //! mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
+//! mooring 13.166183 66.76745 13.166236 66.766518 farm depth=13 end=bolt id=F101 system=frame
 //! cage 8.6780 63.8720 25.5 20
 //! ```
 //!
 //! `boundary` lines are the polygon's vertices in order. `mooring` lines run
-//! from the frame (or the feed raft, `raft`) to the anchor. `cage` lines
-//! (longitude, latitude, and optionally radius and net depth in m) give the
-//! cages where they are known. Neither public source has them.
+//! from the frame (or the feed raft, `raft`) to the anchor. What follows the
+//! kind is optional, as `key=value`: the depth of the line's bottom end (m),
+//! what it ends in (`anchor` or `bolt`), the line's id in the certificate and
+//! the mooring system of the unit it holds (`frame`, `catenary`, `taut`,
+//! `single_point`, `dynamic_positioning`, `other`). NYTEK reports them for
+//! certificates in its current format: every line of the installation, with
+//! these. Older certificates (Kattholmen's of 2022) have only the main lines'
+//! ends. `cage` lines (longitude, latitude, and optionally radius and net
+//! depth in m) give the cages where they are known. Neither public source
+//! has them.
 //!
 //! # The cage layout
 //!
@@ -71,8 +79,35 @@ pub enum MooringKind {
     Raft,
 }
 
+/// What a mooring line ends in on the bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MooringEnd {
+    /// An anchor on the sea bed
+    Anchor,
+    /// A bolt in rock (often on the shore)
+    Bolt,
+}
+
+/// The mooring system of the unit a line holds, as NYTEK classes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MooringSystem {
+    /// A frame (grid) of submerged ropes, held by anchor lines at its nodes,
+    /// the cages and raft on bridles to it
+    Frame,
+    /// Lines that hang in a catenary from the unit to the bed
+    Catenary,
+    /// Taut lines from the unit to the bed
+    Taut,
+    /// One point the unit turns about
+    SinglePoint,
+    /// Held by thrusters
+    DynamicPositioning,
+    /// Any other
+    Other,
+}
+
 /// A mooring line, frame (or raft) to anchor, longitude and latitude.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mooring {
     /// Where it leaves the frame or raft
     pub from: [f64; 2],
@@ -80,6 +115,14 @@ pub struct Mooring {
     pub to: [f64; 2],
     /// What it holds
     pub kind: MooringKind,
+    /// The depth of the bottom end (m), if reported
+    pub depth: Option<f64>,
+    /// What the line ends in, if reported
+    pub end: Option<MooringEnd>,
+    /// The line's id in the certificate, if reported
+    pub id: Option<String>,
+    /// The mooring system of the unit it holds, if reported
+    pub system: Option<MooringSystem>,
 }
 
 /// A cage given in the file.
@@ -286,11 +329,49 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
                     Some(other) => return Err(error(format!("mooring kind `{other}`"))),
                 };
                 let v = numbers(4..=4)?;
-                moorings.push(Mooring {
+                let mut mooring = Mooring {
                     from: [v[0], v[1]],
                     to: [v[2], v[3]],
                     kind,
-                });
+                    depth: None,
+                    end: None,
+                    id: None,
+                    system: None,
+                };
+                for part in parts.iter().skip(5) {
+                    let (name, value) = part
+                        .split_once('=')
+                        .ok_or_else(|| error(format!("mooring: `{part}` is not `key=value`")))?;
+                    match name {
+                        "depth" => {
+                            let depth = value
+                                .parse()
+                                .map_err(|e| error(format!("mooring depth: {e}")))?;
+                            mooring.depth = Some(depth);
+                        }
+                        "end" => {
+                            mooring.end = Some(match value {
+                                "anchor" => MooringEnd::Anchor,
+                                "bolt" => MooringEnd::Bolt,
+                                _ => return Err(error(format!("mooring end `{value}`"))),
+                            })
+                        }
+                        "id" => mooring.id = Some(value.to_string()),
+                        "system" => {
+                            mooring.system = Some(match value {
+                                "frame" => MooringSystem::Frame,
+                                "catenary" => MooringSystem::Catenary,
+                                "taut" => MooringSystem::Taut,
+                                "single_point" => MooringSystem::SinglePoint,
+                                "dynamic_positioning" => MooringSystem::DynamicPositioning,
+                                "other" => MooringSystem::Other,
+                                _ => return Err(error(format!("mooring system `{value}`"))),
+                            })
+                        }
+                        _ => return Err(error(format!("mooring: unknown key `{name}`"))),
+                    }
+                }
+                moorings.push(mooring);
             }
             "cage" => {
                 let v = numbers(2..=4)?;
@@ -484,6 +565,35 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         assert_eq!(site.boundary.len(), 4);
         assert_eq!(site.moorings[0].kind, MooringKind::Raft);
         assert_eq!(site.moorings[1].to, [8.68565, 63.8724667]);
+        assert_eq!((site.moorings[1].depth, site.moorings[1].end), (None, None));
+    }
+
+    /// A certificate in NYTEK's current format reports each line's bottom
+    /// depth, its end, its id and the unit's mooring system.
+    #[test]
+    fn reads_a_line_s_depth_end_id_and_system() {
+        let site = parse_farm_site_str(
+            "site 11144 TEST\n\
+             mooring 13.166183 66.76745 13.166236 66.766518 farm depth=13 end=bolt id=F101 system=frame\n\
+             mooring 13.1667 66.767212 13.163717 66.768633 raft depth=62.5 end=anchor id=104\n",
+        )
+        .unwrap();
+        let [a, b] = &site.moorings[..] else {
+            panic!("two lines")
+        };
+        assert_eq!(a.depth, Some(13.0));
+        assert_eq!(a.end, Some(MooringEnd::Bolt));
+        assert_eq!(a.id.as_deref(), Some("F101"));
+        assert_eq!(a.system, Some(MooringSystem::Frame));
+        assert_eq!(
+            (b.kind, b.depth, b.end),
+            (MooringKind::Raft, Some(62.5), Some(MooringEnd::Anchor))
+        );
+        assert_eq!(b.system, None);
+        for bad in ["depth=deep", "end=chain", "colour=red", "13"] {
+            let text = format!("site 1 X\nmooring 1 2 3 4 farm {bad}\n");
+            assert!(parse_farm_site_str(&text).is_err(), "{bad}");
+        }
     }
 
     /// A 180 × 365 m frame of 90 m cells: 2 × 4 cages at the cells' centres,
