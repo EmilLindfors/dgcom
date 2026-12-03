@@ -3,7 +3,7 @@ name = "dgcom"
 version = "0.1.0"
 edition = "2024"
 description = "DGCOM: a discontinuous Galerkin coastal ocean model"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [features]
 default = ["parallel", "simd", "netcdf", "mimalloc"]

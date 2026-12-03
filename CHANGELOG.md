@@ -69,6 +69,11 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **License: PolyForm Noncommercial 1.0.0, in place of MIT (2026-12-03).**
+  - DGCOM is now source-available: free for any noncommercial purpose (research, education, personal study, and use by public research organizations, charities and government institutions), and every other use needs a commercial license from the copyright holder.
+  - The files: `LICENSE.md` (the license's text unchanged, with the required copyright notice), the `license` field of the three crates (`PolyForm-Noncommercial-1.0.0`), the README's "License" section, and `CONTRIBUTING.md` (outside contributions need a contributor license agreement).
+  - Versions up to commit `54050b8` were published under MIT, and copies received under it keep it.
+
 - **The 3D step's internal-wave speed is a bound on the first mode's, not the WKB estimate (P4.5 and P1.3, `notes/3d-numerics.md` "The internal-wave speed of the step's bound", 2026-11-30). Every 3D run's step and bits change (CPU and device alike).**
   - `(1/π)∫N dz` was half the first-mode speed under the runs' summer pycnocline (0.208 against 0.421 m/s over 69 m), so at rest the bound `cfl·h/(|u| + c₁)/(N+1)²` was 1.5–1.6 times the stable step under SSP-RK(4,3) at `cfl_3d = 4`. A flat 69 m bed of 60 m P2 elements holds at 42 s and blew up at the bound's 64.3 s; with P1.3's first-order shore flux the smoothed Frøya coastline mesh at rest reached that bound (40.48 s) and blew up within the hour in a shore element whose patch holds 29 s and not 30 s.
   - `physics::first_mode_speed_bound`: the Hilbert–Schmidt norm of the vertical mode problem with the layers' density jumps as point masses, `c₁⁴ ≤ Σ_ab J_a J_b G(ζ_a, ζ_b)²`, one pass. Exact for one interface, 2.0–2.6 % above `N D/π` for a constant `N`, 0.2–1.5 % above the exact speed under the summer pycnocline at 10–300 m. `cfl_3d = 4` then takes 0.73–0.79 of the measured limits; at rest the flat bed steps at 31.5 s, the smoothed coastline mesh at 22.51 s (24.95 s before, from a shore element's bound), the 167–187 m and terrace patches of 2026-11-21 at 254 and 22.5 s, holding 57 h and 12.5 h where the old bound grew within 12 h and 3 h.

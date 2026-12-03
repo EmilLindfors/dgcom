@@ -52,3 +52,17 @@ cargo check --no-default-features --features parallel,simd
 ## Changelog
 
 Notable changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+DGCOM is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, change and share it for any noncommercial purpose, for example:
+
+- research, experiment and testing for the benefit of public knowledge;
+- personal study and hobby projects;
+- use by charitable organizations, educational institutions, public research organizations, environmental protection organizations and government institutions, whatever their funding.
+
+Any other use needs a commercial license from the copyright holder: for example, a company running it in its operations, products, services or consulting. To ask about one, contact Emil Tomson Lindfors through [GitHub](https://github.com/EmilLindfors).
+
+The license text in [LICENSE.md](LICENSE.md) is what applies; this summary does not change it. Versions before 2026-12-03 (up to commit `54050b8`) were published under the MIT license, and copies received under it keep it.
+
+Third-party files keep their own licenses: the viewer's font, Fira Mono, is under the SIL Open Font License 1.1 (`viz/assets/fonts/OFL.txt`). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
