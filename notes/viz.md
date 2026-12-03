@@ -238,6 +238,7 @@ Asked for the same day: the pens animated, to show how the currents move them. T
     - the camera's wedge and the island's shore;
     - the volume kept at each pen in the picture.
   - Cycles on the RTX 4060: 9 s a frame at 1280 × 720 with 32 samples, against 16 s with 64 and no visible difference after the denoiser. Persistent data saves under 1 s. The 600 frames take 1.5 h.
+  - The video (git-ignored): `output/blender/kattholmen/kattholmen_nets.mp4`, 24 s at 1,875× (1280 × 720, 25 fps, 29 MB), from `Cam nets` on pens 1 and 3. Rendered 2026-12-03 in 1 h 36 min headless beside a keep-awake script; the overlay and encoding take 27 s.
 - **Kattholmen over 12.5 h** (`pen_3d_fine`, 07:00–19:30 UTC on 24 Aug 2025, 201 solved samples, 26 s each for the 8 pens; 186 stopped at the step cap, within the convergence check above). The ebb along the island's shore moves the western column. The eastern pens barely move.
 
   | pen | 1 (NW) | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
