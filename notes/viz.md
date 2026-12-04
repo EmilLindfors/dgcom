@@ -416,6 +416,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.3** The viewer's working set grows ≈ 10–40 MB a run (527 MB in the menu, 682 → 720 → 732 MB back from three runs): find what a run leaves (assets, pipelines, allocator) with a longer `--menu --script` cycle.
 - **F.3** A system's `Local` outlives its run (the stale-cache bug fixed 2026-10-27): keep run state in run resources; `photo::switch`'s `chart_clear` and `minimap`/`camera` drag state are still `Local`s (harmless today).
 - **F.3** More menu options: threads, order, LTS levels, particles, sites (`data/sites/*.txt`), places, terrain patches.
+- **F.3** (2026-12-04) The overlays a recording starts with come from flags only in part: a 3D replay with cages always opens the pen panel (E), and `--mesh-of` turns the mesh on (X). The film's run of the sound had to be recorded with `--ui off` and its speed key drawn afterwards (`promo_viewer.py`, `promo_video.py`). A `--show-overlays` list (pen, mesh, arrows, contours, trace) in `main.rs`'s parser, set before `record::hide_ui`, would let a recording keep the viewer's own legend.
 - **F.3** Report to Bevy: `pbr_fragment.wesl` reads `uv` with only `VERTEX_UVS_B` set (a mesh with `UV_1` and no `UV_0`; still so in 0.20.0); `terrain.rs` carries an unused `UV_0` until then.
 - **F.3** The 15-day Frøya run with 10-minute frames (≈ 4 h, 2.3k frames) for on-demand replay.
 - **F.3** A close-up of tidal flats wetting and drying: find a resolved flat, add a `--place`.
