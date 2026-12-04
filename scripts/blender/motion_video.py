@@ -55,6 +55,14 @@ def ramp(x):
     return tuple(int(round(v)) for v in a + (b - a) * (x - i))
 
 
+def averaged(motion):
+    """How the nets' currents were averaged in time (`net_motion.py`'s
+    `smooth_min`), for a caption: the Gaussian's width as the boxcar's of
+    the same area, σ√(2π); empty for the run's instants."""
+    sigma = motion.get("smooth_min", 0.0)
+    return f", averaged over {sigma * math.sqrt(2 * math.pi):.0f} minutes" if sigma > 0 else ""
+
+
 def font(size, bold=False):
     for name in (("segoeuib.ttf" if bold else "segoeui.ttf"), "arial.ttf", "DejaVuSans.ttf"):
         try:
@@ -242,7 +250,8 @@ def main(argv):
         "note",
         "The water drawn clear to show the nets whole: coastal water hides them past about 10 m.\n"
         "Nets: a cable model (sinker tube 60 kg/m, cone weight 300 kg, typical, not the site's) under\n"
-        f"Løland's drag in a dgcom 3D run's currents, the run's tide; {hours:.1f} h at {speedup:,.0f}× speed.",
+        f"Løland's drag in a dgcom 3D run's currents{averaged(motion)}, and its tide;\n"
+        f"{hours:.1f} h at {speedup:,.0f}× speed.",
     )
     ov = Overlay(motion, site, terrain, camera, first.size, float(opts.get("utc_offset", 2)), note)
     writer = imageio_ffmpeg.write_frames(str(out), first.size, fps=motion["fps"], codec="libx264", quality=8, macro_block_size=8)

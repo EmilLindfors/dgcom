@@ -115,6 +115,13 @@ BARGE = {
     "control_room": (6.0, 2.8),
 }
 
+WAVES = {
+    "toward": (0.8, 0.6),  # where the wind sends the small waves (east, north)
+    # noise scale (1/m), detail, drift (m/s: deep water's phase speed at
+    # about the noise's feature size, 8 m, 1.4 m, 0.3 m), change in place (1/s)
+    "scales": ((0.12, 4.0, 3.5, 0.1), (0.7, 3.0, 1.5, 0.3), (3.0, 2.0, 0.7, 0.8)),
+}
+
 FEED_LINE_R = 0.0625  # 125 mm PE feed hoses
 QUALITY = {"preview": {"samples": 48, "scale": 50}, "render": {"samples": 256, "scale": 100}}
 
@@ -270,7 +277,9 @@ def _terrain_material():
 
         heath = mix((0.065, 0.065, 0.03), (0.10, 0.115, 0.045), noise.outputs["Fac"], (-1200, -200))
         heath = mix(heath, (0.12, 0.085, 0.045), _math(nt, "MULTIPLY", fine.outputs["Fac"], 0.6), (-1000, -200))
-        rock = mix((0.07, 0.07, 0.065), (0.17, 0.17, 0.155), fine.outputs["Fac"], (-1200, 0))
+        # weathered gneiss, grey with lichen's warmth: lighter than this
+        # read as snow from the air
+        rock = mix((0.065, 0.062, 0.055), (0.135, 0.125, 0.11), fine.outputs["Fac"], (-1200, 0))
         rock = mix(rock, heath, _math(nt, "GREATER_THAN", noise.outputs["Fac"], 0.58), (-1100, 0))
         steep = _math(nt, "LESS_THAN", nsep.outputs["Z"], 0.70)
         shore = _math(nt, "LESS_THAN", z, 5.0)
@@ -293,6 +302,24 @@ def _terrain_material():
     return _principled("Terrain", (0.3, 0.3, 0.25), extra=extra)
 
 
+def _wave_clock(nt):
+    """A Value node in `nt` that reads the picture's own seconds (the scene's
+    frame over its rate, a driver Blender evaluates without Python): the
+    clock of everything that moves in real time (the waves, the fish), as
+    against the run's time, which a shot sets (`promo.py`)."""
+    clock = _node(nt, "ShaderNodeValue", (-1300, 500))
+    clock.name = clock.label = "Picture seconds"
+    fc = clock.outputs[0].driver_add("default_value")
+    var = fc.driver.variables.new()
+    var.name = "fps"
+    var.type = "SINGLE_PROP"
+    var.targets[0].id_type = "SCENE"
+    var.targets[0].id = bpy.context.scene
+    var.targets[0].data_path = "render.fps"
+    fc.driver.expression = "frame / fps"
+    return clock.outputs[0]
+
+
 def _water_material():
     """The sea's surface: clear water with small waves as a bump, letting
     shadow rays through so what lies under it is lit; a volume that absorbs
@@ -308,11 +335,24 @@ def _water_material():
     surf.inputs["IOR"].default_value = 1.333
     surf.inputs["Transmission Weight"].default_value = 1.0
     geo = _node(nt, "ShaderNodeNewGeometry", (-900, 200))
-    n1 = _node(nt, "ShaderNodeTexNoise", (-700, 300), Scale=0.12, Detail=4.0)
-    n2 = _node(nt, "ShaderNodeTexNoise", (-700, 50), Scale=0.7, Detail=3.0)
-    n3 = _node(nt, "ShaderNodeTexNoise", (-700, -200), Scale=3.0, Detail=2.0)
-    for n in (n1, n2, n3):
-        nt.links.new(geo.outputs["Position"], n.inputs["Vector"])
+    # the waves move: each scale drifts down the wind at about its phase
+    # speed and changes in place (4D noise, w the picture's seconds)
+    clock = _wave_clock(nt)
+    wind = np.array(WAVES["toward"], float)
+    noises = []
+    for k, (scale, detail, speed, rate) in enumerate(WAVES["scales"]):
+        n = _node(nt, "ShaderNodeTexNoise", (-700, 300 - 250 * k), Scale=scale, Detail=detail)
+        n.noise_dimensions = "4D"
+        nt.links.new(_math(nt, "MULTIPLY", clock, rate), n.inputs["W"])
+        shift = _node(nt, "ShaderNodeVectorMath", (-900, 300 - 250 * k), operation="SCALE")
+        shift.inputs[0].default_value = (*(-wind / np.linalg.norm(wind)), 0.0)
+        nt.links.new(_math(nt, "MULTIPLY", clock, speed), shift.inputs["Scale"])
+        moved = _node(nt, "ShaderNodeVectorMath", (-800, 300 - 250 * k), operation="ADD")
+        nt.links.new(geo.outputs["Position"], moved.inputs[0])
+        nt.links.new(shift.outputs["Vector"], moved.inputs[1])
+        nt.links.new(moved.outputs["Vector"], n.inputs["Vector"])
+        noises.append(n)
+    n1, n2, n3 = noises
     h = _math(nt, "ADD", n1.outputs["Fac"], _math(nt, "MULTIPLY", n2.outputs["Fac"], 0.3))
     h = _math(nt, "ADD", h, _math(nt, "MULTIPLY", n3.outputs["Fac"], 0.06))
     bump = _node(nt, "ShaderNodeBump", (-250, 200), Strength=1.0, Distance=0.9)
@@ -1195,9 +1235,15 @@ SALMON = {
     "preset": "salmonid/atlantic_salmon",  # the Procedural Fish add-on's
     "seeds": (1, 2, 3, 4),  # individuals
     "length": (0.60, 0.78),  # fork length (m): 3–5 kg growers
-    "count": 16000,
+    "count": 16000,  # per pen: a picture's school (a full pen holds 10× more)
     "band": (5.0, 1.2),  # the school's inner radius, and its gap to the net (m)
     "depth": (1.5, 6.0, 17.0),  # least, most common, deepest (m)
+    "speed": (0.4, 0.7),  # cruising, about one body length a second (m/s)
+    "tail_beat": (1.4, 2.0),  # Hz at that speed
+    "phases": 12,  # copies of each individual through one tail beat
+    "keep_out": 3.0,  # no fish nearer the camera (m)
+    "far": 8.0,  # beyond it (m from the camera) a fish is drawn in its far form
+    "far_ratio": 0.12,  # the far form's share of the mesh's faces
 }
 
 
@@ -1239,86 +1285,311 @@ def _salmon_variants(collection, S=SALMON):
     return variants
 
 
-def _school_nodes(variants_col):
-    """Geometry nodes: a fish of the variant collection on each point, with
-    the point's rotation, scale and variant."""
+def tail_beat(x, length, phase):
+    """The lateral offset (m) of a swimming salmon's body at `x` (m along
+    it, the head at 0) at `phase` (radians) of its tail beat: a wave of one
+    body length running tailwards whose amplitude grows from 2 % of the
+    length at the head to 10 % at the tail (carangiform; Videler 1993)."""
+    s = np.clip(x / length, 0.0, 1.0)
+    amplitude = length * (0.02 - 0.0825 * s + 0.1625 * s * s)
+    return amplitude * np.sin(TAU * s / 1.0 - phase)
+
+
+def _far_salmon_material():
+    """A distant salmon's look, cheap to shade: a dark blue-grey back over
+    silver flanks to a white belly, by height in the fish (the add-on's
+    shader, 311 nodes, doubles a frame's samples when 128,000 fish carry
+    it, and its scales show only within a few metres)."""
+
+    def extra(mat, nt, bsdf):
+        tc = _node(nt, "ShaderNodeTexCoord", (-1000, 0))
+        sep = _node(nt, "ShaderNodeSeparateXYZ", (-800, 0))
+        nt.links.new(tc.outputs["Object"], sep.inputs[0])
+        rng = _node(nt, "ShaderNodeMapRange", (-600, 0))
+        rng.inputs["From Min"].default_value = -0.07
+        rng.inputs["From Max"].default_value = 0.08
+        nt.links.new(sep.outputs["Z"], rng.inputs["Value"])
+        ramp = _node(nt, "ShaderNodeValToRGB", (-400, 0))
+        els = ramp.color_ramp.elements
+        els[0].position, els[0].color = 0.0, (0.36, 0.38, 0.39, 1.0)
+        els[1].position, els[1].color = 0.85, (0.035, 0.05, 0.065, 1.0)
+        mid = els.new(0.55)
+        mid.color = (0.20, 0.23, 0.25, 1.0)
+        nt.links.new(rng.outputs["Result"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    return _principled("Salmon far", (0.2, 0.23, 0.25), roughness=0.45, metallic=0.3, extra=extra)
+
+
+def _tail_phases(variants, collection, S=SALMON):
+    """Each individual bent through its tail beat: `phases` copies of its
+    mesh, linked in order (variant-major); then the same in a far form
+    (decimated to `far_ratio`, `Salmon far`'s plain shading), so that the
+    instance index `far · variants · phases + variant · phases + phase`
+    picks one."""
+    P = S["phases"]
+    far_mat = _far_salmon_material()
+    out = []
+    for far in (False, True):
+        for k, fish in enumerate(variants):
+            base = fish.data
+            if far:
+                dec = fish.modifiers.new("Far", "DECIMATE")
+                dec.ratio = S["far_ratio"]
+                dg = bpy.context.evaluated_depsgraph_get()
+                base = bpy.data.meshes.new_from_object(fish.evaluated_get(dg))
+                fish.modifiers.remove(dec)
+                base.materials.clear()
+                base.materials.append(far_mat)
+            co = np.empty(3 * len(base.vertices))
+            base.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            head, length = co[:, 0].max(), np.ptp(co[:, 0])
+            for p in range(P):
+                me = base.copy()
+                me.name = f"Salmon {'far' if far else 'near'} {k + 1} beat {p:02d}"
+                bent = co.copy()
+                bent[:, 1] += tail_beat(head - co[:, 0], length, TAU * p / P)
+                me.vertices.foreach_set("co", bent.ravel())
+                me.update()
+                obj = bpy.data.objects.new(me.name, me)
+                collection.objects.link(obj)
+                out.append(obj)
+            if far:
+                bpy.data.meshes.remove(base)
+    return out
+
+
+def _gn(ng, kind, inputs=(), loc=(0, 0), **props):
+    """A node in geometry-node tree `ng`: `props` set on it, then `inputs`
+    by socket index (a socket is linked, anything else is a default)."""
+    node = ng.nodes.new(kind)
+    node.location = loc
+    for k, v in props.items():
+        setattr(node, k, v)
+    for i, v in enumerate(inputs):
+        if v is None:
+            continue
+        if isinstance(v, bpy.types.NodeSocket):
+            ng.links.new(v, node.inputs[i])
+        else:
+            node.inputs[i].default_value = v
+    return node
+
+
+def _school_nodes(phase_col, rest, S=SALMON):
+    """Geometry nodes: each point a salmon circling the pen.
+
+    The points carry the fish's still place in the ring (`r0`, `th0`, `z0`),
+    its speed round (`w`, rad/s), tail beat (`tb`, Hz) and its phase (`ph`),
+    its individual (`var`), size (`scale`) and attitude (`yaw`, `pitch`,
+    `roll`), and the row of the net at its depth (`row`, `zrow`). At the
+    picture's seconds T (Scene Time) it is at angle θ = th0 + w·T, facing
+    along the ring, and bent through its tail beat (the instance of phase
+    ⌊ph + tb·T·phases⌋). With a net object (`Net`, `Follow` 1) it moves as
+    the net moved it: the chord from the net's meridian at θ to the opposite
+    one, at the fish's depth row, displaced by the two nodes' displacements
+    weighted by where the fish lies on it, so a school stays inside a net
+    the current pushes in (`net_motion.py`'s nodes, rows of `M` meridians)."""
     ng = bpy.data.node_groups.new("Salmon school", "GeometryNodeTree")
     ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    s_net = ng.interface.new_socket("Net", in_out="INPUT", socket_type="NodeSocketObject")
+    s_follow = ng.interface.new_socket("Follow", in_out="INPUT", socket_type="NodeSocketFloat")
+    s_follow.default_value = 0.0
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    n = ng.nodes
-    gin = n.new("NodeGroupInput")
-    gout = n.new("NodeGroupOutput")
-    pts = n.new("GeometryNodeMeshToPoints")
-    inst = n.new("GeometryNodeInstanceOnPoints")
-    info = n.new("GeometryNodeCollectionInfo")
-    info.inputs["Collection"].default_value = variants_col
-    info.inputs["Separate Children"].default_value = True
-    info.inputs["Reset Children"].default_value = True
-    inst.inputs["Pick Instance"].default_value = True
-    rot = n.new("GeometryNodeInputNamedAttribute")
-    rot.data_type = "FLOAT_VECTOR"
-    rot.inputs["Name"].default_value = "rot"
-    e2r = n.new("FunctionNodeEulerToRotation")
-    scale = n.new("GeometryNodeInputNamedAttribute")
-    scale.data_type = "FLOAT"
-    scale.inputs["Name"].default_value = "scale"
-    var = n.new("GeometryNodeInputNamedAttribute")
-    var.data_type = "INT"
-    var.inputs["Name"].default_value = "variant"
-    L = ng.links
-    L.new(gin.outputs[0], pts.inputs["Mesh"])
-    L.new(pts.outputs["Points"], inst.inputs["Points"])
-    L.new(info.outputs["Instances"], inst.inputs["Instance"])
-    L.new(rot.outputs["Attribute"], e2r.inputs["Euler"])
-    L.new(e2r.outputs["Rotation"], inst.inputs["Rotation"])
-    L.new(scale.outputs["Attribute"], inst.inputs["Scale"])
-    L.new(var.outputs["Attribute"], inst.inputs["Instance Index"])
-    L.new(inst.outputs["Instances"], gout.inputs[0])
+    gin = ng.nodes.new("NodeGroupInput")
+    gout = ng.nodes.new("NodeGroupOutput")
+    M, Rn, P = rest["meridians"], rest["Rn"], S["phases"]
+
+    def attr(name, kind="FLOAT"):
+        return _gn(ng, "GeometryNodeInputNamedAttribute", [name], data_type=kind).outputs["Attribute"]
+
+    def m(op, a, b=None, c=None):
+        return _gn(ng, "ShaderNodeMath", [a, b, c], operation=op).outputs[0]
+
+    def v(op, a, b=None, scale=None):
+        node = _gn(ng, "ShaderNodeVectorMath", [a, b], operation=op)
+        if scale is not None:
+            if isinstance(scale, bpy.types.NodeSocket):
+                ng.links.new(scale, node.inputs["Scale"])
+            else:
+                node.inputs["Scale"].default_value = scale
+        return node.outputs["Vector"]
+
+    def xyz(x, y, z):
+        return _gn(ng, "ShaderNodeCombineXYZ", [x, y, z]).outputs[0]
+
+    def to_int(x):
+        return _gn(ng, "FunctionNodeFloatToInt", [x], rounding_mode="ROUND").outputs[0]
+
+    T = _gn(ng, "GeometryNodeInputSceneTime").outputs["Seconds"]
+    r0, th0, z0 = attr("r0"), attr("th0"), attr("z0")
+    theta = m("ADD", th0, m("MULTIPLY", attr("w"), T))
+    bob = m("MULTIPLY", attr("bob"), m("SINE", m("ADD", m("MULTIPLY", T, 0.4), th0)))
+    still = xyz(m("MULTIPLY", r0, m("COSINE", theta)), m("MULTIPLY", r0, m("SINE", theta)), m("ADD", z0, bob))
+
+    # the net's displacement along the fish's chord
+    mf = m("FLOORED_MODULO", m("FLOOR", m("ADD", m("MULTIPLY", theta, M / TAU), 0.5)), M)
+    row = m("MULTIPLY", attr("row"), M)
+    ia = to_int(m("ADD", row, mf))
+    ib = to_int(m("ADD", row, m("FLOORED_MODULO", m("ADD", mf, M // 2), M)))
+    thm = m("MULTIPLY", mf, TAU / M)
+    ca, sa = m("MULTIPLY", m("COSINE", thm), Rn), m("MULTIPLY", m("SINE", thm), Rn)
+    zrow = attr("zrow")
+    rest_a = xyz(ca, sa, zrow)
+    rest_b = xyz(m("MULTIPLY", ca, -1.0), m("MULTIPLY", sa, -1.0), zrow)
+    info = _gn(ng, "GeometryNodeObjectInfo", transform_space="ORIGINAL")
+    ng.links.new(gin.outputs[s_net.identifier], info.inputs["Object"])
+    pos = _gn(ng, "GeometryNodeInputPosition").outputs[0]
+    pa = _gn(ng, "GeometryNodeSampleIndex", [info.outputs["Geometry"], pos, ia], data_type="FLOAT_VECTOR", domain="POINT").outputs[0]
+    pb = _gn(ng, "GeometryNodeSampleIndex", [info.outputs["Geometry"], pos, ib], data_type="FLOAT_VECTOR", domain="POINT").outputs[0]
+    da, db = v("SUBTRACT", pa, rest_a), v("SUBTRACT", pb, rest_b)
+    rho = m("MULTIPLY", m("DIVIDE", r0, Rn), m("COSINE", m("SUBTRACT", theta, thm)))
+    wa = m("ADD", m("MULTIPLY", rho, 0.5), 0.5)
+    shift = v("ADD", v("SCALE", da, scale=wa), v("SCALE", db, scale=m("SUBTRACT", 1.0, wa)))
+    shift = v("SCALE", shift, scale=gin.outputs[s_follow.identifier])
+    where = v("ADD", still, shift)
+
+    pts = _gn(ng, "GeometryNodeMeshToPoints", [gin.outputs[0]])
+    setp = _gn(ng, "GeometryNodeSetPosition", [pts.outputs[0], None, where])
+    # none within `keep_out` m of the camera: a fish swimming through the
+    # lens fills the picture with its scale pattern
+    cam = _gn(ng, "GeometryNodeInputActiveCamera").outputs[0]
+    cam_info = _gn(ng, "GeometryNodeObjectInfo", transform_space="RELATIVE")
+    ng.links.new(cam, cam_info.inputs["Object"])
+    near = _gn(ng, "ShaderNodeVectorMath", [_gn(ng, "GeometryNodeInputPosition").outputs[0], cam_info.outputs["Location"]], operation="DISTANCE").outputs["Value"]
+    near = m("LESS_THAN", near, S["keep_out"])
+    setp = _gn(ng, "GeometryNodeDeleteGeometry", [setp.outputs[0], near], domain="POINT")
+    info_c = _gn(ng, "GeometryNodeCollectionInfo", [phase_col, True, True])
+    yaw = m("ADD", m("ADD", theta, 0.5 * math.pi), attr("yaw"))
+    euler = xyz(attr("roll"), attr("pitch"), yaw)
+    rot = _gn(ng, "FunctionNodeEulerToRotation", [euler]).outputs[0]
+    beat = m("FLOORED_MODULO", m("FLOOR", m("ADD", attr("ph"), m("MULTIPLY", m("MULTIPLY", attr("tb"), T), P))), P)
+    # the far form beyond `far` m of the camera
+    dist = _gn(ng, "ShaderNodeVectorMath", [_gn(ng, "GeometryNodeInputPosition").outputs[0], cam_info.outputs["Location"]], operation="DISTANCE").outputs["Value"]
+    far = m("MULTIPLY", m("GREATER_THAN", dist, S["far"]), rest["variants"] * P)
+    index = to_int(m("ADD", m("ADD", m("MULTIPLY", attr("var"), P), beat), far))
+    inst = _gn(ng, "GeometryNodeInstanceOnPoints", [setp.outputs[0], None, info_c.outputs[0], True, index, rot, attr("scale")])
+    ng.links.new(inst.outputs["Instances"], gout.inputs[0])
     return ng
 
 
-def build_salmon(site, d, pen_index, collection, S=SALMON, rng_seed=7):
-    """A school circling in one pen (salmon in a pen swim round in a ring,
-    all one way, deeper by day): the add-on's salmon on points in a band
-    between `band[0]` m from the centre and the net, `depth` m down."""
+def build_salmon(site, d, pens, collection, nets=None, S=SALMON, rng_seed=7):
+    """A school circling in each of `pens` (indices into the site's cages):
+    salmon in a pen swim round in a ring, all one way, deeper by day; the
+    add-on's individuals, bent through their tail beats, on points in a band
+    between `band[0]` m from the centre and the net, `depth` m down. With
+    `nets` (pen index → its moving net object, `build_motion`) each school
+    follows its net's deformation; otherwise the nets are the still ones."""
     variants = _collection("Salmon variants", collection)
     fish = _salmon_variants(variants)
-    lc = bpy.context.view_layer.layer_collection.children[ROOT].children["Salmon"].children["Salmon variants"]
-    lc.exclude = True
-    rng = np.random.default_rng(rng_seed)
-    n = S["count"]
-    r0, gap = S["band"]
-    r1 = d["Rn"] - gap
-    r = np.sqrt(rng.uniform(r0**2, r1**2, n))
-    th = rng.uniform(0, TAU, n)
-    zmin, zmode, zmax = S["depth"]
-    z = -rng.triangular(zmin, zmode, zmax, n)
-    cx, cy = site["cages"][pen_index]["centre"]
-    pos = np.column_stack([cx + r * np.cos(th), cy + r * np.sin(th), z])
-    yaw = th + 0.5 * math.pi + rng.normal(0, 0.22, n)  # anticlockwise
-    pitch = rng.normal(0, 0.07, n)
-    roll = rng.normal(0, 0.05, n)
-    rot = np.column_stack([roll, pitch, yaw]).astype(np.float32)
-    length = rng.uniform(*S["length"], n)
+    beats = _collection("Salmon tail beats", collection)
+    _tail_phases(fish, beats)
+    for name in ("Salmon variants", "Salmon tail beats"):
+        lc = bpy.context.view_layer.layer_collection.children[ROOT].children["Salmon"].children[name]
+        lc.exclude = True
+    net = net_motion.PenNet()
+    rows_z = net.rest[: net.n_wall * net.M : net.M, 2]  # the wall's rows, top down
+    group = _school_nodes(beats, {"meridians": net.M, "Rn": d["Rn"], "variants": len(fish)})
     base = max(f.dimensions.x for f in fish)
-    mesh = bpy.data.meshes.new("Salmon school")
-    mesh.vertices.add(n)
-    mesh.vertices.foreach_set("co", pos.astype(np.float32).ravel())
-    for name, kind, values in (
-        ("rot", "FLOAT_VECTOR", rot.ravel()),
-        ("scale", "FLOAT", (length / base).astype(np.float32)),
-        ("variant", "INT", rng.integers(0, len(fish), n).astype(np.int32)),
-    ):
-        a = mesh.attributes.new(name, kind, "POINT")
-        a.data.foreach_set("vector" if kind == "FLOAT_VECTOR" else "value", values)
-    obj = bpy.data.objects.new("Salmon school", mesh)
-    collection.objects.link(obj)
-    mod = obj.modifiers.new("School", "NODES")
-    mod.node_group = _school_nodes(variants)
-    return obj
+    rng = np.random.default_rng(rng_seed)
+    schools = []
+    for k in pens:
+        n = S["count"]
+        r0, gap = S["band"]
+        r1 = d["Rn"] - gap
+        r = np.sqrt(rng.uniform(r0**2, r1**2, n))
+        th = rng.uniform(0, TAU, n)
+        zmin, zmode, zmax = S["depth"]
+        z = -rng.triangular(zmin, zmode, zmax, n)
+        row = np.clip(np.searchsorted(-rows_z, -z), 0, len(rows_z) - 1)
+        attrs = {
+            "r0": r,
+            "th0": th,
+            "z0": z,
+            "w": rng.uniform(*S["speed"], n) / r,  # anticlockwise
+            "tb": rng.uniform(*S["tail_beat"], n),
+            "ph": rng.uniform(0, S["phases"], n),
+            "bob": rng.uniform(0.0, 0.25, n),
+            "yaw": rng.normal(0, 0.18, n),
+            "pitch": rng.normal(0, 0.07, n),
+            "roll": rng.normal(0, 0.05, n),
+            "scale": rng.uniform(*S["length"], n) / base,
+            "var": rng.integers(0, len(fish), n).astype(float),
+            "row": row.astype(float),
+            "zrow": rows_z[row],
+        }
+        mesh = bpy.data.meshes.new(f"Salmon school {k + 1}")
+        mesh.vertices.add(n)
+        mesh.vertices.foreach_set("co", np.zeros(3 * n, np.float32))
+        for name, values in attrs.items():
+            a = mesh.attributes.new(name, "FLOAT", "POINT")
+            a.data.foreach_set("value", np.asarray(values, np.float32))
+        obj = bpy.data.objects.new(f"Salmon school {k + 1}", mesh)
+        collection.objects.link(obj)
+        obj.location = (*site["cages"][k]["centre"], 0.0)
+        mod = obj.modifiers.new("School", "NODES")
+        mod.node_group = group
+        sockets = {i.name: i.identifier for i in group.interface.items_tree if i.in_out == "INPUT"}
+        if nets is not None and k in nets:
+            getattr(mod.properties.inputs, sockets["Net"]).value = nets[k]
+            getattr(mod.properties.inputs, sockets["Follow"]).value = 1.0
+        schools.append(obj)
+    return schools
 
 
 # --- scene ----------------------------------------------------------------
+
+
+def sun_position(when, lon, lat):
+    """The sun's elevation and azimuth (degrees; azimuth clockwise from
+    north) at the aware datetime `when`: the Astronomical Almanac's low-
+    precision formulas (about 0.01° in 1950–2050), with Sæmundsson's
+    refraction above the horizon."""
+    n = when.timestamp() / 86400.0 + 2440587.5 - 2451545.0
+    L = (280.460 + 0.9856474 * n) % 360.0
+    g = math.radians((357.528 + 0.9856003 * n) % 360.0)
+    lam = math.radians(L + 1.915 * math.sin(g) + 0.020 * math.sin(2 * g))
+    eps = math.radians(23.439 - 4.0e-7 * n)
+    ra = math.atan2(math.cos(eps) * math.sin(lam), math.cos(lam))
+    dec = math.asin(math.sin(eps) * math.sin(lam))
+    gmst = (18.697374558 + 24.06570982441908 * n) % 24.0
+    ha = math.radians(gmst * 15.0 + lon) - ra
+    la = math.radians(lat)
+    el = math.degrees(math.asin(math.sin(la) * math.sin(dec) + math.cos(la) * math.cos(dec) * math.cos(ha)))
+    az = math.degrees(math.atan2(-math.sin(ha), math.tan(dec) * math.cos(la) - math.sin(la) * math.cos(ha))) % 360.0
+    if el > -1.0:
+        el += 1.02 / math.tan(math.radians(el + 10.3 / (el + 5.11))) / 60.0
+    return el, az
+
+
+def set_sun(when, site):
+    """The sky and the sun lamp for the site (`site.json`'s origin) at the
+    aware datetime `when`: the sky texture's sun where the sun is, the lamp
+    along it, weaker and warmer as it sinks (air mass), off below the
+    horizon (the sky's twilight lights the scene then). Returns the
+    elevation."""
+    el, az = sun_position(when, *site["origin_lonlat"])
+    sky = bpy.data.worlds[bpy.context.scene.world.name].node_tree.nodes["Sky"]
+    sky.sun_elevation = math.radians(max(el, -6.0))
+    sky.sun_rotation = math.radians(-az)
+    sun = bpy.data.objects["Sun"]
+    a, e = math.radians(az), math.radians(max(el, 0.5))
+    to_sun = Vector((math.sin(a) * math.cos(e), math.cos(a) * math.cos(e), math.sin(e)))
+    sun.rotation_euler = (-to_sun).to_track_quat("-Z", "Y").to_euler()
+    # the direct beam through the air mass (Kasten–Young), against the
+    # 24° sun the scene was lit for (3.5)
+    def beam(elev):
+        if elev <= -0.5:
+            return 0.0
+        z = math.radians(90.0 - max(elev, 0.0))
+        m = 1.0 / (math.cos(z) + 0.50572 * (96.07995 - math.degrees(z)) ** -1.6364)
+        return 0.7 ** (m**0.678)
+
+    sun.data.energy = 3.5 * beam(el) / beam(24.0)
+    warm = min(max((12.0 - el) / 12.0, 0.0), 1.0)
+    sun.data.color = (1.0, 0.95 - 0.25 * warm, 0.88 - 0.45 * warm)
+    return el
 
 
 def setup_world(sun_elevation=24.0, sun_azimuth=215.0):
@@ -1331,6 +1602,7 @@ def setup_world(sun_elevation=24.0, sun_azimuth=215.0):
     out = _node(nt, "ShaderNodeOutputWorld", (300, 0))
     bg = _node(nt, "ShaderNodeBackground", (100, 0))
     sky = nt.nodes.new("ShaderNodeTexSky")
+    sky.name = "Sky"
     sky.location = (-200, 0)
     sky.sky_type = "MULTIPLE_SCATTERING"
     sky.sun_disc = False
@@ -1374,6 +1646,9 @@ def setup_render(quality="preview"):
     q = QUALITY[quality]
     scene.cycles.samples = q["samples"]
     scene.cycles.use_denoising = True
+    # on the GPU: OpenImageDenoise on a small CPU takes longer than the
+    # samples (10 s a 1080p frame on 4 cores against 0.1 s a sample on a 3090)
+    scene.cycles.denoising_use_gpu = scene.cycles.device == "GPU"
     scene.cycles.max_bounces = 8
     scene.cycles.transparent_max_bounces = 24
     scene.cycles.volume_bounces = 1
@@ -1481,13 +1756,16 @@ def build(site_dir, quality="preview", parts=("terrain", "sea", "pens", "mooring
         if "feed" in parts:
             axis = (math.cos(ang), math.sin(ang))
             build_feed_lines(site, d, exits_world, axis, _collection("Feed lines", root), mats, site["frame"]["nodes"])
-    if "salmon" in parts:
-        cages = [np.array(c["centre"]) for c in site["cages"]]
-        sw = min(range(len(cages)), key=lambda k: cages[k][0] + cages[k][1])
-        build_salmon(site, d, sw, _collection("Salmon", root))
-        report["salmon"] = SALMON["count"]
+    nets = None
     if motion is not None:
         report["motion"] = build_motion(site, motion, root, mats)
+        nets = {k: bpy.data.objects[f"{MOTION_PARTS['net'][0]} {k + 1}"] for k in range(len(site["cages"]))}
+    if "salmon" in parts:
+        pens = range(len(site["cages"]))
+        build_salmon(site, d, pens, _collection("Salmon", root), nets=nets)
+        report["salmon"] = SALMON["count"] * len(pens)
+        if motion is not None:
+            _tide(json.loads((Path(motion) / "motion.json").read_text()))  # the schools afloat too
     cams = setup_cameras(site, at, _collection("Cameras", root))
     setup_world()
     setup_render(quality)
@@ -1639,6 +1917,136 @@ def build_motion(site, motion_dir, root, mats):
     scene.render.fps = meta["fps"]
     _tide(meta)
     return {"pens": len(site["cages"]), "frames": meta["n_frames"]}
+
+
+STREAKS = {
+    "height": 0.3,  # over the mean surface (m), the trails afloat with the tide
+    "radius": 0.45,  # the ribbons' (m): about a pixel at 1.5 km in 1080p
+    "speed_top": 0.8,  # m/s, the colour ramp's white end
+    "strength": 3.0,  # emission
+}
+
+
+def _streak_material(S=STREAKS):
+    """The trails' glow: blue to cyan to white with the speed (`speed`,
+    m/s), fading towards each trail's tail (`trail`, 0 at the head) and
+    where the water is nearly still."""
+    mat = bpy.data.materials.get("Current streak") or bpy.data.materials.new("Current streak")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = _node(nt, "ShaderNodeOutputMaterial", (700, 0))
+    trail = _node(nt, "ShaderNodeAttribute", (-900, 200))
+    trail.attribute_name = "trail"
+    speed = _node(nt, "ShaderNodeAttribute", (-900, -100))
+    speed.attribute_name = "speed"
+    ramp = _node(nt, "ShaderNodeValToRGB", (-500, -100))
+    els = ramp.color_ramp.elements
+    els[0].position, els[0].color = 0.0, (0.05, 0.30, 1.0, 1.0)
+    els[1].position, els[1].color = 1.0, (1.0, 1.0, 1.0, 1.0)
+    mid = els.new(0.45)
+    mid.color = (0.15, 0.85, 1.0, 1.0)
+    nt.links.new(_math(nt, "DIVIDE", speed.outputs["Fac"], S["speed_top"], clamp=True), ramp.inputs["Fac"])
+    emit = _node(nt, "ShaderNodeEmission", (0, -100), Strength=S["strength"])
+    nt.links.new(ramp.outputs["Color"], emit.inputs["Color"])
+    fade = _math(nt, "POWER", _math(nt, "SUBTRACT", 1.0, trail.outputs["Fac"], clamp=True), 1.5)
+    still = _node(nt, "ShaderNodeMapRange", (-500, 300))
+    still.inputs["From Min"].default_value = 0.02
+    still.inputs["From Max"].default_value = 0.10
+    still.interpolation_type = "SMOOTHSTEP"
+    nt.links.new(speed.outputs["Fac"], still.inputs["Value"])
+    alpha = _math(nt, "MULTIPLY", fade, still.outputs["Result"])
+    # the whole layer's opacity, for fading it in and out (`promo.py`)
+    opacity = _node(nt, "ShaderNodeValue", (-200, 400))
+    opacity.name = opacity.label = "Opacity"
+    opacity.outputs[0].default_value = 1.0
+    alpha = _math(nt, "MULTIPLY", alpha, opacity.outputs[0])
+    clear = _node(nt, "ShaderNodeBsdfTransparent", (0, 150))
+    mix = _node(nt, "ShaderNodeMixShader", (400, 0))
+    nt.links.new(alpha, mix.inputs[0])
+    nt.links.new(clear.outputs[0], mix.inputs[1])
+    nt.links.new(emit.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+    mat.surface_render_method = "BLENDED"
+    return mat
+
+
+def _streak_nodes():
+    """Geometry nodes: the trails (edges) as round ribbons, with each
+    point's `speed` (its segment's length times `Speed per metre`, the
+    picture's frames per second of flow) for the material; `trail` passes
+    through."""
+    ng = bpy.data.node_groups.get("Streak ribbons")
+    if ng is not None:
+        return ng
+    ng = bpy.data.node_groups.new("Streak ribbons", "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    s_r = ng.interface.new_socket("Radius", in_out="INPUT", socket_type="NodeSocketFloat")
+    s_r.default_value = STREAKS["radius"]
+    s_m = ng.interface.new_socket("Material", in_out="INPUT", socket_type="NodeSocketMaterial")
+    s_k = ng.interface.new_socket("Speed per metre", in_out="INPUT", socket_type="NodeSocketFloat")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    gin, gout = ng.nodes.new("NodeGroupInput"), ng.nodes.new("NodeGroupOutput")
+    nb = _gn(ng, "GeometryNodeInputNamedAttribute", ["nb"], data_type="INT").outputs["Attribute"]
+    pos = _gn(ng, "GeometryNodeInputPosition").outputs[0]
+    there = _gn(ng, "GeometryNodeSampleIndex", [gin.outputs[0], pos, nb], data_type="FLOAT_VECTOR", domain="POINT").outputs[0]
+    dist = _gn(ng, "ShaderNodeVectorMath", [pos, there], operation="DISTANCE").outputs["Value"]
+    speed = _gn(ng, "ShaderNodeMath", [dist, gin.outputs[s_k.identifier]], operation="MULTIPLY").outputs[0]
+    store = _gn(ng, "GeometryNodeStoreNamedAttribute", [gin.outputs[0], None, "speed", speed], data_type="FLOAT", domain="POINT")
+    to_curve = _gn(ng, "GeometryNodeMeshToCurve", [store.outputs[0]])
+    circle = _gn(ng, "GeometryNodeCurvePrimitiveCircle", [6])
+    ng.links.new(gin.outputs[s_r.identifier], circle.inputs["Radius"])
+    to_mesh = _gn(ng, "GeometryNodeCurveToMesh", [to_curve.outputs[0], circle.outputs["Curve"]])
+    setm = _gn(ng, "GeometryNodeSetMaterial", [to_mesh.outputs[0]])
+    ng.links.new(gin.outputs[s_m.identifier], setm.inputs["Material"])
+    ng.links.new(setm.outputs[0], gout.inputs[0])
+    return ng
+
+
+def build_streaks(streaks_dir, root, name="Current streaks"):
+    """The run's surface current as trails over the sea
+    (`current_streaks.py`'s `streaks.pc2`): one edge mesh `name` of every
+    particle's trail, moved by a Mesh Cache modifier (sample = the shot's
+    frame, `promo.py` sets it), drawn by `Streak ribbons` in `Current
+    streak`; seen by the camera only (no shadows, no reflections), afloat
+    with the tide."""
+    streaks_dir = Path(streaks_dir).resolve()
+    meta = json.loads((streaks_dir / "streaks.json").read_text())
+    n, K = meta["particles"], meta["trail"]
+    col = _collection("Current streaks", bpy.data.collections[ROOT])
+    old = bpy.data.objects.get(name)
+    if old is not None:
+        bpy.data.objects.remove(old, do_unlink=True)
+    k = np.tile(np.arange(K), n)
+    base = np.repeat(np.arange(n) * K, K)
+    verts = np.zeros((n * K, 3))
+    edges = np.array([(p * K + j, p * K + j + 1) for p in range(n) for j in range(K - 1)])
+    obj = _edge_mesh(name, verts, edges, col)
+    me = obj.data
+    a = me.attributes.new("trail", "FLOAT", "POINT")
+    a.data.foreach_set("value", (k / (K - 1)).astype(np.float32))
+    nb = np.where(k < K - 1, base + k + 1, base + k - 1)
+    a = me.attributes.new("nb", "INT", "POINT")
+    a.data.foreach_set("value", nb.astype(np.int32))
+    obj.location = (0.0, 0.0, STREAKS["height"])
+    cache = obj.modifiers.new("Motion", "MESH_CACHE")
+    cache.cache_format = "PC2"
+    cache.filepath = str(streaks_dir / "streaks.pc2")
+    cache.play_mode = "CUSTOM"
+    cache.time_mode = "FRAME"
+    cache.eval_frame = 0.0
+    mod = obj.modifiers.new("Ribbons", "NODES")
+    mod.node_group = _streak_nodes()
+    sockets = {i.name: i.identifier for i in mod.node_group.interface.items_tree if i.in_out == "INPUT"}
+    getattr(mod.properties.inputs, sockets["Material"]).value = bpy.data.materials.get("Current streak") or _streak_material()
+    getattr(mod.properties.inputs, sockets["Speed per metre"]).value = meta["fps"] / meta["flow_speedup"]
+    for ray in ("visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter", "visible_shadow"):
+        setattr(obj, ray, False)
+    tide = bpy.data.objects.get("Tide")
+    if tide is not None:
+        obj.parent = tide
+        obj.matrix_parent_inverse.identity()
+    return obj
 
 
 def _tide(meta):

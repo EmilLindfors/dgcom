@@ -380,6 +380,23 @@ Route 2 of the section above, built 2026-11-30 and run to 2026-12-01. How to use
 
   The box follows its parent through the split (`output/shore/speed_boxes_1630.png`): the west branch passes the pen at 0.7 m/s, and without the farm it runs straight past it at about 0.9. The pen is now in the ebb's stream, flushed in 2 minutes and slowed to 0.71 of the same water without the cages, where on the 50 m coast it sat beside the stream. The level's spread is set by single nodes at the island's new steep shore: at the ebb's peak (15:50) the lowest level, −0.74 m, is at a node 37 m deep at the lidar coast beside the jet, while the 1st and 99th percentiles of the box's levels span 5.5 cm (the shipped box's 3.1); the run-on bed's wall at the coast (`notes/inputs-forcing.md`, P1.6, the chart's depths near a shore).
 
+### The pen's current in time (2026-12-03, found with the nets' film)
+
+Found because the nets in the site's film (`notes/viz.md`, "The current averaged in time") pumped in and out several times a second. The runs' `pen` station (the depth mean at the north-west pen, every 5 minutes), against its own hour's mean (a 1 h running mean):
+
+| run (all on the GPU at ν = 0) | window | mean speed | RMS about the hour's mean | change per 5 min, RMS |
+|---|---|---|---|---|
+| `output/shore/runs/pen_3d_fine` (lidar coast, farm) | 6.5–9.5 h | 0.37 m/s | 0.114 m/s | 0.123 m/s |
+| the same | 8–11.5 h | 0.46 | 0.154 | 0.150 |
+| `pen_3d_fine_open` (no farm) | 6.5–9.5 h | 0.42 | 0.157 | 0.144 |
+| the same | 8–11.5 h | 0.55 | 0.166 | 0.161 |
+| `output/nest/pen_nested_3d` (the 50 m raster's coast, farm) | 8–11.5 h | 0.08 | 0.059 | 0.041 |
+
+- On the ebb the speed at the pen goes 0.18 → 0.55 m/s within 10 minutes (9.5–9.67 h), then 0.76 and back to 0.38 within the next 10 (9.67–9.83 h). In `pen_3d_fine`'s 13.5 h, 48 % of u's variance about a cubic trend is at periods under 30 minutes (35 % at 15–30 min, 13 % under 15), and the 10-minute snapshots alias it.
+- Without the farm it is as large, so it is the shore branch's own eddies (the ebb along the island at 0.5–1 m/s, "The headland in the finer model"), not the cages' wake.
+- All these runs are at ν = 0: the device has no form of the 2D module's viscosity, and the case says 0.05 (`notes/gpu.md`, Parked). Without viscosity nothing but bottom friction and the upwind fluxes removes a 50–100 m eddy ("Farm runs need a spun-up tide and horizontal viscosity", above).
+- What it changes: the instantaneous figures at the pen (F.1's drag ratios at "the ebb's peak", the volumes kept, the pen's largest speeds) sit on these swings. Whether they are the water's needs the CPU run at the case's ν beside it, and a record at 1–5 minute sampling (`TODO.md` F.5).
+
 ### F.5 Out of TODO.md (parked, 2026-11-30)
 
 - **F.1** (2026-12-03) `FarmSite` holds one frame: 8 of the 1,088 NYTEK sites with areas have two production units (Grøttingsøy, 12435), and `fiskeridir_site.sh` keeps the one nearest the register position with its lines. Read each unit as its own frame, and the rafts' areas (285 sites) as where the barge is, in place of the point on its first line.
