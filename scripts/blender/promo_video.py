@@ -3,7 +3,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy", "pillow", "imageio-ffmpeg"]
 # ///
-"""The site's film from `promo.py`'s shots: each shot's frames with its
+"""The site's film from `promo.py`'s shots and `promo_viewer.py`'s (the
+model itself, recorded in dgcom's viewer): each shot's frames with its
 captions, cross-faded into one video.
 
 usage: uv run scripts/blender/promo_video.py FRAMES_DIR MOTION_DIR SITE_DIR OUT.mp4
@@ -40,10 +41,16 @@ INK = (20, 36, 50)  # titles on the sky
 # the render: blue, cyan, white at 0, 0.36 and 0.8 m/s)
 STREAK_RAMP = [(0.0, (63, 149, 255)), (0.45, (108, 237, 255)), (1.0, (255, 255, 255))]
 SPEED_TOP = 0.8
+# the viewer's speed colouring (`viz/src/colormap.rs`, VIRIDIS) on the
+# viewer shots' fixed 0–1 m/s scale (`--scale-max 1.0`)
+_VIRIDIS = ["440154", "482475", "414487", "355F8D", "2A788E", "21918C", "22A884", "44BF70", "7AD151", "BDDF26", "FDE725"]
+VIRIDIS = [(k / 10, tuple(int(h[i : i + 2], 16) for i in (0, 2, 4))) for k, h in enumerate(_VIRIDIS)]
 
 # the cut: shot, its frames used (first, last), captions
 CUT = [
     ("aerial", (1, 200)),
+    ("model", (1, 251)),
+    ("pens", (1, 351)),
     ("current", (1, 300)),
     ("collar", (1, 200)),
     ("school", (1, 200)),
@@ -132,8 +139,9 @@ class Captions:
             d.text((x + o, y + o), text, font=f, fill=(0, 0, 0, int(0.55 * alpha)), anchor=anchor)
         d.text((x, y), text, font=f, fill=fill + (int(alpha),), anchor=anchor)
 
-    def lower_third(self, d, title, lines, alpha):
-        """A caption panel at the bottom left."""
+    def lower_third(self, d, title, lines, alpha, bottom=60):
+        """A caption panel at the bottom left, `bottom` px (at 1080) over
+        the frame's edge."""
         if alpha <= 0:
             return
         s = self.s
@@ -141,7 +149,7 @@ class Captions:
         heights = [self.f_cap.getbbox(title)[3]] + [self.f_text.getbbox(t)[3] + int(8 * s) for t in lines]
         widths = [d.textlength(title, font=self.f_cap)] + [d.textlength(t, font=self.f_text) for t in lines]
         h = sum(heights) + 2 * pad + int(6 * s)
-        y = self.H - int(60 * s) - h
+        y = self.H - int(bottom * s) - h
         a = int(205 * alpha)
         d.rounded_rectangle((x, y, x + max(widths) + 2 * pad, y + h), radius=int(10 * s), fill=SURFACE + (a,))
         d.rectangle((x, y + int(12 * s), x + int(5 * s), y + h - int(12 * s)), fill=(108, 237, 255, int(255 * alpha)))
@@ -179,7 +187,7 @@ class Captions:
         d.ellipse([px(uc) - r, py(eta) - r, px(uc) + r, py(eta) + r], fill=TEXT + (a,), outline=SURFACE + (a,), width=2)
         d.text((cx0 + cw, py(0.0) - int(3 * s)), "mean sea level", font=self.f_small, fill=TEXT2 + (a,), anchor="rb")
 
-    def speed_key(self, d, alpha):
+    def speed_key(self, d, alpha, stops=STREAK_RAMP, top=SPEED_TOP, note="streaks drawn 250× the water's speed"):
         s = self.s
         a = int(255 * alpha)
         w, h = int(300 * s), int(14 * s)
@@ -189,11 +197,11 @@ class Captions:
         d.text((x, y), "Surface current (m/s)", font=self.f_text, fill=TEXT + (a,))
         gy = y + int(42 * s)
         for i in range(w):
-            d.line([(x + i, gy), (x + i, gy + h)], fill=ramp(STREAK_RAMP, i / (w - 1)) + (a,))
-        for v in (0.0, 0.4, 0.8):
-            xx = x + v / SPEED_TOP * (w - 1)
+            d.line([(x + i, gy), (x + i, gy + h)], fill=ramp(stops, i / (w - 1)) + (a,))
+        for v in (0.0, top / 2, top):
+            xx = x + v / top * (w - 1)
             d.text((xx, gy + h + int(6 * s)), f"{v:.1f}", font=self.f_small, fill=TEXT2 + (a,), anchor="ma")
-        d.text((x, gy + h + int(38 * s)), "streaks drawn 250× the water's speed", font=self.f_small, fill=TEXT2 + (a,))
+        d.text((x, gy + h + int(38 * s)), note, font=self.f_small, fill=TEXT2 + (a,))
 
     # --- per shot ---------------------------------------------------------
 
@@ -212,14 +220,37 @@ class Captions:
             cx, cy = self.W / 2, self.H * 0.17
             self.text_shadow(d, (cx, cy), "DGCOM", self.f_title, INK, "ms", 255 * a, shadow=False)
             self.text_shadow(d, (cx, cy + int(22 * s)), "the water at every pen", self.f_sub, INK, "mt", 255 * fade_window(f, 85, n - 14, 25), shadow=False)
+        elif shot == "model":
+            # recorded with the viewer's own legend hidden: the key here.
+            # The clock stays through the cut to the pens, at the same time
+            a = fade_window(f, 15, n - 5)
+            self.clock(d, when, fade_window(f, 15, n + 12))
+            self.speed_key(d, a, VIRIDIS, 1.0, "orange: the pen box's mesh")
+            self.lower_third(
+                d,
+                "The model itself: a 3D run of the sound, in dgcom's viewer",
+                ["8,573 elements, from over a kilometre offshore down to 12 m at the farm; 16 layers.", "Nested in NorKyst-800. The 26 h run took 52 minutes on a laptop's GPU."],
+                fade_window(f, 25, n - 10),
+            )
+        elif shot == "pens":
+            # the viewer's legend (bottom left) and pen panel (bottom right)
+            # are in the frames: the caption sits over the legend
+            self.clock(d, when, fade_window(f, -12, n - 5))
+            self.lower_third(
+                d,
+                "At the pens: a box nested in that run",
+                ["Elements 4.5 m across at the pens. The surface current through the ebb, 4.5 h in 14 s.", "The panel: one pen's speed inside, around and without the farm, and its flushing time."],
+                fade_window(f, 25, n - 10),
+                bottom=105,
+            )
         elif shot == "current":
             a = fade_window(f, 15, n - 5)
             self.clock(d, when, a)
             self.speed_key(d, a)
             self.lower_third(
                 d,
-                "The current around the farm, from a dgcom 3D run",
-                ["Elements 4.5 m across at the pens, in a box nested in a run of the sound, nested in NorKyst-800.", "Kattholmen, Frøya: on the ebb the stream splits around the farm. 12 h in 12 s, averaged over 50 minutes."],
+                "The same current, drawn as streaks",
+                ["Kattholmen, Frøya: on the ebb the stream splits around the farm.", "12 h of the run in 12 s, averaged over 50 minutes."],
                 fade_window(f, 25, n - 10),
             )
         elif shot == "collar":

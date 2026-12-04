@@ -279,8 +279,10 @@ Asked for the same day: the pens animated, to show how the currents move them. T
 
 Asked 2026-12-03: "a promotional video of what we have so far on the site level work, but first fix any bugs so it looks realistic", rendered on the RTX 3090 server (`ssh gpu`). Branch `claude/site-promo-video`.
 
-- **The shots** (`scripts/blender/promo.py`, `SHOTS`):
+- **The shots** (`scripts/blender/promo.py`, `SHOTS`; the two in the viewer from `promo_viewer.py`):
   - aerial: in from the east-north-east over open water at 17:40 UTC;
+  - model, in dgcom's viewer: the run of the sound with its mesh and the pen box's, from the whole domain down to the farm, 12:00–12:30 UTC;
+  - pens, in the viewer: the pen box from above at the same view and time, through the ebb to 17:00 UTC, with the pen panel;
   - current: the run's surface current as streaks, 06:50–18:50 UTC in 12 s;
   - collar: along the south-west pen's walkway;
   - school: inside that pen, among the salmon;
@@ -306,6 +308,18 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
     - The streaks' heads turn 9.0° → 4.7° a frame (99th percentile). The rest is their path's own curvature.
     - What remains is the tide at 3,600× and the streaks' own 250×. About slack the current turns 33–44° a second of video (90th percentile). In the rendered frames around the farm, the change from one frame to the next fell only 7 % (2.28 → 2.13 grey levels; the shot rendered again on the 3090 in 19 minutes): most of it is the streaks sliding along, which the mean leaves as it was. Slower would take fewer hours per second (the ebb alone, 6 h in 12 s), or slower streaks (`flow_speedup` 125 with `trail` 24 keeps their length; the mesh doubles, so `promo.py prepare` again).
     - `smooth_min=0` gives the old streaks bit for bit (kept in `output/promo/streaks_current_instant`, their frames in `frames/current_instant`).
+- **The model itself, in the viewer** (2026-12-04; asked: "the video would be better if we could also show the more technical bevy videos as well, maybe from above with the pen level currents, as the point is not rendered videos but the underlying simulator").
+  - `scripts/blender/promo_viewer.py VIEWER PARENT_RUN BOX_RUN BOX_OPEN_RUN FRAMES_DIR` records both shots with `dg-viz --record` at 25 fps and 1920 × 1080. It drops the first 3 s (the scene and the pen panel's series loading) and lays the frames out as `promo.py`'s, each frame's UTC taken from the camera path's model time. Both take about 30 s on the laptop's RTX 4060.
+  - **model:** `output/shore/runs/parent_3d_fine`, the run of the sound (22 × 19 km; 8,573 P2 elements, about 1.3 km across at the open boundary, 44 m at the median, 12 m at the farm; 16 σ-layers; 26 h in 51.8 min on the 4060). Its mesh is shown (`--mesh-of` the box's snapshot, in orange, which also turns on X). The camera holds over the whole domain, then comes down to the farm in 10 s (25 → 1.35 km).
+    - It is recorded with `--ui off`. The parent has the cages, so its pen panel would show, and no flag hides it; `promo_video.py` draws the speed key in the viewer's viridis.
+  - **pens:** `pen_3d_fine` (3,847 elements, 4.5 m at the pens), `--station pen --pen-open pen_3d_fine_open --ui legend`, which keeps the legend and the pen panel. The north-west pen's speeds inside, around and without the farm, its flushing time and the profiles at the shown time make the shot's technical half.
+    - `--terrain-margin 1.0`: the default 0.25 left black beyond the box's still sea where the view reaches past it.
+    - 12:30–17:00 UTC in 14 s, 1,160× (a 10-minute frame lasts half a second; the streak shot runs 3,600×), closing in to 0.85 km over the farm.
+    - The caption sits 105 px up, above the viewer's legend; the farm is kept above it.
+  - **One cut between them.** The model shot ends where the pen shot begins: the farm plus 0.30 km east, 1.35 km away, pitch 82°, at 12:30 UTC, each in its own run's coordinates. They cross-fade as the parent's mesh and field give way to the box's, and the clock stays through it.
+  - **The film.** aerial, model, pens, current, collar, school, nets, outro: 79.9 s.
+    - The current shot's caption is now "The same current, drawn as streaks"; the meshes' facts moved to the viewer shots.
+    - The film without the viewer shots is in `output/promo/blender_only/`.
 - **Fixed so it looks real:**
   - **Salmon.** They were a rigid school in one pen. Now:
     - every pen holds 16,000;
@@ -355,18 +369,20 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
   - 15-frame cross-fades between shots; the cut's timeline (`.timeline.json` beside it) places the sound.
   - The captions say what is assumed: the pens, moorings, barge and fish are generic models; the nets' weights are typical figures; the water in the nets shot is drawn clear.
   - The company is not named.
-  - Output (git-ignored), 57.0 s (1,425 frames at 25 fps):
-    - `output/promo/kattholmen_promo.mp4`, the master: x264 at imageio's quality 9, 567 MB;
-    - `output/promo/kattholmen_promo_share.mp4`, to send: re-encoded at CRF 18, 91 MB (12.7 Mb/s; the streaks and the water's noise cost bits);
-    - `output/promo/kattholmen_promo_small.mp4`, CRF 27, 27 MB, for a chat;
+  - Output (git-ignored), 79.9 s (1,997 frames at 25 fps) since the viewer shots (2026-12-04; 57.0 s before):
+    - `output/promo/kattholmen_promo.mp4`, the master: x264 at imageio's quality 9, 766 MB;
+    - `output/promo/kattholmen_promo_share.mp4`, to send: re-encoded at CRF 18, 132 MB (13.3 Mb/s; the streaks, the water's noise and the mesh's lines cost bits);
+    - `output/promo/kattholmen_promo_small.mp4`, CRF 27, 37 MB, for a chat;
+    - `output/promo/kattholmen_promo_send.mp4`, CRF 29 and AAC at 128 kb/s, 28 MB: under a 30 MB upload limit;
     - the cut with the music and the instantaneous nets in `output/promo/old_music/`.
 - **Sound** (`scripts/blender/promo_audio.py`, `promo_music.py`; asked the same day, "what about music and sound effects?").
   - **Synthesised ambience**, nothing recorded or licensed:
-    - wind and the distant sea for the aerial and outro;
+    - wind and the distant sea for the aerial, the outro and the viewer's descent over the sound;
     - water lapping at the collar's pipes, with the pipe's dull knock;
     - under water: a low swell, muffled surface noise and Minnaert bubbles rising in pitch (van den Doel 2005);
     - a plunge (splash, roar, bubbles) and a rise through the surface, at the middles of those cross-fades.
-  - **Driven by the run.** In the time-lapses the flow's loudness and brightness follow the model's mean current: the streaks' mean speed in the current shot, and the pens' mean current through each frame's UTC in the nets shot.
+  - **Driven by the run.** In the time-lapses the flow's loudness and brightness follow the model's mean current: the streaks' mean speed in the current shot, and the pens' mean current through each frame's UTC in the nets shot and the viewer's pen shot.
+  - **A random stream per shot** (`draws`, seeded by the shot's name; since 2026-12-04). With one stream through the film, inserting the viewer shots shifted every later shot's noise. A louder collar slap then set the gain and took the whole film from −21.7 to −24.4 LUFS. Now a shot added or moved leaves the others' noise alone.
   - **Music from Google's Lyria 3 Pro, through OpenRouter** ($0.08 a take).
     - OpenRouter documents chat audio as streamed PCM16. Lyria actually returned one `delta.audio.data` holding a whole MP3 (44.1 kHz stereo, 63–66 s for 57 s asked), after section markers sent as text.
     - Its sections came about 4 s later than asked; `music_start` trims the lead.
@@ -380,6 +396,7 @@ Asked 2026-12-03: "a promotional video of what we have so far on the site level 
     - **Dropped the same day.** After a viewing the music was "mostly annoying": the film carries the ambience alone (`promo_audio.py` without `music=`, the ambience at 0 dB). `promo_music.py` stays for a film that asks for music.
   - **The mix.** The ambience is high-passed at 25 Hz (with the music it sat 8 dB under it). The whole is measured to ITU-R BS.1770-4 (`loudness`, within 0.1 LU of ffmpeg's `ebur128`), brought to −16 LUFS by one gain, and a true-peak limiter holds −2 dBTP. The gain stops short of −16 LUFS where the limiter would take more than 3.5 dB off a peak (`MAX_CUT`). The result is AAC at 192 kb/s beside the untouched video.
     - **Measured on the film, the ambience alone:** −21.7 LUFS, −2.0 dBTP, LRA 12.1 LU, the limiter's deepest cut 3.5 dB. Per shot (without the cross-fades): aerial −26.7, current −23.9, collar −19.0, school −23.0, nets −21.9, outro −29.3 LUFS.
+    - **With the viewer shots** (2026-12-04): −21.9 LUFS (ffmpeg's `ebur128` −22.0 after AAC), −2.0 dBTP, LRA 13.7 LU, the deepest cut 3.5 dB. Per shot: aerial −26.4, model −28.4, pens −24.2, current −23.6, collar −18.2, school −21.9, nets −21.7, outro −29.3 LUFS.
     - **Why not −16.** The ambience's slaps, splash and surfacing stand some 20 dB over its loudness, where −16 LUFS under −2 dBTP leaves 14. Brought to −16 the limiter cut the collar's slaps by up to 8.9 dB, the plunge by 7.3 and the surfacing by 7.7: their attacks flattened. With the music, which set the loudness: −16.1 LUFS, LRA 7.6 LU, the plunge cut by up to 3.4 dB. On YouTube, which turns loud videos down to about −14 LUFS and leaves quiet ones, it plays some 8 dB under music.
     - **ffmpeg's one-pass `loudnorm` came first.** It landed at −15.0 LUFS and −0.4 dBTP after AAC and compressed the whole film. The plunge peaked 11 dB over everything else: its bubbles' level was an RMS over the whole film (16 dB too loud within their 1.5 s burst), and the splash's over 1.6 s (it decays in 0.18 s). Both are now set over their own span.
   - Checked by spectrogram, spectrum and loudness only, not by ear on this side.

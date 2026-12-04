@@ -16,6 +16,11 @@ STREAKS_DIR the current shot's `streaks.json`.
 
 The ambiences:
 - aerial: wind and the distant sea, the sea nearer as the camera comes down;
+- model (the viewer, high over the sound): wind and the distant sea, the sea
+  nearer as the view comes down to the farm;
+- pens (the viewer over the pen box): the flow following the mean current at
+  the pens over the shot's hours (`motion.json`, through each frame's UTC),
+  over the sea;
 - current: the run's surface current as a flowing hiss, its loudness and
   brightness following the streaks' mean speed frame by frame (the model's
   tide, sped up as the picture is);
@@ -44,6 +49,7 @@ peak (the music's mix needed 3.4) rather than flatten them.
 import json
 import subprocess
 import sys
+import zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -311,8 +317,10 @@ def speeds_current(streaks_dir, count):
     return v / v.max()
 
 
-def speeds_nets(frames_dir, motion_dir, count):
-    shot = json.loads((Path(frames_dir) / "nets" / "nets.json").read_text())["frames"]
+def speeds_at_pens(frames_dir, motion_dir, name, count):
+    """The mean current at the pens through each of a shot's frames (its
+    UTC), over the shot's largest."""
+    shot = json.loads((Path(frames_dir) / name / f"{name}.json").read_text())["frames"]
     m = json.loads((Path(motion_dir) / "motion.json").read_text())["frames"]
     mu = np.array([unix(f["utc"]) for f in m])
     ms = np.array([np.mean(np.linalg.norm(np.array(f["current"]), axis=1)) for f in m])
@@ -326,19 +334,31 @@ def per_sample(values, n):
     return np.interp(x, np.arange(len(values)), values)
 
 
+def draws(seed, name):
+    """A random stream of its own for each shot and event: a shot added to
+    the cut, or moved, leaves the others' noise (and the slaps and splash
+    that set the mix's gain) as they were."""
+    return np.random.default_rng([seed, zlib.crc32(name.encode())])
+
+
 def ambience(timeline, frames_dir, motion_dir, streaks_dir, seed=1):
     fps, fade = timeline["fps"], timeline["fade"]
     total = int(timeline["frames"] / fps * SR)
     mix = np.zeros((2, total))
-    rng = np.random.default_rng(seed)
     shots = timeline["shots"]
     for k, s in enumerate(shots):
         a, b = int(s["start"] / fps * SR), int(s["end"] / fps * SR)
         n = b - a
         count = s["end"] - s["start"]
         name = s["shot"]
+        rng = draws(seed, name)
         if name == "aerial":
             bed = rms_to(wind(rng, n), -30) * ramp(n, 1.0, 0.6) + rms_to(sea(rng, n), -26) * ramp(n, 0.35, 1.0)
+        elif name == "model":
+            bed = rms_to(wind(rng, n), -30) * ramp(n, 1.0, 0.6) + rms_to(sea(rng, n), -27) * ramp(n, 0.5, 1.0)
+        elif name == "pens":
+            v = per_sample(speeds_at_pens(frames_dir, motion_dir, "pens", count), n)
+            bed = rms_to(flow(rng, n, v), -27) + rms_to(sea(rng, n), -33)
         elif name == "current":
             v = per_sample(speeds_current(streaks_dir, count), n)
             bed = rms_to(flow(rng, n, v), -26) + rms_to(wind(rng, n), -36)
@@ -347,7 +367,7 @@ def ambience(timeline, frames_dir, motion_dir, streaks_dir, seed=1):
         elif name == "school":
             bed = underwater(rng, n)
         elif name == "nets":
-            v = per_sample(speeds_nets(frames_dir, motion_dir, count), n)
+            v = per_sample(speeds_at_pens(frames_dir, motion_dir, "nets", count), n)
             bed = underwater(rng, n) * 0.8 + rms_to(flow(rng, n, v, under=True), -27)
         elif name == "outro":
             bed = rms_to(wind(rng, n), -31) * ramp(n, 0.6, 1.0) + rms_to(sea(rng, n), -27) * ramp(n, 1.0, 0.3)
@@ -364,9 +384,9 @@ def ambience(timeline, frames_dir, motion_dir, streaks_dir, seed=1):
     # the camera through the surface, at the middle of those cross-fades
     middle = {s["shot"]: (s["start"] + fade / 2) / fps for s in shots}
     if "school" in middle:
-        mix += plunge(rng, total, middle["school"])
+        mix += plunge(draws(seed, "plunge"), total, middle["school"])
     if "outro" in middle:
-        mix += surfacing(rng, total, middle["outro"])
+        mix += surfacing(draws(seed, "surfacing"), total, middle["outro"])
     return mix
 
 
