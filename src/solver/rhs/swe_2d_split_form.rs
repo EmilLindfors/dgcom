@@ -1049,8 +1049,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 let mass = subcell_mass
                     .as_deref_mut()
                     .map(|m| &mut m[first..first + n1 - 1]);
-                let head = self.config.mass_flux_head.map(|head| (head, ki, first));
-                self.line_subcells(ws, r_line, ends, affine, g, mass, head);
+                self.line_subcells(ws, r_line, ends, affine, g, mass);
             } else if affine {
                 self.line_volume::<true>(ws, r_line, affine_r, g);
             } else {
@@ -1070,8 +1069,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 let mass = subcell_mass
                     .as_deref_mut()
                     .map(|m| &mut m[first..first + n1 - 1]);
-                let head = self.config.mass_flux_head.map(|head| (head, ki, first));
-                self.line_subcells(ws, s_line, ends, affine, g, mass, head);
+                self.line_subcells(ws, s_line, ends, affine, g, mass);
             } else if affine {
                 self.line_volume::<true>(ws, s_line, affine_s, g);
             } else {
@@ -1243,12 +1241,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
     /// `mass`, if given (`n₁ − 1` values), receives the mass flux `F̂_h`
     /// through each interface of the line, from node `a` to `a + 1`
     /// ([`crate::solver::rhs::subcells`]).
-    ///
-    /// `head`: the run's mass-flux heads, if it has them, with the element
-    /// and the slot of the line's first interface
-    /// ([`crate::solver::rhs::MassFluxHead::subcell`]).
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     fn line_subcells(
         &self,
         ws: &mut SplitFormWorkspace,
@@ -1257,7 +1250,6 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         affine: bool,
         g: f64,
         mut mass: Option<&mut [f64]>,
-        head: Option<(&super::MassFluxHead, usize, usize)>,
     ) {
         let n1 = self.ops.n_1d;
         let w = &self.ops.weights_1d;
@@ -1317,15 +1309,14 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         for a in 0..n1 - 1 {
             let (ia, ib) = (idx(a), idx(a + 1));
             let m = ws.interfaces[a + 1];
-            let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
-            let h_min = self.reconstruction.h_min;
             #[allow(unused_mut)]
-            let (mut f_a, mut f_b) = match head {
-                None => hydrostatic_hll(q_a, q_b, m, g, h_min),
-                Some((head, k, first)) => {
-                    hydrostatic_hll_headed(q_a, q_b, head.subcell(k, first + a), m, g, h_min)
-                }
-            };
+            let (mut f_a, mut f_b) = hydrostatic_hll(
+                &ws.faces[a].1,
+                &ws.faces[a + 1].0,
+                m,
+                g,
+                self.reconstruction.h_min,
+            );
             #[cfg(test)]
             {
                 let h_min = self.reconstruction.h_min;

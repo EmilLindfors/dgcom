@@ -673,7 +673,7 @@ pub fn route_correction_levels<const N: usize>(
     mut div: [&mut [f64]; N],
     up: &mut [f64],
 ) {
-    use crate::solver::rhs::routes::{Side, add_climb, route};
+    use crate::solver::rhs::routes::{Side, add_climb, route_from};
     let nn = ops.n_nodes;
     let nl = hu.len() / nn;
     if nl < 2 {
@@ -692,6 +692,7 @@ pub fn route_correction_levels<const N: usize>(
             let (ar_j, as_j) = geom.contravariant(k, j);
             let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
             let (z_j, bed_j) = (level_row(heights, j, nl), beds[j]);
+            let mut cursors = [0; 2];
             for l in 0..nl {
                 // The split form's pair flux, as `advective_divergence_levels`
                 // takes it
@@ -714,7 +715,7 @@ pub fn route_correction_levels<const N: usize>(
                 if phi_flux == 0.0 {
                     continue;
                 }
-                let r = route(l, z_i, bed_i, z_j, bed_j);
+                let r = route_from(l, z_i, bed_i, z_j, bed_j, &mut cursors);
                 for (phi, div) in phi.iter().zip(div.iter_mut()) {
                     // The direct edge out
                     let c = 0.5 * (phi[i * nl + l] + phi[j * nl + l]);

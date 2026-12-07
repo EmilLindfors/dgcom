@@ -737,18 +737,35 @@ pub fn apply_tracer_limiters_3d(
                 || vec![f64::NAN; state.n_elements * state.n_levels],
             );
             columns.layer_mean_heights(&mut mean_heights, patches);
-            apply_horizontal_kuzmin_fields(
-                [&mut state.temp, &mut state.salt],
-                config.reference.as_deref(),
-                &columns,
-                &mean_heights,
-                mesh,
-                relaxation,
-                config.columns_at_heights,
-                &mut stats,
-                elements,
-                patches,
-            );
+            let fields = [&mut state.temp[..], &mut state.salt[..]];
+            let reference = config.reference.as_deref();
+            // One copy of the pass for each setting of the switch: read at
+            // every level, it cost the pass without it a fifth (`profile_3d`)
+            if config.columns_at_heights {
+                apply_horizontal_kuzmin_fields::<true>(
+                    fields,
+                    reference,
+                    &columns,
+                    &mean_heights,
+                    mesh,
+                    relaxation,
+                    &mut stats,
+                    elements,
+                    patches,
+                );
+            } else {
+                apply_horizontal_kuzmin_fields::<false>(
+                    fields,
+                    reference,
+                    &columns,
+                    &mean_heights,
+                    mesh,
+                    relaxation,
+                    &mut stats,
+                    elements,
+                    patches,
+                );
+            }
         }
     }
 
@@ -1342,14 +1359,17 @@ impl KuzminTracer {
 ///
 /// Both tracers go through one pass: where each column's layer means bracket
 /// a node's height is the same for both, and is found once.
-fn apply_horizontal_kuzmin_fields(
+///
+/// `AT_HEIGHTS`: [`TracerLimiter3DConfig::columns_at_heights`], a constant of
+/// the pass so that without it the pass is the code it was.
+#[allow(clippy::too_many_arguments)]
+fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
     [temp, salt]: [&mut [f64]; 2],
     reference: Option<&TracerReferenceProfile>,
     columns: &LayerColumns,
     heights: &[f64],
     mesh: &Mesh2D,
     relaxation: f64,
-    at_heights: bool,
     stats: &mut TracerLimiter3DStats,
     elements: Blocks,
     patches: Blocks,
@@ -1392,8 +1412,8 @@ fn apply_horizontal_kuzmin_fields(
         );
     }
     let tracers = [
-        KuzminTracer::new(temp, temp_references, columns, patches, at_heights),
-        KuzminTracer::new(salt, salt_references, columns, patches, at_heights),
+        KuzminTracer::new(temp, temp_references, columns, patches, AT_HEIGHTS),
+        KuzminTracer::new(salt, salt_references, columns, patches, AT_HEIGHTS),
     ];
     let local = |i: usize, level: usize| i * n_levels + level;
     // Element `e`'s column at height `z` (near `level`): where its layer
@@ -1435,7 +1455,7 @@ fn apply_horizontal_kuzmin_fields(
             // The levels that rise across the element by more than a layer
             // take the columns at equal heights, the others the layers' means
             steep.clear();
-            if at_heights {
+            if AT_HEIGHTS {
                 steep.extend(
                     columns
                         .sigma
@@ -1461,7 +1481,7 @@ fn apply_horizontal_kuzmin_fields(
                         }),
                 );
             }
-            let steep = |level: usize| at_heights && steep[level];
+            let steep = |level: usize| AT_HEIGHTS && steep[level];
             let (beds, cursors) = (&mut *beds, &mut *cursors);
             if (0..n_levels).any(steep) {
                 // The element's columns as they are before the pass (the
@@ -1582,9 +1602,11 @@ fn apply_horizontal_kuzmin_fields(
                         scratch.base.push(own);
                         scratch.weight.push(node_weight);
                         scratch.scale.push(node_scale);
-                        scratch
-                            .own_range
-                            .push((own.min(lower).min(upper), own.max(lower).max(upper)));
+                        if at_heights {
+                            scratch
+                                .own_range
+                                .push((own.min(lower).min(upper), own.max(lower).max(upper)));
+                        }
                     }
                 }
                 let limit = [0, 1].map(|c| present[c] && !within_own[c]);

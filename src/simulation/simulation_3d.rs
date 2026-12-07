@@ -5277,8 +5277,8 @@ mod tests {
     ///   σ-surfaces (`PROBE_SHARE_VERTICAL`); `DGRS_FORCE` bit 4 (16): no
     ///   take-back of step 3;
     /// - `DGRS_HEAD=1`: the mass flux's head
-    ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 5 (32)
-    ///   leaves the subcell interfaces without it, bit 6 (64) the faces;
+    ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 6 (64)
+    ///   leaves the faces without it;
     /// - `DGRS_THIN_HEIGHTS=1`: a thin column's interfaces at equal heights
     ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`).
     fn probed_shore_flux(physics: Physics) -> Physics {
@@ -6391,6 +6391,36 @@ mod tests {
                 );
             }
         }
+        // How much of the fixture the routes have work in: the levels of
+        // the pairs of every element without a thin column whose two ends
+        // lie further apart in height than the thinner of their two layers
+        // (the routes' price is paid on every pair and level)
+        let (mut steep, mut pairs, mut routed_elements) = (0_usize, 0_usize, 0_usize);
+        for k in 0..state.n_elements {
+            let depth = |i: usize| state.eta.data[k * nn + i] - physics.bathymetry.data[k * nn + i];
+            if (0..nn).any(|i| depth(i) < physics.min_column_depth) {
+                continue;
+            }
+            routed_elements += 1;
+            for i in 0..nn {
+                for j in physics.ops.line_nodes(i).filter(|&j| j > i) {
+                    let d_eta = state.eta.data[k * nn + j] - state.eta.data[k * nn + i];
+                    let (d_i, d_j) = (depth(i), depth(j));
+                    for (&s, &ds) in sigma.sigma_rho().iter().zip(sigma.d_sigma()) {
+                        pairs += 1;
+                        if (d_eta + s * (d_j - d_i)).abs() > ds * d_i.min(d_j) {
+                            steep += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "pair-levels more than a layer apart in height: {steep} of {pairs} ({:.1} %), \
+             in {routed_elements} of {} elements without a thin column",
+            100.0 * steep as f64 / pairs.max(1) as f64,
+            state.n_elements
+        );
         let start = std::time::Instant::now();
         for n in 0..steps {
             physics.update_density(&mut state);

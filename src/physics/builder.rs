@@ -115,9 +115,8 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     /// with
     /// [`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
     pub subcell_reconstruction: crate::solver::SubcellReconstruction,
-    /// `WetDry` only: the head of the mass flux at the interior faces and
-    /// on the subcell interfaces, if any
-    /// ([`crate::solver::rhs::MassFluxHead`]; a 3D model with
+    /// `WetDry` only: the head of the mass flux at the interior faces, if
+    /// any ([`crate::solver::rhs::MassFluxHead`]; a 3D model with
     /// [`crate::physics::Hydrostatic3D::with_mass_flux_head`] writes it at
     /// every step). None in a 2D run.
     pub mass_flux_head: Option<Arc<crate::solver::rhs::MassFluxHead>>,

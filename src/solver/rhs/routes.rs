@@ -85,10 +85,51 @@ pub fn bracket(z: &[f64], at: f64) -> [(usize, f64); 2] {
     [(m, 1.0 - w), (m + 1, w)]
 }
 
+/// [`bracket`], searched from `cursor`, the lower level of the bracket
+/// found last: for the heights of one column's levels in another, which rise
+/// with the level, the search is a step or two (the kernels' routes of a
+/// pair, level by level). The same bracket as [`bracket`]'s for heights
+/// that are numbers, whatever the order.
+#[inline]
+pub fn bracket_from(z: &[f64], at: f64, cursor: &mut usize) -> [(usize, f64); 2] {
+    let top = z.len() - 1;
+    if top == 0 || at <= z[0] {
+        return [(0, 1.0), (0, 0.0)];
+    }
+    if at >= z[top] {
+        return [(top, 1.0), (top, 0.0)];
+    }
+    // z[m] ≤ at < z[m + 1]
+    let mut m = (*cursor).min(top - 1);
+    while m + 1 < top && z[m + 1] <= at {
+        m += 1;
+    }
+    while m > 0 && z[m] > at {
+        m -= 1;
+    }
+    *cursor = m;
+    let w = (at - z[m]) / (z[m + 1] - z[m]);
+    [(m, 1.0 - w), (m + 1, w)]
+}
+
 /// The route of level `l` between the columns `a` and `b`, with level
 /// heights `z_a`, `z_b` (ascending) over the beds `bed_a`, `bed_b`.
 #[inline]
 pub fn route(l: usize, z_a: &[f64], bed_a: f64, z_b: &[f64], bed_b: f64) -> Route {
+    route_from(l, z_a, bed_a, z_b, bed_b, &mut [l, l])
+}
+
+/// [`route`], its two brackets searched from `cursors` ([`bracket_from`]):
+/// start a pair's levels with `[0, 0]` and take them in order.
+#[inline]
+pub fn route_from(
+    l: usize,
+    z_a: &[f64],
+    bed_a: f64,
+    z_b: &[f64],
+    bed_b: f64,
+    cursors: &mut [usize; 2],
+) -> Route {
     let (at_a, at_b) = (z_a[l], z_b[l]);
     // Column a holds water at z_b; column b at z_a (one of them does: the
     // shallower node's height is above both beds)
@@ -98,10 +139,11 @@ pub fn route(l: usize, z_a: &[f64], bed_a: f64, z_b: &[f64], bed_b: f64) -> Rout
         (false, true) => [0.0, 1.0],
         _ => [0.5, 0.5],
     };
+    let [cursor_a, cursor_b] = cursors;
     Route {
         via,
-        a: bracket(z_a, at_b),
-        b: bracket(z_b, at_a),
+        a: bracket_from(z_a, at_b, cursor_a),
+        b: bracket_from(z_b, at_a, cursor_b),
     }
 }
 
@@ -182,6 +224,39 @@ mod tests {
             assert!(around.iter().all(|&(level, _)| level < 3), "{around:?}");
             let r = route(1, &z, -35.0, &z, -35.0);
             assert!(r.a.iter().chain(&r.b).all(|&(level, _)| level < 3));
+        }
+    }
+
+    /// The walking search finds the binary search's bracket to the bit,
+    /// from any cursor and for heights in any order.
+    #[test]
+    fn the_walking_bracket_is_the_searched_one() {
+        // Stretched levels, and heights below, between, on and above them
+        let z: Vec<f64> = (0..12)
+            .map(|l| -80.0 + 0.5 * (l * l) as f64 + l as f64)
+            .collect();
+        let heights: Vec<f64> = (0..200).map(|i| -90.0 + 0.61 * i as f64).collect();
+        let on_levels = z.iter().copied();
+        for start in [0, 3, 11, 40] {
+            // rising, as the kernels take them
+            let mut cursor = start;
+            for at in heights.iter().copied().chain(on_levels.clone()) {
+                assert_eq!(bracket_from(&z, at, &mut cursor), bracket(&z, at), "{at}");
+            }
+            // falling, and jumping
+            for at in heights.iter().rev().copied() {
+                assert_eq!(bracket_from(&z, at, &mut cursor), bracket(&z, at), "{at}");
+            }
+            for i in 0..200 {
+                let at = heights[(i * 73) % 200];
+                assert_eq!(bracket_from(&z, at, &mut cursor), bracket(&z, at), "{at}");
+            }
+        }
+        // one level, and two
+        for z in [&[-5.0][..], &[-5.0, -1.0][..]] {
+            for at in [-9.0, -5.0, -3.0, -1.0, 2.0] {
+                assert_eq!(bracket_from(z, at, &mut 7), bracket(z, at), "{at}");
+            }
         }
     }
 

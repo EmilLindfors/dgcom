@@ -430,9 +430,8 @@ pub enum ShorePairing {
 
 /// Probes (P1.3): bit 0 takes the depth-mean force along a shore element's
 /// subcell interfaces out, bit 1 the pressure's face terms of a shore
-/// element, bit 2 the depth mean of those face terms alone. Bit 5 (32)
-/// leaves the subcell interfaces without a head of the mass flux, bit 6 (64)
-/// the faces ([`MassFluxHead`]).
+/// element, bit 2 the depth mean of those face terms alone. Bit 6 (64)
+/// leaves the faces without a head of the mass flux ([`MassFluxHead`]).
 #[cfg(test)]
 pub(crate) static PROBE_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -951,8 +950,9 @@ fn pressure_differences(
     if form == PressureGradientForm::EqualHeights {
         // The route's edges: the climbs telescope through each column's
         // pressures, which leaves the σ-pairs differences of its hops
+        let mut cursors = [0; 2];
         for (l, dp) in out.iter_mut().enumerate() {
-            let route = routes::route(l, a.z, a.bed, b.z, b.bed);
+            let route = routes::route_from(l, a.z, a.bed, b.z, b.bed, &mut cursors);
             let mut sum = 0.0;
             route.for_each_hop(l, |ta, tb, flux| {
                 sum += flux * sigma_pair_difference(a.end(ta), b.end(tb), displacement);
@@ -1403,10 +1403,6 @@ fn pressure_gradient_element(
     }
     px.fill(0.0);
     py.fill(0.0);
-    // A head only where the force takes a pressure difference below
-    if let Some((head, _)) = head {
-        head.clear_subcells(k);
-    }
 
     // An element on the 2D kernel's subcells (a thin column, or one under
     // twice the thin depth) moves its layers through the subcell interfaces
@@ -1438,7 +1434,6 @@ fn pressure_gradient_element(
             fields.shore,
             &state.eta.data,
             &bathymetry.data,
-            head.filter(|_| probe_force() & 32 == 0),
             own,
             px,
             py,
@@ -1613,10 +1608,8 @@ fn dg_volume_term(
 /// velocity moves the interface's depth of water, not its own. The
 /// barotropic flow that moves the stratification along a shore element's
 /// sloping levels then feels the anomaly it makes; the layers exchange no
-/// baroclinic transport there, and get no baroclinic force.
-///
-/// `head`: where the interfaces' heads of the 2D mass flux go, the same
-/// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`.
+/// baroclinic transport there, and get no baroclinic force. (Nor does the
+/// 2D mass flux take a head from these means: [`MassFluxHead`].)
 #[allow(clippy::too_many_arguments)]
 fn subcell_mean_term(
     k: usize,
@@ -1629,7 +1622,6 @@ fn subcell_mean_term(
     shore: ShorePairing,
     eta: &[f64],
     bed: &[f64],
-    head: Option<(&MassFluxHead, f64)>,
     own: &Columns,
     px: &mut [f64],
     py: &mut [f64],
@@ -1664,9 +1656,6 @@ fn subcell_mean_term(
                 }
                 pressure_differences(&own.view(i), &own.view(j), form, displacement, dp);
                 let mean: f64 = dp.iter().zip(sigma.d_sigma()).map(|(dp, ds)| dp * ds).sum();
-                if let Some((head, rho_0)) = head {
-                    head.set_subcell(k, subcell_slot(n1, dir, line, a), mean / rho_0);
-                }
                 let (mx, my) = interfaces[a + 1];
                 let half = 0.5 * ops.weights_1d[line] * mean;
                 let carried = depths.map(|depths| depths[subcell_slot(n1, dir, line, a)]);
@@ -2870,8 +2859,16 @@ pub fn add_reference_advection(
                             let (z_i, z_j) = (heights(i), heights(j));
                             let (bed_i, bed_j) =
                                 (bathymetry.data[k * nn + i], bathymetry.data[k * nn + j]);
+                            let mut cursors = [0; 2];
                             for l in 0..nl {
-                                let r = routes::route(l, &z_i[..nl], bed_i, &z_j[..nl], bed_j);
+                                let r = routes::route_from(
+                                    l,
+                                    &z_i[..nl],
+                                    bed_i,
+                                    &z_j[..nl],
+                                    bed_j,
+                                    &mut cursors,
+                                );
                                 for (t, field) in fields.iter().enumerate() {
                                     r.for_each_hop(l, |ta, tb, share| {
                                         let (p, q) = (i * nl + ta, j * nl + tb);
