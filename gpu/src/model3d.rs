@@ -1106,6 +1106,18 @@ where
         if physics.mass_flux_head() {
             return refuse("the mass flux's head (`with_mass_flux_head`)");
         }
+        if physics.thin_interfaces_at_heights {
+            return refuse(
+                "a thin column's interfaces at equal heights \
+                 (`with_thin_interfaces_at_heights`)",
+            );
+        }
+        if physics.tracer_limiter.columns_at_heights {
+            return refuse(
+                "the tracer limiter's columns at equal heights \
+                 (`with_limiter_at_heights`)",
+            );
+        }
         if physics.first_order_shore_flux() {
             return refuse("the first-order shore flux (`with_first_order_shore_flux`)");
         }

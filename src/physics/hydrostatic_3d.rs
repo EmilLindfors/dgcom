@@ -411,6 +411,22 @@ pub const SUBCELL_DEPTH_RATIO: f64 = 2.0;
 /// under a smooth reference.
 const SLOPING_LEVEL_SLACK: f64 = 1.5;
 
+/// The numbers per node and level that the sloping levels' bounds and
+/// frequencies need of scratch (the routes': eight,
+/// [`crate::solver::rhs::baroclinic::route_frequency_of`]).
+const SLOPING_SCRATCH: usize = 8;
+
+/// An element's sloping levels ([`Hydrostatic3D::sloping_frequencies`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlopingFrequencies {
+    /// The bound on the direct pairs' frequency (1/s).
+    pub bound: f64,
+    /// The direct pairs' frequency, measured.
+    pub pairs: Option<f64>,
+    /// The routes' frequency, measured.
+    pub routes: Option<f64>,
+}
+
 /// `ω Δt` at most this on an element's sloping levels in `scheme`:
 /// [`Hydrostatic3D::SLOPING_LEVEL_MARGIN`] of its reach along the imaginary
 /// axis ([`SspScheme::imaginary_axis_limit`]).
@@ -769,6 +785,43 @@ where
     pub fn with_thin_interfaces_at_heights(mut self, on: bool) -> Self {
         self.thin_interfaces_at_heights = on;
         self
+    }
+
+    /// The tracer limiter takes an element's own column at a node's height
+    /// from its nodes' columns at that height
+    /// ([`TracerLimiter3DConfig::with_columns_at_heights`]; off by
+    /// default). It is a setting of the limiter's configuration: call it
+    /// after [`Self::with_tracer_limiter`], which replaces that.
+    pub fn with_limiter_at_heights(mut self, on: bool) -> Self {
+        self.tracer_limiter.columns_at_heights = on;
+        self
+    }
+
+    /// The scheme at equal heights, for a bed that is not smoothed (TODO
+    /// P1.3; off by default), all of it at once: the pressure gradient and
+    /// the tracers' advection along the pairs' routes
+    /// ([`PressureGradientForm::EqualHeights`]; `false` gives the σ-pairs),
+    /// the 2D mass flux's head ([`Self::with_mass_flux_head`]), a thin
+    /// column's interfaces at equal heights
+    /// ([`Self::with_thin_interfaces_at_heights`]) and the limiter's columns
+    /// at equal heights ([`Self::with_limiter_at_heights`]: call this after
+    /// [`Self::with_tracer_limiter`]). The routes need a reference
+    /// ([`Self::with_reference_profile`]) and, like the shore elements'
+    /// exchange ([`Self::with_first_order_shore_flux`], which a bed with
+    /// shores that is not smoothed needs besides), run on the CPU alone.
+    ///
+    /// # Panics
+    /// As [`Self::with_mass_flux_head`].
+    pub fn with_equal_heights(self, on: bool) -> Self {
+        let form = if on {
+            PressureGradientForm::EqualHeights
+        } else {
+            PressureGradientForm::SigmaPairs
+        };
+        self.with_pressure_gradient(form)
+            .with_mass_flux_head(on)
+            .with_thin_interfaces_at_heights(on)
+            .with_limiter_at_heights(on)
     }
 
     /// The reference stratification `profile`: a horizontally uniform
@@ -2271,8 +2324,10 @@ where
         if let Some(dt) = sloping_level_step_unmeasured(rate, any_thin, limit, needed) {
             return dt;
         }
-        let frequency = reference
-            .sloping_level_frequency(
+        // The operator the element's layers run: the pairs' routes with
+        // the pairs at equal heights, the direct pairs otherwise
+        let frequency = if self.pressure_gradient == PressureGradientForm::EqualHeights {
+            reference.route_frequency(
                 state,
                 &self.ops,
                 &self.geom,
@@ -2285,8 +2340,89 @@ where
                 k,
                 scratch,
             )
-            .expect("not on the subcells");
+        } else {
+            reference.sloping_level_frequency(
+                state,
+                &self.ops,
+                &self.geom,
+                &self.bathymetry,
+                &self.sigma,
+                self.g / self.rho0,
+                self.min_column_depth,
+                self.subcell_depth(),
+                self.metric_form(),
+                k,
+                scratch,
+            )
+        }
+        .expect("not on the subcells");
         limit / frequency
+    }
+
+    /// Every element's sloping levels as the step's bounds see them, for
+    /// diagnostics: the bound on the direct pairs' frequency
+    /// ([`ReferenceFields::sloping_level_rate`]), that frequency measured
+    /// ([`ReferenceFields::sloping_level_frequency`]) and the routes' own
+    /// ([`ReferenceFields::route_frequency`]), each in 1/s; the two measured
+    /// ones are `None` in an element on the subcells. Empty without a
+    /// reference.
+    pub fn sloping_frequencies(&self, state: &Solution3D) -> Vec<SlopingFrequencies> {
+        let per_element = state.n_nodes * state.n_levels;
+        let mut scratch = vec![0.0; SLOPING_SCRATCH * per_element];
+        self.with_reference_fields(state, |reference| {
+            let Some(reference) = reference else {
+                return Vec::new();
+            };
+            (0..self.mesh.n_elements)
+                .map(|k| {
+                    let buoyancy = self.g / self.rho0;
+                    let (thin, subcell) = (self.min_column_depth, self.subcell_depth());
+                    let metric = self.metric_form();
+                    SlopingFrequencies {
+                        bound: reference.sloping_level_rate(
+                            state,
+                            &self.mesh,
+                            &self.ops,
+                            &self.geom,
+                            &self.bathymetry,
+                            &self.sigma,
+                            buoyancy,
+                            thin,
+                            subcell,
+                            metric,
+                            k,
+                            &mut scratch,
+                        ),
+                        pairs: reference.sloping_level_frequency(
+                            state,
+                            &self.ops,
+                            &self.geom,
+                            &self.bathymetry,
+                            &self.sigma,
+                            buoyancy,
+                            thin,
+                            subcell,
+                            metric,
+                            k,
+                            &mut scratch,
+                        ),
+                        routes: reference.route_frequency(
+                            state,
+                            &self.ops,
+                            &self.geom,
+                            &self.bathymetry,
+                            &self.sigma,
+                            buoyancy,
+                            thin,
+                            subcell,
+                            metric,
+                            k,
+                            &mut scratch,
+                        ),
+                    }
+                })
+                .collect()
+        })
     }
 
     /// [`Self::compute_dt`] for 3D stages of the SSP scheme `scheme`: the
@@ -2411,7 +2547,7 @@ where
         // Each element's rates once: its advective bound, and its vertical
         // rate for the pass below
         let (mut vertical, mut sloping_levels) = (vec![0.0; ne], vec![0.0; ne]);
-        let scratch = 5 * state.n_nodes * state.n_levels;
+        let scratch = SLOPING_SCRATCH * state.n_nodes * state.n_levels;
         self.with_reference_fields(state, |reference| {
             for_each_block(
                 ne,
@@ -2544,7 +2680,10 @@ where
         cfl: f64,
         scheme: SspScheme,
     ) -> TimeStepLimits {
-        let (ne, scratch) = (self.mesh.n_elements, 5 * state.n_nodes * state.n_levels);
+        let (ne, scratch) = (
+            self.mesh.n_elements,
+            SLOPING_SCRATCH * state.n_nodes * state.n_levels,
+        );
         // Every element's bound on its sloping levels' frequency, for the
         // pass that measures the ones that could set the step
         let mut sloping_rates = vec![0.0; ne];

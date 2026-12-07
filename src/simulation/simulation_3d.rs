@@ -4447,19 +4447,35 @@ mod tests {
     fn probe_sloping_level_step() {
         let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
         let mesh = || Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
-        let bed = |x: f64, _| step_bed(x, 3, -300.0, -15.0);
+        // DGRS_SLICE=left:right: another step inside the element (m);
+        // DGRS_SHARES: the shares of the reach to run
+        let spec = std::env::var("DGRS_SLICE").unwrap_or_else(|_| "-300:-15".into());
+        let (left, right) = spec.split_once(':').expect("DGRS_SLICE left:right");
+        let (left, right): (f64, f64) = (left.parse().unwrap(), right.parse().unwrap());
+        let bed = move |x: f64, _| step_bed(x, 3, left, right);
         let hours: f64 = env_or("DGRS_HOURS", 6.0);
+        let shares: Vec<f64> = std::env::var("DGRS_SHARES")
+            .unwrap_or_else(|_| "0.85,0.95,1.0,1.05,1.15,1.3".into())
+            .split(',')
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        {
+            let (physics, rest) = basin_physics(mesh(), bed, None, pycnocline);
+            for (k, f) in physics.sloping_frequencies(&rest).iter().enumerate() {
+                println!("element {k}: {f:?}");
+            }
+        }
         for scheme in [SspScheme::Rk3, SspScheme::Rk43] {
             let (physics, rest) = basin_physics(mesh(), bed, None, pycnocline);
             let limits = physics.time_step_limits(&rest, 1.0, scheme);
             let reach = limits.sloping_levels.dt / Physics::SLOPING_LEVEL_MARGIN;
             println!(
                 "{scheme:?}: the model's step {:.2} s, the scheme's reach {reach:.2} s \
-                 (frequency {:.4e} 1/s)",
+                 (frequency {:.4e} 1/s); {limits:?}",
                 limits.sloping_levels.dt,
                 scheme.imaginary_axis_limit() / reach
             );
-            for share in [0.85, 0.95, 1.0, 1.05, 1.15, 1.3] {
+            for &share in &shares {
                 let dt = share * reach;
                 let run = std::panic::catch_unwind(|| {
                     basin_at_rest_with(scheme, mesh(), bed, None, pycnocline, &[hours], dt).0[0]
@@ -5180,6 +5196,15 @@ mod tests {
             bathymetry = corners;
         }
         assert_eq!(bathymetry.n_nodes, ops.n_nodes, "the fixture's order");
+        // Probes (P1.3): DGRS_SMOOTH is the pycnocline's bottom (m) the bed
+        // is smoothed for (`ElementSlopeBound::for_pycnocline`): the control
+        // whose levels do not cross the pycnocline
+        let smooth = env_or("DGRS_SMOOTH", 0.0);
+        if smooth > 0.0 {
+            let bound = ElementSlopeBound::for_pycnocline(smooth);
+            let report = bathymetry.smooth_element_slopes(&mesh, &ops, &geom, bound, options.thin);
+            println!("patch bed smoothed: {report:?}");
+        }
         let bathymetry = Arc::new(bathymetry);
         // Probes (P1.3): DGRS_F is the Coriolis parameter
         let f = CoriolisSource2D::f_plane(env_or("DGRS_F", 1.31e-4));
@@ -5236,8 +5261,12 @@ mod tests {
         physics.update_density(&mut state);
         // Probes (P1.3): DGRS_LIMITER=1 is the runs' tracer limiter
         // (horizontal Kuzmin about the reference)
-        let physics = if env_or("DGRS_LIMITER", 0.0) != 0.0 {
-            physics.with_tracer_limiter(production_limiter(reference.clone()))
+        // (DGRS_LIMITER=2: with its columns at equal heights)
+        let limiter = env_or("DGRS_LIMITER", 0.0);
+        let physics = if limiter != 0.0 {
+            physics
+                .with_tracer_limiter(production_limiter(reference.clone()))
+                .with_limiter_at_heights(limiter == 2.0)
         } else {
             physics
         };
@@ -5519,8 +5548,53 @@ mod tests {
                     apart(&twin.salt, &state.salt)
                 );
             }
-            // DGRS_DUMP: where T lies furthest outside its start's range
+            // DGRS_DUMP: where T and S lie furthest outside their start's
+            // ranges
             if env_or("DGRS_DUMP", 0.0) != 0.0 {
+                let depths = |e: usize| {
+                    (0..nn)
+                        .map(|j| format!("{:.1}", depth(&state, e * nn + j)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                {
+                    let mut worst = (0.0_f64, 0usize);
+                    for idx in (0..n2).filter(|&idx| wet(&state, idx)) {
+                        for l in 0..nl {
+                            let s = state.salt[idx * nl + l];
+                            let out = (s_range.0 - s).max(s - s_range.1);
+                            if out > worst.0 {
+                                worst = (out, idx * nl + l);
+                            }
+                        }
+                    }
+                    let (idx, l) = (worst.1 / nl, worst.1 % nl);
+                    let e = idx / nn;
+                    let z = state.eta.data[idx] + sigma.sigma_rho()[l] * depth(&state, idx);
+                    println!(
+                        "  furthest out: S {:.4} (range {:.4}..{:.4}; the reference there {:.4}) \
+                         in element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, \
+                         speed there {:.3} m/s; the element's depths {}; thin columns in it: {}; \
+                         the level's S in the element {}; the column's S {}",
+                        state.salt[worst.1],
+                        s_range.0,
+                        s_range.1,
+                        reference.at(z).1,
+                        idx % nn,
+                        depth(&state, idx),
+                        state.u[worst.1].hypot(state.v[worst.1]),
+                        depths(e),
+                        (0..nn).filter(|&j| !wet(&state, e * nn + j)).count(),
+                        (0..nn)
+                            .map(|j| format!("{:.4}", state.salt[(e * nn + j) * nl + l]))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        (0..nl)
+                            .map(|m| format!("{:.4}", state.salt[idx * nl + m]))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                }
                 let mut worst = (0.0_f64, 0usize);
                 for idx in (0..n2).filter(|&idx| wet(&state, idx)) {
                     for l in 0..nl {
@@ -5532,15 +5606,12 @@ mod tests {
                     }
                 }
                 let (idx, l) = (worst.1 / nl, worst.1 % nl);
-                let (e, depths) = (idx / nn, |e: usize| {
-                    (0..nn)
-                        .map(|j| format!("{:.1}", depth(&state, e * nn + j)))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
+                let e = idx / nn;
                 let z = state.eta.data[idx] + sigma.sigma_rho()[l] * depth(&state, idx);
                 println!(
-                    "  furthest out: T {:.3} (range {:.3}..{:.3}; the reference there {:.3}) in                      element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, speed there                      {:.3} m/s; the element's depths {}; thin columns in it: {}",
+                    "  furthest out: T {:.3} (range {:.3}..{:.3}; the reference there {:.3}) in \
+                     element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, speed there \
+                     {:.3} m/s; the element's depths {}; thin columns in it: {}",
                     state.temp[worst.1],
                     t_range.0,
                     t_range.1,
@@ -6372,6 +6443,27 @@ mod tests {
             dt = physics.compute_dt_ssp(rest, 1.0, scheme);
             let limits = physics.last_time_step_limits().expect("limits");
             println!("{label}: the model's step {dt:.3} s with {scheme:?} ({limits:?})");
+            // The sloping levels' frequencies: the largest of each, and
+            // the routes' against the direct pairs' bound and frequency
+            let frequencies = physics.sloping_frequencies(rest);
+            let largest = |f: &dyn Fn(&crate::physics::SlopingFrequencies) -> f64| {
+                frequencies
+                    .iter()
+                    .enumerate()
+                    .map(|(k, s)| (f(s), k))
+                    .fold((0.0_f64, 0), |a, b| if b.0 > a.0 { b } else { a })
+            };
+            let measured = frequencies.iter().filter(|s| s.routes.is_some()).count();
+            println!(
+                "{label}: {measured} of {} elements off the subcells; largest bound {:?}, \
+                 pairs {:?}, routes {:?}; routes over the bound {:?}, over the pairs {:?}",
+                frequencies.len(),
+                largest(&|s| s.bound),
+                largest(&|s| s.pairs.unwrap_or(0.0)),
+                largest(&|s| s.routes.unwrap_or(0.0)),
+                largest(&|s| s.routes.unwrap_or(0.0) / s.bound.max(1e-300)),
+                largest(&|s| s.routes.unwrap_or(0.0) / s.pairs.unwrap_or(0.0).max(1e-300)),
+            );
         }
         let steps = (horizon / dt).round() as usize;
         // The step map over the horizon, from a fresh integrator each time

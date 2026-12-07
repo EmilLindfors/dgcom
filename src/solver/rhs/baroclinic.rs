@@ -2063,6 +2063,48 @@ impl ReferenceFields {
             scratch,
         )
     }
+
+    /// [`Self::sloping_level_frequency`] with the pairs at equal heights
+    /// (the routes): the largest frequency of the routes' own operator
+    /// ([`route_frequency_of`]). `scratch` holds eight numbers per node and
+    /// level.
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_frequency(
+        &self,
+        state: &Solution3D,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        bathymetry: &Bathymetry2D,
+        sigma: &SigmaGrid,
+        buoyancy: f64,
+        min_column_depth: f64,
+        subcell_depth: f64,
+        metric: MetricForm,
+        k: usize,
+        scratch: &mut [f64],
+    ) -> Option<f64> {
+        let (nn, nl) = (ops.n_nodes, sigma.n_levels());
+        assert!(nl <= MAX_LEVELS, "at most {MAX_LEVELS} levels, not {nl}");
+        let depth = |i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
+        if on_subcells((0..nn).map(depth), subcell_depth) {
+            return None;
+        }
+        let element = CpuElement::new(ops, geom, &state.eta.data, &bathymetry.data, metric, k);
+        let block = k * nn * nl..(k + 1) * nn * nl;
+        route_frequency_of(
+            &element,
+            ElementReference {
+                density: &self.density[block.clone()],
+                stratification: &self.stratification[block.clone()],
+                residual: &self.residual[block],
+            },
+            sigma.sigma_rho(),
+            sigma.d_sigma(),
+            buoyancy,
+            min_column_depth,
+            scratch,
+        )
+    }
 }
 
 /// An element as the sloping levels' bounds read it
@@ -2489,6 +2531,250 @@ pub fn sloping_level_frequency_of<E: SlopingElement>(
             break;
         }
         transpose(anomaly, vx, vy);
+    }
+    Some(frequency)
+}
+
+/// [`sloping_level_frequency_of`] with the pairs at equal heights (the
+/// routes, [`crate::solver::rhs::routes`]): the largest frequency (1/s) of
+/// the reference's waves along the routes' edges in the element `e`, by
+/// power iteration on `BᵀB` (from below, to 0.03 % between two iterations,
+/// 40 at most). `None` with a column thinner than `min_column_depth`.
+/// `scratch` holds eight numbers per node and level.
+///
+/// The route of the pair `(i, j)` on level `l` carries the pair's flux
+/// through hops between the two columns at heights at most a layer apart,
+/// and through climbs up or down one of the columns. Every edge of it, from
+/// the cell `p` to the cell `q`, `z_q − z_p` apart, is an edge as the direct
+/// one is: with the half flux `h` of the level (in the coordinates of
+/// [`ReferenceFields::sloping_level_frequency`]) and the share `s` of it
+/// that the edge carries, it makes
+///
+/// ```text
+///     n_c (z_q − z_p) s h √Δσ_l / √(m_c D_c Δσ_c)        at each end c,
+/// ```
+///
+/// `Δσ_c` the end's own level's (the direct edge has both ends on level
+/// `l`, where the two roots cancel), and it adds
+/// `s h √Δσ_l [2 (ρ̄_q − ρ̄_p) + (Γ_p + Γ_q)(z_q − z_p)]` to what the
+/// element's displacement takes back. A climb passes every σ-surface
+/// between its two levels, each an edge between the two cells it parts.
+///
+/// The hops' heights differ by less than a layer where the direct edge's
+/// differ by the bed's rise, but every level's climb displaces the cells it
+/// passes: the frequency is of the direct pairs' size, `N |∇_σ z|`, and
+/// lower where the stratification the chord crosses is thinner than the
+/// chord (the 15 → 300 m cliff under the summer pycnocline: the rest state
+/// holds at 1.3 times the pairs' reach and beyond, where the pairs' own
+/// has blown up).
+pub fn route_frequency_of<E: SlopingElement>(
+    e: &E,
+    reference: ElementReference<'_>,
+    sigma_rho: &[f64],
+    d_sigma: &[f64],
+    buoyancy: f64,
+    min_column_depth: f64,
+    scratch: &mut [f64],
+) -> Option<f64> {
+    let (nn, nl) = (e.n_nodes(), d_sigma.len());
+    let depth = |i: usize| e.eta(i) - e.bed(i);
+    if !(0..nn).all(|i| depth(i) >= min_column_depth) {
+        return None;
+    }
+    if nl < 2 {
+        return Some(0.0);
+    }
+    let ElementReference {
+        density,
+        stratification,
+        residual,
+    } = reference;
+    let per_element = nn * nl;
+    let (velocity, rest) = scratch[..8 * per_element].split_at_mut(2 * per_element);
+    let (vx, vy) = velocity.split_at_mut(per_element);
+    let (anomaly, rest) = rest.split_at_mut(per_element);
+    let (tangent, rest) = rest.split_at_mut(per_element);
+    let (taken, rest) = rest.split_at_mut(per_element);
+    // The cells' heights; the climbs' fluxes up every column's σ-surfaces
+    // (B), or the sums of the surfaces' terms from the bed up (Bᵀ)
+    let (heights, rest) = rest.split_at_mut(per_element);
+    let (climbs, sums) = rest.split_at_mut(per_element);
+    let mut root = [0.0; MAX_LEVELS];
+    for (root, ds) in root.iter_mut().zip(d_sigma) {
+        *root = ds.sqrt();
+    }
+    let (mut weight, mut scale, mut mean_weight) = (0.0, 0.0, 0.0);
+    for i in 0..nn {
+        let volume = e.node_mass(i) * depth(i);
+        for l in 0..nl {
+            let gamma = stratification[i * nl + l].max(0.0);
+            // n / √(m D Δσ) of the cell
+            tangent[i * nl + l] = (buoyancy * gamma / volume).sqrt() / root[l];
+            heights[i * nl + l] = e.eta(i) + sigma_rho[l] * depth(i);
+            weight += volume * d_sigma[l] * gamma * residual[i * nl + l];
+            scale += volume * d_sigma[l] * gamma * gamma;
+            mean_weight += volume * d_sigma[l] * gamma;
+        }
+    }
+    if mean_weight <= 0.0 {
+        return Some(0.0);
+    }
+    let shaped = has_residual(weight, scale);
+    let weight = if shaped { weight } else { mean_weight };
+    for i in 0..nn {
+        let volume = e.node_mass(i) * depth(i);
+        for l in 0..nl {
+            let c = i * nl + l;
+            let shape = if shaped { residual[c] } else { 1.0 };
+            taken[c] = shape * tangent[c] * volume * d_sigma[l] / weight;
+        }
+    }
+    let heights = &*heights;
+    // Every pair's (i, j, ½ √(m_i D_i) D_ij, ½ √(m_j D_j) D_ji)
+    let pairs = || {
+        (0..nn).flat_map(move |i| {
+            (i + 1..nn)
+                .filter(move |&j| !(e.apart(i, j) && e.apart(j, i)))
+                .map(move |j| {
+                    let [(dx_ij, dy_ij), (dx_ji, dy_ji)] = e.pair(i, j);
+                    let at_i = 0.5 * (e.node_mass(i) * depth(i)).sqrt();
+                    let at_j = 0.5 * (e.node_mass(j) * depth(j)).sqrt();
+                    (
+                        (i, j),
+                        (at_i * dx_ij, at_i * dy_ij),
+                        (at_j * dx_ji, at_j * dy_ji),
+                    )
+                })
+        })
+    };
+    let route_of = |i: usize, j: usize, l: usize| {
+        routes::route(
+            l,
+            &heights[i * nl..(i + 1) * nl],
+            e.bed(i),
+            &heights[j * nl..(j + 1) * nl],
+            e.bed(j),
+        )
+    };
+    // The trapezoid's error of the reference along the edge from p to q
+    let error = |p: usize, q: usize, dz: f64| {
+        2.0 * (density[q] - density[p]) + (stratification[p] + stratification[q]) * dz
+    };
+    let surfaces = nl - 1;
+    // v ← Bᵀ r
+    let transpose = |anomaly: &[f64], vx: &mut [f64], vy: &mut [f64], sums: &mut [f64]| {
+        // (loops: as the direct pairs' form)
+        for v in vx.iter_mut().chain(vy.iter_mut()) {
+            *v = 0.0;
+        }
+        let moved: f64 = taken.iter().zip(anomaly).map(|(t, r)| t * r).sum();
+        // What a unit of flux up through the surfaces below each level
+        // gathers, from the bed up
+        for node in 0..nn {
+            sums[node * nl] = 0.0;
+            for s in 0..surfaces {
+                let (p, q) = (node * nl + s, node * nl + s + 1);
+                let dz = heights[q] - heights[p];
+                sums[q] = sums[p] + dz * (tangent[p] * anomaly[p] + tangent[q] * anomaly[q])
+                    - moved * error(p, q, dz);
+            }
+        }
+        let sums = &*sums;
+        for ((i, j), (ax, ay), (bx, by)) in pairs() {
+            for l in 0..nl {
+                let route = route_of(i, j, l);
+                let mut w = 0.0;
+                route.for_each_hop(l, |ta, tb, share| {
+                    let (p, q) = (i * nl + ta, j * nl + tb);
+                    let dz = heights[q] - heights[p];
+                    w += share
+                        * (dz * (tangent[p] * anomaly[p] + tangent[q] * anomaly[q])
+                            - moved * error(p, q, dz));
+                });
+                route.for_each_climb(l, |side, from, to, share| {
+                    let node = match side {
+                        routes::Side::A => i,
+                        routes::Side::B => j,
+                    };
+                    w += share * (sums[node * nl + to] - sums[node * nl + from]);
+                });
+                let w = w * root[l];
+                let (a, c) = (i * nl + l, j * nl + l);
+                vx[a] += ax * w;
+                vy[a] += ay * w;
+                vx[c] -= bx * w;
+                vy[c] -= by * w;
+            }
+        }
+    };
+    // Start from the anomaly n: every stratified row, in phase
+    for (r, &gamma) in anomaly.iter_mut().zip(stratification) {
+        *r = (buoyancy * gamma.max(0.0)).sqrt();
+    }
+    transpose(anomaly, vx, vy, sums);
+    let norm = |x: &[f64]| x.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut frequency = 0.0_f64;
+    for iteration in 0..40 {
+        let (norm_x, norm_y) = (norm(vx), norm(vy));
+        let length = (norm_x * norm_x + norm_y * norm_y).sqrt();
+        if length == 0.0 {
+            return Some(frequency);
+        }
+        vx.iter_mut()
+            .chain(vy.iter_mut())
+            .for_each(|v| *v /= length);
+        // r ← B v
+        for r in anomaly.iter_mut().chain(climbs.iter_mut()) {
+            *r = 0.0;
+        }
+        let mut made = 0.0;
+        for ((i, j), (ax, ay), (bx, by)) in pairs() {
+            for l in 0..nl {
+                let (a, c) = (i * nl + l, j * nl + l);
+                let half = root[l] * ((ax * vx[a] + ay * vy[a]) - (bx * vx[c] + by * vy[c]));
+                if half == 0.0 {
+                    continue;
+                }
+                let route = route_of(i, j, l);
+                route.for_each_hop(l, |ta, tb, share| {
+                    let (p, q) = (i * nl + ta, j * nl + tb);
+                    let dz = heights[q] - heights[p];
+                    anomaly[p] += tangent[p] * dz * share * half;
+                    anomaly[q] += tangent[q] * dz * share * half;
+                    made += share * half * error(p, q, dz);
+                });
+                route.for_each_climb(l, |side, from, to, share| {
+                    let node = match side {
+                        routes::Side::A => i,
+                        routes::Side::B => j,
+                    };
+                    routes::add_climb(&mut climbs[node * nl..][..surfaces], from, to, share * half);
+                });
+            }
+        }
+        // The climbs: half the flux at each end of every surface's edge
+        for node in 0..nn {
+            for s in 0..surfaces {
+                let flux = climbs[node * nl + s];
+                if flux == 0.0 {
+                    continue;
+                }
+                let (p, q) = (node * nl + s, node * nl + s + 1);
+                let dz = heights[q] - heights[p];
+                anomaly[p] += tangent[p] * dz * flux;
+                anomaly[q] += tangent[q] * dz * flux;
+                made += flux * error(p, q, dz);
+            }
+        }
+        for (r, t) in anomaly.iter_mut().zip(&*taken) {
+            *r -= t * made;
+        }
+        let last = frequency;
+        frequency = norm(anomaly);
+        if iteration >= 2 && (frequency - last).abs() <= 3e-4 * frequency {
+            break;
+        }
+        transpose(anomaly, vx, vy, sums);
     }
     Some(frequency)
 }
@@ -4405,6 +4691,436 @@ mod tests {
             }
             assert!(shores >= 1, "the shore element carries its own");
         }
+    }
+
+    /// The step's frequency with the pairs at equal heights
+    /// ([`ReferenceFields::route_frequency`]) against the kernels, as
+    /// [`the_sloping_level_rate_bounds_the_pairs_frequency`] has the direct
+    /// pairs'. `B`, from the layers' velocities to the anomaly's rate in
+    /// the pseudo-energy's coordinates, is assembled column by column from
+    /// the routes' advection of the reference: the direct pairs' chords,
+    /// their replacement by the routes
+    /// ([`crate::solver::rhs::transport_3d::route_correction_levels`]) and
+    /// [`add_reference_advection`] along the routes. Its largest singular
+    /// value is the measurement to 1 % in every element without a thin
+    /// column, on distorted elements and in both metric forms, under a
+    /// thermocline and under a smooth reference.
+    ///
+    /// The routes' frequency is not the direct pairs': over the cliff under
+    /// the thermocline it is a fraction of it (the hops are a layer apart at
+    /// most, and the climbs pass a stratification that is thin beside the
+    /// chord), and the gate holds that it is lower there.
+    #[test]
+    fn the_route_frequency_is_the_routes_operators() {
+        use crate::solver::rhs::transport_3d::route_correction_levels;
+        let smooth = TracerReferenceProfile::from_smooth_fn(-130.0, 5.0, 2701, |z| {
+            (10.0 + 6.0 * (z / 100.0).exp(), 34.0)
+        });
+        for (distort, metric, profile, sharp) in [
+            (0.0, MetricForm::Conservative, thermocline(), true),
+            (0.12, MetricForm::Conservative, thermocline(), true),
+            (0.12, MetricForm::Averaged, thermocline(), true),
+            (0.12, MetricForm::Averaged, smooth, false),
+        ] {
+            let (mesh, ops, geom, bathymetry, sigma, state) = cliff_basin(distort, 0.0);
+            let (nn, nl) = (ops.n_nodes, sigma.n_levels());
+            let (ne, per_element) = (mesh.n_elements, nn * nl);
+            let n = ne * per_element;
+            let mut fields = ReferenceFields::default();
+            fields.fill(
+                &profile,
+                thermocline_density,
+                thermocline_partials,
+                &state,
+                &bathymetry,
+                &sigma,
+                Blocks::All(ne),
+            );
+            let depth =
+                |k: usize, i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
+            let wet = |k: usize| (0..nn).all(|i| depth(k, i) >= 0.1);
+            let volume = |k: usize, i: usize, l: usize| {
+                geom.node_mass(k, i) * depth(k, i) * sigma.d_sigma()[l]
+            };
+            let [reference_t, reference_s] = &fields.tracers;
+            let mut transport = LayerTransport::new(ne, &ops, nl).with_metric(metric);
+            // The routes' heights, as `LayerTransport::compute` fills them
+            transport.equal_heights = true;
+            transport.beds = bathymetry.data.clone();
+            transport.heights = (0..n)
+                .map(|p| {
+                    let (idx, l) = (p / nl, p % nl);
+                    let (eta, bed) = (state.eta.data[idx], bathymetry.data[idx]);
+                    eta + sigma.sigma_rho()[l] * (eta - bed)
+                })
+                .collect();
+            let columns = 2 * per_element;
+            let mut b = vec![0.0; ne * per_element * columns];
+            let (mut rate_t, mut rate_s) = (vec![0.0; n], vec![0.0; n]);
+            let (mut correction, mut up) = (vec![0.0; per_element], vec![0.0; nn * nl]);
+            for column in 0..columns {
+                let (at, y) = (column / 2, column % 2 == 1);
+                transport.hu.fill(0.0);
+                transport.hv.fill(0.0);
+                for k in (0..ne).filter(|&k| wet(k)) {
+                    let (i, l) = (at / nl, at % nl);
+                    let h = depth(k, i) * sigma.d_sigma()[l];
+                    let q = h / (RHO0 * volume(k, i, l)).sqrt();
+                    let field = if y {
+                        &mut transport.hv
+                    } else {
+                        &mut transport.hu
+                    };
+                    field[k * per_element + at] = q;
+                }
+                rate_t.fill(0.0);
+                rate_s.fill(0.0);
+                add_reference_advection(
+                    [&mut rate_t, &mut rate_s],
+                    [reference_t, reference_s],
+                    &fields,
+                    &state,
+                    &transport,
+                    &ops,
+                    &geom,
+                    &sigma,
+                    &bathymetry,
+                    0.1,
+                    Blocks::All(ne),
+                );
+                for k in (0..ne).filter(|&k| wet(k)) {
+                    let averaged = metric.averaged_on(&geom, k);
+                    let block = k * per_element;
+                    let element = block..block + per_element;
+                    // The direct pairs' advection of the reference …
+                    for i in 0..nn {
+                        for j in i + 1..nn {
+                            let [(dx_ij, dy_ij), (dx_ji, dy_ji)] =
+                                pair_derivatives(&ops, &geom, k, i, j, averaged);
+                            let (m_i, m_j) = (geom.node_mass(k, i), geom.node_mass(k, j));
+                            for l in 0..nl {
+                                let (a, c) = (block + i * nl + l, block + j * nl + l);
+                                let half = 0.5
+                                    * (m_i * (dx_ij * transport.hu[a] + dy_ij * transport.hv[a])
+                                        - m_j
+                                            * (dx_ji * transport.hu[c] + dy_ji * transport.hv[c]));
+                                let chord = reference_t[c] - reference_t[a];
+                                rate_t[a] -= half * chord / m_i;
+                                rate_t[c] -= half * chord / m_j;
+                            }
+                        }
+                    }
+                    // … taken along the routes
+                    correction.fill(0.0);
+                    route_correction_levels(
+                        &ops,
+                        &geom,
+                        metric,
+                        k,
+                        &transport.hu[element.clone()],
+                        &transport.hv[element.clone()],
+                        &transport.heights[element.clone()],
+                        &transport.beds[k * nn..(k + 1) * nn],
+                        [&reference_t[element]],
+                        [&mut correction[..]],
+                        &mut up,
+                    );
+                    for row in 0..per_element {
+                        let (i, l) = (row / nl, row % nl);
+                        let gamma = fields.stratification[block + row];
+                        assert!(gamma > 0.0, "the reference is stable");
+                        let h = depth(k, i) * sigma.d_sigma()[l];
+                        let rate = -RHO0 * ALPHA * (rate_t[block + row] - correction[row]) / h;
+                        b[(block + row) * columns + column] =
+                            rate * (G * volume(k, i, l) / gamma).sqrt();
+                    }
+                }
+            }
+            // The largest singular value of an element's B, from below
+            let largest = |b: &[f64]| {
+                let mut x: Vec<f64> = (0..columns)
+                    .map(|c| 1.0 + 0.37 * (c as f64).sin())
+                    .collect();
+                let mut y = vec![0.0; per_element];
+                let mut frequency = 0.0_f64;
+                for _ in 0..500 {
+                    for (row, y) in y.iter_mut().enumerate() {
+                        *y = b[row * columns..(row + 1) * columns]
+                            .iter()
+                            .zip(&x)
+                            .map(|(b, x)| b * x)
+                            .sum();
+                    }
+                    let norm_x = x.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    let norm_y = y.iter().map(|y| y * y).sum::<f64>().sqrt();
+                    frequency = norm_y / norm_x;
+                    if frequency == 0.0 {
+                        break;
+                    }
+                    for (c, x) in x.iter_mut().enumerate() {
+                        *x = (0..per_element)
+                            .map(|row| b[row * columns + c] * y[row])
+                            .sum();
+                    }
+                    let norm = x.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    x.iter_mut().for_each(|x| *x /= norm);
+                }
+                frequency
+            };
+            let mut scratch = vec![0.0; 8 * per_element];
+            let (mut steep, mut lower) = (0, 0);
+            for k in 0..ne {
+                let measured = fields.route_frequency(
+                    &state,
+                    &ops,
+                    &geom,
+                    &bathymetry,
+                    &sigma,
+                    G / RHO0,
+                    0.1,
+                    SUBCELL_DEPTH,
+                    metric,
+                    k,
+                    &mut scratch,
+                );
+                assert_eq!(measured.is_some(), wet(k), "element {k}");
+                let Some(measured) = measured else {
+                    continue;
+                };
+                let pairs = fields
+                    .sloping_level_frequency(
+                        &state,
+                        &ops,
+                        &geom,
+                        &bathymetry,
+                        &sigma,
+                        G / RHO0,
+                        0.1,
+                        SUBCELL_DEPTH,
+                        metric,
+                        k,
+                        &mut scratch,
+                    )
+                    .expect("no thin column");
+                let bound = fields.sloping_level_rate(
+                    &state,
+                    &mesh,
+                    &ops,
+                    &geom,
+                    &bathymetry,
+                    &sigma,
+                    G / RHO0,
+                    0.1,
+                    SUBCELL_DEPTH,
+                    metric,
+                    k,
+                    &mut scratch,
+                );
+                let frequency = largest(&b[k * per_element * columns..][..per_element * columns]);
+                println!(
+                    "distortion {distort}, {metric:?}, {} reference, element {k}: the routes' \
+                     frequency {frequency:.4e} 1/s, measured {measured:.4e} ({:.4}); the direct \
+                     pairs' {pairs:.4e} ({:.2} of it), their bound {bound:.4e} ({:.2} of it)",
+                    if sharp { "thermocline" } else { "smooth" },
+                    measured / frequency,
+                    frequency / pairs,
+                    frequency / bound
+                );
+                assert!(
+                    (measured - frequency).abs() <= 1e-2 * frequency.max(1e-6),
+                    "element {k}: measured {measured:.6e}, the kernels' {frequency:.6e}"
+                );
+                // The step measures an element only where the direct pairs'
+                // bound comes within 1.5 of the step the other bounds allow
+                // (`sloping_level_step_unmeasured`): the routes' frequency
+                // must stay under 1.5 times that bound for the others
+                assert!(
+                    frequency <= 1.3 * bound,
+                    "element {k}: the routes' frequency {frequency:.4e} against the direct \
+                     pairs' bound {bound:.4e}"
+                );
+                if pairs > 5e-3 {
+                    steep += 1;
+                    lower += usize::from(frequency < pairs);
+                }
+            }
+            if sharp {
+                assert!(
+                    steep >= 2,
+                    "the cliff's elements carry the pairs' frequency"
+                );
+                assert_eq!(lower, steep, "the routes' frequency is the lower there");
+            }
+        }
+    }
+
+    /// The largest force (m/s²) at rest over a ridge (20 m of water over
+    /// its crest, 120 m beside it, 2 km from crest to crest, `nx` P2
+    /// elements across and `levels` uniform levels) of water that is not
+    /// its reference: the thermocline and a smooth excess, `2 e^{z/40}` °C,
+    /// about the thermocline as reference, in `form`.
+    fn ridge_force_at_rest(nx: usize, levels: usize, form: PressureGradientForm) -> f64 {
+        use std::f64::consts::PI;
+        let (lx, ly) = (2000.0, 500.0);
+        let mesh = Mesh2D::uniform_rectangle(0.0, lx, 0.0, ly, nx, 1);
+        let ops = DGOperators2D::new(2);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| {
+            -70.0 + 50.0 * (2.0 * PI * x / lx).cos()
+        });
+        let sigma = SigmaGrid::new(levels, UniformStretching);
+        let (nn, nl) = (ops.n_nodes, sigma.n_levels());
+        let n = mesh.n_elements * nn * nl;
+        let all = Blocks::All(mesh.n_elements);
+        let profile = thermocline();
+        let mut state = Solution3D::new(mesh.n_elements, nn, nl);
+        for idx in 0..mesh.n_elements * nn {
+            let depth = -bathymetry.data[idx];
+            for (l, &s) in sigma.sigma_rho().iter().enumerate() {
+                let z = s * depth;
+                let t = profile.temperature(z) + 2.0 * (z / 40.0).exp();
+                state.temp[idx * nl + l] = t;
+                state.salt[idx * nl + l] = 34.0;
+                state.rho[idx * nl + l] = thermocline_density(t, 34.0);
+            }
+        }
+        let mut fields = ReferenceFields::default();
+        fields.fill(
+            &profile,
+            thermocline_density,
+            thermocline_partials,
+            &state,
+            &bathymetry,
+            &sigma,
+            all,
+        );
+        fields.set_displacements(&state, &geom, &bathymetry, &sigma, 0.1, all);
+        let (mut fx, mut fy) = (vec![0.0; n], vec![0.0; n]);
+        compute_pressure_gradient(
+            &state,
+            &mesh,
+            &bathymetry,
+            &sigma,
+            &ops,
+            &geom,
+            G,
+            RHO0,
+            RHO0,
+            0.1,
+            0.1,
+            form,
+            MetricForm::Conservative,
+            Some(&fields),
+            None,
+            &mut fx,
+            &mut fy,
+            all,
+        );
+        fx.iter()
+            .zip(&fy)
+            .map(|(x, y)| x.hypot(*y))
+            .fold(0.0, f64::max)
+    }
+
+    /// The routes converge with the levels (TODO P1.3). Water at rest that
+    /// is not its reference has no force. The scheme makes one from two
+    /// trapezoid rules on the anomaly `ρ′(z)`, each erring by `Δz³ ρ′_zz / 12`
+    /// over an interval `Δz` of height:
+    ///
+    /// - *in the columns*, between the layers' centres ([`column_pressure`]):
+    ///   the pressure at a height errs by `h_z² [ρ′_z] / 12` (`h_z` the
+    ///   layer thickness, `[ρ′_z]` the change of the anomaly's gradient from
+    ///   that height to the surface), and two columns of different depth
+    ///   differ in it: over a bed of slope `s` a force error of
+    ///   `g s h_z Δσ [ρ′_z] / (6 ρ₀)`, second order in the layer thickness
+    ///   and the same for every element size. Both forms have it.
+    /// - *along the edges*. The direct pair's `Δz` is the bed's rise between
+    ///   its two nodes at that level, `s Δx`: a force error of
+    ///   `g s³ Δx² ρ′_zz / (12 ρ₀)`, second order in the element and no
+    ///   smaller with more levels. A route's hops are a layer apart at most
+    ///   and land at the other end's height on average: where the rise is
+    ///   under a layer, the two hops weigh `Δz/h_z` and its complement and
+    ///   the error is `g s h_z² ρ′_zz / (12 ρ₀)` at most, and over more
+    ///   than a layer it is smaller by the layers the rise spans. Second
+    ///   order in the layer thickness, whatever the elements.
+    ///
+    /// So the routes' force error falls four times with every doubling of
+    /// the levels at any element size, where the direct pairs' stays at
+    /// their edges' error until the elements resolve the bed's rise within
+    /// a layer; there the two forms meet at the columns' own error.
+    ///
+    /// Measured (a ridge of slope 0.16 between 20 and 120 m of water, the
+    /// thermocline as reference and an excess of `2 e^{z/40}` °C in the
+    /// water; the largest force, m/s²): on 4 elements with 8 / 16 / 32 / 64
+    /// levels the routes 9.41e-6 / 2.24e-6 / 6.22e-7 / 1.57e-7 (4.2, 3.6
+    /// and 4.0 times per doubling), the direct pairs 1.35e-5 / 1.41e-5 /
+    /// 1.44e-5 / 1.46e-5. With 16 levels on 2 / 4 / 8 / 16 elements the
+    /// routes 1.08e-6 / 2.24e-6 / 6.41e-6 / 6.58e-6 and the direct pairs
+    /// 2.81e-5 / 1.41e-5 / 6.40e-6 / 6.58e-6: the columns' error, which
+    /// more levels take down in both.
+    #[test]
+    fn the_routes_force_at_rest_converges_with_the_levels() {
+        let forms = [
+            PressureGradientForm::EqualHeights,
+            PressureGradientForm::SigmaPairs,
+        ];
+        let show = |x: [f64; 4]| x.map(|x| format!("{x:.3e}")).join(" ");
+        let [routes, pairs] =
+            forms.map(|form| [8, 16, 32, 64].map(|levels| ridge_force_at_rest(4, levels, form)));
+        println!("4 elements, 8 to 64 levels: the routes {}", show(routes));
+        println!(
+            "4 elements, 8 to 64 levels: the direct pairs {}",
+            show(pairs)
+        );
+        for pair in routes.windows(2) {
+            assert!(
+                pair[1] < pair[0] / 3.2,
+                "the routes' force is not second order in the levels: {}",
+                show(routes)
+            );
+        }
+        // The regime: the direct pairs' edges set their error here, and
+        // more levels do not take it down
+        assert!(
+            pairs[3] > 0.85 * pairs[0],
+            "the direct pairs converge with the levels on this ridge: {}",
+            show(pairs)
+        );
+        assert!(routes[3] < 0.02 * pairs[3]);
+
+        let [routes, pairs] =
+            forms.map(|form| [2, 4, 8, 16].map(|nx| ridge_force_at_rest(nx, 16, form)));
+        println!("16 levels, 2 to 16 elements: the routes {}", show(routes));
+        println!(
+            "16 levels, 2 to 16 elements: the direct pairs {}",
+            show(pairs)
+        );
+        // The routes are never the worse (to the per cent of their climbs'
+        // own edges), and finer elements do not take them past the
+        // columns' error
+        for (routes, pairs) in routes.iter().zip(&pairs) {
+            assert!(
+                routes <= &(1.02 * pairs),
+                "routes {routes:.3e}, pairs {pairs:.3e}"
+            );
+        }
+        assert!(
+            routes[0] < 0.1 * pairs[0],
+            "coarse elements: {}",
+            show(routes)
+        );
+        assert!(
+            routes[3] < 1.1 * routes[2],
+            "the routes' force grows with finer elements: {}",
+            show(routes)
+        );
+        // ... which is second order in the levels there too
+        let finer = forms.map(|form| ridge_force_at_rest(16, 32, form));
+        println!(
+            "16 elements, 32 levels: the routes {:.3e}, the direct pairs {:.3e}",
+            finer[0], finer[1]
+        );
+        assert!(finer[0] < routes[3] / 3.2 && finer[1] < pairs[3] / 3.2);
     }
 
     /// The tangent's share ([`tangent_share`]) is flat where the tracer is
