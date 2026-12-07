@@ -254,7 +254,154 @@ Asked for the same day: the pens animated, to show how the currents move them. T
   - pens 1 and 3, mean while the still shape takes over 20 kN: 0.76 and 0.82;
   - the farm's impulse over the window: 0.82.
 
-  The currents are the run's, made with the still shape's drag. A coupled run would let more water through the western pens, so these ratios are a first estimate (Parked in `notes/farm.md`).
+  The currents are the run's, made with the still shape's drag. A coupled run would let more water through the western pens, so these ratios are a first estimate (Parked in `notes/farm.md`). The table and the ratios are the instantaneous solve (`smooth_min=0`, kept in `output/blender/kattholmen/motion_instant`).
+- **The current averaged in time** (2026-12-03; asked: "they move way too quickly in the video").
+  - **Why they did.** The run's current at the north-west pen swings between 0.2 and 0.76 m/s within 5–10 minutes on the ebb, half its variance at periods under 30 minutes (`notes/farm.md`, "The pen's current in time"), and the run writes its fields every 10 minutes, which alias it. Solved instant by instant, at 1,875× (2,840× in the film) a 10-minute swing plays in 0.3 s (0.2 s): pen 1's net nodes moved up to 2.6 m between solved samples (99th percentile), and turned back about as often as they went on.
+  - **The net is not the slow part.** A net moving through the water drags less, so it settles in about 2x/u (x its offset, u the current): 30–60 s here, against the snapshots' 10 minutes. The quasi-static solve stays.
+  - **What changed.** `net_motion.py smooth_min=` (default 20): each point's current is the Gaussian mean (σ in minutes) of q = u|u|, taken back to the current that drags as much, q̄/√|q̄|. The net takes the window's mean load, so its shape is about the window's mean shape. On the station's 5-minute series, the mean from the 10-minute frames is within 0.021 m/s RMS of the one from the 5-minute samples (0.054 at most), and it changes 0.018 m/s per 10 minutes against the raw 0.095.
+  - **The nets, instantaneous → averaged** (the same 201 samples over 12.5 h):
+
+    | | pen 1 | pen 3 | all eight |
+    |---|---|---|---|
+    | node step between samples, 99th percentile (m) | 2.62 → 0.54 | 2.92 → 0.54 | 1.1–2.9 → 0.23–0.54 |
+    | its change from one step to the next, 99th percentile (m) | 2.79 → 0.18 | 3.12 → 0.22 | 1.3–3.1 → 0.12–0.22 |
+    | node steps turning back | 0.18 → 0.02 | 0.16 → 0.03 | 0.16–0.19 → 0.02–0.04 |
+    | volume kept, least | 0.65 → 0.69 | 0.69 → 0.81 | |
+    | drag, most (kN) | 135 → 115 | 126 → 82 | |
+    | tube moved, most (m) | 12.8 → 11.4 | 10.8 → 7.9 | |
+
+    Pen 3's least volume was a 10-minute swing. Samples at the 2,500-step cap: 142 of 201, against 186. The solve took 25 minutes on one core, 7 s a sample at the cap, where the first one's took 26 s (not looked into).
+  - The captions say it: "averaged over 50 minutes" (σ√(2π), the Gaussian's area as a boxcar's width; `motion_video.averaged`).
+  - **In the film's frames** (the nets shot rendered again on the 3090, 71 minutes as before): the mean change from one frame to the next, over the band of rows that holds the nets, 1.36 → 1.22 grey levels; its 95th percentile 1.83 → 1.61 and its most 2.10 → 1.69; the change in it from one frame to the next, 95th percentile, 0.16 → 0.05. Most of what remains is the surface, the denoiser and the camera. The old frames are in `output/promo/frames/nets_instant`. The standalone video (`kattholmen_nets.mp4`, 600 frames on the laptop's 4060 in 79 minutes, 8 s a frame; the old one kept as `kattholmen_nets_instant.mp4`): 95th percentile 0.51 → 0.37, most 0.59 → 0.40, the change in it 0.07 → 0.01.
+  - For production figures take `smooth_min=0`: the window's mean load is not its peak.
+
+### The site's film (2026-12-03, F.5)
+
+Asked 2026-12-03: "a promotional video of what we have so far on the site level work, but first fix any bugs so it looks realistic", rendered on the RTX 3090 server (`ssh gpu`). Branch `claude/site-promo-video`.
+
+- **The shots** (`scripts/blender/promo.py`, `SHOTS`; the two in the viewer from `promo_viewer.py`):
+  - aerial: in from the east-north-east over open water at 17:40 UTC;
+  - model, in dgcom's viewer: the run of the sound with its mesh and the pen box's, from the whole domain down to the farm, 12:00–12:30 UTC;
+  - pens, in the viewer: the pen box from above at the same view and time, through the ebb to 17:00 UTC, with the pen panel;
+  - current: the run's surface current as streaks, 06:50–18:50 UTC in 12 s;
+  - collar: along the south-west pen's walkway;
+  - school: inside that pen, among the salmon;
+  - nets: pens 1 and 3, 07:00–18:50 UTC in 15 s, the water cleared; since the evening of 2026-12-03 in the run's currents averaged over 50 minutes ("The current averaged in time" above);
+  - outro: up and away at sunset, as the ebb's streaks return.
+- **Two clocks per shot.**
+  - Picture seconds (the scene frame over 25 fps) move the waves, the fish and the camera.
+  - The run's UTC, set per frame from Python, places the nets (each Mesh Cache's sample, in CUSTOM mode), the tide (`Tide`'s z: the mean η over the pens), the sun and the streaks' sample.
+  - Nothing of the run's time is keyed, so any frame of a shot renders on its own.
+- **`promo.py prepare`** runs in the laptop's Blender, because the Procedural Fish add-on is there and the server has none.
+  - It builds the site with the motion and both streak sets, stores the caches relative to the file and saves `promo.blend` (193 MB).
+  - That file goes to the server with `motion/` and the streak directories, as one tree; `shot NAME` renders anywhere Blender 5.2 runs.
+- **The streaks** (`examples/pen_currents.rs field=`, `scripts/blender/current_streaks.py`).
+  - Sources: the pen box's current 0.5 m under the moving surface, on a 5 m grid every 10 minutes, over the parent's on a 10 m grid every hour. The box wins where both have water; the grids are matched through longitude, latitude and UTC.
+  - 9,000 particles are advected (midpoint rule) in each frame's field at 250× its speed while the tide runs at 3,600×, so a 12-frame trail is 120 × the speed in metres long.
+  - A particle lives 2.5 s ± 40 % and dies on land or outside the fields; its trail then shrinks to its head.
+  - Drawn as ribbons coloured blue → white by speed (0–0.8 m/s) and faded below 0.1 m/s.
+  - On the ebb they show the split around the farm (`notes/farm.md`, "The headland in the finer model").
+  - **Averaged in time** (2026-12-03 evening; asked: "the currents look too fast as well in the current shot"). `current_streaks.py smooth_min=` (default 20): each moment's current is the Gaussian mean of the frames' linear interpolation (each frame weighs its hat function against the Gaussian, so the parent's hourly frames blend without kinks), a plain mean of the velocity. In the box the current changed 0.108 m/s RMS per 10 minutes, of which the tide (M2 to M8 fitted at each point) 0.024: at 3,600× each 10-minute swing played in a sixth of a second.
+    - At fixed points 40 m apart, per video frame, instantaneous → averaged:
+      - in the box: the change, 95th percentile, 0.053 → 0.012 m/s; its change from frame to frame 0.028 → 0.0011; the sharpest turns (99th percentile) 19° → 4°;
+      - outside it (the parent's hourly frames): 0.016 → 0.013 m/s; the kinks at each hour 0.0014 → 0.0007.
+    - The streaks' heads turn 9.0° → 4.7° a frame (99th percentile). The rest is their path's own curvature.
+    - What remains is the tide at 3,600× and the streaks' own 250×. About slack the current turns 33–44° a second of video (90th percentile). In the rendered frames around the farm, the change from one frame to the next fell only 7 % (2.28 → 2.13 grey levels; the shot rendered again on the 3090 in 19 minutes): most of it is the streaks sliding along, which the mean leaves as it was. Slower would take fewer hours per second (the ebb alone, 6 h in 12 s), or slower streaks (`flow_speedup` 125 with `trail` 24 keeps their length; the mesh doubles, so `promo.py prepare` again).
+    - `smooth_min=0` gives the old streaks bit for bit (kept in `output/promo/streaks_current_instant`, their frames in `frames/current_instant`).
+- **The model itself, in the viewer** (2026-12-04; asked: "the video would be better if we could also show the more technical bevy videos as well, maybe from above with the pen level currents, as the point is not rendered videos but the underlying simulator").
+  - `scripts/blender/promo_viewer.py VIEWER PARENT_RUN BOX_RUN BOX_OPEN_RUN FRAMES_DIR` records both shots with `dg-viz --record` at 25 fps and 1920 × 1080. It drops the first 3 s (the scene and the pen panel's series loading) and lays the frames out as `promo.py`'s, each frame's UTC taken from the camera path's model time. Both take about 30 s on the laptop's RTX 4060.
+  - **model:** `output/shore/runs/parent_3d_fine`, the run of the sound (22 × 19 km; 8,573 P2 elements, about 1.3 km across at the open boundary, 44 m at the median, 12 m at the farm; 16 σ-layers; 26 h in 51.8 min on the 4060). Its mesh is shown (`--mesh-of` the box's snapshot, in orange, which also turns on X). The camera holds over the whole domain, then comes down to the farm in 10 s (25 → 1.35 km).
+    - It is recorded with `--ui off`. The parent has the cages, so its pen panel would show, and no flag hides it; `promo_video.py` draws the speed key in the viewer's viridis.
+  - **pens:** `pen_3d_fine` (3,847 elements, 4.5 m at the pens), `--station pen --pen-open pen_3d_fine_open --ui legend`, which keeps the legend and the pen panel. The north-west pen's speeds inside, around and without the farm, its flushing time and the profiles at the shown time make the shot's technical half.
+    - `--terrain-margin 1.0`: the default 0.25 left black beyond the box's still sea where the view reaches past it.
+    - 12:30–17:00 UTC in 14 s, 1,160× (a 10-minute frame lasts half a second; the streak shot runs 3,600×), closing in to 0.85 km over the farm.
+    - The caption sits 105 px up, above the viewer's legend; the farm is kept above it.
+  - **One cut between them.** The model shot ends where the pen shot begins: the farm plus 0.30 km east, 1.35 km away, pitch 82°, at 12:30 UTC, each in its own run's coordinates. They cross-fade as the parent's mesh and field give way to the box's, and the clock stays through it.
+  - **The film.** aerial, model, pens, current, collar, school, nets, outro: 79.9 s.
+    - The current shot's caption is now "The same current, drawn as streaks"; the meshes' facts moved to the viewer shots.
+    - The film without the viewer shots is in `output/promo/blender_only/`.
+- **Fixed so it looks real:**
+  - **Salmon.** They were a rigid school in one pen. Now:
+    - every pen holds 16,000;
+    - each fish beats its tail (12 bent copies of each individual, carangiform amplitude L(0.02 − 0.0825s + 0.1625s²), wavelength one body length);
+    - each circles at its own speed (0.4–0.7 m/s), depth and phase;
+    - each follows its net. A fish moves with the chord between the net's meridian at its angle and the opposite meridian, at its depth row, weighted by its radius, so a net pushed by the ebb carries its fish.
+  - **Waves.** They were frozen from frame to frame. Now three scales of 4D noise drift downwind and evolve in picture seconds, through a driver `frame / fps`, which works headless.
+  - **Sun.** It was fixed in the sky. Now:
+    - it stands where it stood over the site at the run's UTC (the Astronomical Almanac's low-precision formulas, Sæmundsson's refraction), with the sky's sun beside it;
+    - its strength follows the Kasten–Young air mass, and it is warmer when low;
+    - the time-lapses expose by the sun's elevation.
+  - **Close fish** showed the add-on's hexagonal scale pattern. No fish comes within 3 m of the camera.
+  - **The aerial** began over a skerry from the 50 m raster that rendered as a flat disc. The camera now comes in over open water.
+  - **The rock** was too light; it is darker now.
+- **Why it was slow, and the fixes.** The server has an RTX 3090 and an i5-6600K (4 cores).
+  - **The denoiser ran on the CPU.** OpenImageDenoise took 10.3 s of every 1080p frame, where a sample takes 0.1 s above water. `setup_render` now denoises on the GPU whenever Cycles renders there (0.1 s).
+  - **The salmon shader.** The add-on's shader (311 nodes) on 128,000 fish doubled a frame's sampling. Nets shot, 16 spp, 2 frames:
+
+    | fish | time |
+    |---|---|
+    | add-on shader | 56 s |
+    | plain material | 29 s |
+    | none | 27 s |
+
+    Fish beyond 8 m of the camera now take a far form, picked by the instance index in the school's geometry nodes:
+    - the mesh decimated to 12 % (7,070 vertices);
+    - a plain material: dark back, silver flank and white belly, by height in the fish.
+  - **Bounces under water.** Scattering more than once in the sea, and long bounce chains between the fish, cost a third of a frame for nothing visible (8 spp: 11.8 → 8.4 s a frame). The underwater shots now take `volume_bounces` 0 and `max_bounces` 4.
+  - **Samples.** Denoised, 16 samples look the same as 32 under water (a 1080p crop compared). The shots now take 48 samples above open water (the aerial and the streaks), 32 at the collar and 16 under water.
+  - **The result.** Per 1080p frame on the 3090:
+
+    | shot | samples | s/frame |
+    |---|---|---|
+    | aerial | 48 | 2.6 |
+    | current | 48 | 3.8 |
+    | outro | 48 | 3.6 |
+    | collar | 32 | 8.1 |
+    | school | 16 | 10.6 |
+    | nets | 16 | 11.4 |
+
+    The film's 1,500 frames took 2.9 h; the nets' 375 alone 71 minutes. Before the fixes an underwater frame took 30 s and more at 16 spp.
+- **The cut** (`scripts/blender/promo_video.py`).
+  - The title over the aerial, dark on the evening sky; lower-third captions; the time and the tide for the time-lapses.
+  - The streaks' speed key, which says the streaks are drawn at 250× the water's speed.
+  - The nets shot's overlay: `motion_video.Overlay`, mapped through each frame's UTC.
+  - An end card with the run's date and "not yet checked against a measured current at the site".
+  - 15-frame cross-fades between shots; the cut's timeline (`.timeline.json` beside it) places the sound.
+  - The captions say what is assumed: the pens, moorings, barge and fish are generic models; the nets' weights are typical figures; the water in the nets shot is drawn clear.
+  - The company is not named.
+  - Output (git-ignored), 79.9 s (1,997 frames at 25 fps) since the viewer shots (2026-12-04; 57.0 s before):
+    - `output/promo/kattholmen_promo.mp4`, the master: x264 at imageio's quality 9, 766 MB;
+    - `output/promo/kattholmen_promo_share.mp4`, to send: re-encoded at CRF 18, 132 MB (13.3 Mb/s; the streaks, the water's noise and the mesh's lines cost bits);
+    - `output/promo/kattholmen_promo_small.mp4`, CRF 27, 37 MB, for a chat;
+    - `output/promo/kattholmen_promo_send.mp4`, CRF 29 and AAC at 128 kb/s, 28 MB: under a 30 MB upload limit;
+    - the cut with the music and the instantaneous nets in `output/promo/old_music/`.
+- **Sound** (`scripts/blender/promo_audio.py`, `promo_music.py`; asked the same day, "what about music and sound effects?").
+  - **Synthesised ambience**, nothing recorded or licensed:
+    - wind and the distant sea for the aerial, the outro and the viewer's descent over the sound;
+    - water lapping at the collar's pipes, with the pipe's dull knock;
+    - under water: a low swell, muffled surface noise and Minnaert bubbles rising in pitch (van den Doel 2005);
+    - a plunge (splash, roar, bubbles) and a rise through the surface, at the middles of those cross-fades.
+  - **Driven by the run.** In the time-lapses the flow's loudness and brightness follow the model's mean current: the streaks' mean speed in the current shot, and the pens' mean current through each frame's UTC in the nets shot and the viewer's pen shot.
+  - **A random stream per shot** (`draws`, seeded by the shot's name; since 2026-12-04). With one stream through the film, inserting the viewer shots shifted every later shot's noise. A louder collar slap then set the gain and took the whole film from −21.7 to −24.4 LUFS. Now a shot added or moved leaves the others' noise alone.
+  - **Music from Google's Lyria 3 Pro, through OpenRouter** ($0.08 a take).
+    - OpenRouter documents chat audio as streamed PCM16. Lyria actually returned one `delta.audio.data` holding a whole MP3 (44.1 kHz stereo, 63–66 s for 57 s asked), after section markers sent as text.
+    - Its sections came about 4 s later than asked; `music_start` trims the lead.
+    - Ten takes in three rounds:
+      - a cinematic, building score: "too dramatic, a bit cringe";
+      - an understated "documentary" score: still too dramatic;
+      - lo-fi and 8-bit: take 10, 8-bit, was chosen ("much better and suits my preferences").
+    - The brief now bans build-ups, risers, strings, fanfares and big finishes (`style=chiptune|lofi|documentary`).
+    - Take 10 is started 2.5 s in: it is quiet under the title, comes in on the cut to the current shot, dips as the nets shot begins and ends with the film.
+    - Lyria's output carries Google's SynthID watermark.
+    - **Dropped the same day.** After a viewing the music was "mostly annoying": the film carries the ambience alone (`promo_audio.py` without `music=`, the ambience at 0 dB). `promo_music.py` stays for a film that asks for music.
+  - **The mix.** The ambience is high-passed at 25 Hz (with the music it sat 8 dB under it). The whole is measured to ITU-R BS.1770-4 (`loudness`, within 0.1 LU of ffmpeg's `ebur128`), brought to −16 LUFS by one gain, and a true-peak limiter holds −2 dBTP. The gain stops short of −16 LUFS where the limiter would take more than 3.5 dB off a peak (`MAX_CUT`). The result is AAC at 192 kb/s beside the untouched video.
+    - **Measured on the film, the ambience alone:** −21.7 LUFS, −2.0 dBTP, LRA 12.1 LU, the limiter's deepest cut 3.5 dB. Per shot (without the cross-fades): aerial −26.7, current −23.9, collar −19.0, school −23.0, nets −21.9, outro −29.3 LUFS.
+    - **With the viewer shots** (2026-12-04): −21.9 LUFS (ffmpeg's `ebur128` −22.0 after AAC), −2.0 dBTP, LRA 13.7 LU, the deepest cut 3.5 dB. Per shot: aerial −26.4, model −28.4, pens −24.2, current −23.6, collar −18.2, school −21.9, nets −21.7, outro −29.3 LUFS.
+    - **Why not −16.** The ambience's slaps, splash and surfacing stand some 20 dB over its loudness, where −16 LUFS under −2 dBTP leaves 14. Brought to −16 the limiter cut the collar's slaps by up to 8.9 dB, the plunge by 7.3 and the surfacing by 7.7: their attacks flattened. With the music, which set the loudness: −16.1 LUFS, LRA 7.6 LU, the plunge cut by up to 3.4 dB. On YouTube, which turns loud videos down to about −14 LUFS and leaves quiet ones, it plays some 8 dB under music.
+    - **ffmpeg's one-pass `loudnorm` came first.** It landed at −15.0 LUFS and −0.4 dBTP after AAC and compressed the whole film. The plunge peaked 11 dB over everything else: its bubbles' level was an RMS over the whole film (16 dB too loud within their 1.5 s burst), and the splash's over 1.6 s (it decays in 0.18 s). Both are now set over their own span.
+  - Checked by spectrogram, spectrum and loudness only, not by ear on this side.
+    - With `fscale=log`, ffmpeg's `showspectrumpic` draws a line near 1.1 kHz on any noise, pink noise included: a display artefact, not a tone.
+    - The steady line near 700 Hz with `fscale=lin` is the music: take 10's lead keeps returning to F5 (698 Hz, 16–25 dB over its neighbours in most 2 s windows), with E♭5 and F♯5. The ambience has nothing there (+2 dB).
 
 ## Out of TODO.md (2026-11-15)
 
@@ -269,6 +416,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.3** The viewer's working set grows ≈ 10–40 MB a run (527 MB in the menu, 682 → 720 → 732 MB back from three runs): find what a run leaves (assets, pipelines, allocator) with a longer `--menu --script` cycle.
 - **F.3** A system's `Local` outlives its run (the stale-cache bug fixed 2026-10-27): keep run state in run resources; `photo::switch`'s `chart_clear` and `minimap`/`camera` drag state are still `Local`s (harmless today).
 - **F.3** More menu options: threads, order, LTS levels, particles, sites (`data/sites/*.txt`), places, terrain patches.
+- **F.3** (2026-12-04) The overlays a recording starts with come from flags only in part: a 3D replay with cages always opens the pen panel (E), and `--mesh-of` turns the mesh on (X). The film's run of the sound had to be recorded with `--ui off` and its speed key drawn afterwards (`promo_viewer.py`, `promo_video.py`). A `--show-overlays` list (pen, mesh, arrows, contours, trace) in `main.rs`'s parser, set before `record::hide_ui`, would let a recording keep the viewer's own legend.
 - **F.3** Report to Bevy: `pbr_fragment.wesl` reads `uv` with only `VERTEX_UVS_B` set (a mesh with `UV_1` and no `UV_0`; still so in 0.20.0); `terrain.rs` carries an unused `UV_0` until then.
 - **F.3** The 15-day Frøya run with 10-minute frames (≈ 4 h, 2.3k frames) for on-demand replay.
 - **F.3** A close-up of tidal flats wetting and drying: find a resolved flat, add a `--place`.
@@ -287,6 +435,9 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.5** The moving nets (2026-12-03) leave out: the panels' lift (as the run does), the collar's and the grid's give (the collar is fixed in plan, so the bridles take nothing), the fish, and the lift's pump hose's own drag. The anchor lines ride the tide with everything else afloat (±0.9 m at their bed ends). The cone's depth is the drawn one, so the weights of pens 6 and 7 rest on the bed: the site's real net depths would change that.
 - **F.5** `net_motion.py` is numpy at 26 s per solved sample for 8 pens (2500 relaxation steps). A 3-day window or a finer net wants it in Rust beside `cage.rs`, which a coupled drag (`notes/farm.md`, F.1 net deformation) would need anyway.
 - **F.5** Cycles warns "Maximum number of closures exceeded: 77 > 64" on every frame of the Kattholmen scene: find the shader (the sea's volume over the bumped surface, or the salmon's) and cut its closures, since Cycles drops the ones past 64.
+- **F.5** The add-on's salmon shader (311 nodes) still shades every fish within 8 m of the camera (the school shot): baking its look into a texture on the near form would cut that shot further. The far form is matched by eye only (`salmon_farm._far_salmon_material`).
+- **F.5** A site's Blender terrain is 4 m only within 1.3 km of the farm (`site_terrain.py`'s near patch) and 25 m beyond it, where skerries render as flat discs from an aerial camera (the promo's first aerial). A finer ring out to about 5 km would let cameras roam.
+- **F.5** The promo's streaks take the parent's field from its whole state, which `kattholmen_parent_3d.toml` writes every hour (`[output] interval_minutes = 60`; its 2-minute `pen` region covers only the box). Outside the pen box the streaks therefore change only from hour to hour, while the box's change every 10 minutes. For a film, add a second region over the streaks' 3.2 × 2.9 km at 10 minutes.
 
 ### Dropped
 

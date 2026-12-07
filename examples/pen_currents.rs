@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! cargo run --release --example pen_currents -- <run dir | run.dgsnap> <out dir> \
-//!     [spacing=3] [reach=9] [depth_step=2] [max_depth=]
+//!     [spacing=3] [reach=9] [depth_step=2] [max_depth=] \
+//!     [field=SPACING] [field_box=x0,y0,x1,y1] [field_depth=0.5]
 //! ```
 //!
 //! Around every cage of the snapshot (`cage=` metadata, as a case run writes
@@ -23,6 +24,20 @@
 //!   unit length), the grid (`spacing`, `half`: `i, j = 0..2·half`, offset
 //!   `(i − half, j − half)·spacing` east and north of the centre) and the
 //!   depths.
+//!
+//! With `field=SPACING` it also samples the current near the surface on one
+//! grid of `SPACING` m over the whole mesh (or over `field_box=x0,y0,x1,y1`,
+//! the run's metres), `field_depth` m under the moving surface (default 0.5:
+//! the top layer), for the farm's picture of the flow
+//! (`scripts/blender/current_streaks.py`); a run without cages then writes
+//! the field alone:
+//!
+//! - `field_u.npy`, `field_v.npy`: `[frame][j][i]`, east and north (m/s), NaN
+//!   outside the mesh, on land and in dry columns; node `(i, j)` is at
+//!   `(x0 + i·spacing, y0 + j·spacing)`;
+//! - `field.json`: the frames' times, the Unix time of the run's `t = 0` (`epoch_unix`), `x0`, `y0`,
+//!   `spacing`, `nx`, `ny`, the depth, and the grid's corners as longitude
+//!   and latitude (`origin`, `east` at `i = nx − 1`, `north` at `j = ny − 1`).
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -70,10 +85,55 @@ fn write_npy(path: &Path, shape: &[usize], data: &[f32]) -> Result<(), Box<dyn E
     Ok(())
 }
 
+/// The grid of `field=`: probes at `(x0 + i·spacing, y0 + j·spacing)`, row
+/// by row from the south.
+struct SurfaceField {
+    x0: f64,
+    y0: f64,
+    spacing: f64,
+    nx: usize,
+    ny: usize,
+    depth: f64,
+    probes: Vec<Option<Probe2D>>,
+}
+
+impl SurfaceField {
+    fn new(
+        locator: &PointLocator2D,
+        ops: &DGOperators2D,
+        [x0, y0, x1, y1]: [f64; 4],
+        spacing: f64,
+        depth: f64,
+    ) -> Self {
+        let nx = ((x1 - x0) / spacing).floor() as usize + 1;
+        let ny = ((y1 - y0) / spacing).floor() as usize + 1;
+        let probes = (0..ny)
+            .flat_map(|j| (0..nx).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                Probe2D::at(
+                    locator,
+                    ops,
+                    [x0 + i as f64 * spacing, y0 + j as f64 * spacing],
+                )
+            })
+            .collect();
+        Self {
+            x0,
+            y0,
+            spacing,
+            nx,
+            ny,
+            depth,
+            probes,
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: pen_currents <run dir | run.dgsnap> <out dir> [spacing=3] [reach=9] \
-                 [depth_step=2] [max_depth=]";
+                 [depth_step=2] [max_depth=] [field=SPACING] [field_box=x0,y0,x1,y1] \
+                 [field_depth=0.5]";
     let positional: Vec<&String> = args.iter().filter(|a| !a.contains('=')).collect();
     let (input, out_dir) = match positional[..] {
         [a, b] => (Path::new(a), PathBuf::from(b)),
@@ -107,8 +167,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             (f.len() >= 5).then(|| ([f[0], f[1]], f[2], f[3], f[4]))
         })
         .collect();
-    if cages.is_empty() {
-        return Err("the snapshot has no cages (`cage=` metadata)".into());
+    let field_spacing = options.get("field").map(|s| s.parse::<f64>()).transpose()?;
+    if cages.is_empty() && field_spacing.is_none() {
+        return Err(
+            "the snapshot has no cages (`cage=` metadata); `field=` samples it alone".into(),
+        );
     }
     let radius = cages.iter().map(|c| c.1).fold(0.0, f64::max);
     let net_depth = cages.iter().map(|c| c.2).fold(0.0, f64::max);
@@ -129,6 +192,43 @@ fn main() -> Result<(), Box<dyn Error>> {
             Probe2D::at(&locator, &ops, [c[0] + offset(i), c[1] + offset(j)])
         })
         .collect();
+    let field = match field_spacing {
+        Some(spacing) => {
+            let bounds = match options.get("field_box") {
+                Some(s) => {
+                    let b: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                    let [x0, y0, x1, y1] = b[..] else {
+                        return Err("field_box=x0,y0,x1,y1".into());
+                    };
+                    [x0, y0, x1, y1]
+                }
+                None => header.mesh.vertices.iter().fold(
+                    [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ],
+                    |b, p| {
+                        [
+                            b[0].min(p[0]),
+                            b[1].min(p[1]),
+                            b[2].max(p[0]),
+                            b[3].max(p[1]),
+                        ]
+                    },
+                ),
+            };
+            Some(SurfaceField::new(
+                &locator,
+                &ops,
+                bounds,
+                spacing,
+                number("field_depth", 0.5)?,
+            ))
+        }
+        None => None,
+    };
     let times = reader.times()?;
     println!(
         "{} cages, a {side}×{side} grid of {spacing} m each, {n_depths} depths to {max_depth} m, \
@@ -136,6 +236,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         cages.len(),
         times.len()
     );
+    if let Some(f) = &field {
+        println!(
+            "the field: {}×{} nodes of {} m from ({}, {}), {} m down",
+            f.nx, f.ny, f.spacing, f.x0, f.y0, f.depth
+        );
+    }
+    let mut field_u = Vec::new();
+    let mut field_v = Vec::new();
+    if let Some(f) = &field {
+        field_u = vec![f32::NAN; times.len() * f.probes.len()];
+        field_v = vec![f32::NAN; times.len() * f.probes.len()];
+    }
 
     let n_columns = probes.len();
     let (mut u, mut v) = (
@@ -167,15 +279,61 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
         }
+        if let Some(sf) = &field {
+            let n = sf.probes.len();
+            for (c, probe) in sf.probes.iter().enumerate() {
+                let Some(probe) = probe else { continue };
+                if !column.read(probe, fields) {
+                    continue;
+                }
+                if let Some([a, b]) = column.at(sf.depth) {
+                    field_u[f * n + c] = a as f32;
+                    field_v[f * n + c] = b as f32;
+                }
+            }
+        }
     }
 
     fs::create_dir_all(&out_dir)?;
+    let list = |xs: &mut dyn Iterator<Item = String>| xs.collect::<Vec<_>>().join(", ");
+    if let Some(sf) = &field {
+        let shape = [times.len(), sf.ny, sf.nx];
+        write_npy(&out_dir.join("field_u.npy"), &shape, &field_u)?;
+        write_npy(&out_dir.join("field_v.npy"), &shape, &field_v)?;
+        let corner = |i: usize, j: usize| {
+            let (lat, lon) =
+                projection.xy_to_geo(sf.x0 + i as f64 * sf.spacing, sf.y0 + j as f64 * sf.spacing);
+            format!("[{lon}, {lat}]")
+        };
+        let epoch = header
+            .clock
+            .map_or_else(|| "null".into(), |c| format!("{}", c.epoch_unix));
+        let json = format!(
+            "{{\n  \"times\": [{}],\n  \"epoch_unix\": {epoch},\n  \"x0\": {},\n  \"y0\": {},\n  \
+             \"spacing\": {},\n  \"nx\": {},\n  \"ny\": {},\n  \"depth\": {},\n  \
+             \"origin\": {},\n  \"east\": {},\n  \"north\": {}\n}}\n",
+            list(&mut times.iter().map(|t| format!("{t}"))),
+            sf.x0,
+            sf.y0,
+            sf.spacing,
+            sf.nx,
+            sf.ny,
+            sf.depth,
+            corner(0, 0),
+            corner(sf.nx - 1, 0),
+            corner(0, sf.ny - 1),
+        );
+        fs::write(out_dir.join("field.json"), json)?;
+    }
+    if cages.is_empty() {
+        println!("written to {}", out_dir.display());
+        return Ok(());
+    }
     let shape = [times.len(), cages.len(), side, side];
     write_npy(&out_dir.join("eta.npy"), &shape, &eta)?;
     let shape = [times.len(), cages.len(), side, side, n_depths];
     write_npy(&out_dir.join("u.npy"), &shape, &u)?;
     write_npy(&out_dir.join("v.npy"), &shape, &v)?;
-    let list = |xs: &mut dyn Iterator<Item = String>| xs.collect::<Vec<_>>().join(", ");
     let mut json = String::from("{\n");
     writeln!(
         json,

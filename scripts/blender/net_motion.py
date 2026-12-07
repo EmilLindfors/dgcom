@@ -8,7 +8,7 @@
 
 usage: uv run scripts/blender/net_motion.py SITE_DIR CURRENTS_DIR OUT_DIR
            [run=RUN_DIR] [from_h=1] [to_h=13.5] [fps=25] [seconds=24]
-           [every=3] [steps=2500]
+           [every=3] [steps=2500] [smooth_min=20]
        uv run scripts/blender/net_motion.py check [speeds=0,0.1,0.2,0.3,0.5,0.7]
 
 SITE_DIR holds `site.json` (`site_terrain.py`), CURRENTS_DIR the run's
@@ -48,6 +48,19 @@ as in the run.
 minute, against the tide's hours, so each frame is the equilibrium under its
 current, relaxed from the previous frame's. A node is held above the bed
 under its pen's centre (`site.json`) at the frame's tide.
+
+**The current, averaged in time** (`smooth_min`, the σ of a Gaussian in
+minutes; 0 takes each instant as the run has it). A time-lapse cannot show
+what the run's snapshots do not resolve: at Kattholmen's north-west pen the
+depth-mean current swings between 0.2 and 0.76 m/s within 5 to 10 minutes,
+half its variance at periods under 30 minutes, and the run writes its fields
+every 10. Solved instant by instant, the nets jump between the eddies' states
+every 10 model minutes, a fifth of a second at the film's 2,840×. So each
+point's current is averaged over the window by its drag: the Gaussian mean
+q̄ of q = u|u|, and the current that drags as much, q̄ / √|q̄|. The net then
+takes the window's mean load, and its shape is about the window's mean
+shape. Near the record's ends the window is the part inside it. For the
+drag and volume figures of a production run (F.1), take `smooth_min=0`.
 
 Writes to OUT_DIR, for pen k (1-based, as the model's `Pen k`) and each part
 (`PARTS`: the netting's surface, its ropes, the tube, the chains, the weight,
@@ -387,9 +400,11 @@ def _scatter(idx, vals, n):
 class Currents:
     """The run's currents around each pen (`pen_currents`), in the order of
     the site's cages: `at(t)` the fields at time t (s from the run's start),
-    `sample(field, points)` the velocity at points about each pen's centre."""
+    `sample(field, points)` the velocity at points about each pen's centre;
+    with `smooth_s` > 0 each point's current averaged over a Gaussian of
+    that σ (seconds) by its drag (`drag_mean`)."""
 
-    def __init__(self, directory, site):
+    def __init__(self, directory, site, smooth_s=0.0):
         directory = Path(directory)
         meta = json.loads((directory / "currents.json").read_text())
         u, v = np.load(directory / "u.npy"), np.load(directory / "v.npy")
@@ -407,9 +422,9 @@ class Currents:
         dist = np.linalg.norm(site_xy[:, None] - run_xy[None], axis=-1)
         order = dist.argmin(1)
         assert len(set(order.tolist())) == len(order) and dist.min(1).max() < 5.0, dist.min(1)
-        self.uv = uv[:, order]
-        self.eta = np.nanmean(eta[:, order], axis=(2, 3))
         self.times = np.array(meta["times"], float)
+        self.uv = drag_mean(uv[:, order], self.times, smooth_s) if smooth_s > 0 else uv[:, order]
+        self.eta = np.nanmean(eta[:, order], axis=(2, 3))
         self.spacing, self.half = float(meta["spacing"]), int(meta["half"])
         self.step = float(meta["depths"][1] - meta["depths"][0])
         self.cages = [meta["cages"][k] for k in order]
@@ -435,6 +450,18 @@ class Currents:
                 for dk, wk in ((0, 1 - fk), (1, fk)):
                     out += (wj * wi * wk)[..., None] * field[c, j0 + dj, i0 + di, k0 + dk]
         return np.concatenate([out, np.zeros(P.shape[:-1] + (1,))], -1)
+
+
+def drag_mean(uv, times, sigma):
+    """The current (frames, …, 2) at `times` (s) averaged over a Gaussian of
+    σ `sigma` (s) by its drag: the mean q̄ of q = u|u| and the current that
+    drags as much, q̄ / √|q̄|. Near the ends the window is the part inside
+    the record (its weights normalized)."""
+    w = np.exp(-0.5 * ((times[:, None] - times[None, :]) / sigma) ** 2)
+    w /= w.sum(1, keepdims=True)
+    q = uv * np.linalg.norm(uv, axis=-1, keepdims=True)
+    qbar = np.tensordot(w, q, axes=(1, 0))
+    return qbar / np.sqrt(np.maximum(np.linalg.norm(qbar, axis=-1, keepdims=True), 1e-30))
 
 
 # --- Point Cache 2 -----------------------------------------------------------
@@ -480,10 +507,12 @@ def check(speeds=(0.0, 0.1, 0.2, 0.3, 0.5, 0.7)):
     return rows
 
 
-def run(site_dir, currents_dir, out_dir, run_dir=None, from_h=1.0, to_h=13.5, fps=25, seconds=24, every=3, steps=2500):
+def run(site_dir, currents_dir, out_dir, run_dir=None, from_h=1.0, to_h=13.5, fps=25, seconds=24, every=3, steps=2500, smooth_min=20.0):
     """The nets from `from_h` to `to_h` hours into the run as `seconds` of
     video at `fps`, solved on every `every`-th frame (`steps` relaxation
-    steps each; the Mesh Cache interpolates between them)."""
+    steps each; the Mesh Cache interpolates between them), in the run's
+    current averaged over a Gaussian of σ `smooth_min` minutes by its drag
+    (the module's docs; 0: each instant's)."""
     site = json.loads((Path(site_dir) / "site.json").read_text())
     loads = dict(LOADS)
     start = None
@@ -492,7 +521,7 @@ def run(site_dir, currents_dir, out_dir, run_dir=None, from_h=1.0, to_h=13.5, fp
         start = datetime.fromisoformat(case["run"]["start"].replace("Z", "+00:00"))
         loads["solidity"] = case.get("farm", {}).get("solidity", loads["solidity"])
     net = PenNet(loads=loads)
-    cur = Currents(currents_dir, site)
+    cur = Currents(currents_dir, site, smooth_s=60.0 * smooth_min)
     C = len(site["cages"])
     bed = np.array([c["bed_z"] for c in site["cages"]])
     n_frames = int(round(fps * seconds))
@@ -548,6 +577,7 @@ def run(site_dir, currents_dir, out_dir, run_dir=None, from_h=1.0, to_h=13.5, fp
         "fps": fps,
         "n_frames": n_frames,
         "every": every,
+        "smooth_min": smooth_min,
         "frames": frames,
         "volume_still_m3": [round(float(x)) for x in v0],
         "loads": loads,
@@ -578,6 +608,7 @@ def _main(argv):
         seconds=float(opts.get("seconds", 24)),
         every=int(opts.get("every", 3)),
         steps=int(opts.get("steps", 2500)),
+        smooth_min=float(opts.get("smooth_min", 20.0)),
     )
 
 
