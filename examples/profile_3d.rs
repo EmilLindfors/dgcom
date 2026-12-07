@@ -9,7 +9,10 @@
 //! of advecting them. Every [`ModeSplitPhysics`]
 //! call is timed through a wrapper; the barotropic pass and the splitter's
 //! own work are the rest of the step. `mform=conservative` advects the
-//! momentum in conservative instead of split form. With `DG_PROFILE=1` in the
+//! momentum in conservative instead of split form. `wetdry=1` runs the
+//! barotropic pass on the wetting and drying kernel (the coasts'), and with it
+//! `heights=1` the scheme at equal heights (`Hydrostatic3D::with_equal_heights`:
+//! what it costs over a sill without a shore). With `DG_PROFILE=1` in the
 //! environment the kernels' own timers are listed after (`dgcom::profiling`).
 //!
 //! ```text
@@ -33,8 +36,8 @@ use dgcom::physics::{
 use dgcom::solver::rhs::{BarotropicFlux, MomentumAdvectionForm, VerticalAdvection};
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{
-    Blocks, SWEFormulation2D, SWESolution2D, TracerLimiter3DConfig, TracerLimiterType3D,
-    TracerReferenceProfile,
+    Blocks, SWEFormulation2D, SWESolution2D, StandardLimiter2D, TracerLimiter3DConfig,
+    TracerLimiterType3D, TracerReferenceProfile, WetDryConfig,
 };
 use dgcom::source::CoriolisSource2D;
 use dgcom::time::{ModeSplitIntegrator, ModeSplitPhysics, StageElements, StepDrag};
@@ -222,8 +225,14 @@ fn main() {
         Reflective2D::default(),
     )
     .with_bathymetry(bathymetry.clone())
-    .with_formulation(SWEFormulation2D::EntropyStable)
-    .with_source(CoriolisSource2D::f_plane(f))
+    .with_source(CoriolisSource2D::f_plane(f));
+    // `wetdry=1`: the wetting and drying kernel, as the coasts run
+    let swe = if arg("wetdry", 0) != 0 {
+        swe.with_limiter(StandardLimiter2D::Positivity(WetDryConfig::DEFAULT_H_DRY))
+            .with_wet_dry(WetDryConfig::default())
+    } else {
+        swe.with_formulation(SWEFormulation2D::EntropyStable)
+    }
     .build();
     let forcing = Forcing {
         surface_stress: [0.1, 0.05],
@@ -262,7 +271,9 @@ fn main() {
     .with_tracer_limiter(TracerLimiter3DConfig {
         limiter_type: TracerLimiterType3D::HorizontalKuzmin { relaxation: 1.0 },
         ..TracerLimiter3DConfig::default()
-    });
+    })
+    // `heights=1`: `Hydrostatic3D::with_equal_heights` (needs `wetdry=1`)
+    .with_equal_heights(arg("heights", 0) != 0);
 
     let (nn, nl) = (ops.n_nodes, sigma.n_levels());
     let mut state = Solution3D::new(mesh.n_elements, nn, nl);

@@ -352,6 +352,18 @@ impl CaseFile {
                     .to_string(),
             );
         }
+        if d.equal_heights {
+            // (`Case::validate` has checked [physics] wetting_drying, which
+            // the mass flux's head needs; after the limiter is set: its
+            // columns at equal heights)
+            physics = physics.with_equal_heights(true);
+            notes.push(
+                "3D: the scheme at equal heights is on ([three_d] equal_heights: the pairs' \
+                 routes, the mass flux's head, a thin column's interfaces and the limiter's \
+                 columns at equal heights)"
+                    .to_string(),
+            );
+        }
         physics.update_density(&mut state);
         // The anomalies about the mean profile: its pressure gradient
         // (Mellor et al. 1998) and the advection that is its adjoint

@@ -718,11 +718,12 @@ where
     /// there, with the Riemann flux's dissipation on the nodes' own
     /// differences.
     ///
-    /// Not covered: an interface to a thin column that holds water beside
-    /// deep ones, which the scheme leaves without tangent or force. The
-    /// rest state grows slowly there with this switch too (measured from a
+    /// Not covered by this switch alone: an interface to a thin column that
+    /// holds water beside deep ones, which the scheme leaves without
+    /// tangent or force. The rest state grows slowly there (measured from a
     /// thin depth of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m
     /// columns beside 150 m at 1 m; the doc's section has the numbers).
+    /// [`Self::with_thin_interfaces_at_heights`] closes it.
     ///
     /// `false` takes back what `true` set and leaves a model it was never on
     /// in as it is (its 2D module's reconstruction included).
@@ -745,12 +746,13 @@ where
     }
 
     /// The barotropic pass's mass flux dissipates the jump of the whole
-    /// depth-mean pressure across the element faces: the free surface's
-    /// and the stratification's, the depth mean of the baroclinic pressure
-    /// differences that the force takes there, as a head of water
-    /// ([`crate::solver::rhs::MassFluxHead`], written at the slow state of
-    /// every step). Off by default: the 2D kernel's flux, which dissipates
-    /// the jump of the free surface alone.
+    /// depth-mean pressure across the element faces, and across a shore
+    /// element's subcell interfaces between two columns that are not thin:
+    /// the free surface's and the stratification's, the depth mean of the
+    /// baroclinic pressure differences that the force takes there, as a
+    /// head of water ([`crate::solver::rhs::MassFluxHead`], written at the
+    /// slow state of every step). Off by default: the 2D kernel's flux,
+    /// which dissipates the jump of the free surface alone.
     ///
     /// # Panics
     /// If the 2D module is not `SWEFormulation2D::WetDry` (the flux is the
@@ -788,7 +790,8 @@ where
     }
 
     /// The tracer limiter takes an element's own column at a node's height
-    /// from its nodes' columns at that height
+    /// from its nodes' columns at that height, on the levels that rise
+    /// across the element by more than a layer
     /// ([`TracerLimiter3DConfig::with_columns_at_heights`]; off by
     /// default). It is a setting of the limiter's configuration: call it
     /// after [`Self::with_tracer_limiter`], which replaces that.
@@ -1118,6 +1121,21 @@ where
     pub fn with_pressure_gradient(mut self, form: PressureGradientForm) -> Self {
         self.pressure_gradient = form;
         self
+    }
+
+    /// The form the kernels take. The pairs at equal heights are about a
+    /// reference only (their climbs telescope through the trapezoid rule's
+    /// column pressures, and the tracers' advection along the routes is the
+    /// reference's): without one ([`Self::with_reference_profile`]) the
+    /// model runs the σ-pairs, since the routed force alone, with the
+    /// tracers along the σ-levels, is the adjoint of nothing.
+    pub fn pressure_gradient_in_use(&self) -> PressureGradientForm {
+        match self.pressure_gradient {
+            PressureGradientForm::EqualHeights if self.reference_profile.is_none() => {
+                PressureGradientForm::SigmaPairs
+            }
+            form => form,
+        }
     }
 
     /// Balance `state`'s stratification (its `rho` must be current, see
@@ -1814,8 +1832,8 @@ where
             vertical_advection: self.vertical_advection,
             momentum_advection_form: self.momentum_advection_form,
             momentum_vertical_advection: self.momentum_vertical_advection,
-            pressure_gradient: self.pressure_gradient,
-            balanced_reference: match self.pressure_gradient {
+            pressure_gradient: self.pressure_gradient_in_use(),
+            balanced_reference: match self.pressure_gradient_in_use() {
                 PressureGradientForm::SigmaPairs => self.balanced_reference.as_deref(),
                 PressureGradientForm::EqualHeights => None,
                 PressureGradientForm::ConstantDepth => None,
@@ -2002,8 +2020,8 @@ where
             let layer = crate::profiling::start();
             transport.metric = self.metric_form();
             // Pairs at equal heights: the tracers along the force's routes
-            transport.equal_heights = self.pressure_gradient == PressureGradientForm::EqualHeights
-                && self.active_reference().is_some();
+            transport.equal_heights =
+                self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights;
             transport.thin_at_heights = self.thin_interfaces_at_heights;
             transport.compute(
                 state,
@@ -2273,7 +2291,12 @@ where
     ///   the imaginary axis ([`SspScheme::imaginary_axis_limit`]) with the
     ///   element's measured frequency
     ///   ([`ReferenceFields::sloping_level_frequency`]); a 285 m cliff over
-    ///   500 m under `N = 0.05 s⁻¹` allows SSP-RK3 60 s, not 90 s. In an
+    ///   500 m under `N = 0.05 s⁻¹` allows SSP-RK3 60 s, not 90 s. With the
+    ///   pairs at equal heights ([`PressureGradientForm::EqualHeights`]) the
+    ///   frequency is the routes' own ([`ReferenceFields::route_frequency`]),
+    ///   a quarter to a third of the direct pairs' in a steep element under
+    ///   a thermocline: the same cliff then allows 664 s, and advection sets
+    ///   the step. In an
     ///   element with a thin column the flow along the subcell interfaces is
     ///   the barotropic pass's, not the stages': `ω Δt ≤ 1` there, with the
     ///   bound of [`ReferenceFields::sloping_level_rate`] (about three times
@@ -2302,7 +2325,14 @@ where
     /// step `needed` of it (the step the other bounds allow), with the
     /// bound itself otherwise (a shorter step than the element allows, and
     /// longer than `needed`; [`sloping_level_step_unmeasured`]). `scratch`
-    /// holds five numbers per node and level.
+    /// holds [`SLOPING_SCRATCH`] numbers per node and level.
+    ///
+    /// With the pairs at equal heights the measured frequency is the
+    /// routes' ([`ReferenceFields::route_frequency`]). The bound `rate` is
+    /// the direct pairs' and still decides whether to measure: the routes'
+    /// frequency is at most 1.3 times it (1.12 measured; the gate
+    /// `the_route_frequency_is_the_routes_operators`), within
+    /// [`SLOPING_LEVEL_SLACK`].
     #[allow(clippy::too_many_arguments)]
     fn sloping_level_step(
         &self,
@@ -2326,7 +2356,7 @@ where
         }
         // The operator the element's layers run: the pairs' routes with
         // the pairs at equal heights, the direct pairs otherwise
-        let frequency = if self.pressure_gradient == PressureGradientForm::EqualHeights {
+        let frequency = if self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights {
             reference.route_frequency(
                 state,
                 &self.ops,

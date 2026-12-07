@@ -248,9 +248,10 @@ impl TracerLimiter3DConfig {
     /// leaving part of the nodes' own departures, within their bounds
     /// ([`kuzmin_layer_alpha_at_heights`]), not by a shift of every node.
     ///
-    /// On a flat bed the bounds are the default's or tighter (a layer
-    /// above whose value lies the other way than its departure no longer
-    /// widens them).
+    /// Only the levels of an element that rise across it by more than a
+    /// layer are taken so ([`STEEP_LEVEL`]); the others keep the layers'
+    /// means, so over a flat bed, whatever the free surface does, the
+    /// limiter is the one without the switch.
     pub fn with_columns_at_heights(mut self, on: bool) -> Self {
         self.columns_at_heights = on;
         self
@@ -1107,6 +1108,21 @@ impl LayerColumns<'_> {
     }
 }
 
+/// The levels of an element that the horizontal Kuzmin limiter takes at
+/// equal heights ([`TracerLimiter3DConfig::with_columns_at_heights`]):
+/// those whose nodes' heights span more than this many of the thinnest of
+/// their layers, the levels that cross a layer within the element (the
+/// hydrostatic consistency number above one; Haney 1991). A level that does
+/// not is limited by its layer's mean, as without the switch: nodes within
+/// a layer of each other hold water that the layers' means around them
+/// bound, and the scaling towards the mean keeps the layer's inventory
+/// exactly and brings every node within its bounds, which the columns at
+/// equal heights do not promise (they leave what the bounds cannot hold
+/// where the scheme put it: a lock exchange over a flat bed left its range
+/// by 1.4e-5 °C with every level at equal heights, by 6e-13 with the
+/// layers' means).
+pub const STEEP_LEVEL: f64 = 1.0;
+
 /// A Kuzmin worker's scratch, per node of the element's current layer.
 #[derive(Default)]
 struct KuzminScratch {
@@ -1120,6 +1136,9 @@ struct KuzminScratch {
     /// node's column (`[node][node]`), for the columns at equal heights.
     beds: Vec<f64>,
     cursors: Vec<usize>,
+    /// The element's levels that take the columns at equal heights
+    /// ([`STEEP_LEVEL`]).
+    steep: Vec<bool>,
     /// Each tracer's values at the nodes.
     tracers: [KuzminTracerScratch; 2],
 }
@@ -1395,6 +1414,7 @@ fn apply_horizontal_kuzmin_fields(
                 height,
                 beds,
                 cursors,
+                steep,
                 tracers: tracer_scratch,
             } = &mut **scratch;
             let mut stats = TracerLimiter3DStats::default();
@@ -1412,7 +1432,38 @@ fn apply_horizontal_kuzmin_fields(
             // Most elements have none
             let any_thin = thin.iter().any(|&t| t);
             let thin = |i: usize| any_thin && thin[i];
+            // The levels that rise across the element by more than a layer
+            // take the columns at equal heights, the others the layers' means
+            steep.clear();
             if at_heights {
+                steep.extend(
+                    columns
+                        .sigma
+                        .d_sigma()
+                        .iter()
+                        .enumerate()
+                        .take(n_levels)
+                        .map(|(level, &ds)| {
+                            let (mut low, mut high, mut thinnest) =
+                                (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
+                            for i in (0..n_nodes).filter(|&i| !thin(i)) {
+                                let z = columns.centre_height(element, i, level);
+                                (low, high) = (low.min(z), high.max(z));
+                                thinnest = thinnest.min(layer_thickness(
+                                    columns.eta,
+                                    columns.bathymetry,
+                                    element,
+                                    i,
+                                    ds,
+                                ));
+                            }
+                            high - low > STEEP_LEVEL * thinnest
+                        }),
+                );
+            }
+            let steep = |level: usize| at_heights && steep[level];
+            let (beds, cursors) = (&mut *beds, &mut *cursors);
+            if (0..n_levels).any(steep) {
                 // The element's columns as they are before the pass (the
                 // layers below a node's have been limited when it is read)
                 beds.clear();
@@ -1453,6 +1504,7 @@ fn apply_horizontal_kuzmin_fields(
                 if !present.iter().any(|&p| p) {
                     continue;
                 }
+                let at_heights = steep(level);
                 height.clear();
                 for scratch in tracer_scratch.iter_mut() {
                     for buffer in [
@@ -2456,5 +2508,390 @@ mod tests {
         assert!((order(linear) - 2.0).abs() < 0.1, "linear: {linear:?}");
         // 321 samples over 20 m: 6.25 cm apart
         assert!(cubic[1] < 1e-6 && linear[1] > 1e-4, "{cubic:?} {linear:?}");
+    }
+
+    /// [`bounds_of_pair`]: the two cells' departures and their own values
+    /// both bound; where the two do not meet, the values do.
+    #[test]
+    fn the_bounds_of_a_pair_are_where_departures_and_values_meet() {
+        let check = |bounds: (f64, f64), expected: (f64, f64)| {
+            assert!(
+                (bounds.0 - expected.0).abs() < 1e-14 && (bounds.1 - expected.1).abs() < 1e-14,
+                "{bounds:?}, expected {expected:?}"
+            );
+        };
+        // The reference at rest between two cells, the node between them:
+        // no room at all
+        check(bounds_of_pair((0.0, 0.0), (-1.0, 2.0)), (0.0, 0.0));
+        // Departures within the values: the departures bound (the default's)
+        check(bounds_of_pair((0.2, -0.1), (-1.0, 1.0)), (-0.1, 0.2));
+        // Values within the departures: the values bound
+        check(bounds_of_pair((0.0, 0.6), (0.125, -0.375)), (0.125, 0.225));
+        // The two overlap in part
+        check(bounds_of_pair((0.0, 0.5), (0.25, 0.25)), (0.25, 0.5));
+        // They do not meet (the node's reference beyond both cells'): the
+        // values
+        check(bounds_of_pair((0.5, 0.75), (-1.0, -0.5)), (-0.5, 0.25));
+        // Uniform water under any stratification, the node's reference
+        // between the cells': its one value, whatever the cells' departures
+        let (u, at_node, cells) = (13.0_f64, 11.5, (10.0, 12.5));
+        let (lo, hi) = bounds_of_pair(
+            (u - cells.0, u - cells.1),
+            (cells.0 - at_node, cells.1 - at_node),
+        );
+        assert!((lo - (u - at_node)).abs() < 1e-14 && (hi - (u - at_node)).abs() < 1e-14);
+    }
+
+    /// [`kuzmin_layer_alpha_at_heights`] keeps the layer's inventory at
+    /// `α = 0` in its three steps, and a node at its column's value with no
+    /// room in its own element's bounds is left where it is.
+    #[test]
+    fn the_inventory_at_heights_is_kept_without_a_shift() {
+        // Node 0 holds the excess (1.0 over its column), a quarter of it
+        // within its bounds; node 1 is at its column's value, with no room;
+        // node 2 has half a unit of room at its own height
+        let value = [1.0, 5.0, -2.0];
+        let weight = [1.0, 2.0, 1.0];
+        let mut base = [0.0, 5.0, -2.0];
+        let bounds = [(-0.5, 0.25), (5.0, 5.0), (-2.5, -1.5)];
+        let own_range = [(0.0, 0.25), (5.0, 5.0), (-2.0, -1.5)];
+        let departure: f64 = (0..3).map(|i| weight[i] * (value[i] - base[i])).sum();
+        let alpha = kuzmin_layer_alpha_at_heights(
+            departure,
+            &mut base,
+            &value,
+            &weight,
+            &bounds,
+            &own_range,
+            |_| false,
+        );
+        // Step 1: node 0 keeps 0.25. Step 2: node 2 takes its 0.5 (node 0's
+        // own range is full, node 1 has none). Step 3: node 0 keeps the
+        // 0.25 that is left, beyond its bounds
+        let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-14);
+        assert!(close(&base, &[0.5, 5.0, -1.5]), "{base:?}");
+        assert_eq!(base[1], 5.0, "the node at its column's value moved");
+        let (kept, held): (f64, f64) = (0..3)
+            .map(|i| (weight[i] * base[i], weight[i] * value[i]))
+            .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        assert!((kept - held).abs() < 1e-14, "inventory {kept} of {held}");
+        // Node 0 is beyond its bounds at α = 0 already: nothing more of its
+        // departure fits
+        assert_eq!(alpha, 0.0);
+
+        // An excess that fits within the bounds of the nodes that hold it
+        // leaves every other node alone, and is negative as well as positive
+        for sign in [1.0, -1.0] {
+            let value = [sign * 0.2, 0.0, sign * 0.1];
+            let mut base = [0.0; 3];
+            let bounds = [(-0.3, 0.3); 3];
+            let alpha = kuzmin_layer_alpha_at_heights(
+                sign * 0.3,
+                &mut base,
+                &value,
+                &[1.0; 3],
+                &bounds,
+                &[(-1.0, 1.0); 3],
+                |_| false,
+            );
+            assert!(close(&base, &value), "{base:?}");
+            assert_eq!(base[1], 0.0, "the node at its column's value moved");
+            assert_eq!(alpha, 1.0);
+        }
+    }
+
+    /// One steep element between a deep and a shallow one (80 m to 2 m of
+    /// water over 200 m), 12 levels, under a pycnocline at 15 m: its
+    /// levels cross the pycnocline. The reference, and the mesh with it.
+    #[allow(clippy::type_complexity)]
+    fn straddle() -> (
+        Mesh2D,
+        DGOperators2D,
+        GeometricFactors2D,
+        Bathymetry2D,
+        SigmaGrid,
+        Arc<TracerReferenceProfile>,
+    ) {
+        let mesh = Mesh2D::uniform_rectangle(0.0, 600.0, 0.0, 200.0, 3, 1);
+        let ops = DGOperators2D::new(2);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| {
+            -80.0 + 78.0 * ((x - 200.0) / 200.0).clamp(0.0, 1.0)
+        });
+        let sigma = SigmaGrid::uniform(12);
+        let reference = Arc::new(TracerReferenceProfile::from_fn(-81.0, 1.0, 1641, |z| {
+            let step = 1.0 + ((z + 15.0) / 4.0).tanh();
+            (10.0 + 2.0 * step, 35.0 - 0.75 * step)
+        }));
+        (mesh, ops, geom, bathymetry, sigma, reference)
+    }
+
+    /// The straddle's state at rest with `fraction` of the reference's
+    /// stratification (0: its surface water everywhere).
+    fn straddle_state(
+        (mesh, ops, bathymetry, sigma): (&Mesh2D, &DGOperators2D, &Bathymetry2D, &SigmaGrid),
+        reference: &TracerReferenceProfile,
+        fraction: f64,
+    ) -> Solution3D {
+        let n_levels = sigma.n_levels();
+        let mut state = Solution3D::new(mesh.n_elements, ops.n_nodes, n_levels);
+        state.eta.fill(0.0);
+        let surface = reference.at(0.0);
+        for k in 0..mesh.n_elements {
+            for i in 0..ops.n_nodes {
+                let bed = bathymetry.get(ElementIndex::new(k), i);
+                for (level, &s) in sigma.sigma_rho().iter().enumerate() {
+                    let (t, salt) = reference.at(-bed * s);
+                    let at = index(k, i, level, ops.n_nodes, n_levels);
+                    state.temp[at] = surface.0 + fraction * (t - surface.0);
+                    state.salt[at] = surface.1 + fraction * (salt - surface.1);
+                }
+            }
+        }
+        state
+    }
+
+    /// The largest change of T and of S in one pass of `config`'s limiter
+    /// over `state`, and the layers it limited.
+    #[allow(clippy::type_complexity)]
+    fn one_pass(
+        (mesh, ops, geom, bathymetry, sigma): (
+            &Mesh2D,
+            &DGOperators2D,
+            &GeometricFactors2D,
+            &Bathymetry2D,
+            &SigmaGrid,
+        ),
+        config: &TracerLimiter3DConfig,
+        state: &mut Solution3D,
+    ) -> (f64, f64, usize) {
+        let before = (state.temp.clone(), state.salt.clone());
+        let stats = apply_tracer_limiters_3d(
+            state,
+            mesh,
+            ops,
+            geom,
+            bathymetry,
+            sigma,
+            config,
+            0.1,
+            Blocks::All(mesh.n_elements),
+        );
+        let change = |a: &[f64], b: &[f64]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max)
+        };
+        (
+            change(&before.0, &state.temp),
+            change(&before.1, &state.salt),
+            stats.limited_temperature_cells + stats.limited_salinity_cells,
+        )
+    }
+
+    /// With the columns at equal heights the limiter leaves water at rest
+    /// over a straddle, at any fraction of the reference's stratification:
+    /// every node is within what its element's columns hold at its height.
+    #[test]
+    fn the_limiter_at_heights_leaves_water_at_rest_over_a_straddle() {
+        let (mesh, ops, geom, bathymetry, sigma, reference) = straddle();
+        let config = TracerLimiter3DConfig::horizontal_kuzmin(
+            TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+            1.0,
+        )
+        .with_reference_profile(reference.clone())
+        .with_columns_at_heights(true);
+        for fraction in [0.0, 0.25, 0.5, 1.0] {
+            let mut state =
+                straddle_state((&mesh, &ops, &bathymetry, &sigma), &reference, fraction);
+            let (dt, ds, limited) = one_pass(
+                (&mesh, &ops, &geom, &bathymetry, &sigma),
+                &config,
+                &mut state,
+            );
+            assert!(
+                dt < 1e-12 && ds < 1e-12,
+                "fraction {fraction} of the stratification, at rest: the limiter at heights \
+                 moved T by {dt:.3e} °C and S by {ds:.3e} ({limited} layers)"
+            );
+        }
+    }
+
+    /// Regression (2026-12-07): over a flat bed the limiter with the columns
+    /// at equal heights is the limiter without, bit for bit, whatever the
+    /// free surface does: no level rises across an element by a layer
+    /// ([`STEEP_LEVEL`]). With every level at equal heights a lock exchange
+    /// over a flat bed left its range by 1.4e-5 °C and an estuary by 2e-5
+    /// in S, where the layers' means keep both to 1e-12 (what the bounds
+    /// cannot hold stays where the scheme put it, and the next steps build
+    /// on it). A front across the middle element under a tilted surface,
+    /// with overshoots on both sides. The control: on the straddle the two
+    /// limiters differ.
+    #[test]
+    fn the_limiter_at_heights_is_the_layers_limiter_over_a_flat_bed() {
+        let (mesh, ops, geom, steep_bed, sigma, reference) = straddle();
+        let flat_bed = Bathymetry2D::constant(mesh.n_elements, ops.n_nodes, -20.0);
+        let default = TracerLimiter3DConfig::horizontal_kuzmin(
+            TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+            1.0,
+        )
+        .with_reference_profile(reference.clone());
+        let n_levels = sigma.n_levels();
+        let front = |bathymetry: &Bathymetry2D, at_heights: bool| {
+            let mut state = straddle_state((&mesh, &ops, bathymetry, &sigma), &reference, 1.0);
+            for idx in 0..mesh.n_elements * ops.n_nodes {
+                // (0.2 m of tilt and ripple: a tenth of the flat bed's layers)
+                state.eta.data[idx] = 0.1 * (0.7 * idx as f64).sin() + 0.1 * idx as f64 / 27.0;
+                for level in 0..n_levels {
+                    let at = idx * n_levels + level;
+                    let wave = (0.37 * at as f64).sin();
+                    // 4 °C colder left of the middle element's middle, with
+                    // overshoots of up to 0.3 °C at every node
+                    let cold = if idx < mesh.n_elements * ops.n_nodes / 2 {
+                        4.0
+                    } else {
+                        0.0
+                    };
+                    state.temp[at] += 0.3 * wave - cold;
+                    state.salt[at] += 0.1 * wave;
+                }
+            }
+            let config = default.clone().with_columns_at_heights(at_heights);
+            let (dt, _, limited) = one_pass(
+                (&mesh, &ops, &geom, bathymetry, &sigma),
+                &config,
+                &mut state,
+            );
+            (state, dt, limited)
+        };
+        // The values whose bits differ, and the largest difference
+        let apart = |a: &[f64], b: &[f64]| {
+            a.iter().zip(b).fold((0, 0.0_f64), |(n, most), (a, b)| {
+                (
+                    n + usize::from(a.to_bits() != b.to_bits()),
+                    most.max((a - b).abs()),
+                )
+            })
+        };
+        let (layers, change, limited) = front(&flat_bed, false);
+        assert!(
+            limited > 10 && change > 0.05,
+            "test regime: the limiter did little ({limited} layers, {change:.3e} °C)"
+        );
+        let (at_heights, ..) = front(&flat_bed, true);
+        for (name, a, b) in [
+            ("T", &layers.temp, &at_heights.temp),
+            ("S", &layers.salt, &at_heights.salt),
+        ] {
+            let (n, most) = apart(a, b);
+            assert_eq!(
+                n, 0,
+                "over a flat bed {n} values of {name} differ, by up to {most:.3e}"
+            );
+        }
+
+        let (layers, ..) = front(&steep_bed, false);
+        let (at_heights, ..) = front(&steep_bed, true);
+        let (n, most) = apart(&layers.temp, &at_heights.temp);
+        assert!(
+            n > 0 && most > 1e-3,
+            "the control: over the straddle the two limiters agree ({n} values, {most:.3e} °C)"
+        );
+    }
+
+    /// The heights of the straddle's cells (`η = 0`), in the state's layout.
+    fn straddle_heights(
+        (mesh, ops, bathymetry, sigma): (&Mesh2D, &DGOperators2D, &Bathymetry2D, &SigmaGrid),
+    ) -> Vec<f64> {
+        (0..mesh.n_elements * ops.n_nodes)
+            .flat_map(|idx| {
+                let bed = bathymetry.get(ElementIndex::new(idx / ops.n_nodes), idx % ops.n_nodes);
+                sigma.sigma_rho().iter().map(move |&s| -bed * s)
+            })
+            .collect()
+    }
+
+    /// An overshoot at one node of the steep element, over the reference's
+    /// water at rest. With the columns at equal heights the heat is kept to
+    /// round-off, and what the limiter takes off the node goes to the
+    /// element's nodes at that node's height, never to a node at another:
+    /// those are at their columns' values and have no room. The default
+    /// takes the overshoot down by a shift of the layer's every node, the
+    /// ones in the mixed layer included: the control, which makes water
+    /// warmer than the basin's warmest.
+    ///
+    /// (Two of the overshoots stay whole, by the rule and not by the
+    /// fixture: beside the shallow element a node 19 m down is bounded by
+    /// that element's own water, 3.5 °C warmer, which the node's height
+    /// lies beyond; see `notes/geometry-mesh.md`, Parked.)
+    #[test]
+    fn the_limiter_at_heights_gives_an_overshoot_to_no_node_at_another_height() {
+        let (mesh, ops, geom, bathymetry, sigma, reference) = straddle();
+        let fixture = (&mesh, &ops, &geom, &bathymetry, &sigma);
+        let default = TracerLimiter3DConfig::horizontal_kuzmin(
+            TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+            1.0,
+        )
+        .with_reference_profile(reference.clone());
+        let n_levels = sigma.n_levels();
+        let rest = straddle_state((&mesh, &ops, &bathymetry, &sigma), &reference, 1.0);
+        let heights = straddle_heights((&mesh, &ops, &bathymetry, &sigma));
+        let warmest = rest.temp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let coldest = rest.temp.iter().copied().fold(f64::INFINITY, f64::min);
+        // (the worst the default does to another node, over the cases, and
+        // how many of the overshoots the limiter at heights took down)
+        let (mut default_beyond, mut taken) = (0.0_f64, 0);
+        for (node, level, excess) in [(4, 6, 0.5), (0, 3, -0.4), (4, 9, 0.3), (1, 7, -0.4)] {
+            let at = index(1, node, level, ops.n_nodes, n_levels);
+            for at_heights in [true, false] {
+                let mut state = rest.clone();
+                state.temp[at] += excess;
+                let before = total_inventory(&state.temp, &state, &geom, &bathymetry, &sigma);
+                let config = default.clone().with_columns_at_heights(at_heights);
+                one_pass(fixture, &config, &mut state);
+                let after = total_inventory(&state.temp, &state, &geom, &bathymetry, &sigma);
+                assert!(
+                    (after - before).abs() < 1e-12 * before.abs(),
+                    "the heat changed: {before} to {after}"
+                );
+                // How far another node lies outside the range of the water
+                // at rest, and how far a node at another height moved
+                let (mut beyond, mut moved) = (0.0_f64, 0.0_f64);
+                for (i, (&t, &t0)) in state.temp.iter().zip(&rest.temp).enumerate() {
+                    if i != at {
+                        beyond = beyond.max(t - warmest).max(coldest - t);
+                    }
+                    if (heights[i] - heights[at]).abs() > 1e-9 {
+                        moved = moved.max((t - t0).abs());
+                    }
+                }
+                let left = (state.temp[at] - rest.temp[at]) / excess;
+                println!(
+                    "node {node} level {level}, {excess} °C, at heights {at_heights}: {left:.3} \
+                     of it left, a node at another height moved {moved:.3e} °C, another node \
+                     {beyond:.3e} beyond the range"
+                );
+                if at_heights {
+                    assert!(
+                        moved < 1e-12 && left > 0.0 && left < 1.0 + 1e-12,
+                        "node {node} level {level}: a node at another height moved by \
+                         {moved:.3e} °C, {left} of the overshoot left"
+                    );
+                    taken += usize::from(left < 0.5);
+                } else {
+                    default_beyond = default_beyond.max(beyond);
+                }
+            }
+        }
+        assert!(
+            taken >= 2,
+            "the limiter at heights took {taken} of 4 overshoots down"
+        );
+        assert!(
+            default_beyond > 0.1,
+            "the control: the default's shift made no value beyond the water's range \
+             ({default_beyond:.3e} °C)"
+        );
     }
 }

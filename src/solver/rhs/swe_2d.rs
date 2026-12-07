@@ -148,10 +148,10 @@ pub struct SWE2DRhsConfig<'a, BC: SWEBoundaryCondition2D> {
     /// `WetDry`: what the subcells reconstruct between the nodes (the state,
     /// by default).
     pub subcell_reconstruction: super::SubcellReconstruction,
-    /// `WetDry`: the head of the mass flux at the interior faces, if any: a
-    /// pressure the depths do not hold, whose jump the flux dissipates with
-    /// the depths' (the barotropic pass of a 3D model,
-    /// [`super::MassFluxHead`]). None in a 2D run.
+    /// `WetDry`: the head of the mass flux at the interior faces and on the
+    /// subcell interfaces, if any: a pressure the depths do not hold, whose
+    /// jump the flux dissipates with the depths' (the barotropic pass of a
+    /// 3D model, [`super::MassFluxHead`]). None in a 2D run.
     pub mass_flux_head: Option<&'a super::MassFluxHead>,
 }
 
@@ -308,8 +308,8 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
         self
     }
 
-    /// The head of the `WetDry` mass flux at the interior faces (see
-    /// [`Self::mass_flux_head`]).
+    /// The head of the `WetDry` mass flux at the interior faces and on the
+    /// subcell interfaces (see [`Self::mass_flux_head`]).
     pub fn with_mass_flux_head(mut self, head: &'a super::MassFluxHead) -> Self {
         self.mass_flux_head = Some(head);
         self

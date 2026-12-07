@@ -366,6 +366,8 @@
 //! `shore1` (`Hydrostatic3D::with_first_order_shore_flux`: the shore
 //! elements' barotropic exchange skew about rest, for the unsmoothed bed;
 //! also in the tidal run),
+//! `heights` (`Hydrostatic3D::with_equal_heights`: the scheme at equal
+//! heights, for the unsmoothed bed, with `shore1`; also in the tidal run),
 //! `tadv=none|centred` (the turbulence's advection) and
 //! `export=PATH` (with `around=`: the patch as a test fixture).
 //!
@@ -4145,7 +4147,10 @@ fn tidal_run_3d<'a>(
         TracerLimiter3DConfig::none()
     } else {
         limiter
-    });
+    })
+    // `debug_3d=heights`: the scheme at equal heights (TODO P1.3; after
+    // the limiter, whose columns it sets at equal heights)
+    .with_equal_heights(dbg("heights"));
     if let Some(drag) = farm.and_then(|(case, run)| case.cage_drag(&domain.mesh, &domain.ops, run))
     {
         physics = physics.with_cage_drag(drag);
@@ -5386,7 +5391,9 @@ fn cost_3d(domain: &Domain, opts: &Options) {
             ..TracerLimiter3DConfig::default()
         };
         config.with_reference_profile(reference.clone())
-    });
+    })
+    // `debug_3d=heights`: the scheme at equal heights (TODO P1.3)
+    .with_equal_heights(dbg("heights"));
 
     let (ne, nn) = (domain.mesh.n_elements, domain.ops.n_nodes);
     let mut state = Solution3D::new(ne, nn, nl);

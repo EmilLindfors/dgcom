@@ -63,6 +63,9 @@ pub struct Route {
 
 /// The levels of the column of level heights `z` (ascending) around the
 /// height `at`, with their linear weights (clamped to the end levels).
+/// Heights that are not numbers (a run that has blown up) give weights that
+/// are not numbers and no panic: the run then stops at its own check of the
+/// state.
 #[inline]
 pub fn bracket(z: &[f64], at: f64) -> [(usize, f64); 2] {
     let top = z.len() - 1;
@@ -72,8 +75,12 @@ pub fn bracket(z: &[f64], at: f64) -> [(usize, f64); 2] {
     if at >= z[top] {
         return [(top, 1.0), (top, 0.0)];
     }
-    // z[m] ≤ at < z[m + 1]
-    let m = z.partition_point(|&zl| zl <= at) - 1;
+    // z[m] ≤ at < z[m + 1] (the bounds only bind for heights that are not
+    // numbers, where no level compares)
+    let m = z
+        .partition_point(|&zl| zl <= at)
+        .saturating_sub(1)
+        .min(top - 1);
     let w = (at - z[m]) / (z[m + 1] - z[m]);
     [(m, 1.0 - w), (m + 1, w)]
 }
@@ -152,6 +159,31 @@ pub fn add_climb(up: &mut [f64], from: usize, to: usize, flux: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (2026-12-07): a run that had blown up panicked in a
+    /// kernel thread here (`partition_point` of heights that are not
+    /// numbers is 0, less one), before the run's own check of its state
+    /// could name the field and the elements. Heights that are not numbers
+    /// give levels of the column and no panic; numbers give what they gave.
+    #[test]
+    fn a_bracket_of_heights_that_are_not_numbers_does_not_panic() {
+        let z = [-30.0, -20.0, -10.0];
+        assert_eq!(bracket(&z, -25.0), [(0, 0.5), (1, 0.5)]);
+        assert_eq!(bracket(&z, -15.0), [(1, 0.5), (2, 0.5)]);
+        assert_eq!(bracket(&z, -40.0), [(0, 1.0), (0, 0.0)]);
+        assert_eq!(bracket(&z, 0.0), [(2, 1.0), (2, 0.0)]);
+        for (z, at) in [
+            ([f64::NAN; 3], -15.0),
+            (z, f64::NAN),
+            ([-30.0, f64::NAN, -10.0], -15.0),
+            ([f64::NAN, -20.0, -10.0], -25.0),
+        ] {
+            let around = bracket(&z, at);
+            assert!(around.iter().all(|&(level, _)| level < 3), "{around:?}");
+            let r = route(1, &z, -35.0, &z, -35.0);
+            assert!(r.a.iter().chain(&r.b).all(|&(level, _)| level < 3));
+        }
+    }
 
     /// A route's hops leave and land at the other end's height on average,
     /// and every node's net volume is the direct edge's: `a, l` gives one,

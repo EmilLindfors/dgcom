@@ -2998,8 +2998,8 @@ enum InterfaceValue {
 /// top layer where the height is round-off or less.
 #[inline]
 fn open_height_share(sigma_w: &[f64], l: usize, fraction: f64) -> f64 {
-    // (the negation: a NaN is no height either)
-    if !(fraction > 1e-12) {
+    // (a NaN is no height either)
+    if fraction.is_nan() || fraction <= 1e-12 {
         return if l + 2 == sigma_w.len() { 1.0 } else { 0.0 };
     }
     let fraction = fraction.min(1.0);
