@@ -4504,6 +4504,141 @@ mod tests {
         );
     }
 
+    /// The 15 → 300 m cliff inside one element of the channel under a
+    /// constant buoyancy frequency of 0.03 s⁻¹, with the pairs at equal
+    /// heights (the routes), with the mass flux's head or without.
+    fn linear_cliff_with_routes(head: bool) -> (Physics, Solution3D) {
+        use crate::solver::rhs::PressureGradientForm;
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+        let bed = |x: f64, _| step_bed(x, 3, -300.0, -15.0);
+        let (physics, rest) = basin_physics(mesh, bed, None, linear);
+        let physics = physics
+            .with_pressure_gradient(PressureGradientForm::EqualHeights)
+            .with_mass_flux_head(head);
+        (physics, rest)
+    }
+
+    /// TODO P1.3 gate, the routes' slow mode over a cliff. With the pairs at
+    /// equal heights the rest state grew there: the layers carry shares of
+    /// the dissipative part of the 2D mass flux at the element faces, whose
+    /// work against the stratification's depth-mean pressure has no sign
+    /// (`crate::solver::rhs::MassFluxHead`; the hour map's leading pair is
+    /// 1.0796 under this stratification, 1.0172 under the summer
+    /// pycnocline). With the mass flux's head the faces' rate is a square:
+    /// the pseudo-energy of a random departure (1e-6) falls from sample to
+    /// sample through 48 h of 36 s steps and rises over no step (measured
+    /// 2026-12-07: 0.3045, 0.2518, 0.2271 and 0.2126 of its start at 12, 24,
+    /// 36 and 48 h, no step above 1e-7). The control is the same run
+    /// without the head: it turns around between 36 and 48 h (0.2441,
+    /// 0.2459) and rises over single steps by up to 7.7e-4 of itself.
+    #[test]
+    fn the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff() {
+        let hours = [12.0, 24.0, 36.0, 48.0];
+        let (physics, rest) = linear_cliff_with_routes(true);
+        let (history, rise) = pseudo_energy_history(&physics, &rest, 36.0, &hours);
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]) && history[3] < 0.22,
+            "with the head the pseudo-energy does not fall as measured: {history:?}"
+        );
+        assert!(
+            rise < 1e-6,
+            "with the head the pseudo-energy rose by {rise:.2e} of itself over a step"
+        );
+        let (physics, rest) = linear_cliff_with_routes(false);
+        let (history, rise) = pseudo_energy_history(&physics, &rest, 36.0, &hours);
+        assert!(
+            history[3] > history[2] && rise > 1e-4,
+            "the control no longer grows: {history:?}, largest rise {rise:.2e}"
+        );
+    }
+
+    /// The slice of 0.5 m columns beside 150 m of water (the step inside
+    /// one 1 km element of the channel) under the summer pycnocline, at a
+    /// thin depth of 1 m with the first-order shore flux: five of its eight
+    /// elements have a thin column. `at_heights`:
+    /// `Hydrostatic3D::with_thin_interfaces_at_heights`.
+    fn thin_slice(at_heights: bool) -> (Physics, Solution3D) {
+        let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
+        let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+        let bed = |x: f64, _| step_bed(x, 3, -150.0, -0.5);
+        let (physics, rest) = basin_physics(mesh, bed, None, pycnocline);
+        let physics = physics
+            .with_min_column_depth(1.0)
+            .with_first_order_shore_flux(true)
+            .with_thin_interfaces_at_heights(at_heights);
+        (physics, rest)
+    }
+
+    /// TODO P1.3 gate, the interface to a thin column that holds water
+    /// beside a deep one. Level by level, every layer of the 75 m column
+    /// beside the 0.5 m ones passes its share of the 2D flux into the thin
+    /// column's level of the same number and takes that level's water back:
+    /// bed water into half a metre and surface water into the bed layer,
+    /// with no force to answer what that does to the stratification. The
+    /// rest state then grows slowly (the pseudo-energy of a 1e-6 departure
+    /// turns around after 250 h and is 0.80 of its start at 1000 h). With the
+    /// exchange at the thin column's heights
+    /// (`Hydrostatic3D::with_thin_interfaces_at_heights`) the deep column's
+    /// water below the interface's open height does not move, and the thin
+    /// columns keep the water they had: after 6 h of 36 s steps their
+    /// largest δT is 3.9e-11 °C (measured 2026-12-07; the control, level by
+    /// level, 5.8e-7), the pseudo-energy falls and rises over no step.
+    /// `a_thin_column_beside_a_deep_one_holds_at_rest_for_a_thousand_hours`
+    /// is the long horizon.
+    #[test]
+    fn a_thin_column_beside_a_deep_one_keeps_its_water_at_rest() {
+        let hours = [2.0, 4.0, 6.0];
+        let run = |at_heights: bool| {
+            let (physics, rest) = thin_slice(at_heights);
+            pseudo_energy_history_with(&physics, &rest, 36.0, &hours, SspScheme::Rk3)
+        };
+        let (history, rise, thin) = run(true);
+        assert!(
+            thin.iter().all(|&t| t < 1e-9),
+            "the thin columns' water changed: δT {thin:?} °C"
+        );
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]) && rise < 1e-6,
+            "the pseudo-energy does not fall: {history:?}, largest rise {rise:.2e}"
+        );
+        let (_, _, thin) = run(false);
+        assert!(
+            thin[2] > 1e-7,
+            "the control's thin columns keep their water: δT {thin:?} °C"
+        );
+    }
+
+    /// The long horizon of
+    /// [`a_thin_column_beside_a_deep_one_keeps_its_water_at_rest`]: the
+    /// pseudo-energy falls through 1000 h and rises over no step, and the
+    /// thin columns' water stays what it was (measured 2026-12-07: 0.2074,
+    /// 0.1666, 0.1486 and 0.1390 of its start at 96, 300, 600 and 1000 h,
+    /// no step of the 100,000 above 1e-7, δT 6.2e-10 °C; seeded in every
+    /// unknown, `DGRS_SEED_STATE=1`, 0.4874, 0.3985, 0.3601 and 0.3387 and
+    /// the seed's own 9.3e-7 °C in the thin columns). Level by level it was
+    /// 0.80 at 1000 h and rising by 3.6e-5 a step.
+    #[test]
+    #[ignore = "long: 1000 h of 36 s steps, half an hour in an optimised build"]
+    fn a_thin_column_beside_a_deep_one_holds_at_rest_for_a_thousand_hours() {
+        let hours = [96.0, 300.0, 600.0, 1000.0];
+        let (physics, rest) = thin_slice(true);
+        let (history, rise, thin) =
+            pseudo_energy_history_with(&physics, &rest, 36.0, &hours, SspScheme::Rk3);
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]) && history[3] < 0.35,
+            "the pseudo-energy does not fall as measured: {history:?}"
+        );
+        assert!(
+            rise < 1e-6,
+            "the pseudo-energy rose by {rise:.2e} of itself over a step"
+        );
+        assert!(
+            thin[3] < 1.01 * thin[0] + 1e-9,
+            "the thin columns' water changed: δT {thin:?} °C"
+        );
+    }
+
     /// The pseudo-energy ([`EnergyCoordinates`]) of a random departure from
     /// `rest` in `physics`' reference stratification (every field, 1e-6 in
     /// the state's units at most, each part of the pseudo-energy with its
@@ -4516,10 +4651,11 @@ mod tests {
         dt: f64,
         hours: &[f64],
     ) -> (Vec<f64>, f64) {
-        pseudo_energy_history_with(physics, rest, dt, hours, SspScheme::Rk3)
+        let (history, rise, _) =
+            pseudo_energy_history_with(physics, rest, dt, hours, SspScheme::Rk3);
+        (history, rise)
     }
 
-    /// [`pseudo_energy_history`] with the 3D stages of `scheme`.
     /// How many elements of `rest` have a thin column, and how many are on
     /// the 2D kernel's subcells without one (a column between the thin
     /// depth and the subcell depth, `Hydrostatic3D::subcell_depth`).
@@ -4539,13 +4675,18 @@ mod tests {
         counts
     }
 
+    /// [`pseudo_energy_history`] with the 3D stages of `scheme`, and with
+    /// it the largest departure of T in the thin columns after each of
+    /// `hours` (°C; the pseudo-energy does not weigh them).
+    /// `DGRS_TRACE=hour:steps` prints the pseudo-energy's parts after each of
+    /// `steps` steps from `hour` on.
     fn pseudo_energy_history_with(
         physics: &Physics,
         rest: &Solution3D,
         dt: f64,
         hours: &[f64],
         scheme: SspScheme,
-    ) -> (Vec<f64>, f64) {
+    ) -> (Vec<f64>, f64, Vec<f64>) {
         let (thin, between) = shore_elements(physics, rest);
         println!(
             "{} elements: {thin} with a thin column, {between} on the subcells without one",
@@ -4613,6 +4754,15 @@ mod tests {
         // The step of the largest rise, and how many steps rose by 1e-7
         let (mut rise_at, mut rises) = (0_usize, 0_usize);
         let mut history = Vec::with_capacity(hours.len());
+        let mut thin_history = Vec::with_capacity(hours.len());
+        let trace = std::env::var("DGRS_TRACE")
+            .ok()
+            .and_then(|spec| {
+                let (from, steps) = spec.split_once(':')?;
+                let first = (from.parse::<f64>().ok()? * 3600.0 / dt).round() as usize;
+                Some(first..first + steps.parse::<usize>().ok()?)
+            })
+            .unwrap_or(0..0);
         // DGRS_PROJECT_EVERY=s: every s seconds, the departure through the
         // pseudo-energy coordinates and the totals' deflation, as the
         // spectrum's map takes it at the start of every horizon (the thin
@@ -4646,6 +4796,25 @@ mod tests {
                 }
                 rises += usize::from(rise > 1e-7);
                 last = now;
+                if trace.contains(&n) {
+                    pack(&state, &mut packed);
+                    let raw: Vec<f64> = packed.iter().zip(&x0).map(|(a, b)| a - b).collect();
+                    let y = coords.energy_of(&raw);
+                    let n2 = rest.n_elements * rest.n_nodes;
+                    let field = n2 * rest.n_levels;
+                    let part = |range: std::ops::Range<usize>| {
+                        0.5 * y[range].iter().map(|y| y * y).sum::<f64>() / initial
+                    };
+                    println!(
+                        "trace {n}: shear {:.6e}, density {:.6e}, surface {:.6e}, barotropic \
+                         {:.6e}, sum {:.9e}",
+                        part(0..2 * field),
+                        part(2 * field..4 * field),
+                        part(4 * field..4 * field + n2),
+                        part(4 * field + n2..y.len()),
+                        now / initial
+                    );
+                }
             }
             // The largest departure of T in the thin columns and in the
             // others, and the largest speed in the others
@@ -4670,13 +4839,14 @@ mod tests {
                 last / initial
             );
             history.push(last / initial);
+            thin_history.push(thin_t);
         }
         println!(
             "largest rise over a step: {largest_rise:.2e} (step {rise_at}, {:.2} h; {rises} of \
              {n} steps rose by more than 1e-7)",
             rise_at as f64 * dt / 3600.0
         );
-        (history, largest_rise)
+        (history, largest_rise, thin_history)
     }
 
     /// Probe (TODO P1.3): [`pseudo_energy_history`] on the terrace fixture
@@ -4868,7 +5038,9 @@ mod tests {
     ///   take-back of step 3;
     /// - `DGRS_HEAD=1`: the mass flux's head
     ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 5 (32)
-    ///   leaves the subcell interfaces without it, bit 6 (64) the faces.
+    ///   leaves the subcell interfaces without it, bit 6 (64) the faces;
+    /// - `DGRS_THIN_HEIGHTS=1`: a thin column's interfaces at equal heights
+    ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
@@ -4920,6 +5092,12 @@ mod tests {
         // pressure's jump
         let physics = if asked("DGRS_HEAD").is_some_and(|h| h != 0.0) {
             physics.with_mass_flux_head(true)
+        } else {
+            physics
+        };
+        // DGRS_THIN_HEIGHTS=1: a thin column's interfaces at equal heights
+        let physics = if asked("DGRS_THIN_HEIGHTS").is_some_and(|h| h != 0.0) {
+            physics.with_thin_interfaces_at_heights(true)
         } else {
             physics
         };
@@ -5576,7 +5754,8 @@ mod tests {
             ),
         ] {
             let (physics, rest) = patch_physics(shore_patch(), None, options);
-            let (history, rise) = pseudo_energy_history_with(&physics, &rest, 30.0, &hours, scheme);
+            let (history, rise, _) =
+                pseudo_energy_history_with(&physics, &rest, 30.0, &hours, scheme);
             assert!(
                 history[1] < history[0] && rise <= 1e-9,
                 "{options:?}, {scheme:?}: the pseudo-energy went {history:?} of its start, \

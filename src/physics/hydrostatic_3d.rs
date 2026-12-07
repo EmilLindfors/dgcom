@@ -171,6 +171,9 @@ where
     /// How the baroclinic pressure gradient differences the columns (see
     /// [`Self::with_pressure_gradient`]).
     pub pressure_gradient: PressureGradientForm,
+    /// A column exchanges water with a thin column beside it at the thin
+    /// column's heights (see [`Self::with_thin_interfaces_at_heights`]).
+    pub thin_interfaces_at_heights: bool,
     /// A reference state whose pressure gradient is the constant-depth
     /// form's, if any (see [`Self::with_balanced_reference`]).
     pub balanced_reference: Option<Arc<BalancedReference>>,
@@ -637,6 +640,7 @@ where
             momentum_advection_form: MomentumAdvectionForm::default(),
             momentum_vertical_advection: VerticalAdvection::Centred,
             pressure_gradient: PressureGradientForm::default(),
+            thin_interfaces_at_heights: false,
             balanced_reference: None,
             turbulence_advection: Some(VerticalAdvection::LimitedAkima),
             bottom_drag: None,
@@ -751,6 +755,20 @@ where
     /// Whether [`Self::with_mass_flux_head`] is on.
     pub fn mass_flux_head(&self) -> bool {
         self.swe_physics.mass_flux_head.is_some()
+    }
+
+    /// A column that is not thin exchanges water with a thin column beside
+    /// it at the thin column's heights: through their subcell interface
+    /// its layers carry the flux over the height where the interface is
+    /// open, above the higher of the two beds, and `Ω` brings its deeper
+    /// water up to them ([`LayerTransport::thin_at_heights`]). Off by
+    /// default: every layer of both columns carries its share `Δσ_l`, which
+    /// passes the deep column's water of every depth through the thin
+    /// column's levels, with no force to answer what that does to the
+    /// stratification.
+    pub fn with_thin_interfaces_at_heights(mut self, on: bool) -> Self {
+        self.thin_interfaces_at_heights = on;
+        self
     }
 
     /// The reference stratification `profile`: a horizontally uniform
@@ -1933,6 +1951,7 @@ where
             // Pairs at equal heights: the tracers along the force's routes
             transport.equal_heights = self.pressure_gradient == PressureGradientForm::EqualHeights
                 && self.active_reference().is_some();
+            transport.thin_at_heights = self.thin_interfaces_at_heights;
             transport.compute(
                 state,
                 Some(barotropic),

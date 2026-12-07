@@ -959,6 +959,17 @@ pub struct LayerTransport {
     /// (`[element][node]`); empty without.
     pub heights: Vec<f64>,
     pub beds: Vec<f64>,
+    /// A column that is not thin exchanges water with a thin column beside
+    /// it (through their subcell interface) at the thin column's heights:
+    /// its layers carry the interface's flux where the interface is open,
+    /// above the higher of the two beds ([`open_height_share`]), not each
+    /// its share `Δσ_l`. `Ω` then brings the deeper column's water up to
+    /// those layers, and the tracers and the momentum cross between the
+    /// layers of the two columns that lie at one height
+    /// ([`thin_interface_exchange`]). Off: the shares `Δσ_l` on both sides,
+    /// which pass the deeper column's water of every depth into the thin
+    /// one's levels and back, level by level.
+    pub thin_at_heights: bool,
     /// The elements of a [`Self::compute`] on a list and their neighbours.
     neighbourhood: Neighbourhood,
 }
@@ -986,6 +997,7 @@ impl LayerTransport {
             equal_heights: false,
             heights: Vec::new(),
             beds: Vec::new(),
+            thin_at_heights: false,
             neighbourhood: Neighbourhood::default(),
         }
     }
@@ -1070,9 +1082,11 @@ impl LayerTransport {
             equal_heights,
             heights,
             beds,
+            thin_at_heights,
             ..
         } = self;
         let metric = *metric;
+        let thin_at_heights = *thin_at_heights;
         // The routes' heights (`crate::solver::rhs::routes`)
         if *equal_heights {
             let sigma_rho = sigma.sigma_rho();
@@ -1235,6 +1249,7 @@ impl LayerTransport {
 
         // 2b. Subcell interface fluxes of the subcell elements: each layer's
         // share of the barotropic flux, none between a column and a thin one
+        let open_levels = sigma.sigma_w();
         for_each_block(
             elements,
             [&mut layer_subcell[..]],
@@ -1281,10 +1296,30 @@ impl LayerTransport {
                                 None if thin(ia) || thin(ib) => 0.0,
                                 None => 0.5 * (column(ia) + column(ib)),
                             };
-                            for (flux, &ds) in
-                                sub_k[slot * nl..(slot + 1) * nl].iter_mut().zip(d_sigma)
-                            {
-                                *flux = ds * bar;
+                            let fluxes = &mut sub_k[slot * nl..(slot + 1) * nl];
+                            // Beside a thin column at equal heights: the
+                            // fluxes of the column that is not thin, over
+                            // the open height (the thin column's are its
+                            // shares Δσ_l of their sum)
+                            let deep = match (thin(ia), thin(ib)) {
+                                (true, false) if thin_at_heights => Some((ib, ia)),
+                                (false, true) if thin_at_heights => Some((ia, ib)),
+                                _ => None,
+                            };
+                            match deep {
+                                Some((deep, other)) => {
+                                    let (eta, bed) = (state.eta.data[deep], bathymetry.data[deep]);
+                                    let open = eta - bed.max(bathymetry.data[other]);
+                                    let fraction = open / (eta - bed);
+                                    for (l, flux) in fluxes.iter_mut().enumerate() {
+                                        *flux = bar * open_height_share(open_levels, l, fraction);
+                                    }
+                                }
+                                None => {
+                                    for (flux, &ds) in fluxes.iter_mut().zip(d_sigma) {
+                                        *flux = ds * bar;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1337,6 +1372,18 @@ impl LayerTransport {
                         subcell_divergence_element(ops, geom, k, hu, hv, sub, face, layer_div);
                         for (i, &d) in layer_div.iter().enumerate() {
                             div[i * nl + l] = d;
+                        }
+                    }
+                    // A thin column's levels take their shares of its
+                    // divergence: its interfaces to the columns that are not
+                    // thin hold the other side's fluxes
+                    if thin_at_heights {
+                        for i in (0..nn).filter(|&i| thin(k * nn + i)) {
+                            let div = &mut div[i * nl..(i + 1) * nl];
+                            let total: f64 = div.iter().sum();
+                            for (d, &ds) in div.iter_mut().zip(d_sigma) {
+                                *d = ds * total;
+                            }
                         }
                     }
                 } else {
@@ -1431,6 +1478,7 @@ impl LayerTransport {
             } else {
                 &[]
             },
+            thin_at_heights: self.thin_at_heights,
         }
     }
 
@@ -2134,6 +2182,17 @@ fn advect_fields<const N: usize>(
                         }
                     }
                 }
+                if transport.subcell_element && transport.thin_at_heights {
+                    thin_interface_exchange(
+                        ops,
+                        geom,
+                        k,
+                        transport,
+                        fields.map(|(tracer, ..)| tracer),
+                        InterfaceValue::DonorBesideThin,
+                        &mut rhs_k,
+                    );
+                }
             }
 
             let ends_from_neighbours = cells == Cells::WPoints;
@@ -2763,6 +2822,10 @@ pub fn apply_momentum_transport_3d(
                         }
                     }
                 }
+                if transport.subcell_element && transport.thin_at_heights {
+                    let interface = InterfaceValue::Central;
+                    thin_interface_exchange(ops, geom, k, transport, [u, v], interface, &mut rhs_k);
+                }
             }
             for (rhs_k, field) in rhs_k.iter_mut().zip([u, v]) {
                 subtract_vertical_flux(
@@ -2800,6 +2863,8 @@ struct ElementTransport<'a> {
     /// the layer centres, `[node][level]`, and the beds, `[node]`
     heights: &'a [f64],
     beds: &'a [f64],
+    /// [`LayerTransport::thin_at_heights`]
+    thin_at_heights: bool,
 }
 
 /// One element's w-cells of a [`LayerTransport`]
@@ -2889,6 +2954,7 @@ impl WCellBlock {
             // The w-cells are not routed
             heights: &[],
             beds: &[],
+            thin_at_heights: element.thin_at_heights,
         }
     }
 }
@@ -2924,6 +2990,110 @@ enum InterfaceValue {
     /// one between two columns that are not thin (the tracers and the
     /// turbulence).
     DonorBesideThin,
+}
+
+/// The share of a flux through the top `fraction` of a column's depth
+/// that its layer `l` carries: the layer's thickness within that height
+/// over the height (`sigma_w`: the σ-surfaces, bed first). All of it in the
+/// top layer where the height is round-off or less.
+#[inline]
+fn open_height_share(sigma_w: &[f64], l: usize, fraction: f64) -> f64 {
+    // (the negation: a NaN is no height either)
+    if !(fraction > 1e-12) {
+        return if l + 2 == sigma_w.len() { 1.0 } else { 0.0 };
+    }
+    let fraction = fraction.min(1.0);
+    ((sigma_w[l + 1] - sigma_w[l].max(-fraction)) / fraction).max(0.0)
+}
+
+/// The exchange of `fields` (layout of [`Solution3D`]) through the subcell
+/// interfaces of the subcell element `k` between a thin column and one
+/// that is not, with [`LayerTransport::thin_at_heights`]: its divergence,
+/// subtracted from `rhs` (the element's blocks, `[node][level]`).
+///
+/// Such an interface is open above the higher of the two beds: over the
+/// thin column's whole depth and the top of the other's. The thin
+/// column's cells carry their shares `Δσ_l` of the interface's flux, the
+/// other column's cells carry it where they lie in the open height
+/// ([`LayerTransport::subcell`] holds their side), and both divide the
+/// one flux in order from the bed of the open height up. Where a cell of
+/// one column and a cell of the other overlap in that order, which is in
+/// the height they share, the overlap is the flux between the two, with
+/// `interface`'s value: the donor's for a tracer, so that a thin column's
+/// cell is still a finite volume with the donor's value on every flux
+/// (see the module docs), and the mean of the two for the momentum.
+fn thin_interface_exchange<const N: usize>(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    transport: &ElementTransport,
+    fields: [&[f64]; N],
+    interface: InterfaceValue,
+    rhs: &mut [&mut [f64]; N],
+) {
+    let (n1, nn, nl) = (ops.n_1d, ops.n_nodes, transport.n_levels);
+    let w = &ops.weights_1d;
+    for dir in 0..2 {
+        for line in 0..n1 {
+            for a in 0..n1 - 1 {
+                let (ia, ib) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                if transport.thin[ia] == transport.thin[ib] {
+                    continue;
+                }
+                let slot = subcell_slot(n1, dir, line, a);
+                let deep = &transport.subcell[slot * nl..(slot + 1) * nl];
+                let total: f64 = deep.iter().sum();
+                if total == 0.0 {
+                    continue;
+                }
+                // The interface's flux leaves node a's cells for node a + 1's
+                let (out_a, in_b) = (
+                    geom.jacobian_inv(k, ia) / w[a],
+                    geom.jacobian_inv(k, ib) / w[a + 1],
+                );
+                let thin_is_a = transport.thin[ia];
+                let size = total.abs();
+                // The cell of the column that is not thin, the thin
+                // column's, and what is left of each one's flux
+                let (mut t, mut l) = (0, 0);
+                let (mut left_deep, mut left_thin) = (deep[0].abs(), transport.d_sigma[0] * size);
+                loop {
+                    let moved = left_deep.min(left_thin);
+                    if moved > 0.0 {
+                        let (la, lb) = if thin_is_a { (l, t) } else { (t, l) };
+                        let flux = moved.copysign(total);
+                        for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
+                            let at_a = field[(k * nn + ia) * nl + la];
+                            let at_b = field[(k * nn + ib) * nl + lb];
+                            let value = match interface {
+                                InterfaceValue::DonorBesideThin if flux >= 0.0 => at_a,
+                                InterfaceValue::DonorBesideThin => at_b,
+                                InterfaceValue::Central => 0.5 * (at_a + at_b),
+                            };
+                            rhs[ia * nl + la] -= out_a * flux * value;
+                            rhs[ib * nl + lb] += in_b * flux * value;
+                        }
+                    }
+                    left_deep -= moved;
+                    left_thin -= moved;
+                    if left_deep <= 0.0 {
+                        t += 1;
+                        if t == nl {
+                            break;
+                        }
+                        left_deep = deep[t].abs();
+                    }
+                    if left_thin <= 0.0 {
+                        l += 1;
+                        if l == nl {
+                            break;
+                        }
+                        left_thin = transport.d_sigma[l] * size;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether [`LayerContext::flux_divergence_levels`] takes the element of
@@ -3018,7 +3188,11 @@ impl LayerContext<'_> {
                         let flux = transport.subcell[slot * nl + l];
                         let (ia, ib) =
                             (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
-                        sub[slot] = if donor && (transport.thin[ia] || transport.thin[ib]) {
+                        let (thin_a, thin_b) = (transport.thin[ia], transport.thin[ib]);
+                        sub[slot] = if transport.thin_at_heights && thin_a != thin_b {
+                            // Every level at once: `thin_interface_exchange`
+                            0.0
+                        } else if donor && (thin_a || thin_b) {
                             flux * if flux >= 0.0 { phi[ia] } else { phi[ib] }
                         } else {
                             flux * 0.5 * (phi[ia] + phi[ib])
