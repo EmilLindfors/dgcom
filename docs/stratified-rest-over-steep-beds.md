@@ -666,7 +666,9 @@ the cliff slice. What would give the step back is a force and an advection
 that do not act along the levels at all (pairs by depth, below), not a
 weight: scaling the pair's term of the force by a factor below one, with its
 adjoint, keeps the skew structure but leaves a uniform anomaly `ρ′` with a
-force `g ρ′ Δz/ρ₀` along every sloping level.
+force `g ρ′ Δz/ρ₀` along every sloping level. The pairs' routes do give it
+back (2026-12-07, off by default; "Pairs at equal heights" below): the
+cliff slice steps at advection's 111 s with them.
 
 ### Where the proof stops
 
@@ -693,7 +695,10 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   bounds the jump that is treated so, not its rate, and the step's bound has
   no velocity in it: by the same estimate as for `B`, the rate over the
   bound's `ω` is about `u N ρ₀/(2 g Δρ̄)`, 0.7 at 0.3 m/s on the cliff. No
-  gate runs a tide over an unsmoothed straddle. And only the reference, with
+  gate runs a tide over an unsmoothed straddle (a seiche since 2026-12-07,
+  with the scheme at equal heights:
+  `a_seiche_over_a_steep_shore_keeps_its_tracers_in_range`). And only the
+  reference, with
   or without a uniform offset, is held at rest: another stratification that
   is at rest in the ocean (a layer 0.5 °C warmer above 15 m) reaches
   2.6e-2 m/s over the cliff and 1.2e-2 m/s on the smoothed terrace within
@@ -721,7 +726,10 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   share (2 to 4 °C with the runs' limiter, 2 to 9 °C with no reference at
   all). The reference cures the σ form for itself and its displacements;
   water that is neither, over a bed that is not smoothed, keeps the σ
-  form's error of its anomaly (TODO P1.3).
+  form's error of its anomaly (TODO P1.3). **The pairs at equal heights
+  (2026-12-07, off by default) take that error out of the fully wet
+  elements**: the section "Pairs at equal heights" below has the scheme,
+  its argument and what it leaves.
 - **The layers' rise at the centre.** Step 4 pairs the layers' rise with the
   reference's gradient over the layer, `Γ (1 + σ) ∂η/∂t`, as the tangent and
   the potential energy's weight take it. The model's reference is taken at
@@ -768,14 +776,22 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   on, what is left without a partner there is the dissipative part of the
   mass flux moving the stratification against the anomaly's own pressure
   difference (bounded, not signed; the same at the faces, where it moves no
-  reference along a level but lifts the layers), and:
+  reference along a level but lifts the layers; at the faces a square since
+  2026-12-07 with `Hydrostatic3D::with_mass_flux_head`, off by default:
+  over a cliff with the pairs at equal heights the rest state grew on it.
+  On the subcell interfaces the same head was built, measured and taken
+  out, and the term stays as it is here: "Pairs at equal heights" below),
+  and:
   - an interface to a thin column, which the 2D kernel moves water through
     and the scheme leaves outside (no tangent, no force). With the switch
     on, this is where the rest state still grows, slowly, wherever a thin
     column holds water beside deep ones (measured 2026-11-29, below): the
     2926 fixture at thin depths of 1.2 m and above, where the 1.1 m column
     in the middle of an element of 19 to 44 m columns becomes thin, and the
-    slice of 0.5 m columns beside 150 m at a thin depth of 1 m;
+    slice of 0.5 m columns beside 150 m at a thin depth of 1 m (closed
+    2026-12-07 behind `Hydrostatic3D::with_thin_interfaces_at_heights`, off
+    by default: the exchange at the thin column's heights, "Pairs at equal
+    heights" below);
   - (closed 2026-11-29) an element whose shallowest column lies between
     the thin depth and twice it: since 2026-11-27 its layers move on the
     subcells (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`), but the force took the
@@ -803,11 +819,20 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   below `|ω|Δt = √3`), the barotropic pass is filtered and its slow forcing
   extrapolated by AB3. No proof; the step maps below contract, at steps
   within the bound of the section above. Above it the rest state blows up
-  within the hour (the cliff at 72 s).
+  within the hour (the cliff at 72 s). Over hundreds of hours the volume,
+  the heat and the salt drift by the round-off of SSP-RK3's last
+  combination, whose weights sum to `1 − 2⁻⁵⁴`; the pseudo-energy about a
+  fixed rest state counts that as a departure and rises on it from about
+  800 h on one slice ("Pairs at equal heights", "After hundreds of hours").
 - **The implicit part of the vertical advection** (above an outflow Courant
   number of 0.4) is upwind in the full tracer, as before. It is zero at rest.
 - **Limiters, mixing.** A limiter or a diffusion changes the tracers at rest
   only if it acts on the reference itself; give the limiter the same profile.
+  Under flow over a straddle, and for water that is not the reference, a
+  layer's mean in an element is no water's value at any height and the
+  limiter itself takes the tracers out of range (1.6 to 5 °C on the 2926
+  patch): `TracerLimiter3DConfig::with_columns_at_heights` (2026-12-07, off
+  by default; "Pairs at equal heights").
   GLS mixing changes the stratification, and the state then drifts from the
   reference (see the first item).
 - **An element switching between the pairs and the subcells** within a step
@@ -836,7 +861,10 @@ force `g ρ′ Δz/ρ₀` along every sloping level.
   column, and a deep layer beside a shallow column has no partner), the mode
   splitter's shares and the 2D/3D identity with it. Not needed for rest; it
   would also remove the σ form's error of the anomalies that are not a
-  displacement (Parked, P1.3).
+  displacement (Parked, P1.3). (2026-11-30, 2026-12-07: it need not replace
+  the graph. A pair's flux taken by a route of hops at equal heights and
+  climbs within the columns leaves every node's net volume, the shares and
+  the identity as they are: "Pairs at equal heights" below.)
 - **The redistribution with other weights.** Taking the element's error back
   in proportion to each tracer's own gradient makes the force's partner
   divide by `Γ` (stiff where `T` and `S` compensate in density). In
@@ -1191,7 +1219,11 @@ columns the rest state still grows with the switch on, slowly:
 
 Both need the dissipative mass flux on the subcell interfaces, the factor
 of the term above that has no sign, so the total-pressure jump is the
-first thing to try; that it cures either is not shown. Step 5's force
+first thing to try; that it cures either is not shown. (Tried 2026-12-07:
+alone it makes the slice grow twenty times faster. Both are closed by the
+exchange at the thin column's heights instead, and the total-pressure jump
+is kept at the element faces only: "Pairs at equal heights" below, pieces
+2 and 3.) Step 5's force
 helps on the fixture and hurts on the slice. And one thing is not
 understood: on the fixture at 1.5 and 2 m the pseudo-energy of a random
 departure of the same size (1e-6) does not grow at the map's rate. At
@@ -1408,6 +1440,463 @@ tails' chords above the floor, in the middle of `s`. Not seen in T. And the
 states that are not the reference keep the σ form's error of their anomaly
 (above): that, not the share, is what still blocks dropping the bed's
 smoothing for 3D.
+
+### Pairs at equal heights (2026-11-30, 2026-12-07)
+
+The reference cures the σ form for itself and its displacements. Other
+water keeps the σ form's error of its anomaly, because the pairs along a
+σ-level difference the stratification across all the height the level spans
+in the element ("Where the proof stops", the first item): on the 2926
+patch, not smoothed, uniform water under the stratified reference ran its
+layers at 0.3 to 1.4 m/s from rest, and half the reference's stratification
+left its range by 1.2 to 16 °C at rest. That is why the 3D bed is smoothed
+(`[bathymetry.slopes_3d]`).
+
+The scheme at equal heights takes the pairs' fluxes between nodes at nearly
+one height instead. It has four pieces, each behind its own switch of
+`Hydrostatic3D` and all of them behind `with_equal_heights` (a case file's
+`[three_d] equal_heights`, `froya_real_data debug_3d=heights`): the routes,
+the mass flux's head, a thin column's interfaces at equal heights and the
+limiter's columns at equal heights. All are off by default and on the CPU
+alone; a bed with shores that is not smoothed needs the first-order shore
+flux of the section above as well.
+
+**1. The routes** (`PressureGradientForm::EqualHeights`,
+`src/solver/rhs/routes.rs`). The split form moves a layer's volume along the
+pair `(a, l) → (b, l)` of an element's nodes on one level. A route takes the
+same volume through edges that each join two heights at most a layer apart:
+half of it climbs column `a` from level `l` to the height of `(b, l)` and
+hops across there, from the two levels of `a` around that height (by their
+linear weights); the other half hops across at the height of `(a, l)`, to
+the two levels of `b` around it, and climbs column `b` to level `l`. A route
+is taken only where the column it climbs holds water at the other end's
+height; where one does not (the other end lies below its bed) the other
+route takes all of the flux, and one of the two always can. The faces and a
+shore element's subcell interfaces keep their direct edges.
+
+The net volume of every node is the direct edge's. So the layers'
+continuity, `Ω`, the mode splitter's shares and the identity between the
+layers' fluxes and the 2D flux are what they were: a route changes where the
+water passes on its way, and so what stratification it meets. Every edge of
+a route, hop or climb, is then treated as the scheme treats an edge: the
+tracers' conservative central value, the reference's tangent at both ends
+with the share `θ`, the trapezoid of the anomaly in the force. The force of
+a route telescopes through each column's own pressures to differences
+between nodes at nearly one height,
+
+```text
+    Δp_l = s_a Σ_t w_t Δp^σ(a_t, b_l) + s_b Σ_t w_t Δp^σ(a_l, b_t),
+```
+
+(`s` the two routes' shares, `w_t` the bracket's weights, `Δp^σ` the
+σ-pairs' difference): Stelling & van Kester's (1994) difference at constant
+depth with piecewise-linear profiles, with its adjoint in the transport,
+which theirs did not have. Without a reference there is nothing to route:
+`EqualHeights` then runs the σ-pairs, bit for bit
+(`the_pairs_at_equal_heights_without_a_reference_are_the_sigma_pairs`).
+
+*The exchange is exact with the routes.* The statement above ("The
+statement and its proof") is a sum over edges, and holds for each edge by
+the pairing of its tangent with its trapezoid. The routes add edges and
+change no edge's treatment, so the exchange between the pseudo-energy's
+potential and kinetic parts is exact with them, whatever the bed:
+`the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly`
+runs every case in both forms and asks 1e-11 of the terms' magnitudes of
+each (distorted elements, both metric forms, the depth-mean term, a shore
+element).
+
+*The force's accuracy.* Water at rest that is not the reference has no
+force. The scheme makes one from two trapezoid rules on the anomaly `ρ′(z)`,
+each erring by `Δz³ ρ′_zz / 12` over an interval `Δz` of height. In the
+columns, between the layers' centres, both forms have the same error:
+`g s h_z Δσ [ρ′_z] / (6 ρ₀)` over a bed of slope `s` (`h_z` the layer
+thickness). Along the edges the direct pair's `Δz` is the level's rise
+between its two nodes, `s Δx`: a force error of `g s³ Δx² ρ′_zz / (12 ρ₀)`,
+which more levels do not reduce. A route's hops are a layer apart at most:
+`g s h_z² ρ′_zz / (12 ρ₀)` at most, second order in the layer thickness
+whatever the elements. Measured
+(`the_routes_force_at_rest_converges_with_the_levels`: a ridge of slope 0.16
+between 20 and 120 m of water, a thermocline as reference and an excess of
+`2 e^{z/40}` °C in the water; the largest force, m/s²):
+
+| | 8 levels | 16 | 32 | 64 |
+|---|---|---|---|---|
+| routes, 4 elements | 9.41e-6 | 2.24e-6 | 6.22e-7 | 1.57e-7 |
+| σ-pairs, 4 elements | 1.35e-5 | 1.41e-5 | 1.44e-5 | 1.46e-5 |
+
+The routes fall 4.2, 3.6 and 4.0 times per doubling of the levels; the
+σ-pairs do not fall. With 16 levels on 2 / 4 / 8 / 16 elements the routes
+give 1.08e-6 / 2.24e-6 / 6.41e-6 / 6.58e-6 and the σ-pairs 2.81e-5 /
+1.41e-5 / 6.40e-6 / 6.58e-6: where the elements resolve the bed's rise
+within a layer the two forms meet, at the columns' own error.
+
+**2. The mass flux's head** (`Hydrostatic3D::with_mass_flux_head`,
+`src/solver/rhs/mass_flux_head.rs`). With the routes alone the rest state
+grew over an idealised cliff: the 15 → 300 m slice by 1.0172 per hour
+(e-folding 58.6 h, a basin-scale internal wave of 87 min period fed at the
+cliff), the 150 → 0.5 m slice by 1.0067. The exchange is exact there too,
+so the source is outside the identity. One switch at a time (the step, the
+vertical diffusion, the viscosity, Coriolis, step 3's take-back, the
+vertical scheme, the share, the layers on shares of the central 2D flux)
+left the growth as it was; without the dissipative part of the 2D kernel's
+mass flux at the element faces it was gone (N = 0.03 s⁻¹: 1.0796 per hour
+with it, 0.9982 without).
+
+That part is the term this document had left "bounded, not signed". The 2D
+kernel's face flux is the central one less `½ c δh*` (`c = √(g h*)`), and
+the layers carry shares `Δσ_l` of all of it. The identity is linear in the
+transport, so it gives the rate for a flux `F` that no velocity carries,
+from column a to column b through a face node of weight `w`:
+
+```text
+    dE/dt = ρ₀ g w F (δη + π),      π = (1/ρ₀) Σ_l Δσ_l Δp_l ,
+```
+
+the free surface's potential energy and the work of lifting the stratified
+columns; `π` is the depth mean of the baroclinic pressure differences the
+force takes at that face node (per `g`), a head in metres of water. With
+`F = −½ c δη` the rate is `−½ ρ₀ g w c δη (δη + π)`: no square, and of
+either sign where the free surface answers the stratification's pressure,
+as it does in an internal wave (`δη ≈ −π`). With σ-pairs no fixture grew on
+it. With the routes the cliff's deep nodes feel the upper columns' pressure
+through all the depth they route to those columns' heights, a depth-mean
+force that the free surface answers at the element's faces in step with
+`π`, and the cliff grew. (That reading of why the routes meet the term
+where the σ-pairs did not is from the mode's shape, 53 % of its norm in the
+cliff's element; the term itself, and that it is what feeds the mode, are
+derived and measured.)
+
+The cure makes the mass flux dissipate the jump of the whole depth-mean
+pressure. The pressure gradient writes `π` at every interior face node at
+the slow state of each step, a by-product of its face terms: the two sides
+of a face are two columns at one place, and `π` is the jump of their
+depth-mean pressures at equal heights. The barotropic pass's face flux
+takes `δh* + π` as the jump of its mass dissipation
+(`hll_flux_face_aligned_headed`):
+
+```text
+    F̂_h = central − ½ c (δh* + π)    ⇒    dE/dt = −½ ρ₀ g w c (δη + π)² ≤ 0 .
+```
+
+The headed flux is kept between HLL's two one-sided fluxes (the left side's
+water leaving at the right-going speed, the right side's at the left-going
+one), which the flux without a head lies between and which is all that the
+depths' positivity asks of it (Einfeldt et al. 1991): the same step keeps
+the depths positive, and a dry side gives nothing. Where that bound cuts
+the head, which about rest is where `|δh* + π|` exceeds the giving side's
+depth at the face (a side nearly dry), a share `λ < 1` of it is left and
+the rate is `−½ ρ₀ g w c (δη + λπ)(δη + π)`, at most
+`⅛ ρ₀ g w c (1 − λ)² π²`. At rest in the reference `π = 0` and the flux is
+the 2D kernel's. A 2D run has no head and takes the kernel it took; so does
+a 3D run with the switch off.
+
+Gate: `the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff` (the
+cliff under N = 0.03 s⁻¹, 48 h seeded: with the routes alone the
+pseudo-energy turns, 0.2441 at 36 h and 0.2459 at 48 h, rising over 857 of
+4800 steps; with the head 0.2271 and 0.2126 and no step rising).
+
+*Not on a shore element's own interfaces.* The same term is there, between
+two columns of a shore element that are not thin (the section above:
+`−½ w |m| c ρ₀ g Δη (Δη + 𝒫/ρ₀)`), and the head was first built there too,
+from step 5's depth-mean term. It was taken out again, on three
+measurements. Without piece 3 it made the thin column's slice grow twenty
+times faster (15.8 of its start at 1000 h against 0.80; the faces' head
+alone 0.83): what grows there is fed through the thin column's interface,
+which no head reaches. With piece 3 it was neutral at rest: the slice at
+1000 h 0.13883 with it and 0.13884 without, the 2926 patch at 300 h 0.2100
+and 0.2104 (thin depth 1 m), 0.2140 and 0.2147 (1.5 m). And under flow it
+moved water that is not the reference: the pressure differences on those
+interfaces are taken along the levels between columns of different depths,
+exact for the reference and no more, so for other water the head holds the
+σ form's error as a head of water, and the mass flux answers it. A seiche
+at half the reference's stratification over the 2926 patch left its range
+in one shore element's column an hour earlier with it (1.2e-2 °C at two
+hours against 4.4e-5, with the limiter; "Where this stops"). So a shore
+element's own interfaces keep the term as it was, bounded and without a
+sign. A head there belongs with pressure differences at equal heights on
+those interfaces, which is the open item below.
+
+**3. A thin column's interfaces at equal heights**
+(`Hydrostatic3D::with_thin_interfaces_at_heights`,
+`LayerTransport::thin_at_heights`). The third item of the section above's
+"what is left": through the subcell interface between a column `b` that is
+not thin and a thin column `c`, every layer of both carried its share
+`Δσ_l F̂` of the 2D flux, with the donor's value, no tangent and no force.
+`c`'s level `l` then holds `b`'s water of level `l`: bed water of a 75 m
+column in the bottom of a 0.5 m one, and on the way back surface water in
+`b`'s bed layer. For the pseudo-energy (linearised, `c` not weighed):
+flowing out, `b` is squeezed uniformly and its anomaly does the work
+`w F̂ p̄′_b`; flowing in, the chord adds
+`−g w |F̂| Σ_l Δσ_l ρ′_b,l (ρ̄_c,l − ρ̄_b,l)/Γ_b,l`, the lift of the anomaly
+through the height between the two columns' levels. For a linear
+stratification and `D_c ≪ D_b` the total is `w F̂` times the anomaly's
+pressure at `b`'s *bed*, and nothing answers it. That is the slice of 0.5 m
+columns beside 150 m at a thin depth of 1 m: 0.80 of its start at 1000 h
+and rising (e-folding ≈ 300 h), with the thin columns' water drifting all
+the way.
+
+The interface is open above the higher of the two beds: over `c`'s whole
+depth and the top `h*` of `b`. With the switch, `c`'s layers carry their
+shares `Δσ_l` as before, and `b`'s layers carry the flux where they lie in
+the open height, each its thickness within it over `h*`
+(`open_height_share`). The layers still sum to the 2D flux node by node.
+`Ω` in `b` follows from continuity: below the open height it is
+`(1 + σ) F̂ w/m_b`, the rate at which the σ-surface itself moves through the
+water as the column's depth changes, so the water of `b` below the open
+height stays where it is. The tracers (the donor's value) and the momentum
+(the mean) cross between the layers of the two columns that overlap in the
+open height, in order from its bed up (`thin_interface_exchange`): a thin
+column's cell is still a finite volume with the donor's value on every
+flux, so the range argument of `transport_3d`'s module docs and the merged
+cells stand as they were. What is left of the unsigned term is the
+anomaly's pressure within the top `h*` of `b` (the share `h*/D_b` of the
+bed's: 1/150 on the slice) and the reference's chord between the centres of
+layers that overlap (less than a layer of `b` within `h*`).
+
+(What the section above named as the first thing to try for this slice, the
+total-pressure jump on the shore element's other interfaces, is piece 2's
+head there, and a negative result: above.)
+
+Gates: `a_thin_column_beside_a_deep_one_keeps_its_water_at_rest` (6 h: the
+thin columns' largest `δT` 5.8e-7 °C before, 3.9e-11 with the switch) and
+the ignored `a_thin_column_beside_a_deep_one_holds_at_rest_for_a_thousand_hours`.
+
+**4. The limiter's columns at equal heights**
+(`TracerLimiter3DConfig::with_columns_at_heights`). No scheme with central
+values keeps a tracer's range under flow without a limiter, and the runs'
+limiter (Kuzmin's, among an element's nodes on a level) bounds a node by
+its layer's mean in the element and its neighbours'. Over a straddle a
+layer's mean is no water's value at any height (level 7 of an element from
+2 m to 80 m of water lies at 0.4 m in one corner and at 20 m in another):
+the limiter moved mixed-layer nodes towards the mean of nodes in the
+pycnocline, and it, not the advection, took mixed and half-stratified water
+out of range on the 2926 patch (1.6 to 5 °C for water of one temperature,
+which the scheme without a limiter keeps to 8e-12). With the switch a
+node's bounds are what its element's columns hold at the node's own height:
+each column's two cells around that height, their departures from the
+reference interpolated linearly and kept between the two cells' own values.
+The layer's inventory is kept by leaving part of the nodes' own departures
+within their bounds, never by a shift of every node of the layer. Only the
+levels of an element that rise across it by more than the thinnest of their
+layers are taken so (`STEEP_LEVEL`, the hydrostatic consistency number
+above one, Haney 1991); the others keep the layers' means, so over a flat
+bed the limiter is the one without the switch, bit for bit
+(`the_limiter_at_heights_is_the_layers_limiter_over_a_flat_bed`). That
+criterion is from a failure: with every level at equal heights a lock
+exchange over a flat bed left its range by 1.4e-5 °C (6e-13 with the
+layers' means) and an estuary's salinity by 2.1e-5, because the columns at
+equal heights leave what the bounds cannot hold where the scheme put it and
+the layers' means scale every node within them. Its price is on the levels
+that keep the layers' means: water unlike the reference is limited there
+through the reference's change over the level's rise, up to a layer of it
+(uniform water in the 2926 patch's seiche: 4.1e-6 °C out of its range at
+one and two hours, round-off with every level at equal heights).
+
+**What the argument covers.** Linearised about rest in the reference and
+continuous in time, the pseudo-energy's rate with the four pieces and the
+first-order shore flux is the sum of:
+
+- the layers' central fluxes against the force: zero, edge by edge, the
+  routes' edges included (the identity);
+- the part of the 2D mass flux that no velocity carries, at the faces:
+  `−½ ρ₀ g w c (δη + π)²` per node, except where the positivity bound cuts
+  the head (above);
+- the same part on a shore element's own interfaces between two columns
+  that are not thin: `−½ w |m| c ρ₀ g Δη (Δη + 𝒫/ρ₀)` as the section above
+  left it, bounded, with no sign;
+- a thin column's interface: the two bounded terms of piece 3, with no
+  sign;
+- the dissipation of the momentum's Riemann fluxes, of the upwind face
+  values and of the mixing: signed.
+
+So the rest state over a bed that is not smoothed is neutral or damped by
+construction in the fully wet elements and at every face. What has no sign
+is confined to the shore elements' own interfaces: between two columns that
+are not thin as it was before this section, and at a thin column that holds
+water bounded by the interface's depth over the neighbour's. Time is not
+covered: the barotropic pass and the 3D stages are split, the head is held
+over the pass, and the proof is for neither. The runs below are what stands
+for that.
+
+**The step.** Every edge of a route is an edge as the direct one is, so the
+frequency of the reference's waves along the routes is the largest singular
+value of the same kind of `B` as in "The frequency along sloping levels":
+an edge from the cell `p` to the cell `q`, `z_q − z_p` apart, carrying the
+share `s` of the level-`l` half flux `h`, adds
+`n_c (z_q − z_p) s h √Δσ_l / √(m_c D_c Δσ_c)` at each end `c`
+(`baroclinic::route_frequency_of`, by power iteration as for the pairs;
+`the_route_frequency_is_the_routes_operators` holds it within 1 % of the
+operator assembled from the kernels, 0.9907 to 1.0000 of it). A hop's
+heights differ by less than a layer where the direct edge's differ by the
+level's rise, but every level's climb displaces the cells it passes: in
+gentle elements the routes' frequency is 0.95 to 1.21 of the pairs', in
+steep ones under a thermocline 0.27 to 0.36, and on the 15 → 300 m cliff
+0.068 (0.0022167 against 0.032380 1/s). `Hydrostatic3D::sloping_level_step`
+takes it with `EqualHeights`, with the same margin.
+
+| the model's step at rest | σ-pairs | the scheme at equal heights |
+|---|---|---|
+| 15 → 300 m cliff, SSP-RK3 | 45.47 s (sloping levels) | 111.23 s (advection and internal waves; the sloping levels allow 664.16 s) |
+| ... SSP-RK(4,3) | 56.60 s (sloping levels) | 111.23 s (advection; the sloping levels allow 826.79 s) |
+| 2926 patch, SSP-RK3 at the runs' Courant number 2 | 64.69 s (advection; sloping levels 81.31 s) | 64.69 s (advection; sloping levels 101.84 s) |
+| ... SSP-RK(4,3) at the runs' Courant number 4 | 101.21 s (sloping levels) | 116.71 s (sloping levels; advection 129.37 s) |
+
+The cliff holds at its 111.23 s for 6 h with both schemes (1.2e-12 and
+9.3e-13 m/s; gate
+`the_models_step_with_the_routes_is_advections_and_holds_the_reference_over_a_cliff`).
+Beyond the model's step (`probe_sloping_level_step`, 6 h from round-off):
+the rest state stays at 1.4e-12 m/s or less up to 469 s (SSP-RK3) and 584 s
+(SSP-RK(4,3)), 0.6 of the routes' own reach, is at 1.9e-8 and 3.8e-9 m/s at
+0.8 of it and is lost at the reach (3.6e-2 and 4.2e-2 m/s). Seeded, a flat
+channel of 300 m, with no sloping level in it, turns between the same steps
+(SSP-RK3; pseudo-energy at 6 h, cliff with the routes / flat channel:
+0.397 / 0.521 at 469 s, 9.5 / 18 at 547 s, 1.3e9 / 2.3e9 at 625 s): beyond
+the model's step the limit is the internal waves' of the flat water beside
+the cliff, not the routes'.
+
+**Measured at rest** (the slices of "Measurements": a step of the bed
+inside one 1 km P2 element of an 8 km channel, 20 levels, the summer
+pycnocline, not smoothed; hour map at 100 Krylov vectors, pseudo-energy of
+a 1e-6 random departure in 36 s steps):
+
+| | hour map: leading \|μ\| (largest growth of the norm) | pseudo-energy at 96 / 192 / 300 / 400 h |
+|---|---|---|
+| 15 → 300 m, σ-pairs | 0.999075 (0.999713) | 0.2035 / 0.1835 / 0.1747 / 0.1705 |
+| 15 → 300 m, routes | **1.017198** (1.042543) | 0.2327 / 1.0996 / 71.27 / 4032.7 |
+| 15 → 300 m, routes and head | 0.999181 (0.999769) | 0.2134 / 0.1925 / 0.1847 / 0.1813 |
+| 150 → 0.5 m, σ-pairs | 0.999704 (1.002215) | 0.2479 / 0.2364 / 0.2325 / 0.2309 |
+| 150 → 0.5 m, routes | **1.006713** (1.029922) | 0.2660 / 0.2782 / 0.4193 / 1.1268 |
+| 150 → 0.5 m, routes and head | 0.999643 (1.002187) | 0.2586 / 0.2468 / 0.2424 / 0.2416 |
+
+The thin column's interface (0.5 m columns beside 150 m, thin depth 1 m,
+first-order shore flux; pseudo-energy at 96 / 300 / 600 / 1000 h, and the
+steps of the 100,000 over which it rose by more than 1e-7 of itself):
+
+| | seeded in the columns that are not thin | seeded in every unknown |
+|---|---|---|
+| σ-pairs, before | 0.2079 / 0.1880 / 0.2599 / **0.8030**; rising by up to 3.6e-5 | 0.4911 / 0.4023 / 0.3662 / 0.3574; the thin columns' `δT` 1.4e-3 °C and growing |
+| σ-pairs, the thin column's interfaces at heights | 0.2074 / 0.1666 / 0.1486 / 0.1390; none | 0.4874 / 0.3985 / 0.3601 / 0.3387; none; `δT` 9.3e-7 °C, the seed's |
+| every piece, SSP-RK3 (600 / 1000 h) | 0.1485 / 0.1388, and 0.1335 at 1400 h; one step of 140,000, by 1.7e-7 at 1240 h (none less the totals' drift, below) | 0.3601 / 0.3387; none |
+| every piece, SSP-RK(4,3) (600 / 1000 h) | 0.1501 / 0.1404; none | 0.3601 / 0.3387; none |
+
+The 2926 patch at rest with every piece, in 30 s steps, falls at every step
+over 300 h at thin depths of 1 and 1.5 m with either seeding (to 0.2104 and
+0.2147 of the start; 0.2696 and 0.3103 seeded in every unknown), and over
+96 h at P1, with SSP-RK(4,3) and with both, at thin depths of 0.1 and 1 m
+(to 0.224 to 0.251; 0.322 to 0.407 seeded in every unknown).
+
+**After hundreds of hours: the totals' round-off.** The pseudo-energy of
+the 150 → 0.5 m slice with the routes and the head stops falling at about
+800 h and rises slowly after: 0.2390 at 800 h, 0.2403 at 1000 h, 0.2506 at
+1400 h, with single steps rising by up to 1.1e-5 of it. The same at 27 s
+steps (0.2560 at 1400 h) and with SSP-RK(4,3) (0.2509), so it is not the
+step. It is not a
+mode either: it is the volume, the heat and the salt drifting by round-off,
+which the pseudo-energy about a fixed rest state counts as a departure (a
+uniform change of `η`, `T` and `S`). SSP-RK3's last combination is
+`u·fl(1/3) + fl(2/3)·u₂`, and the two weights sum to `1 − 2⁻⁵⁴` in double
+precision. A constant does not move under it (the rounding of the sum
+absorbs the deficit). A state that varies from stage to stage does, by that
+fraction of itself on average: 300 m of water by 1.6e-14 m per combination,
+the salt of 35 by 1.9e-15 per step in exact arithmetic on the same numbers
+(2.0e-15 per step measured on the slice). Every run has it, today's
+σ-pairs and a flat channel included; it shows here because nothing else is
+left after 800 h. Taking the departure less what changes the three totals
+(`probe_pseudo_energy DGRS_PARTS=1`), at 400 / 800 / 1000 / 1400 h:
+
+| | as it is | less the totals' drift |
+|---|---|---|
+| 15 → 300 m, routes and head | 0.1813 / 0.1733 / 0.1716 / 0.1707 | 0.1744 / 0.1622 / 0.1589 / 0.1542; no step rises |
+| 15 → 300 m, σ-pairs | 0.1592 at 1400 h | 0.1444 at 1400 h; no step rises |
+| 150 → 0.5 m, routes and head | 0.2416 / 0.2390 / 0.2403 / **0.2506** | 0.2453 / 0.2406 / 0.2396 / 0.2392; single steps rise by up to 1.6e-6 |
+| 150 → 0.5 m, σ-pairs | 0.2202 at 1400 h (0.2140 at 3000 h) | 0.2265 at 1400 h; single steps rise by up to 7.8e-7 |
+
+(The deflation is not orthogonal in the energy's norm, so the deflated
+number can be the larger.) Taking the drift out of the run itself confirms
+it: with the state put back on the start's totals every 10 h, the
+pseudo-energy as it is falls throughout on both slices (150 → 0.5 m: 0.2449
+/ 0.2401 / 0.2385 / 0.2359 at 400 / 800 / 1000 / 1400 h; the cliff 0.1743 /
+0.1622 / 0.1589 / 0.1542). So "the pseudo-energy falls through 1000 h" is
+met on the cliff and on the thin column's slice, and on the 150 → 0.5 m
+slice at a thin depth of 0.1 m only less the totals' drift. A combination
+without the deficit (`u + (u₂ − u)·fl(2/3)`) would remove it and change
+every run's bits; it is parked in `notes/3d-numerics.md`.
+
+**Measured under flow** (the 2926 patch, not smoothed, walls, a 0.5 m
+seiche, first-order shore flux; `probe_patch_seiche`; `f` the fraction of
+the reference's stratification in the water; T in °C / S outside the range
+of their start at 5 and 20 min):
+
+| | σ-pairs, before | the scheme at equal heights | the control: the bed smoothed for the pycnocline, σ-pairs |
+|---|---|---|---|
+| `f` = 1, no limiter | 9.2e-2, 0.17 °C | 4.7e-3, 3.1e-3 °C / 1.0e-3, 8.1e-4 | 3.8e-2, 2.4e-2 °C / 1.5e-2, 8.7e-3 |
+| `f` = 1, the runs' limiter | 0.33, 7.0e-2 °C | 8.6e-5, 4.2e-5 °C / 5.2e-5, 3.8e-5 | 6.8e-5, 1.0e-4 °C / 2.7e-6, 2.0e-6 |
+| `f` = 0.5, no limiter | 1.7, 1.4 °C | 5.6e-3, 2.5e-3 °C / 1.3e-3, 9.7e-4 | 8.1e-4, 0.23 °C / 3.0e-3, 9.4e-2 |
+| `f` = 0.5, the runs' limiter | 2.0, 2.1 °C | 2.0e-5, 2.1e-5 °C / 1.7e-4, 3.6e-4 | 1.8e-2, 0.34 °C / 9.0e-3, 0.13 |
+| `f` = 0, no limiter | | 3.7e-13, 1.4e-12 °C | |
+| `f` = 0, the runs' limiter | 1.8, 4.9 °C | 1.7e-8, 7.1e-8 °C (4.1e-6 at 60 and 120 min) | 0.59, 0.74 °C |
+| at rest, `f` = 0: largest layer speed | 0.31, 0.77 m/s | 0.007, 0.024 m/s | 0.14, 0.24 m/s |
+| at rest, `f` = 0.5, no limiter | 1.2, 1.4 °C | 0, 0 °C (2.4e-4 at 120 min) | 2.4e-7, 0.20 °C |
+
+The gate `a_seiche_over_a_steep_shore_keeps_its_tracers_in_range` runs the
+first two rows beside the control. Its thresholds are the control's and not
+round-off: no scheme of central values without a limiter keeps the range
+here, the control included, whose levels lie along the stratification. So
+the gate asks of the routes without a limiter a quarter of the control's
+(they give an eighth), and with the limiter 2e-4 °C and 1e-4 in S. The
+salt with the limiter is 19 times the control's, and no further out of its
+range (1.5) than the heat is of its own (4.2 °C): its value furthest out is
+the bed layer of a 71 m column in a shore element, the one node of its
+element with water at that height, which a limiter among an element's nodes
+does not reach.
+
+Over a flat bed the routes cost nothing measurable in the flow they carry
+(the existing gates with a reference and σ-pairs / with the routes): a lock
+exchange's fronts at Fr 0.4811 and 0.4803 with both, T out of range by
+6.1e-13 and 6.0e-13 °C; the internal seiche's period 0.1448 % off with
+both, its loss per period 0.1317 % and 0.1334 %; the estuary's surface
+current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
+36 h 2.0e-11 and 1.2e-11 m/s.
+
+**Where this stops.**
+
+- *The shore elements' own interfaces.* Between two columns of a shore
+  element the layers still move on the levels' shares of the 2D flux, with
+  central values and no route, and the force and the reference's advection
+  there are taken along the levels. For water that is not the reference
+  that is the σ form's error where it was: at half the reference's
+  stratification the bed layer of an 8.6 m column in a shore element of the
+  2926 patch, joined along its level to the bed of a 63 m column, leaves
+  the range of the start from the third hour of the seiche and goes on
+  (without a limiter 3.1e-3, 1.6e-2 and 2.9e-2 °C at two, three and four
+  hours; with it 4.4e-5, 1.0e-2 and 2.2e-2: the level's inventory in the
+  element is what is wrong, which no limiter among its nodes mends). The
+  smoothed control is at 1.5 °C at two hours (0.43 with its limiter). The
+  routes, and a head, on those interfaces are the next piece.
+- *The price.* A routed pair has four hop edges on a level where the σ-pair
+  has one, in the force, in the reference's advection and in the tracers'
+  transport. With every piece on a step costs 40 to 57 % more
+  (`notes/geometry-mesh.md`, "The price": +51 % on one thread and +40 % on
+  four on the 2926 patch, +57 % on `examples/profile_3d.rs`), where the
+  aim was 10 %. Where the sloping levels bound the step the routes give
+  some of it back (the table above).
+- *Water that is not the reference still has a force at rest*, the
+  trapezoid error of its anomaly in the columns, which more levels reduce
+  and the routes do not: uniform water under the reference runs its layers
+  at 0.007 to 0.063 m/s over the patch's two hours (0.3 to 1.4 m/s before),
+  in fully wet elements' bed layers.
+- *The limiter's neighbours.* A node is bounded by the neighbouring
+  elements' layer means around its height. Beside a shelf those are another
+  water's: two of the four overshoots of
+  `the_limiter_at_heights_gives_an_overshoot_to_no_node_at_another_height`
+  stay whole for that reason.
+- *Time*, as above, and the positivity bound's cut of the head beside a
+  side that is nearly dry.
+- *A tide over the real bed.* The fixtures are slices and a 52-element
+  patch between walls. The full coastline mesh at rest, its day's tide and
+  the 72 h nested run on the bed that is not smoothed are the checks of
+  `notes/geometry-mesh.md`; `slopes_3d` stays the 3D default until they
+  have passed.
 
 ### Measurements
 
