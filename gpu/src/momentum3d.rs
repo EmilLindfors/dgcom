@@ -119,6 +119,7 @@ fn cpu_momentum(
         pressure_gradient: PressureGradientForm::SigmaPairs,
         balanced_reference: balanced,
         reference: fields,
+        mass_flux_head: None,
         metric,
         tracer_range: [UNBOUNDED; 2],
         elements: Blocks::All(fx.n_elements()),

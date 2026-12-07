@@ -724,6 +724,35 @@ where
         self.shore_pairing != ShorePairing::ColumnTransports
     }
 
+    /// The barotropic pass's mass flux dissipates the jump of the whole
+    /// depth-mean pressure across the element faces: the free surface's
+    /// and the stratification's, the depth mean of the baroclinic pressure
+    /// differences that the force takes there, as a head of water
+    /// ([`crate::solver::rhs::MassFluxHead`], written at the slow state of
+    /// every step). Off by default: the 2D kernel's flux, which dissipates
+    /// the jump of the free surface alone.
+    ///
+    /// # Panics
+    /// If the 2D module is not `SWEFormulation2D::WetDry` (the flux is the
+    /// hydrostatic HLL's).
+    pub fn with_mass_flux_head(mut self, on: bool) -> Self {
+        use crate::solver::SWEFormulation2D;
+        use crate::solver::rhs::MassFluxHead;
+        assert!(
+            !on || self.swe_physics.formulation == SWEFormulation2D::WetDry,
+            "the mass flux's head needs the 2D module's WetDry formulation, not {:?}",
+            self.swe_physics.formulation
+        );
+        self.swe_physics.mass_flux_head =
+            on.then(|| Arc::new(MassFluxHead::new(&self.mesh, &self.ops)));
+        self
+    }
+
+    /// Whether [`Self::with_mass_flux_head`] is on.
+    pub fn mass_flux_head(&self) -> bool {
+        self.swe_physics.mass_flux_head.is_some()
+    }
+
     /// The reference stratification `profile`: a horizontally uniform
     /// `T̄(z)`, `S̄(z)` (the stratification at rest, a parent model's mean
     /// profile, [`TracerReferenceProfile::from_mean`]) about which the model
@@ -1722,6 +1751,8 @@ where
             },
             // The reference is evaluated (and locked) where a kernel needs it
             reference: None,
+            // (written at the slow state alone: `momentum_rhs`)
+            mass_flux_head: None,
             metric: self.metric_form(),
             tracer_range: self.tracer_limiter.advection_ranges(),
             elements: Blocks::All(self.mesh.n_elements),
@@ -1767,6 +1798,12 @@ where
         let config = Rhs3DConfig {
             elements,
             reference,
+            // The head of the barotropic pass's mass flux: the slow state's,
+            // frozen over the pass as the slow forcing is
+            mass_flux_head: match stage {
+                false => self.swe_physics.mass_flux_head.as_deref(),
+                true => None,
+            },
             ..self.rhs_config()
         };
         crate::profiling::scope("3d: pgf, coriolis", || {

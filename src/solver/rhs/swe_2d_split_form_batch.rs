@@ -62,7 +62,8 @@ use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
     ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SubcellReconstruction,
-    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, reconstruct_subcell, reconstruct_subcell_bed,
+    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, hydrostatic_hll_headed, reconstruct_subcell,
+    reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -290,6 +291,8 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         let h_min = self.config.equation.h_min.meters();
         let (mesh, geom) = (self.mesh, self.geom);
         let fused = self.surface == SurfaceFlux::HydrostaticHll;
+        // The mass flux's heads of a 3D model's pass, if it has them
+        let heads = self.config.mass_flux_head.filter(|_| fused);
         let [q_h, q_hu, q_hv] = &self.q.data;
         let bed = self.config.bathymetry.map(|b| &b.data[..]);
         let nodes = data.nodes(g);
@@ -325,6 +328,8 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
             let mut star = [[[0.0; L]; 3]; MAX_FACE_NODES];
             let mut other = [[[0.0; L]; 4]; MAX_FACE_NODES];
             let mut normal = [[[0.0; L]; 2]; MAX_FACE_NODES];
+            // The edge's head, from its left side to its right
+            let mut head = [[0.0; L]; MAX_FACE_NODES];
             for l in 0..L {
                 let k = at.lanes[l];
                 let link = links[l];
@@ -361,6 +366,14 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         if read_normal {
                             (normal[fi][0][l], normal[fi][1][l]) =
                                 stored_normal(nb, nb_face, nb_fi);
+                        }
+                        if let Some(heads) = heads {
+                            // (the left side's slot, read from either side)
+                            head[fi][l] = if link.is_left() {
+                                heads.face(k, face, fi)
+                            } else {
+                                heads.face(nb, nb_face, nb_fi)
+                            };
                         }
                     }
                 } else {
@@ -405,7 +418,13 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     }
                     // surface_flux: (F_a, −F_b); boundary lanes keep their F*
                     #[allow(unused_mut)]
-                    let (mut f_a, mut f_b) = hydrostatic_hll(&a, &b, (mx, my), g, h_min);
+                    let (mut f_a, mut f_b) = match heads {
+                        None => hydrostatic_hll(&a, &b, (mx, my), g, h_min),
+                        Some(_) => {
+                            let head = f64x8::<S>::from_slice(simd, &head[fi]);
+                            hydrostatic_hll_headed(&a, &b, head, (mx, my), g, h_min)
+                        }
+                    };
                     #[cfg(test)]
                     {
                         use super::probe;
@@ -846,8 +865,16 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
                     #[allow(unused_mut)]
-                    let (mut f_a, mut f_b) =
-                        hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min);
+                    let (mut f_a, mut f_b) = match self.config.mass_flux_head {
+                        None => hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min),
+                        Some(heads) => {
+                            let slot = (direction * N1 + line) * (N1 - 1) + a;
+                            let head = lanes.map(|k| heads.subcell(k, slot));
+                            let head = f64x8::<S>::from_slice(simd, &head);
+                            let (q_a, q_b) = (&faces[a].1, &faces[a + 1].0);
+                            hydrostatic_hll_headed(q_a, q_b, head, (m.0, m.1), g, h_min)
+                        }
+                    };
                     #[cfg(test)]
                     {
                         use super::probe;

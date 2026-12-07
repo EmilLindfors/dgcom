@@ -100,6 +100,9 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
                         (the first-order shore flux)"
                 .into());
         }
+        if self.mass_flux_head.is_some() {
+            return Err("the mass flux's head (a 3D model's `with_mass_flux_head`)".into());
+        }
         if self.cages.is_some() {
             return Err("net-cage drag".into());
         }

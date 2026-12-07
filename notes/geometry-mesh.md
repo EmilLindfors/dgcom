@@ -705,6 +705,58 @@ The underlying problem of the second P1.3 line's item (2): the horizontal pressu
 - **At rest**: the 2926 fixture 0.999812 at 100 vectors and its pseudo-energy falling at every step to 0.228 at 96 h; the terrace 0.999672, 0.151 at 96 h.
 - **Open: a slow mode over an idealized cliff.** The 15 → 300 m slice (1 km P2 elements, the step inside one) grows with the routes: 1.0172 per hour at 100 vectors under the summer pycnocline, and in time the pseudo-energy 0.23 at 96 h → 3,700 at 400 h (σ-pairs: falls to 0.18); the shallows slice (150 → 0.5 m) 1.0065 and 1.13 at 400 h. It is a basin-scale internal wave (period ≈ 87 min) in the flat part, fed at the cliff. Not the step (the same at 5, 20, 47 and 60 s steps, with SSP-RK(4,3) too), the vertical diffusion, the viscosity, Coriolis, the take-back, the vertical scheme or the share: off one at a time, the same digits. With a linear stratification: N = 0.01 s⁻¹ stable (0.99905), 0.02 grows 1.04 per hour, 0.03 1.08 (σ-pairs 0.99968; a flat bed with the routes 0.99688). Since the instantaneous exchange is exact there too, the source is outside the identity: the next suspect is the split model's depth-mean coupling (the 2D module's own divergence moving `η`, and the layers' rise with it, against the 3D layers), which the identity takes from the layers.
 
+### The routes' slow mode: the 2D mass flux's head (2026-12-07, branch `claude/p13-routes-thin-interface`)
+
+The working record of TODO's second P1.3 line, items (2) and (3), from `main` at 886a30a. Scripts and logs: `output/p13_routes/` (`probe.sh` runs one probe of the library's optimised test binary; `before.sh`, `cliff_switches.sh`, `cliff_face0.sh`, `head.sh`, `thin.sh`, `bits.sh` the batches; `before/` the unchanged code, `cause/` the switches, `head1/` and later the cure). Every number below is from this session's runs.
+
+**Before** (the 15 → 300 m cliff and the 150 → 0.5 m shallows, each inside one 1 km P2 element of an 8 km channel, 20 stretched levels, the summer pycnocline, at rest; hour map at 100 Krylov vectors in 20 s steps, pseudo-energy of a 1e-6 random departure in 36 s steps):
+
+| | hour map: leading \|μ\| (largest growth of the norm) | pseudo-energy at 96 / 192 / 300 / 400 h | largest rise over a step |
+|---|---|---|---|
+| cliff, σ-pairs | 0.999075 (0.999713) | 0.2035 / 0.1835 / 0.1747 / 0.1705 | 6.3e-7 |
+| cliff, routes | **1.017198** (1.042543), e-folding 58.6 h, 87 min period | 0.2327 / **1.0996 / 71.27 / 4032.7** | 1.5e-3 |
+| shallows, σ-pairs | 0.999704 (1.002215) | 0.2479 / 0.2364 / 0.2325 / 0.2309 | 4.1e-6 |
+| shallows, routes | **1.006713** (1.029922) | 0.2660 / 0.2782 / 0.4193 / **1.1268** | 8.6e-4 |
+
+The thin column's interface (0.5 m beside 150 m, thin depth 1 m, first-order shore flux, σ-pairs; 5 of 8 elements have a thin column), pseudo-energy at 96 / 192 / 300 / 400 / 600 / 800 / 1000 h: seeded as in the notes 0.2079 / 0.1879 / 0.1880 / 0.1990 / 0.2599 / 0.4190 / **0.8030** (rises by up to 3.6e-5 over a step); seeded in every unknown (`DGRS_SEED_STATE=1`) 0.4911 / 0.4339 / 0.4023 / 0.3853 / 0.3662 / 0.3575 / 0.3574, with the thin columns' largest δT growing all the way (6.4e-5 → 1.4e-3 °C).
+
+The 2926 patch with the first-order shore flux (`probe_patch_seiche`; T outside the start's range at 5 / 10 / 20 / 60 / 120 min, °C; f the fraction of the reference's stratification in the water):
+
+| | σ-pairs | σ-pairs, runs' limiter | routes | routes, runs' limiter |
+|---|---|---|---|---|
+| 0.5 m seiche, f = 1 | 9.2e-2 / 0.20 / 0.17 / 0.11 / 0.11 | 0.33 / 0.30 / 7.0e-2 / 8.7e-2 / 9.1e-2 | 4.7e-3 / 2.6e-3 / 3.1e-3 / 2.9e-3 / 2.7e-3 | 0.33 / 0.21 / 0.12 / 0.11 / 0.18 |
+| seiche, f = 0.5 | 1.7 / 1.8 / 1.4 / 9.1 / 7.3 | 2.0 / 2.1 / 2.1 / 2.4 / 2.5 | 5.6e-3 / 1.9e-3 / 2.5e-3 / 2.5e-3 / 3.1e-3 | 0.82 / 0.91 / 1.5 / 3.2 / 3.1 |
+| seiche, f = 0 (mixed) | ≤ 8e-12 | 1.8 / 4.3 / 4.9 / 4.1 / 3.1 | ≤ 8e-12 | 1.6 / 1.7 / 2.7 / 5.2 / 3.6 |
+| at rest, f = 0.5 | 1.2 / 1.7 / 1.4 / 16 / 13; layers up to 0.50 m/s | | 0 / 0 / 0 / 5.0e-5 / 2.4e-4; 0.003–0.011 m/s | |
+| at rest, f = 0: largest layer speed | 0.31 / 0.52 / 0.77 / 1.39 / 0.92 m/s | | 0.007 / 0.013 / 0.024 / 0.055 / 0.063 m/s | |
+
+Two things in that table are not in the notes above: **the runs' limiter is what takes the mixed and the half-stratified water out of range** (1.6–5 °C for water with one T, which the scheme without it keeps to 8e-12), with the routes or without; and with the routes and no limiter the reference's seiche is 3–5e-3 °C out, furthest in a shore element (element 16, a 0.4 m column).
+
+**Which piece the cliff's mode needs** (routes on; hour map at 60 vectors under a constant N, where the pair converges, and at 100 under the pycnocline; one switch at a time):
+
+| | leading \|μ\| |
+|---|---|
+| N = 0.01 / 0.02 / 0.03 s⁻¹ | 0.998204 / 1.024907 / **1.079564** (residual 1.9e-2) |
+| N = 0.03, σ-pairs | 0.998611 |
+| N = 0.03, the layers on shares of the central flux (`DGRS_CENTRAL_SHARES=1`) | 1.079564 (no subcell element on the cliff: no effect) |
+| N = 0.03, **no dissipative part of the 2D mass flux at the faces** (`DGRS_FACE_DISSIPATION=0`) | **0.998164** |
+| pycnocline cliff, the same switch, 100 vectors | 0.999178; pseudo-energy 0.2140 / 0.1927 / 0.1864 / 0.1874 at 96 / 192 / 300 / 400 h |
+| pycnocline shallows, the same switch | 0.999665; 0.2427 / 0.2422 at 300 / 400 h |
+
+So the mode is fed by the **dissipative part of the 2D kernel's HLL mass flux at the element faces**, and by nothing else that was switched: the piece that "Where the proof stops" names as without a partner ("bounded, not signed; the same at the faces, where it moves no reference along a level but lifts the layers"). The mode has 53 % of its norm in the cliff's element and is antisymmetric across the channel.
+
+**Why.** The exchange identity is for the layers' central fluxes. The 2D kernel's face flux is the central one less `½ c δh*` (`c = √(g h*)`), and the layers carry shares `Δσ_l` of all of it. A flux `F` from column a to column b that no velocity carries changes the pseudo-energy at `ρ₀ g w F (δη + π)`, `π = (1/ρ₀) Σ_l Δσ_l Δp_l` with `Δp_l` the face's baroclinic pressure differences (per g; the ones the force lifts): the free surface's potential energy and the work of lifting the stratified columns (the identity is linear in the transport, so it holds for this part too; the statement for a shore element's interfaces of 2026-11-29 has the same term). With `F = −½ c δη` the rate is `−½ ρ₀ g w c δη (δη + π)`: not a square, and of either sign where the free surface answers the stratification's pressure (`δη ≈ −π`: an internal wave). With σ-pairs nothing measured grew on it. With the routes the cliff's deep node feels the upper columns' pressure through the whole depth it routes to their heights: a depth-mean force at the cliff's element that the free surface answers at its faces, in step with `π`.
+
+**The cure: the mass flux dissipates the jump of the whole depth-mean pressure** (`Hydrostatic3D::with_mass_flux_head`, off by default; `src/solver/rhs/mass_flux_head.rs` has the derivation). The pressure gradient writes `π` (the head, in metres of water) at every interior face node at the slow state of each step, as a by-product of its face terms; the barotropic pass's HLL flux takes `δh* + π` as the jump of its mass dissipation (`hydrostatic_hll_headed`), so the faces' rate is `−½ ρ₀ g w c (δη + π)² ≤ 0`. The headed flux is kept between HLL's two one-sided fluxes (the left side's water leaving at the right-going speed, the right side's at the left-going one), which the flux without a head lies between and which is all the depths' positivity asks of it: the same step keeps the depths positive, and a dry side gives nothing. At rest in the reference `π = 0`: the flux is the 2D kernel's. A 2D run has no head and takes the old call; with the switch off a 3D run takes it too (nine fixture runs of `probe_state_bits`, terrace and 2926, P1 and P2, both RK schemes, shore flux and routes: the same hashes as the unchanged build).
+
+Measured with the routes and the head (faces only, `output/p13_routes/head1/`):
+
+| | hour map: leading \|μ\| (largest growth) | pseudo-energy at 96 / 192 / 300 / 400 h | largest rise over a step |
+|---|---|---|---|
+| cliff, N = 0.02 / 0.03, 60 vectors | 0.998228 (0.998951) / 0.998187 (0.998859) | | |
+| cliff, pycnocline, 100 vectors | 0.999181 (0.999769) | 0.2134 / 0.1925 / 0.1847 / 0.1813 | 1.7e-6 |
+| shallows, pycnocline | 0.999643 (1.002187) | 0.2586 / 0.2468 / 0.2424 / 0.2416 | 4.5e-6 |
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.

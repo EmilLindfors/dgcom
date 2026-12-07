@@ -396,6 +396,7 @@ use crate::mesh::data::Bathymetry2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::solver::TracerReferenceProfile;
 use crate::solver::core::blocks::{Blocks, Pooled, for_each_block};
+use crate::solver::rhs::MassFluxHead;
 use crate::solver::rhs::routes;
 use crate::solver::rhs::subcells::{
     interface_depths, line_metric, line_node, on_subcells, subcell_interfaces, subcell_slot,
@@ -429,7 +430,9 @@ pub enum ShorePairing {
 
 /// Probes (P1.3): bit 0 takes the depth-mean force along a shore element's
 /// subcell interfaces out, bit 1 the pressure's face terms of a shore
-/// element, bit 2 the depth mean of those face terms alone.
+/// element, bit 2 the depth mean of those face terms alone. Bit 5 (32)
+/// leaves the subcell interfaces without a head of the mass flux, bit 6 (64)
+/// the faces ([`MassFluxHead`]).
 #[cfg(test)]
 pub(crate) static PROBE_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -548,6 +551,7 @@ impl BalancedReference {
                 form,
                 metric,
                 reference,
+                None,
                 &mut fx,
                 &mut fy,
                 Blocks::All(state.n_elements),
@@ -1262,6 +1266,9 @@ fn monotone_slopes(z: &[f64], rho: &[f64], slope: &mut [f64]) {
 /// * `form` - How two columns' pressures are differenced (see the module docs)
 /// * `metric` - The 3D advection's volume form, whose adjoint the volume term
 ///   is on general quadrilaterals (see "Curvilinear elements")
+/// * `head` - If given, receives the head of the 2D mass flux at every
+///   interior face node of `elements`: the depth mean of the face's pressure
+///   differences over `rho_0`, in metres of water ([`MassFluxHead`])
 /// * `grad_px` - Output x-component of PGF (m/s²)
 /// * `grad_py` - Output y-component of PGF (m/s²)
 pub fn compute_pressure_gradient(
@@ -1279,6 +1286,7 @@ pub fn compute_pressure_gradient(
     form: PressureGradientForm,
     metric: MetricForm,
     reference: Option<&ReferenceFields>,
+    head: Option<&MassFluxHead>,
     grad_px: &mut [f64],
     grad_py: &mut [f64],
     elements: Blocks,
@@ -1310,8 +1318,23 @@ pub fn compute_pressure_gradient(
                 dp,
             } = &mut **scratch;
             pressure_gradient_element(
-                k, state, mesh, bathymetry, sigma, ops, geom, rho_ref, reference, form, metric,
-                own, across, px, py, dp,
+                k,
+                state,
+                mesh,
+                bathymetry,
+                sigma,
+                ops,
+                geom,
+                rho_ref,
+                reference,
+                form,
+                metric,
+                head.map(|head| (head, rho_0)),
+                own,
+                across,
+                px,
+                py,
+                dp,
             );
             for ((fx, fy), (&dx, &dy)) in out_x.iter_mut().zip(out_y).zip(px.iter().zip(&*py)) {
                 *fx = scale * dx;
@@ -1351,7 +1374,9 @@ impl PressureScratch {
 /// `∂p/∂x`, `∂p/∂y` per `g` of element `k` into `px`, `py` (`[node][level]`),
 /// with the columns of its nodes in `own` and of a face's neighbours in
 /// `across`, and one pair's pressure differences in `dp` (see
-/// [`compute_pressure_gradient`]).
+/// [`compute_pressure_gradient`]). `head`: where the faces' heads go, and
+/// `ρ₀`.
+#[allow(clippy::too_many_arguments)]
 fn pressure_gradient_element(
     k: usize,
     state: &Solution3D,
@@ -1364,6 +1389,7 @@ fn pressure_gradient_element(
     reference: Option<&ReferenceFields>,
     form: PressureGradientForm,
     metric: MetricForm,
+    head: Option<(&MassFluxHead, f64)>,
     own: &mut Columns,
     across: &mut Columns,
     px: &mut [f64],
@@ -1377,6 +1403,10 @@ fn pressure_gradient_element(
     }
     px.fill(0.0);
     py.fill(0.0);
+    // A head only where the force takes a pressure difference below
+    if let Some((head, _)) = head {
+        head.clear_subcells(k);
+    }
 
     // An element on the 2D kernel's subcells (a thin column, or one under
     // twice the thin depth) moves its layers through the subcell interfaces
@@ -1408,6 +1438,7 @@ fn pressure_gradient_element(
             fields.shore,
             &state.eta.data,
             &bathymetry.data,
+            head.filter(|_| probe_force() & 32 == 0),
             own,
             px,
             py,
@@ -1436,6 +1467,13 @@ fn pressure_gradient_element(
             // The two sides of a face are at one height: no displacement
             // term (their pressures hold their own elements')
             pressure_differences(&own.view(node), &across.view(fi), direct, 0.0, dp);
+            if let Some((head, rho_0)) = head {
+                // The layers' shares Δσ_l of a flux through the face do the
+                // work Σ_l Δσ_l Δp_l against these differences
+                let mean: f64 = dp.iter().zip(sigma.d_sigma()).map(|(dp, ds)| dp * ds).sum();
+                let mean = if probe_force() & 64 == 0 { mean } else { 0.0 };
+                head.set_face(k, f, fi, mean / rho_0);
+            }
             let normal = geom.normal(k, f, fi);
             let lift_scale = geom.lift_scale(k, f, fi, node);
             if shore && probe_force() & 4 != 0 {
@@ -1576,6 +1614,9 @@ fn dg_volume_term(
 /// barotropic flow that moves the stratification along a shore element's
 /// sloping levels then feels the anomaly it makes; the layers exchange no
 /// baroclinic transport there, and get no baroclinic force.
+///
+/// `head`: where the interfaces' heads of the 2D mass flux go, the same
+/// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`.
 #[allow(clippy::too_many_arguments)]
 fn subcell_mean_term(
     k: usize,
@@ -1588,6 +1629,7 @@ fn subcell_mean_term(
     shore: ShorePairing,
     eta: &[f64],
     bed: &[f64],
+    head: Option<(&MassFluxHead, f64)>,
     own: &Columns,
     px: &mut [f64],
     py: &mut [f64],
@@ -1622,6 +1664,9 @@ fn subcell_mean_term(
                 }
                 pressure_differences(&own.view(i), &own.view(j), form, displacement, dp);
                 let mean: f64 = dp.iter().zip(sigma.d_sigma()).map(|(dp, ds)| dp * ds).sum();
+                if let Some((head, rho_0)) = head {
+                    head.set_subcell(k, subcell_slot(n1, dir, line, a), mean / rho_0);
+                }
                 let (mx, my) = interfaces[a + 1];
                 let half = 0.5 * ops.weights_1d[line] * mean;
                 let carried = depths.map(|depths| depths[subcell_slot(n1, dir, line, a)]);
@@ -3031,6 +3076,7 @@ mod tests {
                 form,
                 MetricForm::Conservative,
                 None,
+                None,
                 &mut fx,
                 &mut fy,
                 Blocks::All(self.state.n_elements),
@@ -3094,6 +3140,7 @@ mod tests {
                 PressureGradientForm::SigmaPairs,
                 MetricForm::Conservative,
                 Some(&reference),
+                None,
                 &mut fx,
                 &mut fy,
                 Blocks::All(self.state.n_elements),
@@ -3805,6 +3852,7 @@ mod tests {
                     form,
                     metric,
                     Some(&fields),
+                    None,
                     &mut fx,
                     &mut fy,
                     all,

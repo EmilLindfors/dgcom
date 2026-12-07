@@ -4610,6 +4610,8 @@ mod tests {
         let initial = energy(&state);
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let (mut last, mut largest_rise, mut n) = (initial, 0.0_f64, 0);
+        // The step of the largest rise, and how many steps rose by 1e-7
+        let (mut rise_at, mut rises) = (0_usize, 0_usize);
         let mut history = Vec::with_capacity(hours.len());
         // DGRS_PROJECT_EVERY=s: every s seconds, the departure through the
         // pseudo-energy coordinates and the totals' deflation, as the
@@ -4638,7 +4640,11 @@ mod tests {
                 physics.post_process(&mut state);
                 n += 1;
                 let now = energy(&state);
-                largest_rise = largest_rise.max(now / last - 1.0);
+                let rise = now / last - 1.0;
+                if rise > largest_rise {
+                    (largest_rise, rise_at) = (rise, n);
+                }
+                rises += usize::from(rise > 1e-7);
                 last = now;
             }
             // The largest departure of T in the thin columns and in the
@@ -4665,7 +4671,11 @@ mod tests {
             );
             history.push(last / initial);
         }
-        println!("largest rise over a step: {largest_rise:.2e}");
+        println!(
+            "largest rise over a step: {largest_rise:.2e} (step {rise_at}, {:.2} h; {rises} of \
+             {n} steps rose by more than 1e-7)",
+            rise_at as f64 * dt / 3600.0
+        );
         (history, largest_rise)
     }
 
@@ -4687,7 +4697,15 @@ mod tests {
             .split(',')
             .filter_map(|h| h.parse().ok())
             .collect();
-        let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
+        // DGRS_LINEAR=N: a constant buoyancy frequency N (s⁻¹) in place of
+        // the pycnocline
+        let linear = env_or("DGRS_LINEAR", 0.0);
+        let pycnocline = move |z: f64| {
+            if linear > 0.0 {
+                return RHO0 * (1.0 - linear * linear / G * z);
+            }
+            RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z
+        };
         let (physics, rest, dt) = match std::env::var("DGRS_SLICE") {
             Ok(spec) => {
                 let (left, right) = spec.split_once(':').expect("DGRS_SLICE left:right");
@@ -4847,7 +4865,10 @@ mod tests {
     /// - `DGRS_SHARE`: how the pairs and the subcell interfaces take the
     ///   tangent's share (`baroclinic::PROBE_SHARE`), `DGRS_SHARE_V` the
     ///   σ-surfaces (`PROBE_SHARE_VERTICAL`); `DGRS_FORCE` bit 4 (16): no
-    ///   take-back of step 3.
+    ///   take-back of step 3;
+    /// - `DGRS_HEAD=1`: the mass flux's head
+    ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 5 (32)
+    ///   leaves the subcell interfaces without it, bit 6 (64) the faces.
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
@@ -4892,6 +4913,13 @@ mod tests {
         // DGRS_HEIGHTS=1: pairs at equal heights (the routes)
         let physics = if asked("DGRS_HEIGHTS").is_some_and(|h| h != 0.0) {
             physics.with_pressure_gradient(crate::solver::rhs::PressureGradientForm::EqualHeights)
+        } else {
+            physics
+        };
+        // DGRS_HEAD=1: the 2D mass flux dissipates the whole depth-mean
+        // pressure's jump
+        let physics = if asked("DGRS_HEAD").is_some_and(|h| h != 0.0) {
+            physics.with_mass_flux_head(true)
         } else {
             physics
         };

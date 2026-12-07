@@ -1091,8 +1091,20 @@ where
         if physics.momentum_advection_form != MomentumAdvectionForm::Split {
             return refuse("the momentum's conservative advection form");
         }
-        if physics.pressure_gradient != PressureGradientForm::SigmaPairs {
-            return refuse("the constant-depth pressure gradient");
+        match physics.pressure_gradient {
+            PressureGradientForm::SigmaPairs => {}
+            PressureGradientForm::EqualHeights => {
+                return refuse(
+                    "the pressure gradient at equal heights (the routes, \
+                     `PressureGradientForm::EqualHeights`)",
+                );
+            }
+            PressureGradientForm::ConstantDepth => {
+                return refuse("the constant-depth pressure gradient");
+            }
+        }
+        if physics.mass_flux_head() {
+            return refuse("the mass flux's head (`with_mass_flux_head`)");
         }
         if physics.first_order_shore_flux() {
             return refuse("the first-order shore flux (`with_first_order_shore_flux`)");

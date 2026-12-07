@@ -77,6 +77,10 @@ pub struct Rhs3DConfig<'a> {
     /// is advected by the pressure gradient's adjoint
     /// ([`compute_transport_rhs_3d`]).
     pub reference: Option<&'a ReferenceFields>,
+    /// Where [`compute_momentum_rhs_3d`] writes the head of the 2D mass
+    /// flux at the faces of `elements`, if anywhere
+    /// ([`crate::solver::rhs::MassFluxHead`]).
+    pub mass_flux_head: Option<&'a crate::solver::rhs::MassFluxHead>,
     /// The volume form of the horizontal divergences, the 2D module's (the
     /// pressure gradient takes its adjoint).
     pub metric: MetricForm,
@@ -118,6 +122,7 @@ pub fn compute_momentum_rhs_3d(rhs: &mut Solution3D, state: &Solution3D, config:
         config.pressure_gradient,
         config.metric,
         config.reference,
+        config.mass_flux_head,
         &mut rhs.u,
         &mut rhs.v,
         config.elements,
