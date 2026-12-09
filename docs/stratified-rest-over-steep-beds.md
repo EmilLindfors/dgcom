@@ -1872,12 +1872,19 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   hours; with it 4.4e-5, 1.0e-2 and 2.2e-2: the level's inventory in the
   element is what is wrong, which no limiter among its nodes mends). The
   smoothed control is at 1.5 °C at two hours (0.43 with its limiter). The
-  routes, and a head, on those interfaces are the next piece.
+  routes, and a head, on those interfaces are the next piece. The step
+  waits for them too: a shore element keeps the bound's first rule, and
+  on the coastline mesh that is not smoothed it is a shore element that
+  binds (one dry node beside 60 to 80 m columns), so that mesh steps at
+  10.61 s with every piece as without, where advection and the internal
+  waves would allow 23.71 s.
 - *The price.* A routed pair has four hop edges on a level where the σ-pair
   has one, in the force, in the reference's advection and in the tracers'
-  transport. With every piece on a step costs 40 to 57 % more
-  (`notes/geometry-mesh.md`, "The price": +51 % on one thread and +40 % on
-  four on the 2926 patch, +57 % on `examples/profile_3d.rs`), where the
+  transport. With every piece on a step costs 58 to 61 % more on the
+  fixtures at one thread (`notes/geometry-mesh.md`, "The price": the 2926
+  patch and `examples/profile_3d.rs`; 22 to 42 % on four threads), and 22
+  to 25 % more on the nested Frøya run on 24 threads (13 to 15 % per model
+  hour, its step being longer), where the
   aim was 10 %. Where the sloping levels bound the step the routes give
   some of it back (the table above).
 - *Water that is not the reference still has a force at rest*, the
