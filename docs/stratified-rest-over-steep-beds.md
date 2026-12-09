@@ -1892,15 +1892,63 @@ Courant number 2):
 (in the 1 m seiche 19.8, 16.9, 25.6, 19.4 and 67.9 s with the climbs for
 170, 28.4, 32.9, 80.1 and 90.3 s of `Ω` alone, beside advection's 43.1,
 17.9, 15.1, 18.8 and 61 s). It is the forward-Euler bound of an
-upwind-limited flux, and here it is not sharp: the 2 m seiche in steps of
-1, 2.5, 5 and 10 s, up to 3.7 times the bound, leaves the routed elements
-the same excursions to three digits without a limiter (0.20, 0.59 and
-0.12 °C at 2, 3 and 5 min), and with the limiter at heights 7.3e-3 to
-3.9e-3, 8.3e-2 and 3.1e-3 to 1.7e-3 °C, the smaller at the longer steps.
-At 20 s the run without a limiter loses them
-(2.5 °C at 5 min) and at 40 s it does not finish (the one with the limiter
-is at 4.8e-2 °C at 5 min), where advection's own bound is exceeded twice
-and four times over. The model keeps the bound as it keeps `Ω`'s.
+upwind-limited flux, taken at its largest over the columns, and a run can
+be over it for a while: the 2 m seiche in steps of 1, 2.5, 5 and 10 s, up
+to 3.7 times the bound in its first minute, leaves the routed elements the
+same excursions to three digits without a limiter (0.20, 0.59 and 0.12 °C
+at 2, 3 and 5 min), and with the limiter at heights 7.3e-3 to 3.9e-3,
+8.3e-2 and 3.1e-3 to 1.7e-3 °C, the smaller at the longer steps. In steps
+of 20 s the run without a limiter loses them (2.5 °C at 5 min, 53 °C at
+10), and in steps of 30 s it does not finish. That is the climbs' Courant
+number and not advection's, whose bound those steps exceed as well: with
+the climbs' excess advected implicitly (the next paragraph) the same runs
+hold. With the limiter at heights every explicit run holds to 40 s (9.4e-2
+to 7.3e-2 °C): the limiter hides what the bound is for.
+
+*The climbs in the implicit split* (2026-12-09). The runs' adaptive
+implicit vertical advection (`Hydrostatic3D::with_implicit_vertical_advection`,
+`physics::implicit_advection`; `froya_real_data` has it on) advects the
+part of `Ω` beyond an outflow Courant number of 0.4 implicitly, first-order
+upwind, after every stage, and the step's vertical bound is then not
+applied. The climbs are no part of `Ω`: a split of `Ω` alone left them
+explicit whatever their Courant number, beside an `Ω` that no longer
+cancelled them. With piece 5 the volume the tracers' vertical scheme
+carries, `Ω̃ = Ω + U/m`, is split by its own Courant numbers beside `Ω`
+(`LayerTransport::fill_tracers_omega`): the stages advect the tracers with
+`Ω̃_e` and the relaxation takes them with `Ω̃_i`
+(`apply_implicit_vertical_fluxes`), the momentum and the turbulence with
+`Ω`'s parts as before. The split's three properties hold as they stand:
+the tracers' explicit continuity is the routes' hops and `δΩ̃_e`, which
+with `δΩ̃_i` is the layer's own change of thickness, so a uniform tracer's
+inventory after a stage is `C (H_z + βΔt δΩ̃_i)` and `x = C` solves the
+relaxation; every flux leaves one cell for its neighbour; the matrix is an
+M-matrix at any step.
+
+Measured in the 2 m seiche without a limiter (the routed elements' T
+furthest outside its start's range within 5 and 10 min, °C;
+`output/p13_routes/implicit_gap/`):
+
+| steps | explicit | implicit, `Ω` split alone (until 2026-12-09) | implicit, the tracers' volume split |
+|---|---|---|---|
+| 10 s | 0.62, 0.62 | 0.62, 0.62 | 0.62, 0.62 |
+| 20 s | 2.5, 53 | 2.5, 49 | 0.62, 0.62 |
+| 30 s | 1.3e3, blown up | 8.3e2, 4.8e4 | 0.57, 0.57 |
+| 40 s | 7.7e4, blown up | 1.0e4, blown up | 5.6, 5.6 |
+
+At 20 and 30 s the run is back at the scheme's own value without a limiter
+(0.62 °C in short steps; at 20 s up to 97 of the patch's columns have an
+implicit part); at 40 s, four times advection's bound, it is not.
+With the limiter at heights 8.7e-2, 9.6e-2 and 4.8e-2 °C at 20, 30 and 40 s
+(explicit: 9.3e-2, 7.4e-2 and 7.3e-2). Gates:
+`a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split`
+(the 20 s row: under 1 °C, where the explicit control is over 10) and
+`the_implicit_vertical_advection_takes_the_routes_climbs` (a current of
+1.2 m/s along the levels across a cliff, outflow Courant numbers of 0.81
+with the climbs and 0.06 for `Ω`: implicit in 15 columns, in none with a
+split of `Ω` alone; a uniform salt to 6e-14 and the inventories to 1e-14
+through ten minutes of it). With every new switch off the implicit path
+keeps its bits (four runs of `probe_state_bits` with the split on, the
+build before the change against the one after).
 
 **Measured at rest** (the slices of "Measurements": a step of the bed
 inside one 1 km P2 element of an 8 km channel, 20 levels, the summer
@@ -1986,14 +2034,42 @@ of their start at 5 and 20 min):
 | at rest, `f` = 0: largest layer speed | 0.31, 0.77 m/s | 0.007, 0.024 m/s | 0.14, 0.24 m/s |
 | at rest, `f` = 0.5, no limiter | 1.2, 1.4 °C | 0, 0 °C (2.4e-4 at 120 min) | 2.4e-7, 0.20 °C |
 
+The scheme's column is that of the five pieces (measured again on
+2026-12-09: the four pieces' to the digits printed, but for the salt at
+`f` = 0.5 with the limiter, 2.4e-4 at 20 min for 3.6e-4).
+
+Two samples miss what happens between them. The same runs with the furthest
+outside the range over every step (2026-12-09, `SeicheReport::most_outside`;
+T in °C / S, within the first 20 min and within two hours; the σ-pairs on
+the same bed are the build of the day, which is the build before to the
+bit):
+
+| | σ-pairs, the same bed | the scheme at equal heights | the control: the bed smoothed for the pycnocline, σ-pairs |
+|---|---|---|---|
+| `f` = 1, no limiter | 0.32 / 0.12, the same | 7.2e-3 / 1.9e-3, the same | 4.9e-2 / 1.8e-2, the same |
+| `f` = 1, the runs' limiter | 0.44 / 0.17, the same | 1.3e-4 / 6.8e-5, 1.3e-4 / 1.2e-4 | 3.0e-2 / 1.2e-2, 3.4e-2 / 1.3e-2 |
+| `f` = 0.5, no limiter | 2.4 / 0.88, 21 / 5.1 | 5.6e-3 / 1.8e-3, 5.6e-3 / 3.1e-3 | 0.37 / 0.15, 1.6 / 0.64 |
+| `f` = 0.5, the runs' limiter | 2.1 / 0.81, 4.0 / 1.5 | 6.4e-5 / 3.0e-4, 6.4e-5 / 1.4e-3 | 0.46 / 0.18, 0.47 / 0.18 |
+| `f` = 0, no limiter | 1.4e-12, 8.4e-12 °C | 1.4e-12, 8.5e-12 °C | 1.4e-12, 8.5e-12 °C |
+| `f` = 0, the runs' limiter | 4.9 / 1.8, 6.9 / 2.6 | 5.0e-6 / 4.1e-8, 6.0e-6 / 4.1e-8 | 0.74 / 0.28, 1.4 / 0.53 |
+
+So the control with its limiter, 6.8e-5 and 1.0e-4 °C at the two samples, is
+3.0e-2 °C outside between them, and the scheme at equal heights is then the
+closer of the two in every row, by two orders with a limiter. Its salt at
+`f` = 0.5 is what grows over the two hours (3.0e-4 to 1.4e-3 with the
+limiter, in a shore element: the elements off the subcells stay at 3.0e-4):
+the first item of "Where this stops".
+
 The gate `a_seiche_over_a_steep_shore_keeps_its_tracers_in_range` runs the
 first two rows beside the control. Its thresholds are the control's and not
 round-off: no scheme of central values without a limiter keeps the range
 here, the control included, whose levels lie along the stratification. So
 the gate asks of the routes without a limiter a quarter of the control's
-(they give an eighth), and with the limiter 2e-4 °C and 1e-4 in S. The
-salt with the limiter is 19 times the control's, and no further out of its
-range (1.5) than the heat is of its own (4.2 °C): its value furthest out is
+(they give an eighth), and with the limiter 2e-4 °C and 1e-4 in S. Those
+are the samples at 5 and 20 min, where the salt with the limiter is 19
+times the control's (over every step it is under a hundredth of it: the
+table above), and no further out of its range (1.5) than the heat is of
+its own (4.2 °C): its value furthest out is
 the bed layer of a 71 m column in a shore element, the one node of its
 element with water at that height, which a limiter among an element's nodes
 does not reach.
@@ -2030,23 +2106,20 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   seiche a 63 m column beside a node that is nearly dry is 1.3 °C outside
   within five minutes (the smoothed control's patch 0.31 °C), in the 1 m
   seiche a 0.3 m column 2.9e-2 °C (the control 5.7e-2).
-- *The implicit vertical advection splits `Ω` alone.* The runs' adaptive
-  split (`Hydrostatic3D::with_implicit_vertical_advection`;
-  `froya_real_data` has it on) takes the part of `Ω` beyond an outflow
-  Courant number of 0.4 implicitly, and with it the step's vertical bound
-  is not applied. The climbs are outside it: explicit in full whatever
-  their own Courant number, and where `Ω` and the climbs cancel and `Ω` is
-  partly implicit, the explicit scheme has the climbs less only the
-  explicit part of `Ω`. On the 2926 patch that left no trace: the 2 m
-  seiche at 5 and 10 s steps with the split (implicit in up to 8 columns,
-  outflow Courant numbers up to 6.9) gives the explicit runs' numbers to
-  the digits printed (the routed elements 9.4e-2 °C at the most with both).
-  The patch's routed elements have columns of metres (2.2 m the shallowest
-  the probes printed). The coastline mesh has them from 0.2 m, with layers
-  of centimetres: the day's tide of
-  check (b) is where this would show. The cure is the split of the volume
-  the tracers' vertical scheme carries, `Ω` with the climbs, beside the
-  momentum's of `Ω` (`notes/geometry-mesh.md`, Parked).
+- *The climbs' implicit part mixes.* Where water moves level over steep
+  σ-surfaces at an outflow Courant number over 0.4, the part of the
+  climbs' volume beyond it is advected first-order upwind and backward
+  Euler ("The step"), while the hops it should cancel against stay
+  explicit and central: level flow then diffuses the stratification with
+  `κ ≈ |Ω̃_i| H_z / 2` in those columns, as any implicit part does where it
+  acts, and it is not reconstructed about the reference. At rest nothing
+  is implicit. On the 2926 patch in steps the runs take (10 s) the 2 m
+  seiche's numbers with the split are the explicit ones to three digits.
+  The coastline mesh has routed columns from 0.2 m, with layers of
+  centimetres, where a tide will put much of the climbs' volume in the
+  implicit part: the day's tide of check (b) is where its mixing would
+  show (the bed layer's T in the basin, against the same run with
+  `debug_3d=…,explicit`).
 - *The price.* A routed pair has four hop edges on a level where the σ-pair
   has one, in the force, in the reference's advection and in the tracers'
   transport. With every piece on a step costs 58 to 61 % more on the
@@ -2089,8 +2162,8 @@ positivity, and this section's numbers. It found:
    stops".
 2. *The limiter at heights and a thin node below its element's other beds*
    (piece 4): the heat of the element was not kept. Fixed, with a gate.
-3. *The climbs in no bound of the step.* They are in the vertical bound now
-   ("The step"); the implicit split is in "Where this stops".
+3. *The climbs in no bound of the step.* They are in the vertical bound
+   and in the implicit vertical advection's split now ("The step").
 4. *`with_equal_heights(false)` was not neutral*: it took the routes from a
    model and left the other pieces. It now takes the five from a model
    whose pairs are routed and leaves any other as it is.

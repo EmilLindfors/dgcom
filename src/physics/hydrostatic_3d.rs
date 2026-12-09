@@ -73,7 +73,7 @@ use crate::physics::bottom_drag::BottomDrag3D;
 use crate::physics::cage_drag::{cage_entry, cage_rates, for_each_caged_node, layer_rate};
 use crate::physics::eos::EquationOfState;
 use crate::physics::implicit_advection::{
-    ImplicitVerticalAdvection, apply_implicit_vertical_advection, split_vertical_velocity,
+    ImplicitVerticalAdvection, apply_implicit_vertical_fluxes, split_vertical_velocity,
 };
 use crate::physics::surface_fluxes::{SeaSurface, SurfaceFluxFields, SurfaceFluxes3D};
 use crate::physics::surface_stress::SurfaceStress3D;
@@ -263,7 +263,13 @@ where
 struct ImplicitSplit {
     /// `Ω_i` at the σ-surfaces, `[element][node][n_levels + 1]`.
     omega: Vec<f64>,
-    /// Columns of the last stage with an implicit part.
+    /// The implicit part of the volume the tracers' vertical scheme
+    /// carries, where that is not `Ω`'s (`tracers`: the routes' climbs are
+    /// in it, [`Hydrostatic3D::with_net_vertical_flux`]); as `omega`.
+    omega_tracers: Vec<f64>,
+    tracers: bool,
+    /// Columns of the last stage with an implicit part (of `Ω` or of the
+    /// tracers' volume: the larger count).
     columns: usize,
     /// σ-thicknesses of the w-cells.
     d_sigma_w: Vec<f64>,
@@ -820,9 +826,11 @@ where
     /// it does nothing.
     ///
     /// The step's vertical bound then holds for the sum as for `Ω`
-    /// ([`Self::compute_dt`]). The adaptive implicit vertical advection
-    /// ([`Self::with_implicit_vertical_advection`]) splits `Ω` alone: the
-    /// climbs stay explicit in full (the doc's "Where this stops").
+    /// ([`Self::compute_dt`]), and the adaptive implicit vertical advection
+    /// ([`Self::with_implicit_vertical_advection`]) splits the sum for the
+    /// tracers beside `Ω` for the momentum and the turbulence
+    /// ([`LayerTransport::fill_tracers_omega`]). With the switch off the
+    /// climbs are explicit in full, in no bound and in no split.
     pub fn with_net_vertical_flux(mut self, on: bool) -> Self {
         self.net_vertical_flux = on;
         self
@@ -1328,6 +1336,10 @@ where
     /// number implicitly (first-order upwind, backward Euler, after every
     /// 3D stage), and drop the vertical bound `|Ω|Δt/H_z ≤ 1` from
     /// [`Self::compute_dt`]: see [`crate::physics::implicit_advection`].
+    /// Where the tracers' vertical scheme carries the routes' climbs with
+    /// `Ω` ([`Self::with_net_vertical_flux`]) that volume is split in the
+    /// same way for the tracers, beside `Ω` for the momentum and the
+    /// turbulence.
     ///
     /// Columns below `split.courant_min` are advected as without it, bit for
     /// bit. It lifts the step where thin layers carry fast vertical flow: the
@@ -1356,6 +1368,13 @@ where
     /// `transport`, and the implicit part for a step `dt`, kept for
     /// [`ModeSplitPhysics::implicit_vertical_advection`]. Thin columns keep
     /// theirs explicit.
+    ///
+    /// Where the routes' climbs are in the tracers' vertical scheme
+    /// ([`Self::with_net_vertical_flux`]) the tracers' volume, `Ω` with the
+    /// climbs, is split in the same way beside it
+    /// ([`LayerTransport::fill_tracers_omega`]): the climbs are no part of
+    /// `Ω`, and a split of `Ω` alone would leave them explicit whatever
+    /// their Courant number, beside an `Ω` that no longer cancels them.
     fn split_vertical_velocity(
         &self,
         split: &ImplicitVerticalAdvection,
@@ -1371,6 +1390,8 @@ where
             .expect("Failed to lock implicit_split");
         let ImplicitSplit {
             omega: implicit,
+            omega_tracers: implicit_tracers,
+            tracers,
             columns,
             d_sigma_w,
             stats,
@@ -1381,16 +1402,30 @@ where
             d_sigma_w.resize(nl + 1, 0.0);
             w_cell_thicknesses(d_sigma, d_sigma_w);
         }
-        let (count, courant) = split_vertical_velocity(
-            split,
-            [&state.eta.data, &self.bathymetry.data],
-            self.min_column_depth,
-            d_sigma,
-            euler_dt,
-            nn,
-            [&mut transport.omega, implicit],
-            elements,
-        );
+        if transport.net_vertical_flux && transport.equal_heights {
+            transport.fill_tracers_omega(&self.ops, &self.geom, elements);
+        }
+        let split_columns = |omega: &mut [f64], implicit: &mut [f64]| {
+            split_vertical_velocity(
+                split,
+                [&state.eta.data, &self.bathymetry.data],
+                self.min_column_depth,
+                d_sigma,
+                euler_dt,
+                nn,
+                [omega, implicit],
+                elements,
+            )
+        };
+        let (mut count, mut courant) = split_columns(&mut transport.omega, implicit);
+        *tracers = false;
+        if let Some(omega_tracers) = transport.tracers_omega_mut() {
+            implicit_tracers.resize(omega_tracers.len(), 0.0);
+            let (count_tracers, courant_tracers) = split_columns(omega_tracers, implicit_tracers);
+            count = count.max(count_tracers);
+            courant = courant.max(courant_tracers);
+            *tracers = true;
+        }
         *columns = count;
         stats.columns = stats.columns.max(count);
         stats.largest_courant = stats.largest_courant.max(courant);
@@ -3314,9 +3349,14 @@ where
         if split.columns == 0 {
             return;
         }
-        apply_implicit_vertical_advection(
+        let omega_tracers = if split.tracers {
+            &split.omega_tracers
+        } else {
+            &split.omega
+        };
+        apply_implicit_vertical_fluxes(
             stage,
-            &split.omega,
+            [&split.omega, omega_tracers],
             self.sigma.d_sigma(),
             &split.d_sigma_w,
             &self.bathymetry,

@@ -991,6 +991,14 @@ pub struct LayerTransport {
     /// climbs' central one leave their difference behind, a flux of the
     /// size of `Ω` at the pycnocline's kinks.
     pub net_vertical_flux: bool,
+    /// With [`Self::net_vertical_flux`]: the volume the tracers' vertical
+    /// scheme carries, `Ω` and the routes' climbs together, at the w-points
+    /// (as [`Self::omega`]), where [`Self::fill_tracers_omega`] has filled
+    /// it since the last [`Self::compute`] (`tracers_omega_filled`). The
+    /// tracers' kernel then reads it; without it the kernel forms the same
+    /// volume element by element as it goes.
+    omega_tracers: Vec<f64>,
+    tracers_omega_filled: bool,
     /// The elements of a [`Self::compute`] on a list and their neighbours.
     neighbourhood: Neighbourhood,
 }
@@ -1020,6 +1028,8 @@ impl LayerTransport {
             beds: Vec::new(),
             thin_at_heights: false,
             net_vertical_flux: false,
+            omega_tracers: Vec::new(),
+            tracers_omega_filled: false,
             neighbourhood: Neighbourhood::default(),
         }
     }
@@ -1088,6 +1098,7 @@ impl LayerTransport {
         let n_sub = subcell_interfaces(n1);
         let d_sigma = sigma.d_sigma();
         self.set_d_sigma(d_sigma);
+        self.tracers_omega_filled = false;
         let Self {
             hu: layer_hu,
             hv: layer_hv,
@@ -1533,6 +1544,75 @@ impl LayerTransport {
         );
     }
 
+    /// The volume the tracers' vertical scheme carries through every
+    /// σ-surface of the elements `elements`, kept for the tracers' kernel
+    /// ([`apply_tracer_transport_3d`]) until the next [`Self::compute`]:
+    /// `Ω` with the routes' climbs where [`Self::net_vertical_flux`] puts
+    /// them in the vertical scheme, `Ω` in every other element. The same
+    /// numbers as the kernel forms without this; a caller that splits the
+    /// volume into an explicit and an implicit part
+    /// (`Hydrostatic3D::with_implicit_vertical_advection`) fills it first
+    /// and splits [`Self::tracers_omega_mut`] beside `Ω`, since the climbs
+    /// are no part of `Ω`.
+    pub fn fill_tracers_omega(
+        &mut self,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        elements: Blocks,
+    ) {
+        let (nn, nl) = (ops.n_nodes, self.n_levels);
+        let mut net = std::mem::take(&mut self.omega_tracers);
+        net.resize(self.omega.len(), 0.0);
+        self.tracers_omega_filled = false;
+        let transport = &*self;
+        for_each_block(
+            elements,
+            [&mut net[..]],
+            || TransportScratch::take(ops, nl),
+            |scratch, k, [net]| {
+                let element = transport.element(k);
+                net.copy_from_slice(element.omega);
+                if !climbs_in_vertical_scheme(&element) {
+                    return;
+                }
+                let up = &mut scratch.climbs[..nn * (nl - 1)];
+                route_correction_levels::<0>(
+                    ops,
+                    geom,
+                    element.metric,
+                    k,
+                    element.hu,
+                    element.hv,
+                    element.heights,
+                    element.beds,
+                    [],
+                    [],
+                    up,
+                    true,
+                );
+                for i in 0..nn {
+                    // Cell `s` passes `up[s] / mass` to the cell above it,
+                    // through the surface that is `Ω`'s `s + 1`
+                    let mass = geom.node_mass(k, i);
+                    let net = &mut net[i * (nl + 1)..][..nl + 1];
+                    let up = &up[i * (nl - 1)..][..nl - 1];
+                    for (s, &climb) in up.iter().enumerate() {
+                        net[s + 1] += climb / mass;
+                    }
+                }
+            },
+        );
+        self.omega_tracers = net;
+        self.tracers_omega_filled = true;
+    }
+
+    /// The volume of [`Self::fill_tracers_omega`] (`[element][node][n_levels
+    /// + 1]`), if it was filled since the last [`Self::compute`].
+    pub fn tracers_omega_mut(&mut self) -> Option<&mut [f64]> {
+        self.tracers_omega_filled
+            .then_some(&mut self.omega_tracers[..])
+    }
+
     /// Element `k`'s block of every field the transport kernels read.
     fn element(&self, k: usize) -> ElementTransport<'_> {
         // Every field is `[element][…]`
@@ -1567,6 +1647,11 @@ impl LayerTransport {
             },
             thin_at_heights: self.thin_at_heights,
             net_vertical_flux: self.net_vertical_flux,
+            omega_tracers: if self.tracers_omega_filled {
+                &self.omega_tracers[block(&self.omega_tracers)]
+            } else {
+                &[]
+            },
         }
     }
 
@@ -2284,9 +2369,15 @@ fn advect_fields<const N: usize>(
             }
 
             let ends_from_neighbours = cells == Cells::WPoints;
-            // The routes' climbs (`scratch.climbs`, of the element's routed
-            // layers) join Ω
-            let climbs = climbs_in_vertical_scheme(transport).then_some(geom);
+            // The routes' climbs join Ω: in the volume a caller filled, or
+            // here (`scratch.climbs`, of the element's routed layers)
+            let volume = if !transport.omega_tracers.is_empty() {
+                VerticalVolume::Tracers
+            } else if climbs_in_vertical_scheme(transport) {
+                VerticalVolume::WithClimbs(geom)
+            } else {
+                VerticalVolume::Omega
+            };
             for (rhs_k, &(tracer, reference, _, _, range)) in rhs_k.iter_mut().zip(&fields) {
                 subtract_vertical_flux(
                     rhs_k,
@@ -2298,7 +2389,7 @@ fn advect_fields<const N: usize>(
                     nn,
                     vertical,
                     ends_from_neighbours,
-                    climbs,
+                    volume,
                     scratch,
                 );
             }
@@ -2306,15 +2397,29 @@ fn advect_fields<const N: usize>(
     );
 }
 
+/// The volume [`subtract_vertical_flux`] carries through the σ-surfaces.
+#[derive(Clone, Copy)]
+enum VerticalVolume<'a> {
+    /// `Ω` ([`LayerTransport::omega`]).
+    Omega,
+    /// `Ω` and the routes' climbs of the element together
+    /// ([`LayerTransport::net_vertical_flux`]): the climbs as
+    /// [`route_correction_levels`] left them in `scratch.climbs`, over the
+    /// node masses of this geometry.
+    WithClimbs(&'a GeometricFactors2D),
+    /// The same, as [`LayerTransport::fill_tracers_omega`] left it (and a
+    /// caller may have split it).
+    Tracers,
+}
+
 /// Subtract `δ(Ω φ)`, with `φ` at the σ-surfaces reconstructed by `scheme`,
 /// from `rhs_k` (element `k`'s block, `[node][level]`) in every column of
 /// element `k`. With `ends_from_neighbours` (and three cells or more) the
 /// reconstruction takes each column's end values as their neighbours'.
 ///
-/// With `climbs` (the element's geometry; [`LayerTransport::net_vertical_flux`])
-/// the volume flux is `Ω`'s and the routes' climbs' together
-/// (`scratch.climbs`, as [`route_correction_levels`] left them): one flux
-/// through each σ-surface, one surface value.
+/// `volume` is the flux through the σ-surfaces: `Ω`, or with
+/// [`LayerTransport::net_vertical_flux`] `Ω` and the routes' climbs
+/// together, one flux through each σ-surface with one surface value.
 #[allow(clippy::too_many_arguments)]
 fn subtract_vertical_flux(
     rhs_k: &mut [f64],
@@ -2326,7 +2431,7 @@ fn subtract_vertical_flux(
     nn: usize,
     scheme: VerticalAdvection,
     ends_from_neighbours: bool,
-    climbs: Option<&GeometricFactors2D>,
+    volume: VerticalVolume,
     scratch: &mut TransportScratch,
 ) {
     let nl = transport.n_levels;
@@ -2350,18 +2455,24 @@ fn subtract_vertical_flux(
             column = own;
         }
         let mut omega = &transport.omega[i * (nl + 1)..(i + 1) * (nl + 1)];
-        if let Some(geom) = climbs {
-            // Cell `s` passes `up[s] / mass` to the cell above it, through
-            // the surface that is `Ω`'s `s + 1` (none through the bed and
-            // the top)
-            let mass = geom.node_mass(k, i);
-            let up = &up[i * (nl - 1)..][..nl - 1];
-            net_omega[0] = omega[0];
-            net_omega[nl] = omega[nl];
-            for (s, &climb) in up.iter().enumerate() {
-                net_omega[s + 1] = omega[s + 1] + climb / mass;
+        match volume {
+            VerticalVolume::Omega => {}
+            VerticalVolume::Tracers => {
+                omega = &transport.omega_tracers[i * (nl + 1)..(i + 1) * (nl + 1)];
             }
-            omega = &net_omega[..nl + 1];
+            VerticalVolume::WithClimbs(geom) => {
+                // Cell `s` passes `up[s] / mass` to the cell above it,
+                // through the surface that is `Ω`'s `s + 1` (none through
+                // the bed and the top)
+                let mass = geom.node_mass(k, i);
+                let up = &up[i * (nl - 1)..][..nl - 1];
+                net_omega[0] = omega[0];
+                net_omega[nl] = omega[nl];
+                for (s, &climb) in up.iter().enumerate() {
+                    net_omega[s + 1] = omega[s + 1] + climb / mass;
+                }
+                omega = &net_omega[..nl + 1];
+            }
         }
         column_vertical_flux(
             &mut rhs_k[i * nl..(i + 1) * nl],
@@ -2943,7 +3054,17 @@ pub fn apply_momentum_transport_3d(
             }
             for (rhs_k, field) in rhs_k.iter_mut().zip([u, v]) {
                 subtract_vertical_flux(
-                    rhs_k, field, None, UNBOUNDED, transport, k, nn, vertical, false, None, scratch,
+                    rhs_k,
+                    field,
+                    None,
+                    UNBOUNDED,
+                    transport,
+                    k,
+                    nn,
+                    vertical,
+                    false,
+                    VerticalVolume::Omega,
+                    scratch,
                 );
             }
         },
@@ -2981,6 +3102,9 @@ struct ElementTransport<'a> {
     thin_at_heights: bool,
     /// [`LayerTransport::net_vertical_flux`]
     net_vertical_flux: bool,
+    /// The tracers' vertical volume of [`LayerTransport::fill_tracers_omega`],
+    /// `[node][level + 1]`; empty if not filled
+    omega_tracers: &'a [f64],
 }
 
 /// One element's w-cells of a [`LayerTransport`]
@@ -3072,6 +3196,7 @@ impl WCellBlock {
             beds: &[],
             thin_at_heights: element.thin_at_heights,
             net_vertical_flux: false,
+            omega_tracers: &[],
         }
     }
 }
@@ -4059,6 +4184,97 @@ mod tests {
                 assert!(
                     (got - expected).abs() < 1e-12 * rate_scale,
                     "node {idx}, layer {l}: {got:.6e} vs C·Δσ·∂η/∂t = {expected:.6e}"
+                );
+            }
+        }
+    }
+
+    /// The tracers' vertical volume that a caller fills
+    /// ([`LayerTransport::fill_tracers_omega`], for the split of an implicit
+    /// vertical advection) is the one the kernel forms as it goes, and the
+    /// kernel then advects with what the caller left of it:
+    ///
+    /// - filled and untouched, the tendencies are the kernel's own to the
+    ///   bit;
+    /// - it is `Ω` with the routes' climbs: it differs from `Ω` in this
+    ///   fixture;
+    /// - with all of it taken away (an implicit part of everything) a
+    ///   uniform tracer's tendency is short of its layer's rate by
+    ///   `C δ(Ω + U/m)` in every cell, the volume that was taken.
+    #[test]
+    fn the_filled_tracers_volume_is_the_kernels_own() {
+        let case = Case::closed();
+        let routed = || {
+            case.transport_set(&Exterior3D::default(), |transport| {
+                transport.equal_heights = true;
+                transport.net_vertical_flux = true;
+            })
+        };
+        let rhs = |transport: &LayerTransport, tracer: &[f64]| {
+            let mut rhs = vec![f64::NAN; tracer.len()];
+            apply_tracer_transport_3d(
+                [AdvectedTracer::new(
+                    &mut rhs,
+                    tracer,
+                    &ExtrapolationTracerBC3D,
+                )],
+                transport,
+                &case.mesh,
+                &case.ops,
+                &case.geom,
+                &case.boundaries,
+                VerticalAdvection::default(),
+                case.mesh.n_elements.into(),
+            );
+            rhs
+        };
+        let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+        let mut tracer = case.state.temp.clone();
+        for (idx, t) in tracer.iter_mut().enumerate() {
+            let l = idx % nl;
+            *t += 0.7 * (l * l) as f64;
+        }
+        let mut kernel = routed();
+        assert!(kernel.tracers_omega_mut().is_none());
+        let own = rhs(&kernel, &tracer);
+        let mut filled = routed();
+        filled.fill_tracers_omega(&case.ops, &case.geom, case.mesh.n_elements.into());
+        let same = rhs(&filled, &tracer);
+        assert!(
+            own.iter()
+                .zip(&same)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the filled volume is not the kernel's own"
+        );
+
+        let omega = filled.omega.clone();
+        let net = filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .to_vec();
+        let scale = max_abs(omega.iter().copied());
+        let climbs = max_abs(net.iter().zip(&omega).map(|(a, b)| a - b));
+        assert!(
+            climbs > 1e-3 * scale,
+            "the fixture's routes climb nothing ({climbs:.3e} of {scale:.3e})"
+        );
+
+        let c = 34.7;
+        let uniform = vec![c; tracer.len()];
+        let whole = rhs(&filled, &uniform);
+        filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .fill(0.0);
+        let none = rhs(&filled, &uniform);
+        for idx in 0..case.mesh.n_elements * nn {
+            let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+            for l in 0..nl {
+                let taken = c * (net[l + 1] - net[l]);
+                let got = none[idx * nl + l] - whole[idx * nl + l];
+                assert!(
+                    (got - taken).abs() < 1e-12 * c * scale,
+                    "node {idx}, layer {l}: {got:.6e} vs C δ(Ω + U/m) = {taken:.6e}"
                 );
             }
         }

@@ -66,6 +66,17 @@
 //! where every stratified rest state lives, are advected as before, bit for
 //! bit.
 //!
+//! With the pairs at equal heights the tracers' vertical scheme carries the
+//! routes' climbs with `Ω`
+//! ([`crate::physics::Hydrostatic3D::with_net_vertical_flux`]): water through
+//! the σ-surfaces that `Ω` does not count, and that moves tracers only. The
+//! tracers' volume `Ω̃ = Ω + U/m` is then split by its own Courant numbers
+//! into `Ω̃_e`, which the stages advect the tracers with, and `Ω̃_i`, which
+//! relaxes them ([`apply_implicit_vertical_fluxes`]); the momentum and the
+//! turbulence keep `Ω`'s split. The properties above hold as they stand: the
+//! tracers' explicit continuity is the routes' hops and `δΩ̃_e`, which with
+//! `δΩ̃_i` is the layer's own change of thickness.
+//!
 //! Shchepetkin, A. F. (2015). An adaptive, Courant-number-dependent implicit
 //! scheme for vertical advection in oceanic modeling. *Ocean Modelling* 91,
 //! 38–69.
@@ -262,6 +273,35 @@ pub fn apply_implicit_vertical_advection(
     elements: Blocks,
     dt: &[f64],
 ) {
+    apply_implicit_vertical_fluxes(
+        stage,
+        [omega_implicit, omega_implicit],
+        d_sigma,
+        d_sigma_w,
+        bathymetry,
+        elements,
+        dt,
+    );
+}
+
+/// [`apply_implicit_vertical_advection`] with the tracers' own implicit
+/// fluxes: `[omega, omega_tracers]` relax the momentum and the turbulence
+/// with `omega` and `H_z T`, `H_z S` with `omega_tracers`, the implicit
+/// part of the volume the tracers' explicit vertical scheme carried the
+/// rest of. The two differ where the pairs at equal heights pass their
+/// climbs through that scheme
+/// ([`crate::solver::rhs::LayerTransport::fill_tracers_omega`]): the climbs
+/// are water through the σ-surfaces that `Ω` does not count, and they move
+/// tracers only.
+pub fn apply_implicit_vertical_fluxes(
+    stage: &mut Solution3D,
+    [omega_implicit, omega_tracers]: [&[f64]; 2],
+    d_sigma: &[f64],
+    d_sigma_w: &[f64],
+    bathymetry: &Bathymetry2D,
+    elements: Blocks,
+    dt: &[f64],
+) {
     let (ne, nn, nl) = (stage.n_elements, stage.n_nodes, stage.n_levels);
     let n = ne * nn * nl;
     let Solution3D {
@@ -288,23 +328,36 @@ pub fn apply_implicit_vertical_advection(
         ],
         || Pooled::take(|s: &StageScratch| s.fits(nl), || StageScratch::new(nl)),
         |scratch, k, [u, v, temp, salt, tke, gls]| {
-            let omega = &omega_implicit[k * nn * (nl + 1)..(k + 1) * nn * (nl + 1)];
-            if omega.iter().all(|&w| w == 0.0) {
+            let block = k * nn * (nl + 1)..(k + 1) * nn * (nl + 1);
+            let omega = &omega_implicit[block.clone()];
+            let omega_tracers = &omega_tracers[block];
+            let none = |omega: &[f64]| omega.iter().all(|&w| w == 0.0);
+            let (no_flow, no_tracers) = (none(omega), none(omega_tracers));
+            if no_flow && no_tracers {
                 return;
             }
-            let columns = ElementColumns {
+            let columns = |omega| ElementColumns {
                 n_levels: nl,
                 eta: &eta[k * nn..(k + 1) * nn],
                 bed: bathymetry.element(ElementIndex::new(k)),
                 omega,
             };
             let dt = dt[k];
-            for field in [u, v, temp, salt] {
-                columns.relax(field, d_sigma, false, dt, scratch);
+            if !no_flow {
+                let columns = columns(omega);
+                for field in [u, v] {
+                    columns.relax(field, d_sigma, false, dt, scratch);
+                }
+                if has_turbulence {
+                    for field in [tke, gls] {
+                        columns.relax(field, d_sigma_w, true, dt, scratch);
+                    }
+                }
             }
-            if has_turbulence {
-                for field in [tke, gls] {
-                    columns.relax(field, d_sigma_w, true, dt, scratch);
+            if !no_tracers {
+                let columns = columns(omega_tracers);
+                for field in [temp, salt] {
+                    columns.relax(field, d_sigma, false, dt, scratch);
                 }
             }
         },

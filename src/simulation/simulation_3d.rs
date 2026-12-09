@@ -4705,6 +4705,123 @@ mod tests {
         );
     }
 
+    /// TODO P1.3 gate (2026-12-09): the implicit vertical advection
+    /// (`Hydrostatic3D::with_implicit_vertical_advection`) takes the routes'
+    /// climbs where the tracers' vertical scheme carries them
+    /// (`Hydrostatic3D::with_net_vertical_flux`): it splits the tracers'
+    /// volume, `Ω` with the climbs, beside `Ω`. A current of one speed over
+    /// the depth (1.2 m/s at the most) crosses a cliff from 100 to 15 m
+    /// inside one element of a walled channel, its transport falling to
+    /// zero at the walls. It follows the σ-levels: `Ω` is small (an outflow
+    /// Courant number of 0.06 in 60 s steps) and the climbs are the water
+    /// through the σ-surfaces (0.81). Over ten minutes of such steps:
+    ///
+    /// - the split has an implicit part where the climbs call for one (15
+    ///   columns at the most), and none with the climbs at their central
+    ///   values, where it is `Ω`'s alone (the mutant: a split of `Ω` alone
+    ///   with the climbs in the scheme);
+    /// - the salt, uniform at the start, stays uniform (measured 6e-14),
+    ///   and the volume, the heat and the salt keep their inventories
+    ///   (1e-14): the explicit and the implicit part carry the one volume
+    ///   between them (the mutant: the tracers relaxed with `Ω`'s implicit
+    ///   part).
+    ///
+    /// T's range is not this gate's: without a limiter the current leaves
+    /// it by 0.53 °C here, explicit or not (the Courant number is within
+    /// the explicit scheme's reach, so the outcome is the same).
+    #[test]
+    fn the_implicit_vertical_advection_takes_the_routes_climbs() {
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let (shallow, deep) = (env_or("DGRS_SHALLOW", 15.0), env_or("DGRS_DEEP", 100.0));
+        let (transport, length) = (env_or("DGRS_TRANSPORT", 20.0), 8000.0);
+        let dt = env_or("DGRS_DT", 60.0);
+        let minutes = env_or("DGRS_MINUTES", 10.0);
+        let run = |net: bool, implicit: bool| {
+            let mesh = Mesh2D::uniform_rectangle(0.0, length, 0.0, 1000.0, 8, 1);
+            let (physics, mut state) =
+                basin_physics(mesh, |x, _| step_bed(x, 3, -deep, -shallow), None, linear);
+            let physics = physics.with_equal_heights(true).with_net_vertical_flux(net);
+            let physics = if implicit {
+                physics.with_implicit_vertical_advection(Default::default())
+            } else {
+                physics
+            };
+            let (nn, nl) = (state.n_nodes, state.n_levels);
+            for idx in 0..state.n_elements * nn {
+                let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+                let x = physics
+                    .mesh
+                    .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0];
+                let depth = state.eta.data[idx] - physics.bathymetry.data[idx];
+                let speed = transport * (std::f64::consts::PI * x / length).sin().powi(2) / depth;
+                state.ubar.data[idx] = speed;
+                state.u[idx * nl..(idx + 1) * nl].fill(speed);
+            }
+            physics.post_process(&mut state);
+            let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+            let reports = patch_seiche(&physics, &state, 0.0, dt, &[minutes], SspScheme::Rk3, 1.0);
+            let stats = physics.take_implicit_advection_stats();
+            (reports, stats, limits)
+        };
+        let (reports, stats, limits) = run(true, true);
+        let (_, central, _) = run(false, true);
+        let report = &reports[0];
+        println!(
+            "the level current in steps of {dt} s (bounds: vertical with the climbs {:.1} s, advection {:.1} s): \
+             implicit in {} columns at the most (Courant number {:.2}; {} and {:.2} with the climbs central), \
+             T {:.2e} °C and S {:.2e} outside, totals {:.1e} {:.1e} {:.1e}, current {:.3} m/s",
+            limits.vertical.dt,
+            limits.advection.dt,
+            stats.columns,
+            stats.largest_courant,
+            central.columns,
+            central.largest_courant,
+            report.most_outside[0],
+            report.most_outside[1],
+            report.totals[0],
+            report.totals[1],
+            report.totals[2],
+            report.current,
+        );
+        if std::env::var("DGRS_EXPLICIT").is_ok() {
+            let (explicit, _, _) = run(true, false);
+            println!(
+                "explicit: T {:.2e} °C and S {:.2e} outside, totals {:.1e} {:.1e} {:.1e}",
+                explicit[0].most_outside[0],
+                explicit[0].most_outside[1],
+                explicit[0].totals[0],
+                explicit[0].totals[1],
+                explicit[0].totals[2],
+            );
+        }
+        let split = crate::physics::implicit_advection::ImplicitVerticalAdvection::default();
+        assert!(
+            central.largest_courant < 0.5 * split.courant_min
+                && stats.largest_courant > 1.5 * split.courant_min,
+            "test regime: outflow Courant numbers of {:.2} for Ω alone and {:.2} with the climbs \
+             about the split's {:.2}",
+            central.largest_courant,
+            stats.largest_courant,
+            split.courant_min
+        );
+        assert!(
+            central.columns == 0 && stats.columns >= 10,
+            "the split leaves the climbs out: {} columns for {} of Ω alone",
+            stats.columns,
+            central.columns
+        );
+        assert!(
+            report.most_outside[1] < 1e-10,
+            "the uniform salt is {:.2e} outside its value",
+            report.most_outside[1]
+        );
+        assert!(
+            report.totals.iter().all(|t| t.abs() < 1e-11),
+            "the inventories changed: {:?}",
+            report.totals
+        );
+    }
+
     /// TODO P1.3 gate, the routes' slow mode over a cliff. With the pairs at
     /// equal heights the rest state grew there: the layers carry shares of
     /// the dissipative part of the 2D mass flux at the element faces, whose
@@ -6498,6 +6615,74 @@ mod tests {
             control[1].most_outside_off_subcells[0] > 0.5,
             "the control: the climbs at central values keep the range ({:?})",
             control[1]
+        );
+    }
+
+    /// TODO P1.3 gate (2026-12-09): the routes' climbs are in the implicit
+    /// vertical advection's split
+    /// (`Hydrostatic3D::with_implicit_vertical_advection` with
+    /// `with_net_vertical_flux`). The 2 m seiche of
+    /// [`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`],
+    /// without a limiter and in steps of 20 s, several times the vertical
+    /// bound with the climbs (2.7 to 10 s in its first minutes): with the
+    /// implicit vertical advection the routed elements' T is 0.62 °C
+    /// outside the range of its start within 10 min, which is the scheme's
+    /// own value without a limiter (0.62 °C in explicit steps of 10 s and
+    /// less). Asserted: under 1 °C, and the inventories to round-off.
+    ///
+    /// The control is the same run in explicit steps: 2.5 °C at 5 min and
+    /// 53 °C at 10 (asserted: over 10 °C). A split of `Ω` alone, the
+    /// scheme until 2026-12-09, is the mutant: 49 °C, the climbs explicit
+    /// at their own Courant number.
+    #[test]
+    fn a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split() {
+        let seiche = |implicit: bool| {
+            let options = PatchOptions {
+                first_order_shore_flux: true,
+                equal_heights: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let physics = if implicit {
+                physics.with_implicit_vertical_advection(Default::default())
+            } else {
+                physics
+            };
+            let reports = patch_seiche(&physics, &rest, 2.0, 20.0, &[10.0], SspScheme::Rk3, 1.0);
+            (reports, physics.take_implicit_advection_stats())
+        };
+        let (reports, stats) = seiche(true);
+        let report = &reports[0];
+        println!(
+            "implicit in {} columns at the most (outflow Courant number {:.2}): the routed elements {:?}, the patch {:?}",
+            stats.columns,
+            stats.largest_courant,
+            report.most_outside_off_subcells,
+            report.most_outside
+        );
+        assert!(
+            stats.columns > 0,
+            "test regime: nothing was implicit, {stats:?}"
+        );
+        assert!(
+            report.totals.iter().all(|t| t.abs() < 1e-11),
+            "the volume, the heat or the salt changed: {report:?}"
+        );
+        assert!(
+            report.most_outside_off_subcells[0] < 1.0,
+            "T of the routed elements outside the start's range: {report:?}"
+        );
+        let (control, _) = seiche(false);
+        println!(
+            "the control (explicit steps): {:?}",
+            control[0].most_outside_off_subcells
+        );
+        // (not a number, if it has blown up, is the control's outcome too)
+        let outside = control[0].most_outside_off_subcells[0];
+        assert!(
+            outside.is_nan() || outside >= 10.0,
+            "the control: explicit steps of 20 s hold ({:?})",
+            control[0]
         );
     }
 
