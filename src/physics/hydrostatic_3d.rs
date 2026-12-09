@@ -174,6 +174,9 @@ where
     /// A column exchanges water with a thin column beside it at the thin
     /// column's heights (see [`Self::with_thin_interfaces_at_heights`]).
     pub thin_interfaces_at_heights: bool,
+    /// The routes' climbs join `Ω` in the tracers' vertical scheme (see
+    /// [`Self::with_net_vertical_flux`]).
+    pub net_vertical_flux: bool,
     /// A reference state whose pressure gradient is the constant-depth
     /// form's, if any (see [`Self::with_balanced_reference`]).
     pub balanced_reference: Option<Arc<BalancedReference>>,
@@ -208,6 +211,13 @@ where
     implicit_split: Mutex<ImplicitSplit>,
     /// The bounds of the last [`Self::compute_dt`].
     last_time_step_limits: Mutex<Option<TimeStepLimits>>,
+    /// With [`Self::net_vertical_flux`]: every element's largest rate of
+    /// the water its tracers' vertical scheme carries, `Ω` and the routes'
+    /// climbs together, at the last [`Self::update_vertical_velocity`]
+    /// ([`LayerTransport::net_vertical_rates_into`]; empty before the
+    /// first and without the switch). The step's vertical bound takes it
+    /// beside `Ω`'s own.
+    net_vertical_rates: Mutex<Vec<f64>>,
     /// The w-cells' σ-thicknesses of the turbulence's advection
     /// ([`w_cell_thicknesses`], sized on first use).
     w_cell_d_sigma: Mutex<Vec<f64>>,
@@ -342,7 +352,10 @@ pub struct TimeStepLimits {
     pub advection: TimeStepLimit,
     /// Vertical advection, `|Ω|Δt/H_z ≤ 1`: the forward-Euler bound, which
     /// the step takes times the scheme's SSP coefficient (not applied with
-    /// [`Hydrostatic3D::with_implicit_vertical_advection`]).
+    /// [`Hydrostatic3D::with_implicit_vertical_advection`]). With the
+    /// routes' climbs in the tracers' vertical scheme
+    /// ([`Hydrostatic3D::with_net_vertical_flux`]) it is the bound of `Ω`
+    /// and of `Ω` with the climbs, whichever is shorter.
     pub vertical: TimeStepLimit,
     /// Coriolis, `|f|Δt ≤ 1`.
     pub coriolis: TimeStepLimit,
@@ -657,6 +670,7 @@ where
             momentum_vertical_advection: VerticalAdvection::Centred,
             pressure_gradient: PressureGradientForm::default(),
             thin_interfaces_at_heights: false,
+            net_vertical_flux: false,
             balanced_reference: None,
             turbulence_advection: Some(VerticalAdvection::LimitedAkima),
             bottom_drag: None,
@@ -669,6 +683,7 @@ where
             transport_scratch,
             implicit_split: Mutex::new(ImplicitSplit::default()),
             last_time_step_limits: Mutex::new(None),
+            net_vertical_rates: Mutex::new(Vec::new()),
             w_cell_d_sigma: Mutex::new(Vec::new()),
             slow_forcing_scratch: Mutex::new(None),
             masked_scratch: Mutex::new(None),
@@ -789,6 +804,30 @@ where
         self
     }
 
+    /// With the pairs' routes ([`PressureGradientForm::EqualHeights`]): the
+    /// volume their climbs carry through a column's σ-surfaces joins `Ω`'s,
+    /// and the tracers' vertical scheme takes the sum
+    /// ([`LayerTransport::net_vertical_flux`]). Off by default: the climbs
+    /// carry the central value of the two cells, beside `Ω` with the
+    /// scheme's value. Where water moves level over sloping σ-surfaces the
+    /// two fluxes are equal and opposite, and their two values left a flux
+    /// of the size of `Ω` behind: under a 2 m seiche over the Frøya shore
+    /// patch a routed element's cell at the pycnocline's base left the
+    /// water's range by 1.0 °C within three minutes, and by 0.095 °C with
+    /// the switch (2026-12-09; `docs/stratified-rest-over-steep-beds.md`,
+    /// "Pairs at equal heights", piece 5, has what this leaves). At rest
+    /// about the reference both take the centred value. Without the routes
+    /// it does nothing.
+    ///
+    /// The step's vertical bound then holds for the sum as for `Ω`
+    /// ([`Self::compute_dt`]). The adaptive implicit vertical advection
+    /// ([`Self::with_implicit_vertical_advection`]) splits `Ω` alone: the
+    /// climbs stay explicit in full (the doc's "Where this stops").
+    pub fn with_net_vertical_flux(mut self, on: bool) -> Self {
+        self.net_vertical_flux = on;
+        self
+    }
+
     /// The tracer limiter takes an element's own column at a node's height
     /// from its nodes' columns at that height, on the levels that rise
     /// across the element by more than a layer
@@ -803,7 +842,9 @@ where
     /// The scheme at equal heights, for a bed that is not smoothed (TODO
     /// P1.3; off by default), all of it at once: the pressure gradient and
     /// the tracers' advection along the pairs' routes
-    /// ([`PressureGradientForm::EqualHeights`]; `false` gives the σ-pairs),
+    /// ([`PressureGradientForm::EqualHeights`]; `false` gives the σ-pairs)
+    /// with the routes' climbs in the tracers' vertical scheme
+    /// ([`Self::with_net_vertical_flux`]),
     /// the 2D mass flux's head ([`Self::with_mass_flux_head`]), a thin
     /// column's interfaces at equal heights
     /// ([`Self::with_thin_interfaces_at_heights`]) and the limiter's columns
@@ -813,18 +854,33 @@ where
     /// exchange ([`Self::with_first_order_shore_flux`], which a bed with
     /// shores that is not smoothed needs besides), run on the CPU alone.
     ///
+    /// `false` takes the five back from a model whose pairs are routed and
+    /// leaves any other as it is (its form and the other pieces, if they
+    /// were set one by one).
+    ///
+    /// The pieces are meant together: the routes with the limiter on the
+    /// layers' means are worse under flow than either scheme (2 °C out of
+    /// range within 20 min of a 2 m seiche over the Frøya shore patch at a
+    /// quarter of the reference's stratification, 2026-12-09).
+    ///
     /// # Panics
     /// As [`Self::with_mass_flux_head`].
     pub fn with_equal_heights(self, on: bool) -> Self {
-        let form = if on {
-            PressureGradientForm::EqualHeights
+        if on {
+            self.with_pressure_gradient(PressureGradientForm::EqualHeights)
+                .with_net_vertical_flux(true)
+                .with_mass_flux_head(true)
+                .with_thin_interfaces_at_heights(true)
+                .with_limiter_at_heights(true)
+        } else if self.pressure_gradient == PressureGradientForm::EqualHeights {
+            self.with_pressure_gradient(PressureGradientForm::SigmaPairs)
+                .with_net_vertical_flux(false)
+                .with_mass_flux_head(false)
+                .with_thin_interfaces_at_heights(false)
+                .with_limiter_at_heights(false)
         } else {
-            PressureGradientForm::SigmaPairs
-        };
-        self.with_pressure_gradient(form)
-            .with_mass_flux_head(on)
-            .with_thin_interfaces_at_heights(on)
-            .with_limiter_at_heights(on)
+            self
+        }
     }
 
     /// The reference stratification `profile`: a horizontally uniform
@@ -2018,11 +2074,7 @@ where
         // in σ, which the correction to the barotropic transport replaces
         self.with_thin_columns_at_rest(state, true, |state| {
             let layer = crate::profiling::start();
-            transport.metric = self.metric_form();
-            // Pairs at equal heights: the tracers along the force's routes
-            transport.equal_heights =
-                self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights;
-            transport.thin_at_heights = self.thin_interfaces_at_heights;
+            self.configure_transport(transport);
             transport.compute(
                 state,
                 Some(barotropic),
@@ -2278,7 +2330,11 @@ where
     /// - vertical advection, `|Ω| Δt/H_z ≤ 1` on every layer (`Ω` from the
     ///   last `post_process`; the limit of upwind, below Akima's ≈ 1.2,
     ///   see [`VerticalAdvection`]), unless the excess is advected implicitly
-    ///   ([`Self::with_implicit_vertical_advection`]);
+    ///   ([`Self::with_implicit_vertical_advection`]). Where the tracers'
+    ///   vertical scheme carries the routes' climbs with `Ω`
+    ///   ([`Self::with_net_vertical_flux`]) the bound holds for their sum as
+    ///   well (water that follows a steep level crosses the layers of the
+    ///   columns it climbs);
     /// - Coriolis, `|f| Δt ≤ 1` (SSP-RK3 is stable on the imaginary axis up
     ///   to √3, SSP-RK(4,3) up to 2.16);
     /// - with a reference profile ([`Self::with_reference_profile`]), its
@@ -2491,12 +2547,17 @@ where
 
     /// Element `k`'s rates of [`Self::compute_dt`]: the largest
     /// `(|u| + c₁)/h` and `|Ω|/H_z` over its nodes that are not thin, and
-    /// what makes up the first at the node that sets it.
+    /// what makes up the first at the node that sets it. `net_vertical`
+    /// (`[element]`, or empty): the rates of the water the tracers' vertical
+    /// scheme carries with the routes' climbs in it
+    /// ([`Self::with_net_vertical_flux`]), which the vertical rate is at
+    /// least.
     fn element_rates(
         &self,
         state: &Solution3D,
         k: usize,
         reference: Option<&ReferenceFields>,
+        net_vertical: &[f64],
         scratch: &mut [f64],
     ) -> ElementRates {
         let (nn, nl) = (state.n_nodes, state.n_levels);
@@ -2533,9 +2594,13 @@ where
                 inverse_length: inverse_length(&self.geom, k, i),
             })
         };
+        let rates = element_column_rates(nn, d_sigma, self.g, self.rho0, column);
         ElementRates {
             sloping_levels,
-            ..element_column_rates(nn, d_sigma, self.g, self.rho0, column)
+            vertical: rates
+                .vertical
+                .max(net_vertical.get(k).copied().unwrap_or(0.0)),
+            ..rates
         }
     }
 
@@ -2578,13 +2643,18 @@ where
         // rate for the pass below
         let (mut vertical, mut sloping_levels) = (vec![0.0; ne], vec![0.0; ne]);
         let scratch = SLOPING_SCRATCH * state.n_nodes * state.n_levels;
+        let net_vertical = self
+            .net_vertical_rates
+            .lock()
+            .expect("Failed to lock net_vertical_rates");
+        let net_vertical: &[f64] = &net_vertical;
         self.with_reference_fields(state, |reference| {
             for_each_block(
                 ne,
                 [&mut out[..], &mut vertical[..], &mut sloping_levels[..]],
                 || vec![0.0; scratch],
                 |scratch, k, [dt, vertical, sloping_levels]| {
-                    let rates = self.element_rates(state, k, reference, scratch);
+                    let rates = self.element_rates(state, k, reference, net_vertical, scratch);
                     dt[0] = cfl / rates.wave / order_factor;
                     vertical[0] = rates.vertical;
                     sloping_levels[0] = rates.sloping_levels;
@@ -2685,7 +2755,7 @@ where
         let order_factor = (self.ops.order as f64 + 1.0).powi(2);
         (0..self.mesh.n_elements)
             .map(|k| {
-                let r = self.element_rates(state, k, None, &mut []);
+                let r = self.element_rates(state, k, None, &[], &mut []);
                 ElementStep {
                     dt: cfl / r.wave / order_factor,
                     speed: r.speed,
@@ -2717,6 +2787,11 @@ where
         // Every element's bound on its sloping levels' frequency, for the
         // pass that measures the ones that could set the step
         let mut sloping_rates = vec![0.0; ne];
+        let net_vertical = self
+            .net_vertical_rates
+            .lock()
+            .expect("Failed to lock net_vertical_rates");
+        let net_vertical: &[f64] = &net_vertical;
         let [advection, vertical, coriolis] = self.with_reference_fields(state, |reference| {
             reduce_blocks(
                 ne,
@@ -2728,7 +2803,7 @@ where
                         vertical: vertical_rate,
                         sloping_levels,
                         ..
-                    } = self.element_rates(state, k, reference, scratch);
+                    } = self.element_rates(state, k, reference, net_vertical, scratch);
                     sloping_rate[0] = sloping_levels;
                     let f = self
                         .mesh
@@ -2864,6 +2939,24 @@ where
         let transport = &mut *transport_guard;
         self.layer_advection(state, transport, scratch);
         let (ne, nl) = (state.n_elements, state.n_levels);
+        // The water the tracers' vertical scheme carries where the routes'
+        // climbs are in it: its rates, for the step's bound
+        let mut rates = self
+            .net_vertical_rates
+            .lock()
+            .expect("Failed to lock net_vertical_rates");
+        rates.clear();
+        if transport.net_vertical_flux && transport.equal_heights {
+            rates.resize(ne, 0.0);
+            let (eta, bed) = (&state.eta.data, &self.bathymetry.data);
+            transport.net_vertical_rates_into(
+                &self.ops,
+                &self.geom,
+                |idx| eta[idx] - bed[idx],
+                &mut rates,
+            );
+        }
+        drop(rates);
         let omega: &[f64] = &transport.omega;
         let len = omega.len() / ne.max(1);
         for_each_block(
@@ -2879,6 +2972,17 @@ where
                 }
             },
         );
+    }
+
+    /// This model's switches of the layers' transports: the metric's form,
+    /// the routes ([`PressureGradientForm::EqualHeights`]: the tracers along
+    /// the force's), a thin column's interfaces and the climbs' place.
+    fn configure_transport(&self, transport: &mut LayerTransport) {
+        transport.metric = self.metric_form();
+        transport.equal_heights =
+            self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights;
+        transport.thin_at_heights = self.thin_interfaces_at_heights;
+        transport.net_vertical_flux = self.net_vertical_flux;
     }
 
     /// `Σ_l A_l(u)` of `state` into `scratch` (the columns advected with
@@ -2897,7 +3001,7 @@ where
             ..
         } = scratch;
         self.with_thin_columns_at_rest(state, false, |state| {
-            transport.metric = self.metric_form();
+            self.configure_transport(transport);
             transport.compute(
                 state,
                 None,

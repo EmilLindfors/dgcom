@@ -1812,6 +1812,18 @@ fn columns_at_height(
             sums[c][2] += mass * upper;
         }
     }
+    if total == 0.0 {
+        // A thin node below the beds of its element's other columns (water
+        // in a hollow behind higher ground): no column that counts is at its
+        // height, its own being thin. It is its own column: it weighs
+        // nothing and is not limited, and its departure must be none (0/0
+        // here made the layer's excess NaN, and the limiter then moved every
+        // node by all its room: the layer's inventory was not kept)
+        return [0, 1].map(|c| {
+            let value = inputs[c][i * n_levels + level];
+            (value, value, value)
+        });
+    }
     sums.map(|[value, lower, upper]| (value / total, lower / total, upper / total))
 }
 
@@ -2915,5 +2927,81 @@ mod tests {
             "the control: the default's shift made no value beyond the water's range \
              ({default_beyond:.3e} °C)"
         );
+    }
+
+    /// A thin column in a hollow, below the beds of its element's other
+    /// columns: none of them is at its height, and it is thin itself. The
+    /// limiter at heights keeps the layer's heat there as elsewhere (the
+    /// regression of 2026-12-09, found by the review: the thin node's column
+    /// at its height was 0/0, the layer's excess NaN, and a cell 2 °C below
+    /// the others went up by 1 °C with nothing taken elsewhere, 6e-3 of the
+    /// element's heat). The same element with the thin columns above the
+    /// others, and the layers' limiter, are the controls.
+    #[test]
+    fn the_limiter_at_heights_keeps_the_heat_with_a_thin_column_below_the_other_beds() {
+        let mesh = Mesh2D::uniform_rectangle(0.0, 100.0, 0.0, 100.0, 1, 1);
+        let ops = DGOperators2D::new(1);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        let (n_nodes, n_levels) = (ops.n_nodes, 10);
+        let sigma = SigmaGrid::uniform(n_levels);
+        let fixture = (&mesh, &ops, &geom, &sigma);
+        // The two left nodes hold 0.05 m (thin at 0.1 m) over a bed at
+        // `left_bed`; the right ones 1 m and 0.5 m under a surface at 1 m.
+        // The deeper right node's level 5 (z = 0.55 m, where the other right
+        // node holds water too) is `anomaly`, the rest 10 °C
+        let pass = |left_bed: f64, at_heights: bool, anomaly: f64| {
+            let (mesh, ops, geom, sigma) = fixture;
+            let mut bathymetry = Bathymetry2D::constant(1, n_nodes, 0.0);
+            let mut state = Solution3D::new(1, n_nodes, n_levels);
+            let mut deep = usize::MAX;
+            for i in 0..n_nodes {
+                let [x, y] = mesh.reference_to_physical(
+                    ElementIndex::new(0),
+                    ops.nodes_r[i],
+                    ops.nodes_s[i],
+                );
+                let (bed, eta) = if x < 50.0 {
+                    (left_bed, left_bed + 0.05)
+                } else if y < 50.0 {
+                    deep = i;
+                    (0.0, 1.0)
+                } else {
+                    (0.5, 1.0)
+                };
+                bathymetry.data[i] = bed;
+                state.eta.data[i] = eta;
+            }
+            state.temp.fill(10.0);
+            state.salt.fill(35.0);
+            let at = index(0, deep, 5, n_nodes, n_levels);
+            state.temp[at] = anomaly;
+            let before = total_inventory(&state.temp, &state, geom, &bathymetry, sigma);
+            let config = TracerLimiter3DConfig::horizontal_kuzmin(
+                TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+                1.0,
+            )
+            .with_columns_at_heights(at_heights);
+            one_pass((mesh, ops, geom, &bathymetry, sigma), &config, &mut state);
+            let after = total_inventory(&state.temp, &state, geom, &bathymetry, sigma);
+            assert!(
+                state.temp.iter().chain(&state.salt).all(|t| t.is_finite()),
+                "a value is not finite"
+            );
+            (after / before - 1.0, state.temp[at])
+        };
+        for anomaly in [8.0, 12.0] {
+            for (left_bed, at_heights) in [(-1.0, true), (3.0, true), (-1.0, false)] {
+                let (heat, value) = pass(left_bed, at_heights, anomaly);
+                println!(
+                    "{anomaly} °C in 10, thin columns' bed {left_bed} m, at heights \
+                     {at_heights}: the heat changed by {heat:+.3e}, the cell is {value}"
+                );
+                assert!(
+                    heat.abs() < 1e-13,
+                    "{anomaly} °C, thin columns' bed {left_bed} m, at heights {at_heights}: \
+                     the heat changed by {heat:+.3e}"
+                );
+            }
+        }
     }
 }

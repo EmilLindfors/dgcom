@@ -1112,6 +1112,12 @@ where
                  (`with_thin_interfaces_at_heights`)",
             );
         }
+        if physics.net_vertical_flux {
+            return refuse(
+                "the routes' climbs in the tracers' vertical scheme \
+                 (`with_net_vertical_flux`)",
+            );
+        }
         if physics.tracer_limiter.columns_at_heights {
             return refuse(
                 "the tracer limiter's columns at equal heights \

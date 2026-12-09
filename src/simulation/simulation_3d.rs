@@ -3976,7 +3976,8 @@ mod tests {
     /// no reference of its own, the reference `profile` (`(T, S)` at a
     /// height): `0` with the σ-pairs (the control), `1` with the pairs at
     /// equal heights (the routes), `2` with the routes and the limiter's
-    /// columns at equal heights. Unset, the physics as the gate has it.
+    /// columns at equal heights, `3` with the routes' climbs in the vertical
+    /// scheme besides. Unset, the physics as the gate has it.
     macro_rules! probed_routes {
         ($physics:expr, $profile:expr) => {{
             use crate::solver::rhs::PressureGradientForm;
@@ -3996,7 +3997,8 @@ mod tests {
                     physics
                         .with_reference_profile(reference)
                         .with_pressure_gradient(form)
-                        .with_limiter_at_heights(routes == 2)
+                        .with_net_vertical_flux(routes == 3)
+                        .with_limiter_at_heights(routes >= 2)
                 }
             }
         }};
@@ -4632,6 +4634,75 @@ mod tests {
             .with_pressure_gradient(PressureGradientForm::EqualHeights)
             .with_mass_flux_head(head);
         (physics, rest)
+    }
+
+    /// TODO P1.3 gate (the review of 2026-12-09): the step's vertical bound
+    /// takes the routes' climbs where the tracers' vertical scheme carries
+    /// them (`Hydrostatic3D::with_net_vertical_flux`). A current of one
+    /// speed over the depth, its transport `Dū` the same along a channel
+    /// whose bed falls from 20 to 100 m over 8 km, follows the σ-levels: `Ω`
+    /// is zero to round-off and bounds no step. With the pairs at equal
+    /// heights the water hops at one height and climbs back to its level,
+    /// and crosses the σ-surfaces at `ū |σ| ∂D/∂x`: with the climbs in the
+    /// vertical scheme the bound is `Δσ D / (ū |σ| ∂D/∂x)` at the least over
+    /// the layers, to the routes' discretisation (asserted: within 0.5 to
+    /// 1.5 of it; measured in the test's output), and without them it stays
+    /// `Ω`'s (asserted: over a day, which is the mutant too: the bound that
+    /// leaves the climbs out).
+    #[test]
+    fn the_steps_vertical_bound_takes_the_routes_climbs() {
+        use crate::solver::rhs::PressureGradientForm;
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let (slope, transport) = (0.01, 20.0);
+        let limits = |net: bool| {
+            let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+            let (physics, mut state) =
+                basin_physics(mesh, |x, _| -(20.0 + slope * x), None, linear);
+            let physics = physics
+                .with_pressure_gradient(PressureGradientForm::EqualHeights)
+                .with_net_vertical_flux(net);
+            let nl = state.n_levels;
+            for idx in 0..state.n_elements * state.n_nodes {
+                let depth = state.eta.data[idx] - physics.bathymetry.data[idx];
+                state.ubar.data[idx] = transport / depth;
+                state.u[idx * nl..(idx + 1) * nl].fill(transport / depth);
+            }
+            physics.post_process(&mut state);
+            let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+            // The bound of water that follows the levels, at the layers'
+            // centres
+            let expected = state
+                .eta
+                .data
+                .iter()
+                .zip(&physics.bathymetry.data)
+                .flat_map(|(eta, bed)| {
+                    let depth = eta - bed;
+                    let sigma = &physics.sigma;
+                    sigma
+                        .sigma_rho()
+                        .iter()
+                        .zip(sigma.d_sigma())
+                        .map(move |(s, ds)| ds * depth / (transport / depth * s.abs() * slope))
+                })
+                .fold(f64::INFINITY, f64::min);
+            (limits.vertical, expected)
+        };
+        let (with_climbs, expected) = limits(true);
+        let (omega_alone, _) = limits(false);
+        println!(
+            "the vertical bound: {:.2} s with the climbs (element {}; {expected:.2} s for water along the levels), {:.3e} s of Ω alone",
+            with_climbs.dt, with_climbs.element, omega_alone.dt
+        );
+        assert!(
+            omega_alone.dt > 86400.0,
+            "test regime: Ω bounds the step of a current along the levels, {omega_alone:?}"
+        );
+        assert!(
+            (0.5..1.5).contains(&(with_climbs.dt / expected)),
+            "the vertical bound with the climbs is {:.2} s for the {expected:.2} s of water along the levels",
+            with_climbs.dt
+        );
     }
 
     /// TODO P1.3 gate, the routes' slow mode over a cliff. With the pairs at
@@ -5280,7 +5351,11 @@ mod tests {
     ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 6 (64)
     ///   leaves the faces without it;
     /// - `DGRS_THIN_HEIGHTS=1`: a thin column's interfaces at equal heights
-    ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`).
+    ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`);
+    /// - `DGRS_NET=1`: the routes' climbs in the tracers' vertical scheme
+    ///   (`Hydrostatic3D::with_net_vertical_flux`);
+    /// - `DGRS_IMPLICIT=1`: the adaptive implicit vertical advection of the
+    ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
@@ -5341,6 +5416,20 @@ mod tests {
         } else {
             physics
         };
+        // DGRS_NET=1: the routes' climbs join Ω in the tracers' vertical
+        // scheme
+        let physics = if asked("DGRS_NET").is_some_and(|h| h != 0.0) {
+            physics.with_net_vertical_flux(true)
+        } else {
+            physics
+        };
+        // DGRS_IMPLICIT=1: the vertical advection beyond an explicit Courant
+        // number implicitly, as the runs take it
+        let physics = if asked("DGRS_IMPLICIT").is_some_and(|h| h != 0.0) {
+            physics.with_implicit_vertical_advection(Default::default())
+        } else {
+            physics
+        };
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
             .ok()
@@ -5367,9 +5456,9 @@ mod tests {
         thin: f64,
         /// `Hydrostatic3D::with_first_order_shore_flux`
         first_order_shore_flux: bool,
-        /// `Hydrostatic3D::with_equal_heights`: the routes, the mass flux's
-        /// head, a thin column's interfaces and the limiter's columns at
-        /// equal heights
+        /// `Hydrostatic3D::with_equal_heights`: the routes with their
+        /// climbs in the vertical scheme, the mass flux's head, a thin
+        /// column's interfaces and the limiter's columns at equal heights
         equal_heights: bool,
         /// The runs' tracer limiter ([`production_limiter`])
         limiter: bool,
@@ -5602,6 +5691,15 @@ mod tests {
         speed: f64,
         /// How far T and S lie outside the initial state's ranges (°C, psu)
         outside: [f64; 2],
+        /// … in the elements off the 2D kernel's subcells alone (every
+        /// column deeper than twice the thin depth: the ones whose pairs
+        /// the routes take)
+        #[allow(dead_code)]
+        outside_off_subcells: [f64; 2],
+        /// The furthest outside over every step so far: the patch's …
+        most_outside: [f64; 2],
+        /// … and the elements' off the subcells
+        most_outside_off_subcells: [f64; 2],
         /// The volume's, the heat's and the salt's relative change
         totals: [f64; 3],
         /// The pseudo-energy of the departure from rest over its start
@@ -5740,6 +5838,36 @@ mod tests {
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let (mut last, mut rise, mut n) = (initial, 0.0_f64, 0);
         let mut reports = Vec::with_capacity(minutes.len());
+        let outside =
+            |(lo, hi): (f64, f64), (lo0, hi0): (f64, f64)| (lo0 - lo).max(hi - hi0).max(0.0);
+        let outside_now = |state: &Solution3D| {
+            [
+                outside(range(state, &state.temp), t_range),
+                outside(range(state, &state.salt), s_range),
+            ]
+        };
+        // How far out the elements off the subcells are, and which
+        let off_subcells = |state: &Solution3D| {
+            let mut off = [(0.0_f64, 0usize); 2];
+            let deep = |e: usize| (0..nn).all(|j| depth(state, e * nn + j) > 2.0 * thin);
+            for e in (0..n2 / nn).filter(|&e| deep(e)) {
+                for p in e * nn * nl..(e + 1) * nn * nl {
+                    let (t, s) = (state.temp[p], state.salt[p]);
+                    let out = [
+                        (t_range.0 - t).max(t - t_range.1),
+                        (s_range.0 - s).max(s - s_range.1),
+                    ];
+                    for c in 0..2 {
+                        if out[c] > off[c].0 {
+                            off[c] = (out[c], e);
+                        }
+                    }
+                }
+            }
+            off
+        };
+        // The furthest out over every step so far
+        let (mut most, mut most_off) = ([0.0_f64; 2], [(0.0_f64, 0usize); 2]);
         for &until in minutes {
             while (n as f64) < (until * 60.0 / dt).round() {
                 if let Some(twin) = twin.as_mut() {
@@ -5754,6 +5882,13 @@ mod tests {
                 let now = energy(&state);
                 rise = rise.max(now / last - 1.0);
                 last = now;
+                let (out, off) = (outside_now(&state), off_subcells(&state));
+                for c in 0..2 {
+                    most[c] = max_or_nan([most[c], out[c]]);
+                    if off[c].0 > most_off[c].0 {
+                        most_off[c] = off[c];
+                    }
+                }
             }
             let current = max_or_nan(
                 (0..n2)
@@ -5761,17 +5896,16 @@ mod tests {
                     .map(|idx| state.ubar.data[idx].hypot(state.vbar.data[idx])),
             );
             let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
-            let outside =
-                |(lo, hi): (f64, f64), (lo0, hi0): (f64, f64)| (lo0 - lo).max(hi - hi0).max(0.0);
             let now = totals(&state);
+            let off = off_subcells(&state);
             let report = SeicheReport {
                 minutes: until,
                 current,
                 speed,
-                outside: [
-                    outside(range(&state, &state.temp), t_range),
-                    outside(range(&state, &state.salt), s_range),
-                ],
+                outside: outside_now(&state),
+                outside_off_subcells: [off[0].0, off[1].0],
+                most_outside: most,
+                most_outside_off_subcells: [most_off[0].0, most_off[1].0],
                 totals: [0, 1, 2].map(|j| now[j] / start[j] - 1.0),
                 energy: last / initial,
                 rise,
@@ -5885,6 +6019,32 @@ mod tests {
                     depths(e),
                     (0..nn).filter(|&j| !wet(&state, e * nn + j)).count()
                 );
+                // … and how far out the elements off the 2D kernel's
+                // subcells are
+                println!(
+                    "  off the subcells: T {:.2e} °C (element {}) and S {:.2e} (element {}) outside",
+                    off[0].0, off[0].1, off[1].0, off[1].1
+                );
+                println!(
+                    "  the most so far: T {:.2e} °C and S {:.2e}; off the subcells T {:.2e} °C (element {}) and S {:.2e} (element {})",
+                    most[0], most[1], most_off[0].0, most_off[0].1, most_off[1].0, most_off[1].1
+                );
+                let limits = physics.time_step_limits(&state, 2.0, scheme);
+                println!(
+                    "  the step's bounds: advection {:.2} s (element {}), vertical {:.2} s (element {}), sloping levels {:.2} s",
+                    limits.advection.dt,
+                    limits.advection.element,
+                    limits.vertical.dt,
+                    limits.vertical.element,
+                    limits.sloping_levels.dt
+                );
+                if physics.implicit_vertical_advection.is_some() {
+                    let stats = physics.take_implicit_advection_stats();
+                    println!(
+                        "  implicit vertical advection: {} columns at the most, largest outflow Courant number {:.2}",
+                        stats.columns, stats.largest_courant
+                    );
+                }
             }
             println!(
                 "seiche, {until:5.1} min: current {current:.3} m/s, layer speed {speed:.3} m/s, \
@@ -6274,6 +6434,71 @@ mod tests {
                 "T or S outside the start's range with the limiter: {report:?}"
             );
         }
+    }
+
+    /// TODO P1.3 gate (the review of 2026-12-09): under a seiche of 2 m over
+    /// the bed that is not smoothed (depth-mean currents of 0.78 m/s, layers
+    /// at 2.2 m/s) the elements whose pairs the routes take keep T and S
+    /// near the range of their start, with the scheme at equal heights and
+    /// the runs' limiter. Measured over every step of the first 5 min (5 s
+    /// steps): 9.4e-2 °C and 3.9e-2 in S at the most (the bed that is
+    /// smoothed, with σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted:
+    /// 0.15 °C and 7e-2.
+    ///
+    /// The control is the same scheme with the routes' climbs at the central
+    /// value of their two cells beside `Ω` at the vertical scheme's
+    /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
+    /// review): 1.0 °C and 0.42, in a cell at the pycnocline's base of an
+    /// element with columns of 6 to 59 m. Asserted: over 0.5 °C.
+    ///
+    /// The patch as a whole is further out with either (1.3 and 1.4 °C):
+    /// that is a shore element's 63 m column beside its dry node, whose own
+    /// interfaces the routes do not take (`notes/geometry-mesh.md`, Parked).
+    #[test]
+    fn a_strong_seiche_keeps_the_routed_elements_tracers_in_range() {
+        let seiche = |net: bool| {
+            let options = PatchOptions {
+                first_order_shore_flux: true,
+                equal_heights: true,
+                limiter: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let physics = physics.with_net_vertical_flux(net);
+            patch_seiche(&physics, &rest, 2.0, 5.0, &[2.0, 5.0], SspScheme::Rk3, 1.0)
+        };
+        let reports = seiche(true);
+        assert!(
+            reports[0].current > 0.5,
+            "test regime: the seiche is weak, {:?}",
+            reports[0]
+        );
+        for report in &reports {
+            println!(
+                "the routed elements so far: {:?} (the patch {:?})",
+                report.most_outside_off_subcells, report.most_outside
+            );
+            assert!(
+                report.totals.iter().all(|t| t.abs() < 1e-11),
+                "the volume, the heat or the salt changed: {report:?}"
+            );
+        }
+        let [t, s] = reports[1].most_outside_off_subcells;
+        assert!(
+            t < 0.15 && s < 0.07,
+            "T or S of the routed elements outside the start's range: {:?}",
+            reports[1]
+        );
+        let control = seiche(false);
+        println!(
+            "the control (central climbs) so far: {:?}",
+            control[1].most_outside_off_subcells
+        );
+        assert!(
+            control[1].most_outside_off_subcells[0] > 0.5,
+            "the control: the climbs at central values keep the range ({:?})",
+            control[1]
+        );
     }
 
     /// A mixed water column under a stratified reference keeps its one T

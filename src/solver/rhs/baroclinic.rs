@@ -4821,6 +4821,7 @@ mod tests {
                         [&reference_t[element]],
                         [&mut correction[..]],
                         &mut up,
+                        true,
                     );
                     for row in 0..per_element {
                         let (i, l) = (row / nl, row % nl);
