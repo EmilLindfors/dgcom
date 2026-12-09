@@ -1950,6 +1950,15 @@ through ten minutes of it). With every new switch off the implicit path
 keeps its bits (four runs of `probe_state_bits` with the split on, the
 build before the change against the one after).
 
+The 20 s row in the other configurations the scheme has to hold in (the
+routed elements' T furthest outside within 10 min, explicit / with the
+split; `output/p13_routes/implicit_variants/`): at P1 246 / 2.3e-2 °C
+without a limiter and 26 / 1.9e-3 with the limiter at heights; at a thin
+depth of 1 m blown up / 0.62 and blown up / 8.0e-2; with SSP-RK(4,3), whose
+stages bear the explicit step, 0.64 / 0.64 and 9.4e-2 / 9.4e-2; P1,
+SSP-RK(4,3) and 1 m together 6.0e-2 / 6.0e-2 and 3.6e-2 / 3.6e-2. Volume,
+heat and salt to 4e-14 in every run that stays finite.
+
 **Measured at rest** (the slices of "Measurements": a step of the bed
 inside one 1 km P2 element of an 8 km channel, 20 levels, the summer
 pycnocline, not smoothed; hour map at 100 Krylov vectors, pseudo-energy of
@@ -2095,7 +2104,13 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   (without a limiter 3.1e-3, 1.6e-2 and 2.9e-2 °C at two, three and four
   hours; with it 4.4e-5, 1.0e-2 and 2.2e-2: the level's inventory in the
   element is what is wrong, which no limiter among its nodes mends). The
-  smoothed control is at 1.5 °C at two hours (0.43 with its limiter). The
+  fifth piece does not reach it: with the five and the limiter, the
+  furthest over every step is 6.4e-5, 1.0e-2, 2.2e-2 and 3.4e-2 °C by two,
+  three, four and five hours (S 1.4e-3, 5.6e-3, 9.6e-3 and 1.4e-2), a
+  hundredth of a degree an hour and not slowing, while the elements off
+  the subcells stay at 3.2e-5 °C (S 1.4e-3 by five hours). The
+  smoothed control is at 1.5 °C at two hours (0.47 with its limiter, within
+  its first two hours, and no further by five). The
   routes, and a head, on those interfaces are the next piece. The step
   waits for them too: a shore element keeps the bound's first rule, and
   on the coastline mesh that is not smoothed it is a shore element that

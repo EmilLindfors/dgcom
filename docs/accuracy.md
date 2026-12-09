@@ -253,6 +253,7 @@ its adjoint.
 | ... the frequency along the routes that the step takes, against the operator assembled from the kernels | 0.9907 to 1.0000 of it |
 | ... the step's vertical bound with the routes' climbs (`with_net_vertical_flux`), a current along the levels of a 1 % slope | 405 s for the 448 s of `Δσ D/(ū\|σ\|∂D/∂x)`; `Ω` alone bounds nothing there |
 | ... the implicit vertical advection's split of `Ω` with the climbs, a 1.2 m/s current over a cliff in 60 s steps (outflow Courant number 0.81; `Ω`'s 0.06) | implicit in 15 columns (none for `Ω` alone); a uniform salt to 6e-14, volume, heat and salt to 1e-14 |
+| ... the 2 m seiche in 20 s steps without a limiter, the routed elements' T furthest outside over every step of 10 min (`a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split`) | 0.62 °C with the tracers' volume split implicitly, as in short steps (explicit steps: 53 °C; a split of `Ω` alone: 49 °C) |
 | ... over the 15 → 300 m cliff with the mass flux's head: the hour map's leading value at 100 vectors; the pseudo-energy of a random departure | 0.99918 (1.01720 without the head); falls for 1300 h, and at every step for 1400 h less the round-off drift of volume, heat and salt |
 | A state 0.5 °C off its reference everywhere, at rest over the 15 → 300 m cliff, 1 h | 1.2e-12 m/s |
 | Tracer inventories and volume under a 0.5 m seiche with a 6 °C thermocline in the reference | 2.2e-14 / 1.9e-14 relative |
