@@ -3,6 +3,7 @@
 //! Same algorithm as the 1D version, but works with DGSolution2D.
 
 use crate::solver::DGSolution2D;
+use crate::time::{ONE_THIRD, TWO_THIRDS};
 
 /// Perform one step of SSP-RK3 time integration for 2D problems.
 ///
@@ -33,9 +34,9 @@ where
 
     // Stage 3: u_new = 1/3 * u + 2/3 * u2 + 2/3 * dt * L(u2)
     let l_u2 = rhs_fn(&u2);
-    u.scale(1.0 / 3.0);
-    u.axpy(2.0 / 3.0, &u2);
-    u.axpy(2.0 / 3.0 * dt, &l_u2);
+    u.scale(ONE_THIRD);
+    u.axpy(TWO_THIRDS, &u2);
+    u.axpy(TWO_THIRDS * dt, &l_u2);
 }
 
 /// Perform one step of SSP-RK3 with time-dependent RHS for 2D problems.
@@ -73,9 +74,9 @@ where
     // Stage 3: u_new = 1/3 * u + 2/3 * u2 + 2/3 * dt * L(u2, t + dt/2)
     let t2 = t + 0.5 * dt;
     let l_u2 = rhs_fn(&u2, t2);
-    u.scale(1.0 / 3.0);
-    u.axpy(2.0 / 3.0, &u2);
-    u.axpy(2.0 / 3.0 * dt, &l_u2);
+    u.scale(ONE_THIRD);
+    u.axpy(TWO_THIRDS, &u2);
+    u.axpy(TWO_THIRDS * dt, &l_u2);
 }
 
 /// Run a complete 2D advection simulation and return final solution.

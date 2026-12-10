@@ -8,6 +8,7 @@
 use crate::mesh::Mesh1D;
 use crate::operators::DGOperators1D;
 use crate::solver::{SWESolution, TVBParameter, apply_swe_limiters};
+use crate::time::{ONE_THIRD, TWO_THIRDS};
 use crate::types::ElementIndex;
 
 /// Configuration for SWE time integration.
@@ -92,9 +93,9 @@ pub fn ssp_rk3_swe_step<F>(
 
     // Stage 3: q_new = 1/3 * q + 2/3 * q2 + 2/3 * dt * L(q2)
     let l_q2 = rhs_fn(&q2);
-    q.scale(1.0 / 3.0);
-    q.axpy(2.0 / 3.0, &q2);
-    q.axpy(2.0 / 3.0 * dt, &l_q2);
+    q.scale(ONE_THIRD);
+    q.axpy(TWO_THIRDS, &q2);
+    q.axpy(TWO_THIRDS * dt, &l_q2);
 
     if config.apply_limiters {
         apply_swe_limiters(q, mesh, ops, &config.tvb, config.h_min);
@@ -151,9 +152,9 @@ pub fn ssp_rk3_swe_step_timed<F>(
     // Stage 3: q_new = 1/3 * q + 2/3 * q2 + 2/3 * dt * L(q2, t + dt/2)
     let t2 = t + 0.5 * dt;
     let l_q2 = rhs_fn(&q2, t2);
-    q.scale(1.0 / 3.0);
-    q.axpy(2.0 / 3.0, &q2);
-    q.axpy(2.0 / 3.0 * dt, &l_q2);
+    q.scale(ONE_THIRD);
+    q.axpy(TWO_THIRDS, &q2);
+    q.axpy(TWO_THIRDS * dt, &l_q2);
 
     if config.apply_limiters {
         apply_swe_limiters(q, mesh, ops, &config.tvb, config.h_min);

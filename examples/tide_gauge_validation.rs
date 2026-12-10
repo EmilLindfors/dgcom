@@ -182,9 +182,9 @@ fn ssp_rk3_step<BC: dgcom::SWEBoundaryCondition2D>(
 
     // Stage 3
     let rhs3 = compute_rhs_swe_2d(&q2, mesh, ops, geom, config, time + 0.5 * dt);
-    q.scale(1.0 / 3.0);
-    q.axpy(2.0 / 3.0, &q2);
-    q.axpy(2.0 / 3.0 * dt, &rhs3);
+    q.scale(dgcom::time::ONE_THIRD);
+    q.axpy(dgcom::time::TWO_THIRDS, &q2);
+    q.axpy(dgcom::time::TWO_THIRDS * dt, &rhs3);
     swe_positivity_limiter_2d(q, geom, h_min);
 }
 
