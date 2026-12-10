@@ -4790,6 +4790,16 @@ mod tests {
     /// subcells has the step it has without them, to the bit (the mutant:
     /// the bound as it was); there is such an element with no thin column;
     /// and off the subcells the climbs still bound some element.
+    ///
+    /// That is the scheme without the routes on the shore elements' own
+    /// interfaces (`Hydrostatic3D::with_shore_routes` off). With them an
+    /// element on the subcells has climbs that the tracers' vertical scheme
+    /// carries, its interfaces', and the bound counts those (2026-12-10):
+    /// on the same state they bound elements with a thin column and
+    /// elements with none (their fluxes the central ones of the columns'
+    /// transports: the bound's transports hold no pass), and off the
+    /// subcells every element has the step it has without the shore
+    /// routes, to the bit.
     #[test]
     fn the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells() {
         use crate::solver::rhs::subcells::on_subcells;
@@ -4798,7 +4808,9 @@ mod tests {
             equal_heights: true,
             ..PatchOptions::default()
         };
-        let (physics, rest) = patch_physics(shore_patch(), None, options());
+        let (routed, rest) = patch_physics(shore_patch(), None, options());
+        let (physics, _) = patch_physics(shore_patch(), None, options());
+        let physics = physics.with_shore_routes(false);
         let (control, _) = patch_physics(shore_patch(), None, options());
         let control = control.with_net_vertical_flux(false);
         let (ne, nn, nl) = (rest.n_elements, rest.n_nodes, rest.n_levels);
@@ -4882,6 +4894,50 @@ mod tests {
             "the vertical bound {:?} is not an element's off the subcells under advection's {:?}",
             limits.vertical,
             limits.advection
+        );
+
+        // With the shore routes: the elements on the subcells are bound by
+        // their own interfaces' climbs
+        let mut third = state.clone();
+        routed.post_process(&mut third);
+        let mut with_shore_routes = vec![0.0; ne];
+        routed.element_steps_into(&third, 2.0, SspScheme::Rk3, &mut with_shore_routes);
+        let (mut bound_thin, mut bound_between) = (0, 0);
+        for k in 0..ne {
+            let depths = (0..nn).map(|i| depth(k * nn + i));
+            let shallowest = depths.clone().fold(f64::INFINITY, f64::min);
+            if on_subcells(depths, subcell_depth) {
+                assert!(
+                    with_shore_routes[k] <= without[k],
+                    "element {k}: {:.3} s with the shore routes' climbs, {:.3} s without",
+                    with_shore_routes[k],
+                    without[k]
+                );
+                if with_shore_routes[k] < without[k] {
+                    if shallowest >= thin {
+                        bound_between += 1;
+                    } else {
+                        bound_thin += 1;
+                    }
+                }
+            } else {
+                assert_eq!(
+                    with_shore_routes[k].to_bits(),
+                    with_climbs[k].to_bits(),
+                    "element {k} is off the subcells"
+                );
+            }
+        }
+        let limits = routed.time_step_limits(&third, 2.0, SspScheme::Rk3);
+        println!(
+            "with the shore routes: the vertical bound {:.3} s (element {}); the climbs bound \
+             {bound_thin} elements with a thin column and {bound_between} on the subcells without one",
+            limits.vertical.dt, limits.vertical.element
+        );
+        assert!(
+            bound_thin > 0 && bound_between > 0,
+            "the shore routes' climbs bound {bound_thin} elements with a thin column and \
+             {bound_between} without one"
         );
     }
 
@@ -5666,6 +5722,8 @@ mod tests {
     ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`);
     /// - `DGRS_NET=1`: the routes' climbs in the tracers' vertical scheme
     ///   (`Hydrostatic3D::with_net_vertical_flux`);
+    /// - `DGRS_SHORE_ROUTES=1`: the routes on a shore element's own
+    ///   interfaces (`Hydrostatic3D::with_shore_routes`);
     /// - `DGRS_IMPLICIT=1`: the adaptive implicit vertical advection of the
     ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`).
     fn probed_shore_flux(physics: Physics) -> Physics {
@@ -5732,6 +5790,13 @@ mod tests {
         // scheme
         let physics = if asked("DGRS_NET").is_some_and(|h| h != 0.0) {
             physics.with_net_vertical_flux(true)
+        } else {
+            physics
+        };
+        // DGRS_SHORE_ROUTES=1: the routes on a shore element's own
+        // interfaces
+        let physics = if asked("DGRS_SHORE_ROUTES").is_some_and(|h| h != 0.0) {
+            physics.with_shore_routes(true)
         } else {
             physics
         };
@@ -6029,12 +6094,25 @@ mod tests {
     /// a stratified reference: what a tracer's constancy has to survive), in
     /// between `T̄(0) + b (T̄(z) − T̄(0))`. Steps of `dt` to each of
     /// `minutes`.
-    #[allow(clippy::too_many_arguments)]
     fn patch_seiche(
         physics: &Physics,
         rest: &Solution3D,
         tilt: f64,
         dt: f64,
+        minutes: &[f64],
+        scheme: SspScheme,
+        fraction: f64,
+    ) -> Vec<SeicheReport> {
+        patch_seiche_stepped(physics, rest, tilt, &|_| dt, minutes, scheme, fraction)
+    }
+
+    /// [`patch_seiche`] in steps of `step(state)`, each from the state it
+    /// starts at (the last one before each of `minutes` cut to end there).
+    fn patch_seiche_stepped(
+        physics: &Physics,
+        rest: &Solution3D,
+        tilt: f64,
+        step: &dyn Fn(&Solution3D) -> f64,
         minutes: &[f64],
         scheme: SspScheme,
         fraction: f64,
@@ -6148,7 +6226,7 @@ mod tests {
         let start = totals(&state);
         let initial = energy(&state);
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
-        let (mut last, mut rise, mut n) = (initial, 0.0_f64, 0);
+        let (mut last, mut rise, mut t) = (initial, 0.0_f64, 0.0_f64);
         let mut reports = Vec::with_capacity(minutes.len());
         let outside =
             |(lo, hi): (f64, f64), (lo0, hi0): (f64, f64)| (lo0 - lo).max(hi - hi0).max(0.0);
@@ -6181,16 +6259,18 @@ mod tests {
         // The furthest out over every step so far
         let (mut most, mut most_off) = ([0.0_f64; 2], [(0.0_f64, 0usize); 2]);
         for &until in minutes {
-            while (n as f64) < (until * 60.0 / dt).round() {
+            let end = until * 60.0;
+            while end - t > 1e-9 * end {
+                let dt = step(&state).min(end - t);
                 if let Some(twin) = twin.as_mut() {
                     physics.update_density(twin);
-                    twin_integrator.step(twin, physics, dt, n as f64 * dt);
+                    twin_integrator.step(twin, physics, dt, t);
                     physics.post_process(twin);
                 }
                 physics.update_density(&mut state);
-                integrator.step(&mut state, physics, dt, n as f64 * dt);
+                integrator.step(&mut state, physics, dt, t);
                 physics.post_process(&mut state);
-                n += 1;
+                t += dt;
                 let now = energy(&state);
                 rise = rise.max(now / last - 1.0);
                 last = now;
@@ -6795,29 +6875,39 @@ mod tests {
     /// by 8e-3 °C at rest), and a central scheme is not monotone. The
     /// control, whose levels lie along the stratification, leaves the range
     /// by 3.81e-2 °C and 1.46e-2 in S after 5 min and by 2.35e-2 °C and
-    /// 8.73e-3 after 20 min. Measured 2026-12-07 (5 and 20 min):
+    /// 8.73e-3 after 20 min. Measured 2026-12-10, with the routes on the
+    /// shore elements' own interfaces ([`Hydrostatic3D::with_shore_routes`];
+    /// 5 and 20 min):
     ///
-    /// - without a limiter, the routes 4.74e-3 and 3.13e-3 °C, 1.04e-3 and
-    ///   8.13e-4 in S: an eighth of the control's. Asserted: under a
-    ///   quarter of the control's, run beside it.
-    /// - with the runs' limiter (its columns at equal heights) 8.62e-5 and
-    ///   4.24e-5 °C, 5.21e-5 and 3.78e-5 in S; the control with today's
+    /// - without a limiter, the scheme 4.02e-5 and 4.25e-5 °C, 4.2e-6 and
+    ///   6.0e-7 in S: a thousandth of the control's. Asserted: under a
+    ///   hundredth of the control's, run beside it.
+    /// - with the runs' limiter (its columns at equal heights) 4.04e-5 and
+    ///   4.28e-5 °C, 1.3e-6 and 8.5e-7 in S; the control with today's
     ///   limiter 6.79e-5 and 1.03e-4 °C, 2.74e-6 and 2.00e-6 in S.
-    ///   Asserted: 2e-4 °C (twice the control's) and 1e-4 in S. The salt is
-    ///   19 times the control's and no further out of its range (1.5) than
-    ///   the heat is of its own (4.2 °C): its value furthest out is the bed
-    ///   layer of a 71 m column in a shore element, the one node of its
-    ///   element with water at that height, which a limiter among an
-    ///   element's nodes does not reach; every departure in the deep water
-    ///   counts for the salt, whose reference is at its largest there.
+    ///   Asserted: 1e-4 °C and 1e-5 in S.
+    ///
+    /// Without the shore routes (the scheme of 2026-12-07, the mutant here)
+    /// it was 4.74e-3 and 3.13e-3 °C, 1.04e-3 and 8.13e-4 in S without a
+    /// limiter, an eighth of the control's, and with the limiter 8.62e-5
+    /// and 4.24e-5 °C, 5.21e-5 and 3.78e-5 in S, the salt 19 times the
+    /// control's: the value furthest out was the bed layer of a 71 m column
+    /// in a shore element, joined along its level to the beds of the
+    /// shallow columns beside it. Asserted: over a twentieth of the
+    /// control's without a limiter.
     ///
     /// Before the routes (σ-pairs on this bed) it was 0.17 to 0.20 °C and
     /// 0.06 in S, and 0.33 °C with the limiter
     /// (`notes/geometry-mesh.md`, "The tangent's share").
     #[test]
     fn a_seiche_over_a_steep_shore_keeps_its_tracers_in_range() {
-        let seiche = |options: PatchOptions| {
+        let seiche = |options: PatchOptions, shore_routes: bool| {
             let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let physics = if shore_routes {
+                physics
+            } else {
+                physics.with_shore_routes(false)
+            };
             patch_seiche(&physics, &rest, 0.5, 5.0, &[5.0, 20.0], SspScheme::Rk3, 1.0)
         };
         let at_heights = PatchOptions {
@@ -6825,32 +6915,44 @@ mod tests {
             equal_heights: true,
             ..PatchOptions::default()
         };
-        let routes = seiche(at_heights);
-        let control = seiche(PatchOptions {
-            smoothed_for: Some(19.0),
-            ..PatchOptions::default()
-        });
-        for (routes, control) in routes.iter().zip(&control) {
+        let routes = seiche(at_heights, true);
+        let control = seiche(
+            PatchOptions {
+                smoothed_for: Some(19.0),
+                ..PatchOptions::default()
+            },
+            true,
+        );
+        let mutant = seiche(at_heights, false);
+        for ((routes, control), mutant) in routes.iter().zip(&control).zip(&mutant) {
             println!(
-                "without a limiter: {:?}, the control {:?}",
-                routes.outside, control.outside
+                "without a limiter: {:?}, the control {:?}; without the shore routes {:?}",
+                routes.outside, control.outside, mutant.outside
             );
             for f in 0..2 {
                 assert!(
-                    routes.outside[f] < 0.25 * control.outside[f],
-                    "T or S further outside the start's range than a quarter of the smoothed \
+                    routes.outside[f] < 0.01 * control.outside[f],
+                    "T or S further outside the start's range than a hundredth of the smoothed \
                      control's: {routes:?}, the control {control:?}"
+                );
+                assert!(
+                    mutant.outside[f] > 0.05 * control.outside[f],
+                    "without the shore routes T or S stay within a twentieth of the smoothed \
+                     control's: {mutant:?}, the control {control:?}"
                 );
             }
         }
-        let limited = seiche(PatchOptions {
-            limiter: true,
-            ..at_heights
-        });
+        let limited = seiche(
+            PatchOptions {
+                limiter: true,
+                ..at_heights
+            },
+            true,
+        );
         for report in &limited {
             println!("with the limiter at equal heights: {:?}", report.outside);
             assert!(
-                report.outside[0] < 2e-4 && report.outside[1] < 1e-4,
+                report.outside[0] < 1e-4 && report.outside[1] < 1e-5,
                 "T or S outside the start's range with the limiter: {report:?}"
             );
         }
@@ -6868,15 +6970,30 @@ mod tests {
     /// The control is the same scheme with the routes' climbs at the central
     /// value of their two cells beside `Ω` at the vertical scheme's
     /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
-    /// review): 1.0 °C and 0.42, in a cell at the pycnocline's base of an
-    /// element with columns of 6 to 59 m. Asserted: over 0.5 °C.
+    /// review): 1.0 °C and 0.42 without the shore routes, in a cell at the
+    /// pycnocline's base of an element with columns of 6 to 59 m; with
+    /// them it does not hold (26 °C within 5 min: the shore elements'
+    /// climbs at central values, explicit beside a split of `Ω` alone).
+    /// Asserted: over 0.5 °C.
     ///
-    /// The patch as a whole is further out with either (1.3 and 1.4 °C):
-    /// that is a shore element's 63 m column beside its dry node, whose own
-    /// interfaces the routes do not take (`notes/geometry-mesh.md`, Parked).
+    /// The shore elements (2026-12-10). Without the routes on their own
+    /// interfaces ([`Hydrostatic3D::with_shore_routes`] off, the scheme
+    /// until then) the patch as a whole was further out, 1.3 °C and 0.49:
+    /// a shore element's 63 m column beside its dry node, its levels
+    /// joined along σ to its neighbours' of 6 to 9 m. With them the patch
+    /// is where its routed elements are (9.5e-2 °C and 4.0e-2). Asserted:
+    /// the patch under 0.15 °C and 7e-2, and over 0.5 °C without the shore
+    /// routes.
+    ///
+    /// The runs take the vertical advection's implicit split
+    /// ([`Hydrostatic3D::with_implicit_vertical_advection`]), and so does
+    /// this gate: the shore routes' climbs pass the thin layers of shallow
+    /// columns, at Courant numbers over one in these steps (explicit, the
+    /// run is not a number by the fifth minute; the step's vertical bound
+    /// counts them, `the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells`).
     #[test]
     fn a_strong_seiche_keeps_the_routed_elements_tracers_in_range() {
-        let seiche = |net: bool| {
+        let seiche = |net: bool, shore_routes: bool| {
             let options = PatchOptions {
                 first_order_shore_flux: true,
                 equal_heights: true,
@@ -6884,10 +7001,13 @@ mod tests {
                 ..PatchOptions::default()
             };
             let (physics, rest) = patch_physics(shore_patch(), None, options);
-            let physics = physics.with_net_vertical_flux(net);
+            let physics = physics
+                .with_net_vertical_flux(net)
+                .with_shore_routes(shore_routes)
+                .with_implicit_vertical_advection(Default::default());
             patch_seiche(&physics, &rest, 2.0, 5.0, &[2.0, 5.0], SspScheme::Rk3, 1.0)
         };
-        let reports = seiche(true);
+        let reports = seiche(true, true);
         assert!(
             reports[0].current > 0.5,
             "test regime: the seiche is weak, {:?}",
@@ -6909,7 +7029,13 @@ mod tests {
             "T or S of the routed elements outside the start's range: {:?}",
             reports[1]
         );
-        let control = seiche(false);
+        let [t, s] = reports[1].most_outside;
+        assert!(
+            t < 0.15 && s < 0.07,
+            "T or S of the patch outside the start's range: {:?}",
+            reports[1]
+        );
+        let control = seiche(false, true);
         println!(
             "the control (central climbs) so far: {:?}",
             control[1].most_outside_off_subcells
@@ -6918,6 +7044,120 @@ mod tests {
             control[1].most_outside_off_subcells[0] > 0.5,
             "the control: the climbs at central values keep the range ({:?})",
             control[1]
+        );
+        let control = seiche(true, false);
+        println!(
+            "the control (no shore routes) so far: the patch {:?}, the routed elements {:?}",
+            control[1].most_outside, control[1].most_outside_off_subcells
+        );
+        assert!(
+            control[1].most_outside[0] > 0.5 && control[1].most_outside_off_subcells[0] < 0.15,
+            "the control: the shore elements keep the range without their routes ({:?})",
+            control[1]
+        );
+    }
+
+    /// TODO P1.3 gate (2026-12-10): the step's vertical bound holds a run
+    /// with explicit vertical advection over the shore routes' climbs
+    /// ([`Hydrostatic3D::with_shore_routes`]). The 2 m seiche of
+    /// [`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`] with
+    /// the runs' limiter and no implicit split, each step the model's own
+    /// ([`Hydrostatic3D::compute_dt_ssp`], 5 s at the most). A shore
+    /// element's deep column sends its water up through the thin layers at
+    /// its top to the shallow column beside it: the bound falls to 0.27 s
+    /// (272 steps in the 5 min) where the pairs' climbs alone allow 2.4 s.
+    /// Measured over every step of the first 5 min: the patch 9.4e-2 °C
+    /// and 3.9e-2 in S outside its start's ranges, what it is with the
+    /// implicit split. Asserted: under 0.15 °C and 7e-2, the inventories
+    /// to round-off.
+    ///
+    /// The mutant is the bound as it was, of the same model without the
+    /// shore routes (an element on the subcells counting for nothing): in
+    /// its steps (65, of 2.4 s and more) T is 12 °C out after 2 min and
+    /// 2.6e4 °C within 5 (asserted: over 1 °C).
+    #[test]
+    fn a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes() {
+        use std::cell::Cell;
+        let model = |shore_routes: bool| {
+            let options = PatchOptions {
+                first_order_shore_flux: true,
+                equal_heights: true,
+                limiter: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            (physics.with_shore_routes(shore_routes), rest)
+        };
+        let seiche = |bound_with_shore_routes: bool| {
+            let (physics, rest) = model(true);
+            let (pairs, _) = model(false);
+            let (shortest, steps) = (Cell::new(f64::INFINITY), Cell::new(0_usize));
+            let step = |state: &Solution3D| {
+                let dt = if bound_with_shore_routes {
+                    physics.compute_dt_ssp(state, 2.0, SspScheme::Rk3)
+                } else {
+                    // (its rates are of the state it was last asked about)
+                    pairs.forget_net_vertical_rates();
+                    pairs.compute_dt_ssp(state, 2.0, SspScheme::Rk3)
+                }
+                .min(5.0);
+                shortest.set(shortest.get().min(dt));
+                steps.set(steps.get() + 1);
+                dt
+            };
+            let reports = patch_seiche_stepped(
+                &physics,
+                &rest,
+                2.0,
+                &step,
+                &[2.0, 5.0],
+                SspScheme::Rk3,
+                1.0,
+            );
+            println!(
+                "the bound {} the shore routes: {} steps, the shortest {:.3} s; the patch so far {:?}",
+                if bound_with_shore_routes {
+                    "with"
+                } else {
+                    "without"
+                },
+                steps.get(),
+                shortest.get(),
+                reports[1].most_outside
+            );
+            (reports, shortest.get())
+        };
+        let (reports, shortest) = seiche(true);
+        assert!(
+            reports[0].current > 0.5,
+            "test regime: the seiche is weak, {:?}",
+            reports[0]
+        );
+        for report in &reports {
+            assert!(
+                report.totals.iter().all(|t| t.abs() < 1e-11),
+                "the volume, the heat or the salt changed: {report:?}"
+            );
+        }
+        let [t, s] = reports[1].most_outside;
+        assert!(
+            t < 0.15 && s < 0.07,
+            "T or S of the patch outside the start's range in steps of the bound: {:?}",
+            reports[1]
+        );
+        let (mutant, shortest_pairs) = seiche(false);
+        assert!(
+            shortest < shortest_pairs,
+            "test regime: the shore routes' climbs do not shorten the step ({shortest} s for \
+             {shortest_pairs} s)"
+        );
+        // (not a number: further out than any)
+        let out = mutant[1].most_outside[0];
+        assert!(
+            out.is_nan() || out > 1.0,
+            "the mutant: steps of the bound without the shore elements' climbs keep the range \
+             ({:?})",
+            mutant[1]
         );
     }
 

@@ -174,6 +174,9 @@ where
     /// A column exchanges water with a thin column beside it at the thin
     /// column's heights (see [`Self::with_thin_interfaces_at_heights`]).
     pub thin_interfaces_at_heights: bool,
+    /// A shore element's own interfaces take the routes too (see
+    /// [`Self::with_shore_routes`]).
+    pub shore_routes: bool,
     /// The routes' climbs join `Ω` in the tracers' vertical scheme (see
     /// [`Self::with_net_vertical_flux`]).
     pub net_vertical_flux: bool,
@@ -677,6 +680,7 @@ where
             momentum_vertical_advection: VerticalAdvection::Centred,
             pressure_gradient: PressureGradientForm::default(),
             thin_interfaces_at_heights: false,
+            shore_routes: false,
             net_vertical_flux: false,
             balanced_reference: None,
             turbulence_advection: Some(VerticalAdvection::LimitedAkima),
@@ -811,6 +815,33 @@ where
         self
     }
 
+    /// With the pairs' routes ([`PressureGradientForm::EqualHeights`]): a
+    /// shore element's own interfaces between two columns that are not
+    /// thin take the routes too. Every level's share of the interface's
+    /// flux crosses along its route, each hop between two cells at most a
+    /// layer apart in height ([`LayerTransport::shore_routes`]), the
+    /// reference is advected along the same edges, and the depth-mean
+    /// force there, and with it the mass flux's head
+    /// ([`Self::with_mass_flux_head`]), is the mean of the routes' pressure
+    /// differences ([`crate::solver::rhs::ReferenceFields::shore_routes`]).
+    /// Off by default: the levels' shares along the σ-levels, which join
+    /// the bed cell of a shallow column to the bed cell of a deep one
+    /// beside it, with the reference alone taken out of what that does.
+    /// Without the routes it does nothing.
+    ///
+    /// Its climbs are strong: a deep column sends its water up through the
+    /// thin layers at its top to the shallow column beside it, at vertical
+    /// Courant numbers far over one in the steps advection allows (131 in
+    /// 20 s steps of a 2 m seiche over the Frøya shore patch). Take the
+    /// implicit vertical advection with it
+    /// ([`Self::with_implicit_vertical_advection`], as the case runner
+    /// does); with explicit vertical advection the step's vertical bound
+    /// counts them and sets the step.
+    pub fn with_shore_routes(mut self, on: bool) -> Self {
+        self.shore_routes = on;
+        self
+    }
+
     /// With the pairs' routes ([`PressureGradientForm::EqualHeights`]): the
     /// volume their climbs carry through a column's σ-surfaces joins `Ω`'s,
     /// and the tracers' vertical scheme takes the sum
@@ -851,7 +882,9 @@ where
     /// The scheme at equal heights, for a bed that is not smoothed (TODO
     /// P1.3; off by default), all of it at once: the pressure gradient and
     /// the tracers' advection along the pairs' routes
-    /// ([`PressureGradientForm::EqualHeights`]; `false` gives the σ-pairs)
+    /// ([`PressureGradientForm::EqualHeights`]; `false` gives the σ-pairs),
+    /// on a shore element's own interfaces too
+    /// ([`Self::with_shore_routes`]),
     /// with the routes' climbs in the tracers' vertical scheme
     /// ([`Self::with_net_vertical_flux`]),
     /// the 2D mass flux's head ([`Self::with_mass_flux_head`]), a thin
@@ -863,7 +896,7 @@ where
     /// exchange ([`Self::with_first_order_shore_flux`], which a bed with
     /// shores that is not smoothed needs besides), run on the CPU alone.
     ///
-    /// `false` takes the five back from a model whose pairs are routed and
+    /// `false` takes the six back from a model whose pairs are routed and
     /// leaves any other as it is (its form and the other pieces, if they
     /// were set one by one).
     ///
@@ -877,12 +910,14 @@ where
     pub fn with_equal_heights(self, on: bool) -> Self {
         if on {
             self.with_pressure_gradient(PressureGradientForm::EqualHeights)
+                .with_shore_routes(true)
                 .with_net_vertical_flux(true)
                 .with_mass_flux_head(true)
                 .with_thin_interfaces_at_heights(true)
                 .with_limiter_at_heights(true)
         } else if self.pressure_gradient == PressureGradientForm::EqualHeights {
             self.with_pressure_gradient(PressureGradientForm::SigmaPairs)
+                .with_shore_routes(false)
                 .with_net_vertical_flux(false)
                 .with_mass_flux_head(false)
                 .with_thin_interfaces_at_heights(false)
@@ -1253,6 +1288,7 @@ where
         elements: Blocks,
     ) {
         fields.shore = self.shore_pairing;
+        fields.shore_routes = self.shore_routes_in_use();
         fields.fill(
             profile,
             |t, s| self.eos.compute_density(t, s, 0.0),
@@ -1287,6 +1323,7 @@ where
         let reference = self.active_reference().map(|profile| {
             let (fields, _) = &mut *guard;
             fields.shore = self.shore_pairing;
+            fields.shore_routes = self.shore_routes_in_use();
             crate::profiling::scope("3d: reference", || {
                 fields.fill(
                     profile,
@@ -2144,6 +2181,7 @@ where
             let reference = self.active_reference().map(|profile| {
                 let (fields, _) = &mut *fields;
                 fields.shore = self.shore_pairing;
+                fields.shore_routes = self.shore_routes_in_use();
                 crate::profiling::scope("3d: reference", || {
                     fields.fill(
                         profile,
@@ -3013,7 +3051,14 @@ where
         transport.equal_heights =
             self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights;
         transport.thin_at_heights = self.thin_interfaces_at_heights;
+        transport.shore_routes = self.shore_routes_in_use();
         transport.net_vertical_flux = self.net_vertical_flux;
+    }
+
+    /// Whether a shore element's own interfaces take the routes
+    /// ([`Self::with_shore_routes`], with the pairs' routes in use).
+    fn shore_routes_in_use(&self) -> bool {
+        self.shore_routes && self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights
     }
 
     /// [`Self::net_vertical_rates`] for the step's bound at `state`, taken

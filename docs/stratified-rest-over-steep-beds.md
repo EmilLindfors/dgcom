@@ -1454,12 +1454,13 @@ left its range by 1.2 to 16 °C at rest. That is why the 3D bed is smoothed
 (`[bathymetry.slopes_3d]`).
 
 The scheme at equal heights takes the pairs' fluxes between nodes at nearly
-one height instead. It has five pieces, each behind its own switch of
+one height instead. It has six pieces, each behind its own switch of
 `Hydrostatic3D` and all of them behind `with_equal_heights` (a case file's
 `[three_d] equal_heights`, `froya_real_data debug_3d=heights`): the routes,
 the mass flux's head, a thin column's interfaces at equal heights, the
-limiter's columns at equal heights and the routes' climbs in the tracers'
-vertical scheme. All are off by default and on the CPU alone; a bed with
+limiter's columns at equal heights, the routes' climbs in the tracers'
+vertical scheme and the routes on a shore element's own interfaces. All
+are off by default and on the CPU alone; a bed with
 shores that is not smoothed needs the first-order shore flux of the section
 above as well. The pieces are meant together (the review at the end of this
 section has why).
@@ -1873,12 +1874,92 @@ rising).
 
 What the patch as a whole shows at 2 m, with the central climbs and without
 (1.3 to 1.4 °C), is one shore element: a 63 m column beside a node that is
-nearly dry, on the 2D kernel's subcells, whose own interfaces the routes do
-not take ("Where this stops", the first item). The control has no such
-element in its way.
+nearly dry, on the 2D kernel's subcells, whose own interfaces the routes
+did not take before piece 6: with it the patch is at the routed elements'
+9.5e-2 °C. The control has no such element in its way.
+
+**6. The routes on a shore element's own interfaces**
+(`Hydrostatic3D::with_shore_routes`, `LayerTransport::shore_routes`,
+`ReferenceFields::shore_routes`; 2026-12-10). A shore element moves its
+layers through the interfaces of its GLL subcells ("The shore elements'
+barotropic exchange"): between two of its columns that are not thin, layer
+`l` takes its level's share `q_l = Δσ_l F̄` of the barotropic pass's flux
+`F̄` through the interface. Until this piece that water went along the
+level, across whatever height the level spans between the two columns, and
+the force, the head and the reference's advection there were taken along
+the level too: the σ form's error for water that is not the reference, at
+the one place the routes did not reach, and since the head of piece 2 was
+on those interfaces handed to the mass flux as well.
+
+The volume a cell gives and takes stays `q_l`, so the layers, `Ω` and the
+2D update are what they were, to the bit. Its way changes. Each `q_l` goes
+along the route of its level between the two columns (piece 1's
+`route_from`, on the columns' heights and beds): hops between cells at most
+a layer apart in height, with shares `s_h` that sum to one, and climbs
+within the two columns that give every cell its direct edge's volume. On
+that graph the three kernels are the pairs':
+
+```text
+    tracers     q_l C̄(direct edge)  →  q_l Σ_h s_h C̄(hop h),   the climbs in the column's vertical volume
+    force       𝒫 = Σ_l Δσ_l Σ_h s_h Δp(hop h)                  (its depth mean; the interface's head is 𝒫/ρ₀)
+    reference   the tangent on each hop, over the height between its two cells; the climbs on Ω's edges
+```
+
+(`transport_3d::shore_route_correction` after the level kernel,
+`baroclinic::subcell_mean_term` with the pairs' form, and the subcell
+branch of `add_reference_advection`.) The momentum and the turbulence's
+w-cells keep the direct edges, as with the pairs; an interface with a thin
+column is piece 3's.
+
+The exchange identity then holds on those edges as on a pair's: the
+reference's advection against the force sums to zero to 1e-11 of its scale
+in every case of
+`the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly`,
+where the routed transport against a force along the levels misses by
+1.3e-3 to 6.3e-3 of it. And the head on a shore element's interface is the
+depth mean of pressure differences at equal heights, as at a face: it
+vanishes at rest in any water whose surfaces of equal density are level,
+where the level's own vanished for the reference alone. The third item of
+"What the argument covers" keeps its form.
+
+Measured on the 2926 patch (`notes/geometry-mesh.md` has the tables; T
+outside the range of its start, the furthest over every step, with the
+limiter at heights; without this piece / with it):
+
+| | the patch | the elements off the subcells |
+|---|---|---|
+| 0.5 m seiche, 20 min | 1.3e-4 / 6.3e-5 °C | 6.3e-5 °C with both |
+| … at half the stratification, by 2, 3 and 4 h | 1.2e-2, 3.3e-2, 5.3e-2 / 3.2e-5 °C at each | 3.2e-5 °C with both |
+| 1 m seiche, 20 min | 2.9e-2 / 1.3e-4 °C | 1.3e-4 °C with both |
+| 2 m seiche, 20 min (the implicit vertical split) | 1.30 / 9.5e-2 °C | 9.5e-2 °C with both |
+
+With the piece the patch's furthest value is a routed element's in every
+run made: the shore elements no longer stand out. Without a limiter the
+0.5 m seiche's samples at 5 and 20 min are 4.0e-5 and 4.3e-5 °C for
+4.7e-3 and 3.1e-3, a thousandth of the smoothed control's. At rest the 12
+elements around two shore elements side by side fall at every step, as
+without it (0.178686 and 0.159487 of the start at 48 and 192 h for
+0.178306 and 0.159032).
+
+*The climbs' Courant numbers.* A shore element's 63 m column beside a
+column of 6 m sends its water up through the thin layers at its top, and
+what crosses a σ-surface there is the interface's flux over a cell one
+layer thick: the horizontal Courant number over `Δσ`. That is what the
+water does (it rises over the sill within one node's width), and the
+σ-edges hid it by carrying the water through the bed's height. In the 2 m
+seiche the largest outflow Courant number of a column is 131 in 20 s
+steps, and the step's vertical bound falls to 0.27 s. So the piece needs
+what piece 5 gave the climbs: the implicit vertical advection splits them
+(the runs' default), and the step's vertical bound counts them
+(`LayerTransport::net_vertical_rates_into`: an element on the subcells,
+its columns that are not thin). In explicit steps of 1 s the 2 m seiche
+went 26 °C out of range in its sixth minute; in steps of the bound it
+holds at the split's 9.4e-2 °C
+(`a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes`;
+in the steps of the bound without those climbs, 2.6e4 °C).
 
 **What the argument covers.** Linearised about rest in the reference and
-continuous in time, the pseudo-energy's rate with the five pieces and the
+continuous in time, the pseudo-energy's rate with the six pieces and the
 first-order shore flux is the sum of:
 
 - the layers' central fluxes against the force: zero, edge by edge, the
@@ -1888,7 +1969,8 @@ first-order shore flux is the sum of:
   the head (above);
 - the same part on a shore element's own interfaces between two columns
   that are not thin: `−½ w |m| c ρ₀ g (Δη + 𝒫/ρ₀)²`, with the same
-  exception;
+  exception (`𝒫` the depth mean of the pressure differences along the
+  routes there, piece 6);
 - a thin column's interface: the two bounded terms of piece 3, with no
   sign;
 - the dissipation of the momentum's Riemann fluxes, of the upwind face
@@ -2197,31 +2279,32 @@ bit):
 | `f` = 0, the runs' limiter | 4.9 / 1.8, 6.9 / 2.6 | 5.6e-6 / 4.2e-8, 5.8e-6 / 4.2e-8 | 0.74 / 0.28, 1.4 / 0.53 |
 
 (The scheme's column is with the head on the shore elements' own
-interfaces, measured on 2026-12-10; its rows at the reference's
-stratification are what they were. At half of it the two hours' values are
-the price of that head: one bed cell of a shore element, the first item of
-"Where this stops".)
+interfaces, measured on 2026-12-10, and without piece 6; its rows at the
+reference's stratification are what they were. At half of it the two
+hours' values were the price of that head: one bed cell of a shore
+element. With piece 6 that cell stays in its range, 3.2e-5 °C within two
+hours and within four, and the row with the limiter at the reference's
+stratification is 6.3e-5 / 5.8e-6 within 20 min; the table of piece 6.)
 
 So the control with its limiter, 6.8e-5 and 1.0e-4 °C at the two samples, is
 3.0e-2 °C outside between them, and the scheme at equal heights is then the
 closer of the two in every row, with a limiter by 39 times at the least. At
-`f` = 0.5 a shore element's bed cell is what grows over the two hours (to
+`f` = 0.5 a shore element's bed cell is what grew over the two hours (to
 1.2e-2 °C and 5.1e-3 with the limiter: the elements off the subcells stay
-at 3.2e-5 °C and 3.1e-4): the first item of "Where this stops".
+at 3.2e-5 °C and 3.1e-4), until piece 6.
 
 The gate `a_seiche_over_a_steep_shore_keeps_its_tracers_in_range` runs the
 first two rows beside the control. Its thresholds are the control's and not
 round-off: no scheme of central values without a limiter keeps the range
 here, the control included, whose levels lie along the stratification. So
-the gate asks of the routes without a limiter a quarter of the control's
-(they give an eighth), and with the limiter 2e-4 °C and 1e-4 in S. Those
-are the samples at 5 and 20 min, where the salt with the limiter is 19
-times the control's (over every step it is under a hundredth of it: the
-table above), and no further out of its range (1.5) than the heat is of
-its own (4.2 °C): its value furthest out is
-the bed layer of a 71 m column in a shore element, the one node of its
-element with water at that height, which a limiter among an element's nodes
-does not reach.
+the gate asks of the scheme without a limiter a hundredth of the control's
+(it gives a thousandth), and with the limiter 1e-4 °C and 1e-5 in S (it
+gives 4.3e-5 and 1.3e-6, the control 1.0e-4 and 2.7e-6). Those are the
+samples at 5 and 20 min. The scheme without piece 6 is the gate's mutant
+(an eighth of the control's without a limiter; asserted over a
+twentieth): its salt with the limiter was 19 times the control's, the bed
+layer of a 71 m column in a shore element, joined along its level to the
+beds of the shallow columns beside it.
 
 Over a flat bed the routes cost nothing measurable in the flow they carry
 (the existing gates with a reference and σ-pairs / with the routes): a lock
@@ -2233,38 +2316,25 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
 
 **Where this stops.**
 
-- *The shore elements' own interfaces.* Between two columns of a shore
-  element the layers still move on the levels' shares of the 2D flux, with
-  central values and no route, and the force, the head and the reference's
-  advection there are taken along the levels. For water that is not the
-  reference that is the σ form's error where it was, and since 2026-12-10
-  the head hands it to the mass flux as well. At half the reference's
-  stratification the bed layer of an 8.6 m column in a shore element of the
-  2926 patch, joined along its level to the bed of a 63 m column, leaves
-  the range of the start and goes on: with the limiter, the furthest over
-  every step is 1.2e-2, 3.3e-2, 5.3e-2 and 7.2e-2 °C by two, three, four and five hours (S
-  5.1e-3, 1.0e-2, 1.7e-2 and 2.3e-2); without the head on the interfaces it was 6.4e-5, 1.0e-2,
-  2.2e-2 and 3.4e-2 °C (S 1.4e-3, 5.6e-3, 9.6e-3 and 1.4e-2). So the cell
-  leaves the range an hour or more sooner and drifts by two hundredths of a
-  degree an hour where it drifted by one, the price of the rest state of
-  piece 2, while the elements off the subcells stay at 3.2e-5 °C (S
-  2.3e-3 by five hours). The level's inventory in the element is what
-  is wrong, which no limiter among its nodes mends. The smoothed control
-  is at 1.5 °C at two hours (0.47 with its limiter, within its first two
-  hours, and no further by five). The
-  routes on those interfaces are the next piece: with pressure differences
-  at equal heights there the head is exact for any water, as at the faces.
-  The step
-  waits for them too: a shore element keeps the bound's first rule, and
-  on the coastline mesh that is not smoothed it is a shore element that
-  binds (one dry node beside 60 to 80 m columns), so that mesh steps at
-  10.61 s with every piece as without, where advection and the internal
-  waves would allow 23.71 s. Under stronger flow a shore element is what
-  leaves the range first and furthest (the table of piece 5): in the 2 m
-  seiche a 63 m column beside a node that is nearly dry is 1.3 °C outside
-  within five minutes (the smoothed control's patch 0.31 °C), in the 1 m
-  seiche a 0.3 m column 2.9e-2 °C (the control 5.7e-2); the head on the
-  interfaces changes neither (1.30 and 2.85e-2 °C with it).
+- *The shore elements' step, and their climbs.* Piece 6 took the routes
+  to a shore element's own interfaces, the first item here until
+  2026-12-10 (one bed cell at half the stratification 1.2e-2 to 7.2e-2 °C
+  out by two to five hours; a 63 m column 1.3 °C out in a 2 m seiche: both
+  gone, the table of piece 6). What it left is the step. A shore element
+  keeps the bound's first rule, with the piece as without: on the
+  coastline mesh that is not smoothed a shore element binds (one dry node
+  beside 60 to 80 m columns), so that mesh steps at 10.61 s where
+  advection and the internal waves would allow 23.71 s. The rule has room:
+  the 12 elements around two shore elements hold at rest in steps of 36 s,
+  twice what the rule gives them (18.35 s), with five pieces and with six,
+  and are not numbers within 23 steps of 54 s with both. A measured
+  frequency for the shore elements, as the pairs' elements have, is what
+  would use it. And the shore elements' climbs are the strongest there
+  are (piece 6): in explicit vertical advection they set the step (0.27 s
+  in the 2 m seiche), with the implicit split they are the next item's
+  mixing, and with local time stepping a shore element steps finer for
+  them (an element's local step is four times its vertical bound with the
+  split). A tide over the real bed is what will say how much.
 - *The climbs' implicit part mixes.* Where water moves level over steep
   σ-surfaces at an outflow Courant number over 0.4, the part of the
   climbs' volume beyond it is advected first-order upwind and backward
@@ -2275,7 +2345,8 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   is implicit. On the 2926 patch in steps the runs take (10 s) the 2 m
   seiche's numbers with the split are the explicit ones to three digits.
   The coastline mesh has routed columns from 0.2 m, with layers of
-  centimetres, where a tide will put much of the climbs' volume in the
+  centimetres, and since piece 6 the shore elements' columns beside their
+  deep ones, where a tide will put much of the climbs' volume in the
   implicit part: the day's tide of check (b) is where its mixing would
   show (the bed layer's T in the basin, against the same run with
   `debug_3d=…,explicit`).
@@ -2307,7 +2378,7 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   the 72 h nested run on the bed that is not smoothed are the checks of
   `notes/geometry-mesh.md`; `slopes_3d` stays the 3D default until they
   have passed. The first of them is what found the two shore elements, at
-  43 h: with the scheme as it is now the full mesh at rest had not reached 43 h when this was written (2026-12-10; at 7.1 h it is where the earlier runs were, the largest speed 1.30e-6 m/s in a walled corner), and the 104 and the 12 elements around the two fall to 219 h (above).
+  43 h: the full mesh at rest had not reached 43 h again when this was written (2026-12-10: with five pieces it is at 24.8 h, where the earlier runs were, the largest speed 1.30e-6 m/s in a walled corner; with six it was started that afternoon), and the 104 and the 12 elements around the two fall to 219 h with five pieces and the 12 to 192 h with six (above). The tide and the nest are to run on the GPU once the scheme is ported there (`notes/gpu.md`).
 
 **The independent review (2026-12-09).** A fresh agent read the diff at
 1969b6b and this section without the reasoning (its runs and temporary

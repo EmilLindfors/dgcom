@@ -1436,8 +1436,10 @@ fn pressure_gradient_element(
     // with their barotropic shares only (`LayerTransport`): no baroclinic
     // exchange within it, so no force between its pairs either
     let on_subcells = own.shallow[..nn].iter().any(|&s| s);
-    // The faces and the subcell interfaces keep their direct edges (their
-    // transports are not routed): σ-pairs there under the routes
+    // The faces keep their direct edges (the two sides of a face are two
+    // columns at one place), and the subcell interfaces do unless their
+    // transports are routed (`ReferenceFields::shore_routes`): σ-pairs
+    // there under the routes
     let direct = match form {
         PressureGradientForm::EqualHeights => PressureGradientForm::SigmaPairs,
         other => other,
@@ -1456,7 +1458,7 @@ fn pressure_gradient_element(
             ops,
             geom,
             sigma,
-            direct,
+            if fields.shore_routes { form } else { direct },
             fields.displacement[k],
             fields.shore,
             &state.eta.data,
@@ -1649,6 +1651,13 @@ fn dg_volume_term(
 /// sloping levels then feels the anomaly it makes; the layers exchange no
 /// baroclinic transport there, and get no baroclinic force.
 ///
+/// With `form` [`PressureGradientForm::EqualHeights`]
+/// ([`ReferenceFields::shore_routes`]) each level's share of the flux
+/// crosses the interface along its route, and `Δp_l` is the route's: the
+/// σ-pairs differences of its hops, between cells at most a layer apart in
+/// height ([`pressure_differences`]), where the σ-pair of a level joins
+/// cells as far apart as the two beds.
+///
 /// `head`: where the interfaces' heads of the 2D mass flux go, the same
 /// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`.
 #[allow(clippy::too_many_arguments)]
@@ -1755,6 +1764,12 @@ pub struct ReferenceFields {
     /// The flux through a shore element's subcell interfaces that the
     /// depth-mean force is the adjoint of.
     pub shore: ShorePairing,
+    /// With [`PressureGradientForm::EqualHeights`]: the depth-mean force
+    /// along a shore element's own interfaces takes the routes' pressure
+    /// differences, as the tracers cross them along their routes
+    /// ([`LayerTransport::shore_routes`]; the two are set together,
+    /// `Hydrostatic3D::with_shore_routes`). Off: the σ-pairs'.
+    pub shore_routes: bool,
     /// The reference's jump along an edge under which the edge takes no
     /// share of it, per tracer: [`CHORD_FLOOR`] times the profile's range
     /// ([`Self::fill`]; none before).
@@ -2988,6 +3003,57 @@ pub fn add_reference_advection(
                             }
                             let (ci, cj) = (i * nl..(i + 1) * nl, j * nl..(j + 1) * nl);
                             let masses = (1.0 / geom.node_mass(k, i), 1.0 / geom.node_mass(k, j));
+                            if transport.shore_routes && transport.equal_heights && nl >= 2 {
+                                // The interface's routes
+                                // (`LayerTransport::shore_routes`): each
+                                // hop an edge, the climbs with Ω below
+                                let (z_i, z_j) = (heights(i), heights(j));
+                                let (bed_i, bed_j) =
+                                    (bathymetry.data[k * nn + i], bathymetry.data[k * nn + j]);
+                                let mut cursors = [0; 2];
+                                for l in 0..nl {
+                                    if half[l] == 0.0 {
+                                        continue;
+                                    }
+                                    let r = routes::route_from(
+                                        l,
+                                        &z_i[..nl],
+                                        bed_i,
+                                        &z_j[..nl],
+                                        bed_j,
+                                        &mut cursors,
+                                    );
+                                    for (t, field) in fields.iter().enumerate() {
+                                        r.for_each_hop(l, |ta, tb, share| {
+                                            let (p, q) = (i * nl + ta, j * nl + tb);
+                                            let [at_p, at_q] = reference_edge(
+                                                share * half[l],
+                                                z_j[tb] - z_i[ta],
+                                                [field.reference[p], field.reference[q]],
+                                                [field.gradient[p], field.gradient[q]],
+                                                [field.tracer[p], field.tracer[q]],
+                                                field.inverse_floor,
+                                            );
+                                            out[t][p] += at_p * masses.0;
+                                            out[t][q] += at_q * masses.1;
+                                            made[t][l] += at_p + at_q;
+                                        });
+                                    }
+                                    r.for_each_climb(l, |side, from, to, share| {
+                                        let (node, mass) = match side {
+                                            routes::Side::A => (i, masses.0),
+                                            routes::Side::B => (j, masses.1),
+                                        };
+                                        routes::add_climb(
+                                            &mut climbs[node * (nl - 1)..][..nl - 1],
+                                            from,
+                                            to,
+                                            2.0 * share * half[l] * mass,
+                                        );
+                                    });
+                                }
+                                continue;
+                            }
                             for (t, field) in fields.iter().enumerate() {
                                 let (low, high) = out[t].split_at_mut(cj.start);
                                 edges_over_levels(
@@ -3968,7 +4034,12 @@ mod tests {
     /// flux, and the force its depth-mean term), and in elements on the
     /// subcells with no thin column, under either pairing of that term
     /// ([`ShorePairing`]). The element's inventory of the advected reference
-    /// is kept, too.
+    /// is kept, too. Every case with the σ-pairs, with the pairs' routes,
+    /// and with the routes on the shore elements' own interfaces as well
+    /// ([`ReferenceFields::shore_routes`]); the tracers along those routes
+    /// with the force's σ-pairs there miss the identity by 1.3e-3 to 6.3e-3
+    /// of its terms wherever the interfaces carry a flux (transports with
+    /// a depth mean): that control.
     ///
     /// With the force's criterion for a shore element a thin column alone
     /// (as until 2026-11-29: the pairs' volume term in an element on the
@@ -4063,15 +4134,18 @@ mod tests {
         ]
         .into_iter()
         .flat_map(|case| {
-            // Every case with the σ-pairs and with pairs at equal heights
-            // (the routes, `crate::solver::rhs::routes`)
+            // Every case with the σ-pairs, with pairs at equal heights
+            // (the routes, `crate::solver::rhs::routes`), and with the
+            // routes on the shore elements' own interfaces too
             [
-                PressureGradientForm::SigmaPairs,
-                PressureGradientForm::EqualHeights,
+                (PressureGradientForm::SigmaPairs, false),
+                (PressureGradientForm::EqualHeights, false),
+                (PressureGradientForm::EqualHeights, true),
             ]
             .map(|form| (case, form))
         }) {
             let (distort, metric, depth_mean, levels, pass) = case;
+            let (form, shore_routes) = form;
             let equal_heights = form == PressureGradientForm::EqualHeights;
             let paired = pass.is_some();
             // The force's subcell depth: the pass's, or (no pass: the layers
@@ -4121,6 +4195,7 @@ mod tests {
                 *rho = base + a;
             }
             fields.set_displacements(&state, &geom, &bathymetry, &sigma, 0.1, all);
+            fields.shore_routes = shore_routes;
             let mut transport = match pass {
                 Some((pairing, depth)) => {
                     fields.shore = pairing;
@@ -4141,6 +4216,7 @@ mod tests {
             if equal_heights {
                 // The routes' heights, as `LayerTransport::compute` fills them
                 transport.equal_heights = true;
+                transport.shore_routes = shore_routes;
                 transport.beds = bathymetry.data.clone();
                 transport.heights = (0..n)
                     .map(|p| {
@@ -4163,7 +4239,7 @@ mod tests {
             // The force of the anomaly, and its work on the transports; and
             // the force with a thin column alone making a shore element, the
             // control
-            let force = |subcell_depth: f64| {
+            let force = |subcell_depth: f64, fields: &ReferenceFields| {
                 let (mut fx, mut fy) = (vec![0.0; n], vec![0.0; n]);
                 compute_pressure_gradient(
                     &state,
@@ -4179,7 +4255,7 @@ mod tests {
                     subcell_depth,
                     form,
                     metric,
-                    Some(&fields),
+                    Some(fields),
                     None,
                     &mut fx,
                     &mut fy,
@@ -4187,7 +4263,7 @@ mod tests {
                 );
                 (fx, fy)
             };
-            let (fx, fy) = force(subcell_depth);
+            let (fx, fy) = force(subcell_depth, &fields);
             let work_of = |(fx, fy): &(Vec<f64>, Vec<f64>)| -> f64 {
                 (0..n)
                     .map(|p| {
@@ -4196,7 +4272,16 @@ mod tests {
                     })
                     .sum()
             };
-            let control = (between > 0).then(|| work_of(&force(0.1)));
+            let control = (between > 0).then(|| work_of(&force(0.1, &fields)));
+            // The control of the shore elements' routes: the force's
+            // σ-pairs along the interfaces the tracers cross by their routes
+            let direct = shore_routes.then(|| {
+                let direct = ReferenceFields {
+                    shore_routes: false,
+                    ..fields.clone()
+                };
+                work_of(&force(subcell_depth, &direct))
+            });
 
             // The tracers at rest in the reference: their whole advection,
             // and the layers' own (a uniform field's), as inventory rates
@@ -4330,7 +4415,8 @@ mod tests {
                 missed.push((point_rate / scale).abs());
             }
             println!(
-                "{form:?}, distortion {distort}, {metric:?}, depth mean {depth_mean}, \
+                "{form:?}, shore routes {shore_routes}, distortion {distort}, {metric:?}, \
+                 depth mean {depth_mean}, \
                  {levels} levels, pass {pass:?} ({between} elements on the subcells with no \
                  thin column): \
                  the potential energy's rate {potential:.6e}, the force's work {work:.6e} \
@@ -4366,6 +4452,15 @@ mod tests {
                 let miss = (potential + control).abs() / scale;
                 println!("  with a thin column alone making a shore element: misses by {miss:.2e}");
                 assert!(miss > 1e-3, "the control holds the identity: {miss:.2e}");
+            }
+            if let Some(direct) = direct {
+                let miss = (potential + direct).abs() / scale;
+                println!("  with the force's σ-pairs along the shore routes: misses by {miss:.2e}");
+                // (the interfaces carry the depth mean's flux alone)
+                assert!(
+                    !depth_mean || miss > 1e-4,
+                    "the routes' control holds the identity: {miss:.2e}"
+                );
             }
             // Walls around: the advected reference's inventory does not change
             assert!(

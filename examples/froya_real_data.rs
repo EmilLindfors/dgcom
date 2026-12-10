@@ -368,9 +368,10 @@
 //! also in the tidal run),
 //! `heights` (`Hydrostatic3D::with_equal_heights`: the scheme at equal
 //! heights, for the unsmoothed bed, with `shore1`; also in the tidal run),
-//! `nohead`, `nothin`, `noroutes` (`heights` less the mass flux's head, the
-//! thin column's interfaces at equal heights, or the pairs' routes: which
-//! piece a behaviour needs),
+//! `nohead`, `nothin`, `noroutes`, `noshoreroutes` (`heights` less the
+//! mass flux's head, the thin column's interfaces at equal heights, the
+//! pairs' routes, or the routes on the shore elements' own interfaces:
+//! which piece a behaviour needs),
 //! `tadv=none|centred` (the turbulence's advection) and
 //! `export=PATH` (with `around=`: the patch as a test fixture).
 //!
@@ -5411,6 +5412,7 @@ fn cost_3d(domain: &Domain, opts: &Options) {
         physics
     };
     let physics = physics.with_thin_interfaces_at_heights(dbg("heights") && !dbg("nothin"));
+    let physics = physics.with_shore_routes(dbg("heights") && !dbg("noshoreroutes"));
     let physics = if dbg("noroutes") {
         physics
             .with_pressure_gradient(Default::default())

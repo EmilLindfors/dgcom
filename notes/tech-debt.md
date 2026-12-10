@@ -64,6 +64,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **P6** `tests/allocation_test.rs`, `simulation_steps_do_not_allocate_state_sized_buffers`, depends on the machine's load (2026-12-10, found on PR #317's branch, whose change is in 3D code the test does not run). In the full PR tier beside an 8-thread run and a device build it failed twice with the same numbers (`Standard`: the 20-step run 1,105,580 B where it is 940,208 B alone, so 18,265 B a warm step for 1,728 B: 165 kB more, the size of a thread's workspace first used in the longer of the two runs), and it passed alone six times of six, under `cargo test` and under nextest. Warm the pool on every thread before counting (a `rayon::broadcast` of one step's work), or count on a pool of one thread.
 - **P6** `GriddedAtmosphere2D::split_for_3d` and its other configuration panic once the atmosphere is cloned (`inner_mut`); a case's domain has to split it before anything else holds it. Keep the switches (wind, pressure) per handle instead of in the shared `Inner`, so one sampled weather serves the 2D module, the columns, the waves and the boundary's level without an order to build them in.
 - **P6** Build the `netcdf` feature in CI with `--features netcdf/static` (~5.5 min cold); consider it the documented alternative to conda.
 - **P6** Collapse duplicate config types: `SWEFluxType2D`/`StandardFlux2D`, the three limiter enums, `HorizontalViscosity2D`/`3D` (differ only by `h_min`).

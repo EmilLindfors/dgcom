@@ -1112,6 +1112,12 @@ where
                  (`with_thin_interfaces_at_heights`)",
             );
         }
+        if physics.shore_routes {
+            return refuse(
+                "the routes on a shore element's own interfaces \
+                 (`with_shore_routes`)",
+            );
+        }
         if physics.net_vertical_flux {
             return refuse(
                 "the routes' climbs in the tracers' vertical scheme \

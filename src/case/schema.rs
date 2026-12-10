@@ -1105,9 +1105,10 @@ pub struct ThreeDSection {
     /// (`Hydrostatic3D::with_equal_heights`; default false): the
     /// stratification's force and the tracers' advection between the nodes
     /// of an element along routes at equal heights instead of along the
-    /// σ-levels (the routes' climbs in the tracers' vertical scheme), the
-    /// barotropic mass flux's head, a thin column's interfaces and the
-    /// tracer limiter's columns at equal heights. A bed with shores that is
+    /// σ-levels (on a shore element's own interfaces too; the routes'
+    /// climbs in the tracers' vertical scheme), the barotropic mass flux's
+    /// head, a thin column's interfaces and the tracer limiter's columns at
+    /// equal heights. A bed with shores that is
     /// not smoothed needs `first_order_shore_flux` as well. Needs
     /// `[physics] wetting_drying`. The CPU alone runs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

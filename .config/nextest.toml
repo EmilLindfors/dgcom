@@ -40,6 +40,7 @@ not (
   | test(=simulation::simulation_3d::tests::a_mixed_column_stays_mixed_in_a_seiche_over_a_steep_shore)
   | test(=simulation::simulation_3d::tests::a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls)
   | test(=simulation::simulation_3d::tests::a_seiche_over_a_steep_shore_keeps_its_tracers_in_range)
+  | test(=simulation::simulation_3d::tests::a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes)
   | test(=simulation::simulation_3d::tests::the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff)
   | test(=simulation::simulation_3d::tests::a_thin_column_beside_a_deep_one_keeps_its_water_at_rest)
   | test(=simulation::simulation_3d::tests::the_models_step_with_the_routes_is_advections_and_holds_the_reference_over_a_cliff)
