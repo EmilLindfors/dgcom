@@ -2388,7 +2388,7 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   the 72 h nested run on the bed that is not smoothed are the checks of
   `notes/geometry-mesh.md`; `slopes_3d` stays the 3D default until they
   have passed. The first of them is what found the two shore elements, at
-  43 h: the full mesh at rest had not reached 43 h again when this was written (2026-12-10: with five pieces it is at 24.8 h, where the earlier runs were, the largest speed 1.30e-6 m/s in a walled corner; with six it was started that afternoon), and the 104 and the 12 elements around the two fall to 219 h with five pieces and the 12 to 192 h with six (above). The tide and the nest are to run on the GPU once the scheme is ported there (`notes/gpu.md`).
+  43 h: the full mesh at rest with five pieces has since passed those hours with the largest speed in the walled corners (2026-12-10: to 47.75 h, 2.1e-6 m/s in a corner, the kinetic energy at its lowest and no shore element in the lead; with six pieces it was seen to 21 h, the five pieces' run to four digits, before both runs were stopped for the laptop's memory), and the 104 and the 12 elements around the two fall to 219 h with five pieces and the 12 to 192 h with six (above). The tide and the nest are to run on the GPU once the scheme is ported there (`notes/gpu.md`).
 
 **The independent review (2026-12-09).** A fresh agent read the diff at
 1969b6b and this section without the reasoning (its runs and temporary
