@@ -5067,10 +5067,17 @@ mod tests {
     /// pycnocline). With the mass flux's head the faces' rate is a square:
     /// the pseudo-energy of a random departure (1e-6) falls from sample to
     /// sample through 48 h of 36 s steps and rises over no step (measured
-    /// 2026-12-07: 0.3045, 0.2518, 0.2271 and 0.2126 of its start at 12, 24,
+    /// 2026-12-10: 0.3041, 0.2502, 0.2237 and 0.2065 of its start at 12, 24,
     /// 36 and 48 h, no step above 1e-7). The control is the same run
-    /// without the head: it turns around between 36 and 48 h (0.2441,
-    /// 0.2459) and rises over single steps by up to 7.7e-4 of itself.
+    /// without the head, to 60 h: it turns around between 48 and 60 h
+    /// (0.2399, 0.2674; 0.358 at 72 h and 1.25 at 96 h) and rises over
+    /// 1465 of its 6000 steps, by up to 1.6e-3 of itself.
+    ///
+    /// These are the numbers with the stage thirds that sum to one (the
+    /// SSP-RK thirds of 2026-12-10). With the thirds before them the head's
+    /// run was at 0.3045, 0.2518, 0.2271 and 0.2126, and the control
+    /// turned around between 36 and 48 h (0.2441, 0.2459), which is where
+    /// this gate looked for it until the two changes met.
     #[test]
     fn the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff() {
         let hours = [12.0, 24.0, 36.0, 48.0];
@@ -5085,9 +5092,10 @@ mod tests {
             "with the head the pseudo-energy rose by {rise:.2e} of itself over a step"
         );
         let (physics, rest) = linear_cliff_with_routes(false);
-        let (history, rise) = pseudo_energy_history(&physics, &rest, 36.0, &hours);
+        let (history, rise) =
+            pseudo_energy_history(&physics, &rest, 36.0, &[12.0, 24.0, 36.0, 48.0, 60.0]);
         assert!(
-            history[3] > history[2] && rise > 1e-4,
+            history[4] > 1.05 * history[3] && rise > 1e-4,
             "the control no longer grows: {history:?}, largest rise {rise:.2e}"
         );
     }

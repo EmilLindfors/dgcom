@@ -1600,7 +1600,10 @@ a 3D run with the switch off.
 Gate: `the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff` (the
 cliff under N = 0.03 s⁻¹, 48 h seeded: with the routes alone the
 pseudo-energy turns, 0.2441 at 36 h and 0.2459 at 48 h, rising over 857 of
-4800 steps; with the head 0.2271 and 0.2126 and no step rising).
+4800 steps; with the head 0.2271 and 0.2126 and no step rising). With the
+stage thirds that sum to one (2026-12-10) the routes alone turn six hours
+later, 0.2399 at 48 h and 0.2674 at 60 h (1.25 at 96 h), and the head's run
+is at 0.2237 and 0.2065: the gate's control runs to 60 h.
 
 *On a shore element's own interfaces too.* The same term is there, between
 two columns of a shore element that are not thin (the section above:

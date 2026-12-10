@@ -777,7 +777,7 @@ On the slice the thin columns' water now stays what it was (δT 6e-10 against 7e
 
 With every switch off the nine `probe_state_bits` cases keep the unchanged build's hashes (`thin1/bits.txt`).
 
-**The gate's horizon for the cliff's mode** (the cliff under N = 0.03 s⁻¹, routes, 36 s steps, random departure 1e-6; pseudo-energy at 12 / 24 / 36 / 48 h): the routes alone 0.3094 / 0.2612 / 0.2441 / **0.2459**, rising over 857 of the 4800 steps, by up to 7.7e-4 of itself (the largest at 45.3 h); with the head 0.3045 / 0.2518 / 0.2271 / 0.2126 and no step above 1e-7; σ-pairs 0.2682 / 0.2133 / 0.1920 / 0.1816, none. (N = 0.04 and 0.05 show single steps rising from 17 h and 14 h, by 1.1e-4 and 7.6e-5, but no turn within 24 h.)
+**The gate's horizon for the cliff's mode** (the cliff under N = 0.03 s⁻¹, routes, 36 s steps, random departure 1e-6; pseudo-energy at 12 / 24 / 36 / 48 h): the routes alone 0.3094 / 0.2612 / 0.2441 / **0.2459**, rising over 857 of the 4800 steps, by up to 7.7e-4 of itself (the largest at 45.3 h); with the head 0.3045 / 0.2518 / 0.2271 / 0.2126 and no step above 1e-7; σ-pairs 0.2682 / 0.2133 / 0.1920 / 0.1816, none. (N = 0.04 and 0.05 show single steps rising from 17 h and 14 h, by 1.1e-4 and 7.6e-5, but no turn within 24 h.) *With the stage thirds that sum to one* (main since 2026-12-10, PR #318; measured on the two merged): the routes alone 0.3090 / 0.2596 / 0.2406 / 0.2399 at 12 to 48 h, then 0.2674 / 0.3584 / 1.2494 at 60 / 72 / 96 h, rising over 811 of the first 4800 steps (by up to 7.8e-4, at 45.3 h) and 1465 of 6000 (1.6e-3); with the head 0.3041 / 0.2502 / 0.2237 / 0.2065 and no step above 1e-7. The mode is the same and turns six hours later; the gate's control runs to 60 h.
 
 ### The scheme at equal heights: the step, the convergence, the limiter, the long runs, the price (2026-12-07, 2026-12-09)
 
@@ -1253,6 +1253,12 @@ The runs hold all the same: 9.4e-2 °C with the step capped at 5 s, 9.40e-2 °C 
 | The reference's advection: a climb's factor 2 as 1, its column swapped, a hop's height sign | all three caught by the exchange identity |
 
 **After the changes** (`output/p13_routes/review_b/`): fmt and clippy clean; the 3D modules' pull-request tier, 256 tests with the four new ones, passes; the seiche gate's numbers with the net flux are the ones recorded (9.44e-2 °C and 3.91e-2). With the net flux on, `shore_routes_in_use` is what it was, so no run of the scheme changes; with every switch off nothing reads it.
+
+### Merged with the thirds that sum to one (2026-12-10)
+
+PR #318 (the SSP-RK stage thirds, `time::ONE_THIRD = 1 − TWO_THIRDS`) went into `main` first (1a75775), and `main` was merged into this branch before it went in. The two touch no line in common. On the merged tree (`output/p13_routes/merge/`): the 3D modules' and the time integrators' pull-request tier, 323 tests, passes; of their 21 slow gates 20 pass as they are, and one needed its control moved: `the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff` looked for the routes alone turning around between 36 and 48 h, and with the new thirds they turn between 48 and 60 h ("The gate's horizon for the cliff's mode" above has both sets of numbers). The head's run in that gate falls a little faster (0.2065 for 0.2126 at 48 h).
+
+**The numbers in this file from before that date are the old thirds'**, unless they say otherwise: the rest runs' pseudo-energies move in the second or third digit (the cliff above; the 12 elements around 9092 in 18 s steps with five pieces, 0.1533 for 0.1590 at 192 h, measured on 2026-12-10 with the thirds applied to this branch), the runs under flow were not measured again. The bits of every run change with the thirds; "the bits of the build before" in the sections above means before this branch, on the old thirds on both sides. The device's gates passed on each branch alone (the scheme's switches off); they were not run on the two merged.
 
 ## Out of TODO.md (2026-11-15)
 
