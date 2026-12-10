@@ -531,6 +531,8 @@ where
         )));
     }
     physics.set_reference_profile(restart.reference_profile.clone());
+    // (the climbs' rates of the step's bound are the restart's state's)
+    physics.forget_net_vertical_rates();
     integrator.restore_slow_forcing(restart.slow_forcing.clone());
     Ok(())
 }
@@ -2961,6 +2963,75 @@ mod tests {
         assert!(stats.finest_level >= 2, "{stats:?}");
     }
 
+    /// A resumed run takes its first step under the stopped run's bounds
+    /// with the routes' climbs in the tracers' vertical scheme
+    /// (`Hydrostatic3D::with_net_vertical_flux`). The restart holds `w`,
+    /// which is `Ω`'s bound, and not the climbs' rates of the last
+    /// `post_process`: the step's bound takes them from the state where the
+    /// model keeps none. A stream of 20 m²/s over a bed that falls 1 in 100
+    /// under N = 0.03 s⁻¹, routed: the vertical bound and every element's
+    /// step of the resumed model are the stopped one's to the bit.
+    ///
+    /// Before 2026-12-10 the resumed model had no vertical bound here
+    /// (405.1 s in the stopped one), and in the 2 m seiche of the 2926 patch
+    /// a run resumed at one minute stepped at 21.80 s where the stopped run
+    /// took 2.70 s (the review of that day).
+    #[test]
+    fn a_resumed_run_keeps_the_climbs_in_its_first_steps_bound() {
+        use crate::solver::rhs::PressureGradientForm;
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let (slope, transport) = (0.01, 20.0);
+        let build = || {
+            let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+            let (physics, state) = basin_physics(mesh, |x, _| -(20.0 + slope * x), None, linear);
+            (
+                physics
+                    .with_pressure_gradient(PressureGradientForm::EqualHeights)
+                    .with_net_vertical_flux(true),
+                state,
+            )
+        };
+        let (running, mut state) = build();
+        let nl = state.n_levels;
+        for idx in 0..state.n_elements * state.n_nodes {
+            let depth = state.eta.data[idx] - running.bathymetry.data[idx];
+            state.ubar.data[idx] = transport / depth;
+            state.u[idx * nl..(idx + 1) * nl].fill(transport / depth);
+        }
+        running.post_process(&mut state);
+        let ne = state.n_elements;
+        let bounds = |physics: &Physics, state: &Solution3D| {
+            let mut steps = vec![0.0; ne];
+            physics.element_steps_into(state, 2.0, SspScheme::Rk3, &mut steps);
+            let limits = physics.time_step_limits(state, 2.0, SspScheme::Rk3);
+            (limits.vertical.dt, steps)
+        };
+        let sim = Simulation3D::new(running, ModeSplitIntegrator::new());
+        let restart = sim.restart(&state, 3600.0);
+        let (vertical, steps) = bounds(sim.physics(), &state);
+        assert!(
+            vertical < 1e4,
+            "the climbs do not bound the stream's step: {vertical:.3e} s"
+        );
+
+        let (fresh, _) = build();
+        let mut resumed = Simulation3D::new(fresh, ModeSplitIntegrator::new());
+        resumed.resume(&restart).expect("resumes");
+        let (resumed_vertical, resumed_steps) = bounds(resumed.physics(), &restart.state);
+        assert_eq!(
+            resumed_vertical.to_bits(),
+            vertical.to_bits(),
+            "the vertical bound: {resumed_vertical:.6e} s resumed, {vertical:.6e} s stopped"
+        );
+        assert!(
+            steps
+                .iter()
+                .zip(&resumed_steps)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the elements' steps: {resumed_steps:?} resumed, {steps:?} stopped"
+        );
+    }
+
     /// TODO P5.3 gate: a restart does not continue on another bed or another
     /// σ-grid.
     #[test]
@@ -5378,6 +5449,19 @@ mod tests {
         patch_fixture(include_str!("../../tests/data/froya_shore_patch_2926.txt"))
     }
 
+    /// The 12 elements of the Frøya coastline mesh within 350 m of its
+    /// element 9092 on the bed that is not smoothed
+    /// (`tests/data/froya_shore_patch_9092.txt`, written by
+    /// `froya_real_data … slopes3d=off debug_3d=around=9092:350,export=…`),
+    /// walls around: seven shore elements, 0 to 104 m of water inside one,
+    /// among them two side by side (its elements 2 and 6, the mesh's 9092
+    /// and 9097) where the full mesh grew at rest from 43 h with the mass
+    /// flux's head at their common face (TODO P1.3; `notes/geometry-mesh.md`,
+    /// "The head between two shore elements").
+    fn shore_patch_9092() -> (Mesh2D, Bathymetry2D) {
+        patch_fixture(include_str!("../../tests/data/froya_shore_patch_9092.txt"))
+    }
+
     /// The mesh and the bed (with its gradient per element node, P2) of a
     /// patch fixture's text.
     fn patch_fixture(text: &str) -> (Mesh2D, Bathymetry2D) {
@@ -5466,7 +5550,8 @@ mod tests {
     ///   take-back of step 3;
     /// - `DGRS_HEAD=1`: the mass flux's head
     ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 6 (64)
-    ///   leaves the faces without it;
+    ///   leaves the faces without it, bit 5 (32) gives it to the faces
+    ///   between two shore elements too (the scheme until 2026-12-10);
     /// - `DGRS_THIN_HEIGHTS=1`: a thin column's interfaces at equal heights
     ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`);
     /// - `DGRS_NET=1`: the routes' climbs in the tracers' vertical scheme
@@ -6353,6 +6438,41 @@ mod tests {
                  rising by {rise:.2e} over a step"
             );
         }
+    }
+
+    /// TODO P1.3 gate: two steep shore elements side by side hold at rest
+    /// with the scheme at equal heights and the runs' SSP-RK(4,3) stages
+    /// ([`shore_patch_9092`]: its elements 2 and 6, the mesh's 9092 and
+    /// 9097, share a face with 77, 88 and 32 m of water and have land
+    /// nodes). The pseudo-energy of a random departure falls from 24 h to
+    /// 48 h in 18 s steps (the runs' step there is 18.35 s): measured
+    /// 0.1981 of its start at 24 h and 0.1815 at 48 h.
+    ///
+    /// What it guards is where the mass flux's head is taken
+    /// (`MassFluxHead`, "Where the head is taken"): not at a face between
+    /// two shore elements. With the head there too, the scheme until
+    /// 2026-12-10, the same departure went 0.2342 at 24 h, 0.4029 at 36 h,
+    /// 1.480 at 48 h and 46.3 at 72 h (`probe_pseudo_energy` with
+    /// `DGRS_FORCE=32 DGRS_RK=43` on this fixture), and the full coastline
+    /// mesh grew at these two elements from 43 h. With SSP-RK3 stages in
+    /// 18 s steps that scheme did not grow by 192 h, so this gate takes
+    /// SSP-RK(4,3). The control is a probe and not run here: the head's
+    /// faces are no switch of the model.
+    #[test]
+    fn two_shore_elements_side_by_side_hold_at_rest_at_equal_heights() {
+        let options = PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch_9092(), None, options);
+        let (history, _, _) =
+            pseudo_energy_history_with(&physics, &rest, 18.0, &[24.0, 48.0], SspScheme::Rk43);
+        assert!(
+            history[1] < history[0] && history[1] < 0.25,
+            "the pseudo-energy went {history:?} of its start (with the head between two shore \
+             elements it was 0.234 and 1.48)"
+        );
     }
 
     /// The first-order shore flux where an element's shallowest column lies

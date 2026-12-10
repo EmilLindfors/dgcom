@@ -34,6 +34,7 @@ not (
   | test(=simulation::simulation_3d::tests::a_terrace_beside_a_shore_element_stays_at_rest_for_twelve_hours)
   | test(=simulation::simulation_3d::tests::a_pycnocline_over_unsmoothed_steps_stays_at_rest_for_two_days)
   | test(=simulation::simulation_3d::tests::a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux)
+  | test(=simulation::simulation_3d::tests::two_shore_elements_side_by_side_hold_at_rest_at_equal_heights)
   | test(=simulation::simulation_3d::tests::the_first_order_shore_flux_holds_at_a_thin_depth_of_one_metre_and_at_p1)
   | test(=simulation::simulation_3d::tests::the_first_order_shore_flux_holds_an_element_between_the_thin_depth_and_twice_it)
   | test(=simulation::simulation_3d::tests::a_mixed_column_stays_mixed_in_a_seiche_over_a_steep_shore)

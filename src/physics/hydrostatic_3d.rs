@@ -214,9 +214,10 @@ where
     /// With [`Self::net_vertical_flux`]: every element's largest rate of
     /// the water its tracers' vertical scheme carries, `Ω` and the routes'
     /// climbs together, at the last [`Self::update_vertical_velocity`]
-    /// ([`LayerTransport::net_vertical_rates_into`]; empty before the
-    /// first and without the switch). The step's vertical bound takes it
-    /// beside `Ω`'s own.
+    /// ([`LayerTransport::net_vertical_rates_into`]; empty without the
+    /// switch, and before the first, when the step's bound takes them from
+    /// its own state: [`Self::net_vertical_rates_at`]). The step's vertical
+    /// bound takes it beside `Ω`'s own.
     net_vertical_rates: Mutex<Vec<f64>>,
     /// The w-cells' σ-thicknesses of the turbulence's advection
     /// ([`w_cell_thicknesses`], sized on first use).
@@ -771,9 +772,10 @@ where
     /// the stratification's, the depth mean of the baroclinic pressure
     /// differences that the force takes there, as a head of water
     /// ([`crate::solver::rhs::MassFluxHead`], written at the slow state of
-    /// every step; a shore element's own subcell interfaces get none, see
-    /// there). Off by default: the 2D kernel's flux, which dissipates the
-    /// jump of the free surface alone.
+    /// every step; a shore element's own subcell interfaces and the faces
+    /// between two shore elements get none, see there). Off by default: the
+    /// 2D kernel's flux, which dissipates the jump of the free surface
+    /// alone.
     ///
     /// # Panics
     /// If the 2D module is not `SWEFormulation2D::WetDry` (the flux is the
@@ -2678,10 +2680,7 @@ where
         // rate for the pass below
         let (mut vertical, mut sloping_levels) = (vec![0.0; ne], vec![0.0; ne]);
         let scratch = SLOPING_SCRATCH * state.n_nodes * state.n_levels;
-        let net_vertical = self
-            .net_vertical_rates
-            .lock()
-            .expect("Failed to lock net_vertical_rates");
+        let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
         self.with_reference_fields(state, |reference| {
             for_each_block(
@@ -2822,10 +2821,7 @@ where
         // Every element's bound on its sloping levels' frequency, for the
         // pass that measures the ones that could set the step
         let mut sloping_rates = vec![0.0; ne];
-        let net_vertical = self
-            .net_vertical_rates
-            .lock()
-            .expect("Failed to lock net_vertical_rates");
+        let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
         let [advection, vertical, coriolis] = self.with_reference_fields(state, |reference| {
             reduce_blocks(
@@ -3018,6 +3014,67 @@ where
             self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights;
         transport.thin_at_heights = self.thin_interfaces_at_heights;
         transport.net_vertical_flux = self.net_vertical_flux;
+    }
+
+    /// [`Self::net_vertical_rates`] for the step's bound at `state`, taken
+    /// from it first where the model keeps none: before a run's first step
+    /// and after a resume ([`Self::forget_net_vertical_rates`]; a restart
+    /// holds `w`, which is `Ω`'s bound, and not the climbs' rates). The
+    /// transports are the state's own, as [`Self::update_vertical_velocity`]
+    /// takes them, so a resumed run's first step is the stopped run's.
+    fn net_vertical_rates_at(&self, state: &Solution3D) -> std::sync::MutexGuard<'_, Vec<f64>> {
+        let lock = || {
+            self.net_vertical_rates
+                .lock()
+                .expect("Failed to lock net_vertical_rates")
+        };
+        let needed = self.net_vertical_flux
+            && self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights;
+        if !needed || !lock().is_empty() {
+            return lock();
+        }
+        // (the transports before the rates, as `update_vertical_velocity`
+        // locks them)
+        let mut transport = self
+            .transport_scratch
+            .lock()
+            .expect("Failed to lock transport_scratch");
+        self.with_thin_columns_at_rest(state, false, |state| {
+            self.configure_transport(&mut transport);
+            transport.compute(
+                state,
+                None,
+                &self.mesh,
+                &self.ops,
+                &self.geom,
+                &self.sigma,
+                &self.bathymetry,
+                &self.boundaries,
+                &Exterior3D::default(),
+                self.min_column_depth,
+                Blocks::All(state.n_elements),
+            );
+        });
+        let mut rates = lock();
+        rates.resize(state.n_elements, 0.0);
+        let (eta, bed) = (&state.eta.data, &self.bathymetry.data);
+        transport.net_vertical_rates_into(
+            &self.ops,
+            &self.geom,
+            |idx| eta[idx] - bed[idx],
+            &mut rates,
+        );
+        rates
+    }
+
+    /// Drop the rates of [`Self::net_vertical_rates`]: the next bound of the
+    /// step takes them from its state (a resume, whose state is not the one
+    /// they were taken at).
+    pub fn forget_net_vertical_rates(&self) {
+        self.net_vertical_rates
+            .lock()
+            .expect("Failed to lock net_vertical_rates")
+            .clear();
     }
 
     /// `Σ_l A_l(u)` of `state` into `scratch` (the columns advected with

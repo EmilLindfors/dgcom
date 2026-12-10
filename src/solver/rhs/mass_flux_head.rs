@@ -48,16 +48,43 @@
 //! positive under the same step). At rest in the reference `π = 0` and the
 //! flux is the 2D kernel's.
 //!
-//! The head is taken at the faces between elements, where the two sides are
-//! two columns at one place and `π` is the jump of their depth-mean
-//! pressures at equal heights. A shore element's own subcell interfaces get
-//! none: the pressure differences there are taken along the levels between
-//! columns of different depths, exact for the reference and no more, and a
-//! head made of them moved water that is not the reference (a seiche at half
-//! the reference's stratification over the Frøya 2926 patch left its range
-//! by 1.2e-2 °C after two hours with it and by 4.4e-5 °C without, with the
-//! tracer limiter; at rest it lowered the pseudo-energy after 200 h by under
-//! 0.3 %: `notes/geometry-mesh.md`, 2026-12-07).
+//! # Where the head is taken
+//!
+//! At the faces of the elements that move their layers by the pairs, where
+//! the two sides are two columns at one place and `π` is the jump of their
+//! depth-mean pressures at equal heights. A shore element's own subcell
+//! interfaces get none: the pressure differences there are taken along the
+//! levels between columns of different depths, exact for the reference and
+//! no more, and a head made of them moved water that is not the reference (a
+//! seiche at half the reference's stratification over the Frøya 2926 patch
+//! left its range by 1.2e-2 °C after two hours with it and by 4.4e-5 °C
+//! without, with the tracer limiter; at rest it lowered the pseudo-energy
+//! after 200 h by under 0.3 %: `notes/geometry-mesh.md`, 2026-12-07).
+//!
+//! Nor does a face between two shore elements (2026-12-10). Each face's own
+//! term keeps its sign with a head, but the shore elements' interfaces
+//! inside dissipate the free surface's jump alone, `−½ c Δη`, with the rate
+//! `−½ ρ₀ g w c Δη (Δη + 𝒫/ρ₀)`, which has none: it is harmless while the
+//! `Δη` it works on is free to fall to zero, and the head at the two
+//! elements' common face holds the surfaces of their columns apart by `−π`
+//! for as long as their densities differ. On the Frøya coastline mesh at
+//! rest that grew: around two shore elements that share a 32 m column beside
+//! dry nodes and 60 to 90 m columns (a 1.5 km patch of 104 elements, seeded
+//! at 1e-6), the largest speed went from 3.5e-7 m/s at 59 h to 1.7e-5 at
+//! 112 h and 6.8e-5 at 135 h, at that column, with the head at every face;
+//! with none between two shore elements it was 1.7e-7 m/s at 120 h and
+//! falling, the same to three digits as with no head at any face of a shore
+//! element; with none between a shore element and a fully wet one, and the
+//! head kept between two shore elements, it grew as before
+//! (`notes/geometry-mesh.md`, 2026-12-10). So the water of the shore
+//! elements exchanges among them as in a model without a head, and the head
+//! is where an element with pairs stands on at least one side.
+//!
+//! That reading is from the measurements and is not derived. The growth is
+//! the space scheme's: SSP-RK(4,3) stages in 18 s steps (the runs') showed
+//! it, 9 s steps showed it faster with SSP-RK3 too, and SSP-RK3 in 18 s
+//! steps damped it, so a gate of it takes SSP-RK(4,3)
+//! (`two_shore_elements_side_by_side_hold_at_rest_at_equal_heights`).
 //!
 //! The values are written between barotropic passes and read within one:
 //! relaxed atomics, so that neither side takes a lock.

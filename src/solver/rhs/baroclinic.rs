@@ -431,7 +431,9 @@ pub enum ShorePairing {
 /// Probes (P1.3): bit 0 takes the depth-mean force along a shore element's
 /// subcell interfaces out, bit 1 the pressure's face terms of a shore
 /// element, bit 2 the depth mean of those face terms alone. Bit 6 (64)
-/// leaves the faces without a head of the mass flux ([`MassFluxHead`]).
+/// leaves the faces without a head of the mass flux ([`MassFluxHead`]), bit
+/// 5 (32) gives one to the faces between two shore elements too (the scheme
+/// until 2026-12-10, under which the rest state grew there).
 #[cfg(test)]
 pub(crate) static PROBE_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -1000,6 +1002,22 @@ struct Columns {
 }
 
 impl Columns {
+    /// Whether `el` is a shore element as [`Self::fill`] marks its columns:
+    /// one of its `n_nodes` columns is not wet, or shallower than the
+    /// subcells' depth.
+    fn shore_element(
+        &self,
+        state: &Solution3D,
+        bathymetry: &Bathymetry2D,
+        el: ElementIndex,
+        n_nodes: usize,
+    ) -> bool {
+        (0..n_nodes).any(|i| {
+            let depth = state.eta.get(el.as_usize(), i) - bathymetry.get(el, i);
+            depth < self.min_column_depth || on_subcells([depth], self.subcell_depth)
+        })
+    }
+
     fn new(n_columns: usize, n_levels: usize, min_column_depth: f64) -> Self {
         let n = n_columns * n_levels;
         Self {
@@ -1268,7 +1286,8 @@ fn monotone_slopes(z: &[f64], rho: &[f64], slope: &mut [f64]) {
 ///   is on general quadrilaterals (see "Curvilinear elements")
 /// * `head` - If given, receives the head of the 2D mass flux at every
 ///   interior face node of `elements`: the depth mean of the face's pressure
-///   differences over `rho_0`, in metres of water ([`MassFluxHead`])
+///   differences over `rho_0`, in metres of water, and none at a face
+///   between two shore elements ([`MassFluxHead`])
 /// * `grad_px` - Output x-component of PGF (m/s²)
 /// * `grad_py` - Output y-component of PGF (m/s²)
 pub fn compute_pressure_gradient(
@@ -1458,6 +1477,16 @@ fn pressure_gradient_element(
                 fi, state, bathymetry, sigma, nb_el, nb_node, rho_ref, reference,
             );
         }
+        // The head goes with the pairs: a face between two shore elements,
+        // whose layers both cross it and their own subcell interfaces with
+        // the barotropic shares alone, takes none, as those interfaces take
+        // none (`MassFluxHead`, "Where the head is taken")
+        let headed = head.filter(|_| {
+            probe_force() & 64 == 0
+                && (!shore
+                    || probe_force() & 32 != 0
+                    || !own.shore_element(state, bathymetry, nb_el, nn))
+        });
         for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
             // The two sides of a face are at one height: no displacement
             // term (their pressures hold their own elements')
@@ -1465,8 +1494,10 @@ fn pressure_gradient_element(
             if let Some((head, rho_0)) = head {
                 // The layers' shares Δσ_l of a flux through the face do the
                 // work Σ_l Δσ_l Δp_l against these differences
-                let mean: f64 = dp.iter().zip(sigma.d_sigma()).map(|(dp, ds)| dp * ds).sum();
-                let mean = if probe_force() & 64 == 0 { mean } else { 0.0 };
+                let mean: f64 = match headed {
+                    Some(_) => dp.iter().zip(sigma.d_sigma()).map(|(dp, ds)| dp * ds).sum(),
+                    None => 0.0,
+                };
                 head.set_face(k, f, fi, mean / rho_0);
             }
             let normal = geom.normal(k, f, fi);
@@ -5436,6 +5467,93 @@ mod tests {
                 (left - right).abs() < 1e-12 * left.abs(),
                 "{form:?}: the face force is shared: left {left:.6e}, right {right:.6e}"
             );
+        }
+    }
+
+    /// The mass flux's head, where it is taken ([`MassFluxHead`]): four
+    /// elements down a slope, each a little denser than the one before, of
+    /// which the last two are shore elements (a column shallower than the
+    /// subcells' depth). The faces of the elements that move their layers by
+    /// the pairs carry the depth mean of the face's pressure differences,
+    /// from each side with its sign; the face between the two shore elements
+    /// carries none (with one there the rest state grew on the coastline
+    /// mesh: `notes/geometry-mesh.md`, 2026-12-10).
+    #[test]
+    fn the_head_is_taken_at_the_faces_of_elements_with_pairs() {
+        let (length, nx) = (4000.0, 4);
+        let depth = |x: f64| 100.0 - 90.0 * x / length;
+        let mut case = Column3D::new(
+            length,
+            nx,
+            2,
+            SigmaGrid::new(6, UniformStretching),
+            |x, _| -depth(x),
+            |_| 0.0,
+            |_, _| RHO0,
+        );
+        let (nn, nl, nfn) = (
+            case.ops.n_nodes,
+            case.sigma.n_levels(),
+            case.ops.n_face_nodes,
+        );
+        let step = 0.5;
+        for k in 0..nx {
+            case.state.rho[k * nn * nl..(k + 1) * nn * nl].fill(RHO0 + step * k as f64);
+        }
+        // Elements 2 and 3 reach under 40 m (55 → 32.5 → 10 m)
+        let subcell_depth = 40.0;
+        let head = MassFluxHead::new(&case.mesh, &case.ops);
+        let n = case.state.rho.len();
+        let (mut fx, mut fy) = (vec![0.0; n], vec![0.0; n]);
+        compute_pressure_gradient(
+            &case.state,
+            &case.mesh,
+            &case.bathymetry,
+            &case.sigma,
+            &case.ops,
+            &case.geom,
+            G,
+            RHO0,
+            RHO0,
+            0.0,
+            subcell_depth,
+            PressureGradientForm::SigmaPairs,
+            MetricForm::Conservative,
+            None,
+            Some(&head),
+            &mut fx,
+            &mut fy,
+            Blocks::All(nx),
+        );
+        // The face of `k` towards `to`, and the depth of its water
+        let face_to = |k: usize, to: usize| {
+            (0..4)
+                .find(|&f| {
+                    case.mesh
+                        .neighbor(ElementIndex::new(k), f)
+                        .is_some_and(|nb| nb.element == to)
+                })
+                .expect("neighbours along the channel")
+        };
+        for (k, to, headed) in [(0, 1, true), (1, 2, true), (2, 3, false)] {
+            // The denser element's pressure is the higher by g Δρ (η − z):
+            // its depth mean over ρ₀ is Δρ D / (2 ρ₀), in metres of water
+            let expected = step * depth(1000.0 * to as f64) / (2.0 * RHO0);
+            for (from, to, sign) in [(k, to, 1.0), (to, k, -1.0)] {
+                let f = face_to(from, to);
+                for fi in 0..nfn {
+                    let value = head.face(from, f, fi);
+                    if headed {
+                        assert!(
+                            (value - sign * expected).abs() < 1e-12 * expected,
+                            "face {from} → {to}, node {fi}: head {value:.6e}, not {:.6e}",
+                            sign * expected
+                        );
+                    } else {
+                        assert_eq!(value, 0.0, "face {from} → {to}, node {fi}");
+                    }
+                }
+            }
         }
     }
 
