@@ -827,16 +827,24 @@ where
     /// Off by default: the levels' shares along the σ-levels, which join
     /// the bed cell of a shallow column to the bed cell of a deep one
     /// beside it, with the reference alone taken out of what that does.
-    /// Without the routes it does nothing.
+    /// Without the routes it does nothing, and neither without their climbs
+    /// in the tracers' vertical scheme ([`Self::with_net_vertical_flux`]).
     ///
     /// Its climbs are strong: a deep column sends its water up through the
     /// thin layers at its top to the shallow column beside it, at vertical
     /// Courant numbers far over one in the steps advection allows (131 in
-    /// 20 s steps of a 2 m seiche over the Frøya shore patch). Take the
-    /// implicit vertical advection with it
+    /// 20 s steps of a 2 m seiche over the Frøya shore patch). That is why
+    /// it needs the climbs in the vertical scheme: at the central value of
+    /// their two cells they are explicit, in no bound and in no split, and
+    /// that seiche is 1e4 °C out of range within five minutes at any step
+    /// advection allows. Take the implicit vertical advection with it
     /// ([`Self::with_implicit_vertical_advection`], as the case runner
-    /// does); with explicit vertical advection the step's vertical bound
-    /// counts them and sets the step.
+    /// does). With explicit vertical advection the step's vertical bound
+    /// counts the climbs and sets the step, from the transports at the
+    /// step's first state: a margin and not a bound on every stage (a
+    /// column that wets within the step turns its interface's climbs on,
+    /// and the exchange with a thin column is not in it;
+    /// `notes/geometry-mesh.md`, "The review of the sixth piece").
     pub fn with_shore_routes(mut self, on: bool) -> Self {
         self.shore_routes = on;
         self
@@ -3056,9 +3064,14 @@ where
     }
 
     /// Whether a shore element's own interfaces take the routes
-    /// ([`Self::with_shore_routes`], with the pairs' routes in use).
+    /// ([`Self::with_shore_routes`], with the pairs' routes in use and
+    /// their climbs in the tracers' vertical scheme: at central values the
+    /// shore routes' climbs, at Courant numbers far over one, would be in
+    /// no bound and in no split).
     fn shore_routes_in_use(&self) -> bool {
-        self.shore_routes && self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights
+        self.shore_routes
+            && self.net_vertical_flux
+            && self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights
     }
 
     /// [`Self::net_vertical_rates`] for the step's bound at `state`, taken

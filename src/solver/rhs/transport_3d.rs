@@ -991,7 +991,11 @@ pub struct LayerTransport {
     /// cell of an 8.6 m column of the Frøya shore patch exchanged with the
     /// bed cell of the 63 m column beside it, 52 m below, and warmed by
     /// 1e-2 °C an hour in water at half the reference's stratification).
-    /// The layers' volumes and `Ω` are the same either way.
+    /// The layers' volumes and `Ω` are the same either way. The climbs pass
+    /// thin layers at Courant numbers far over one: they belong in the
+    /// vertical scheme ([`Self::net_vertical_flux`], where the step's bound
+    /// and the implicit split have them), and `Hydrostatic3D` takes the
+    /// shore routes with it alone.
     pub shore_routes: bool,
     /// With [`Self::equal_heights`]: the volume the routes' climbs carry
     /// through a column's σ-surfaces joins `Ω`'s there, and the tracers'
@@ -3978,9 +3982,14 @@ mod tests {
 
     impl Case {
         fn new(mesh: Mesh2D, closed: bool) -> Self {
-            let ops = DGOperators2D::new(2);
+            Self::of(mesh, closed, 2, 4)
+        }
+
+        /// [`Self::new`] at polynomial order `order` with `levels` layers.
+        fn of(mesh: Mesh2D, closed: bool, order: usize, levels: usize) -> Self {
+            let ops = DGOperators2D::new(order);
             let geom = GeometricFactors2D::compute(&mesh, &ops);
-            let sigma = SigmaGrid::uniform(4);
+            let sigma = SigmaGrid::uniform(levels);
             let (nn, nfn, nl) = (ops.n_nodes, ops.n_face_nodes, sigma.n_levels());
             let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
                 -20.0 - 0.01 * x + 2.0 * (PI * y / LY).cos()
@@ -4073,6 +4082,20 @@ mod tests {
             Self::new(Mesh2D::uniform_rectangle(0.0, LX, 0.0, LY, 4, 3), true)
         }
 
+        /// [`Self::closed`] at polynomial order `order` with `levels`
+        /// layers, its elements general quadrilaterals if `distort`.
+        fn closed_at(order: usize, levels: usize, distort: bool) -> Self {
+            let mut mesh = Mesh2D::uniform_rectangle(0.0, LX, 0.0, LY, 4, 3);
+            if distort {
+                for v in &mut mesh.vertices {
+                    let [x, y] = *v;
+                    let bump = 40.0 * (PI * x / LX).sin() * (PI * y / LY).sin();
+                    *v = [x + bump, y - 0.7 * bump];
+                }
+            }
+            Self::of(mesh, true, order, levels)
+        }
+
         /// Open on all four sides, with flow through them.
         fn open() -> Self {
             let mesh = Mesh2D::uniform_rectangle_with_bc(0.0, LX, 0.0, LY, 4, 3, BoundaryTag::Open);
@@ -4098,6 +4121,19 @@ mod tests {
             exterior: &Exterior3D,
             set: impl FnOnce(&mut LayerTransport),
         ) -> LayerTransport {
+            self.transport_of(exterior, 0.0, true, set)
+        }
+
+        /// [`Self::transport_set`] at the thin depth `thin`, with the
+        /// pass's barotropic flux or (without `pass`) the state's own
+        /// transports, as a caller outside the stages takes them.
+        fn transport_of(
+            &self,
+            exterior: &Exterior3D,
+            thin: f64,
+            pass: bool,
+            set: impl FnOnce(&mut LayerTransport),
+        ) -> LayerTransport {
             let mut transport =
                 LayerTransport::new(self.mesh.n_elements, &self.ops, self.sigma.n_levels());
             set(&mut transport);
@@ -4114,7 +4150,7 @@ mod tests {
             };
             transport.compute(
                 &self.state,
-                Some(barotropic),
+                pass.then_some(barotropic),
                 &self.mesh,
                 &self.ops,
                 &self.geom,
@@ -4122,7 +4158,7 @@ mod tests {
                 &self.bathymetry,
                 &self.boundaries,
                 exterior,
-                0.0,
+                thin,
                 self.mesh.n_elements.into(),
             );
             transport
@@ -4825,6 +4861,337 @@ mod tests {
         without.fill_tracers_omega(&case.ops, &case.geom, ne.into());
         without.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
         assert!(rates.iter().all(|&rate| rate == 0.0), "{rates:?}");
+    }
+
+    /// The checks of [`the_shore_routes_keep_the_direct_edges_volumes`] on
+    /// the closed fixture at polynomial order `order` with `levels` layers,
+    /// its elements general quadrilaterals if `distort`; with `thin_node`,
+    /// the column of that node of the two shore elements is thin (its
+    /// interfaces at equal heights if `thin_at_heights`), and then also:
+    /// the routes leave a thin column's cells alone, to the bit (an
+    /// interface beside a thin column is the thin exchange's), and the
+    /// step's rates leave the thin columns out.
+    fn shore_routes_hold(
+        order: usize,
+        levels: usize,
+        distort: bool,
+        thin_node: Option<usize>,
+        thin_at_heights: bool,
+    ) {
+        let label = format!(
+            "P{order}, {levels} levels, distorted {distort}, thin node {thin_node:?}, thin at \
+             heights {thin_at_heights}"
+        );
+        let mut case = Case::closed_at(order, levels, distort);
+        let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+        let ne = case.mesh.n_elements;
+        let n_sub = subcell_interfaces(case.ops.n_1d);
+        let shore = [1, 6];
+        for k in shore {
+            for (j, flux) in case.du_subcell[k * n_sub..(k + 1) * n_sub]
+                .iter_mut()
+                .enumerate()
+            {
+                *flux = 2.0 * (0.7 * j as f64 + k as f64).sin();
+            }
+            for i in 0..nn {
+                case.bathymetry.data[k * nn + i] -= 9.0 * ((i * 5 + k) % 4) as f64;
+            }
+            if let Some(i) = thin_node {
+                let idx = k * nn + i.min(nn - 1);
+                case.bathymetry.data[idx] = case.state.eta.data[idx] - 0.05;
+            }
+        }
+        let thin = if thin_node.is_some() { 0.1 } else { 0.0 };
+        let set = |routes: bool, net: bool| {
+            case.transport_of(&Exterior3D::default(), thin, true, |transport| {
+                transport.equal_heights = true;
+                transport.shore_routes = routes;
+                transport.net_vertical_flux = net;
+                transport.thin_at_heights = thin_at_heights;
+            })
+        };
+        let rhs = |transport: &LayerTransport, tracer: &[f64], vertical: VerticalAdvection| {
+            let mut rhs = vec![f64::NAN; tracer.len()];
+            apply_tracer_transport_3d(
+                [AdvectedTracer::new(
+                    &mut rhs,
+                    tracer,
+                    &ExtrapolationTracerBC3D,
+                )],
+                transport,
+                &case.mesh,
+                &case.ops,
+                &case.geom,
+                &case.boundaries,
+                vertical,
+                ne.into(),
+            );
+            rhs
+        };
+        let (direct, routed, routed_net) = (set(false, false), set(true, false), set(true, true));
+        assert!(shore.iter().all(|&k| routed.subcell_elements[k]), "{label}");
+        assert_eq!(direct.omega, routed.omega, "{label}");
+        assert_eq!(direct.subcell, routed.subcell, "{label}");
+        let mut tracer = case.state.temp.clone();
+        for (idx, t) in tracer.iter_mut().enumerate() {
+            let l = idx % nl;
+            *t += 0.7 * (l * l) as f64;
+        }
+        let scale =
+            max_abs(direct.subcell.iter().copied()) / 1000.0 * max_abs(tracer.iter().copied());
+        let element = |r: &[f64], k: usize| -> f64 {
+            (0..nn)
+                .map(|i| {
+                    let column = &r[(k * nn + i) * nl..(k * nn + i + 1) * nl];
+                    case.geom.node_mass(k, i) * column.iter().sum::<f64>()
+                })
+                .sum()
+        };
+        let mass_scale = scale * case.geom.node_mass(0, 0) * (nn * nl) as f64;
+        let centred = VerticalAdvection::Centred;
+        let scheme = VerticalAdvection::default();
+
+        // A uniform tracer: no correction, the thin columns' cells included
+        let uniform = vec![34.7; tracer.len()];
+        for vertical in [centred, scheme] {
+            let a = rhs(&direct, &uniform, vertical);
+            let uniform_scale = 34.7 * max_abs(a.iter().copied());
+            for (name, other) in [("routed", &routed), ("routed, net", &routed_net)] {
+                let b = rhs(other, &uniform, vertical);
+                let (mut worst, mut at) = (0.0_f64, 0);
+                for (p, (a, b)) in a.iter().zip(&b).enumerate() {
+                    if (a - b).abs() > worst {
+                        (worst, at) = ((a - b).abs(), p);
+                    }
+                }
+                assert!(
+                    worst < 1e-11 * uniform_scale,
+                    "{label}; {name}, {vertical:?}: a uniform tracer's tendency moved by \
+                     {worst:.3e} of {uniform_scale:.3e} (element {}, node {}, level {})",
+                    at / (nn * nl),
+                    at / nl % nn,
+                    at % nl
+                );
+            }
+        }
+        // A tracer that varies: the inventories, and the routes are there
+        let (a, b) = (
+            rhs(&direct, &tracer, centred),
+            rhs(&routed, &tracer, centred),
+        );
+        let mut changed = 0.0_f64;
+        for k in 0..ne {
+            let block = k * nn * nl..(k + 1) * nn * nl;
+            let difference = max_abs(a[block.clone()].iter().zip(&b[block]).map(|(a, b)| a - b));
+            if shore.contains(&k) {
+                changed = changed.max(difference);
+            } else {
+                assert_eq!(
+                    difference, 0.0,
+                    "{label}; element {k} is not on the subcells"
+                );
+            }
+            let (direct, routed) = (element(&a, k), element(&b, k));
+            assert!(
+                (direct - routed).abs() < 1e-11 * mass_scale,
+                "{label}; element {k}: the inventory tendency {routed:.6e} for {direct:.6e}"
+            );
+        }
+        if nl < 2 {
+            assert_eq!(changed, 0.0, "{label}: one layer has no routes");
+        } else if thin_node.is_some() {
+            assert!(changed > 0.0, "{label}: the routes change nothing");
+        } else {
+            assert!(changed > 1e-3 * scale, "{label}: the routes change nothing");
+        }
+        // A thin column's cells are the thin exchange's: no route passes them
+        let mut thin_columns = 0;
+        for k in shore {
+            let flags = routed.element(k).thin;
+            for i in (0..nn).filter(|&i| flags[i]) {
+                thin_columns += 1;
+                let cells = (k * nn + i) * nl..(k * nn + i + 1) * nl;
+                assert!(
+                    a[cells.clone()]
+                        .iter()
+                        .zip(&b[cells])
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{label}; element {k}, node {i}: a route passes a thin column"
+                );
+            }
+        }
+        assert_eq!(
+            thin_columns > 0,
+            thin_node.is_some(),
+            "{label}: test regime"
+        );
+        // The climbs through the vertical scheme: centred, the central ones
+        let c = rhs(&routed_net, &tracer, centred);
+        let difference = max_abs(b.iter().zip(&c).map(|(a, b)| a - b));
+        assert!(
+            difference < 1e-11 * scale,
+            "{label}; centred: the tendencies differ by {difference:.3e} (scale {scale:.3e})"
+        );
+        // The filled volume, and the bound's rates
+        let limited_net = rhs(&routed_net, &tracer, scheme);
+        let mut filled = set(true, true);
+        filled.fill_tracers_omega(&case.ops, &case.geom, ne.into());
+        let same = rhs(&filled, &tracer, scheme);
+        assert!(
+            limited_net
+                .iter()
+                .zip(&same)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{label}: the filled volume is not the kernel's own"
+        );
+        let net = filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .to_vec();
+        let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
+        let mut rates = vec![f64::NAN; ne];
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        let d_sigma = filled.d_sigma().to_vec();
+        if nl < 2 {
+            assert!(rates.iter().all(|&r| r == 0.0), "{label}: {rates:?}");
+        } else {
+            for k in shore {
+                let expected = (k * nn..(k + 1) * nn)
+                    .filter(|&idx| depth(idx) >= thin)
+                    .flat_map(|idx| {
+                        let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+                        let depth = depth(idx);
+                        d_sigma
+                            .iter()
+                            .enumerate()
+                            .map(move |(l, ds)| (0.5 * (net[l] + net[l + 1])).abs() / (ds * depth))
+                    })
+                    .fold(0.0, f64::max);
+                assert!(
+                    (rates[k] - expected).abs() <= 1e-12 * expected,
+                    "{label}; element {k}: the bound's rate {:.6e} for the volume's {expected:.6e}",
+                    rates[k]
+                );
+            }
+        }
+        // Every other element as one between the two depths
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        assert!(rates.iter().all(|r| r.is_finite()), "{label}: {rates:?}");
+    }
+
+    /// [`the_shore_routes_keep_the_direct_edges_volumes`] is not a matter of
+    /// the fixture's order, its layer count or its rectangles: P1 to P4,
+    /// one to five layers (one layer has no routes, and none is taken),
+    /// general quadrilaterals (the review of 2026-12-10).
+    #[test]
+    fn the_shore_routes_hold_at_other_orders_and_layer_counts() {
+        for (order, levels, distort) in [
+            (1, 4, false),
+            (3, 4, false),
+            (4, 3, false),
+            (2, 2, false),
+            (2, 1, false),
+            (1, 2, false),
+            (1, 1, false),
+            (2, 4, true),
+            (1, 3, true),
+            (3, 5, true),
+        ] {
+            shore_routes_hold(order, levels, distort, None, false);
+        }
+    }
+
+    /// The shore routes beside a thin column (the review of 2026-12-10): an
+    /// interface with a thin column on either side is left to the thin
+    /// column's exchange ([`LayerTransport::thin_at_heights`] or the
+    /// levels' shares), and the routes through the element's other
+    /// interfaces keep every cell's volume. A thin column at a corner, on
+    /// an edge and (P2 and up) inside the element. The mutant that routes
+    /// an interface with one thin column passes every other check here and
+    /// the pseudo-energy's exchange identity (whose thin interfaces carry
+    /// nothing); it fails the thin column's cells.
+    #[test]
+    fn the_shore_routes_leave_the_interfaces_beside_a_thin_column() {
+        for (order, levels, distort) in [(2, 4, false), (1, 4, false), (3, 3, true), (2, 2, true)] {
+            for thin_at_heights in [false, true] {
+                for node in [0, 1, 4] {
+                    shore_routes_hold(order, levels, distort, Some(node), thin_at_heights);
+                }
+            }
+        }
+    }
+
+    /// The step's vertical bound takes an element the stages put on the
+    /// subcells for a column between the thin depth and twice it with the
+    /// central flux of its columns' transports
+    /// ([`central_subcell_fluxes`], in
+    /// [`LayerTransport::net_vertical_rates_into`]). That flux is what
+    /// [`LayerTransport::compute`] itself puts through the interfaces of a
+    /// subcell element the pass did not move, between two columns that are
+    /// not thin: to the bit, at P1 to P3 and on general quadrilaterals,
+    /// with the state's own transports and with the pass's. (The review of
+    /// 2026-12-10: its sign reversed, a tenth of it or the next interface's
+    /// metric passed every other gate, the seiche in steps of the bound
+    /// with 271 and 275 steps for 272.)
+    #[test]
+    fn the_bounds_central_fluxes_are_the_transports_own() {
+        for (order, distort) in [(2, false), (2, true), (1, true), (3, true)] {
+            let mut case = Case::closed_at(order, 4, distort);
+            let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+            let n1 = case.ops.n_1d;
+            let n_sub = subcell_interfaces(n1);
+            let shore = [1, 6];
+            for k in shore {
+                let idx = k * nn;
+                case.bathymetry.data[idx] = case.state.eta.data[idx] - 0.05;
+            }
+            // (the fixture's pass has no fluxes through the subcell
+            // interfaces: the fallback either way)
+            for pass in [false, true] {
+                let transport = case.transport_of(&Exterior3D::default(), 0.1, pass, |transport| {
+                    transport.equal_heights = true;
+                    transport.shore_routes = true;
+                    transport.net_vertical_flux = true;
+                });
+                for k in shore {
+                    assert!(transport.subcell_elements[k] && transport.fallback[k]);
+                    let element = transport.element(k);
+                    let mut fluxes = vec![f64::NAN; n_sub * nl];
+                    central_subcell_fluxes(&case.ops, &case.geom, k, &element, &mut fluxes);
+                    let (mut compared, mut largest) = (0, 0.0_f64);
+                    for dir in 0..2 {
+                        for line in 0..n1 {
+                            for a in 0..n1 - 1 {
+                                let (ia, ib) =
+                                    (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                                let slot = subcell_slot(n1, dir, line, a);
+                                for l in 0..nl {
+                                    let held = element.subcell[slot * nl + l];
+                                    if element.thin[ia] || element.thin[ib] {
+                                        assert_eq!(held, 0.0);
+                                        continue;
+                                    }
+                                    assert_eq!(
+                                        held.to_bits(),
+                                        fluxes[slot * nl + l].to_bits(),
+                                        "P{order}, distorted {distort}, pass {pass}, element {k}, \
+                                         slot {slot}, level {l}: {held:e} for {:e}",
+                                        fluxes[slot * nl + l]
+                                    );
+                                    compared += 1;
+                                    largest = largest.max(held.abs());
+                                }
+                            }
+                        }
+                    }
+                    assert!(
+                        compared > 0 && largest > 0.0,
+                        "test regime: nothing to compare"
+                    );
+                }
+            }
+        }
     }
 
     /// Conservation: the inventory tendency integrates to zero in a closed

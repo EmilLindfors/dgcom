@@ -1949,10 +1949,20 @@ water does (it rises over the sill within one node's width), and the
 σ-edges hid it by carrying the water through the bed's height. In the 2 m
 seiche the largest outflow Courant number of a column is 131 in 20 s
 steps, and the step's vertical bound falls to 0.27 s. So the piece needs
-what piece 5 gave the climbs: the implicit vertical advection splits them
+what piece 5 gave the climbs, and is taken only with it
+(`Hydrostatic3D::with_shore_routes` does nothing without
+`with_net_vertical_flux`): at the central value of their two cells these
+climbs are in no bound and in no split, and the seiche is 1e4 °C out of
+range within five minutes. The implicit vertical advection splits them
 (the runs' default), and the step's vertical bound counts them
 (`LayerTransport::net_vertical_rates_into`: an element on the subcells,
-its columns that are not thin). In explicit steps of 1 s the 2 m seiche
+its columns that are not thin). In a shore element that bound is a margin
+and not a bound on every stage: it is taken at the step's first state, so
+a column that wets within the step turns its interface's climbs on after
+it, and its transports hold nothing of the exchange with a thin column
+(rates up to eight times the bound's in single elements of the seiche
+below, which holds; `notes/geometry-mesh.md`, "The review of the sixth
+piece"). In explicit steps of 1 s the 2 m seiche
 went 26 °C out of range in its sixth minute; in steps of the bound it
 holds at the split's 9.4e-2 °C
 (`a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes`;

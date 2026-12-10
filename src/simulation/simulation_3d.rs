@@ -6970,11 +6970,13 @@ mod tests {
     /// The control is the same scheme with the routes' climbs at the central
     /// value of their two cells beside `Ω` at the vertical scheme's
     /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
-    /// review): 1.0 °C and 0.42 without the shore routes, in a cell at the
-    /// pycnocline's base of an element with columns of 6 to 59 m; with
-    /// them it does not hold (26 °C within 5 min: the shore elements'
-    /// climbs at central values, explicit beside a split of `Ω` alone).
-    /// Asserted: over 0.5 °C.
+    /// review): 1.0 °C and 0.42, in a cell at the pycnocline's base of an
+    /// element with columns of 6 to 59 m. Asserted: over 0.5 °C. The shore
+    /// routes are not taken then, whatever
+    /// [`Hydrostatic3D::with_shore_routes`] says (asserted: the same run
+    /// to the bit). Their climbs at central values, explicit beside a split
+    /// of `Ω` alone, are in no bound: taken, the routed elements were 26 °C
+    /// out within 5 min and the patch 1e4 °C (the review of 2026-12-10).
     ///
     /// The shore elements (2026-12-10). Without the routes on their own
     /// interfaces ([`Hydrostatic3D::with_shore_routes`] off, the scheme
@@ -7044,6 +7046,22 @@ mod tests {
             control[1].most_outside_off_subcells[0] > 0.5,
             "the control: the climbs at central values keep the range ({:?})",
             control[1]
+        );
+        let bits = |reports: &[SeicheReport]| -> Vec<u64> {
+            reports
+                .iter()
+                .flat_map(|r| {
+                    r.most_outside
+                        .into_iter()
+                        .chain(r.most_outside_off_subcells)
+                })
+                .map(f64::to_bits)
+                .collect()
+        };
+        assert_eq!(
+            bits(&control),
+            bits(&seiche(false, false)),
+            "the shore routes are taken with their climbs at central values"
         );
         let control = seiche(true, false);
         println!(
@@ -7159,6 +7177,90 @@ mod tests {
              ({:?})",
             mutant[1]
         );
+    }
+
+    /// A resumed run's first bound with the shore routes
+    /// ([`a_resumed_run_keeps_the_climbs_in_its_first_steps_bound`], which
+    /// has no shore element; the review of 2026-12-10). One minute into the
+    /// 2 m seiche of the 2926 patch with the scheme at equal heights (1 s
+    /// steps), the vertical bound is a shore element's (2.65 s, element 33,
+    /// on the subcells for a column between the thin depth and twice it):
+    /// the bound and every element's step of a model that forgot its rates
+    /// (a resume) and takes them from the state are the stopped model's to
+    /// the bit.
+    #[test]
+    fn a_resumed_runs_first_bound_counts_the_shore_routes_climbs() {
+        use crate::solver::rhs::subcells::on_subcells;
+        let options = PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            limiter: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch(), None, options);
+        let (ne, nn, nl) = (rest.n_elements, rest.n_nodes, rest.n_levels);
+        let reference = physics.reference_profile().cloned().expect("a reference");
+        let x_of = |idx: usize| {
+            let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+            physics
+                .mesh
+                .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0]
+        };
+        let (x_min, x_max) = (0..ne * nn)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), idx| {
+                (lo.min(x_of(idx)), hi.max(x_of(idx)))
+            });
+        let mut state = rest.clone();
+        for idx in 0..ne * nn {
+            let level = (std::f64::consts::PI * (x_of(idx) - x_min) / (x_max - x_min)).cos();
+            let bed = physics.bathymetry.data[idx];
+            let eta = bed.max(level);
+            state.eta.data[idx] = eta;
+            for (l, &s) in physics.sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * (eta - bed));
+            }
+        }
+        physics.update_density(&mut state);
+        physics.post_process(&mut state);
+        let mut integrator = ModeSplitIntegrator::new();
+        let dt = 1.0;
+        for n in 0..60 {
+            physics.update_density(&mut state);
+            integrator.step(&mut state, &physics, dt, n as f64 * dt);
+            physics.post_process(&mut state);
+        }
+        let bounds = |physics: &Physics| {
+            let mut steps = vec![0.0; ne];
+            physics.element_steps_into(&state, 2.0, SspScheme::Rk3, &mut steps);
+            let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+            (limits.vertical, steps)
+        };
+        let (kept, kept_steps) = bounds(&physics);
+        let depth = |idx: usize| state.eta.data[idx] - physics.bathymetry.data[idx];
+        let e = kept.element;
+        println!("the vertical bound: {:.6} s, element {e}", kept.dt);
+        assert!(
+            on_subcells((0..nn).map(|i| depth(e * nn + i)), physics.subcell_depth()),
+            "test regime: the vertical bound ({:.3} s) is element {e}'s, which is not on the \
+             subcells",
+            kept.dt
+        );
+        physics.forget_net_vertical_rates();
+        let (taken, taken_steps) = bounds(&physics);
+        assert_eq!(
+            (kept.dt.to_bits(), kept.element),
+            (taken.dt.to_bits(), taken.element),
+            "the vertical bound {:.6} s kept, {:.6} s taken from the state",
+            kept.dt,
+            taken.dt
+        );
+        let differing = kept_steps
+            .iter()
+            .zip(&taken_steps)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert_eq!(differing, 0, "elements' steps differ after a resume");
     }
 
     /// TODO P1.3 gate (2026-12-09): the routes' climbs are in the implicit
