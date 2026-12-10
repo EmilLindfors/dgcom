@@ -531,6 +531,8 @@ where
         )));
     }
     physics.set_reference_profile(restart.reference_profile.clone());
+    // (the climbs' rates of the step's bound are the restart's state's)
+    physics.forget_net_vertical_rates();
     integrator.restore_slow_forcing(restart.slow_forcing.clone());
     Ok(())
 }
@@ -2961,6 +2963,75 @@ mod tests {
         assert!(stats.finest_level >= 2, "{stats:?}");
     }
 
+    /// A resumed run takes its first step under the stopped run's bounds
+    /// with the routes' climbs in the tracers' vertical scheme
+    /// (`Hydrostatic3D::with_net_vertical_flux`). The restart holds `w`,
+    /// which is `Ω`'s bound, and not the climbs' rates of the last
+    /// `post_process`: the step's bound takes them from the state where the
+    /// model keeps none. A stream of 20 m²/s over a bed that falls 1 in 100
+    /// under N = 0.03 s⁻¹, routed: the vertical bound and every element's
+    /// step of the resumed model are the stopped one's to the bit.
+    ///
+    /// Before 2026-12-10 the resumed model had no vertical bound here
+    /// (405.1 s in the stopped one), and in the 2 m seiche of the 2926 patch
+    /// a run resumed at one minute stepped at 21.80 s where the stopped run
+    /// took 2.70 s (the review of that day).
+    #[test]
+    fn a_resumed_run_keeps_the_climbs_in_its_first_steps_bound() {
+        use crate::solver::rhs::PressureGradientForm;
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let (slope, transport) = (0.01, 20.0);
+        let build = || {
+            let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+            let (physics, state) = basin_physics(mesh, |x, _| -(20.0 + slope * x), None, linear);
+            (
+                physics
+                    .with_pressure_gradient(PressureGradientForm::EqualHeights)
+                    .with_net_vertical_flux(true),
+                state,
+            )
+        };
+        let (running, mut state) = build();
+        let nl = state.n_levels;
+        for idx in 0..state.n_elements * state.n_nodes {
+            let depth = state.eta.data[idx] - running.bathymetry.data[idx];
+            state.ubar.data[idx] = transport / depth;
+            state.u[idx * nl..(idx + 1) * nl].fill(transport / depth);
+        }
+        running.post_process(&mut state);
+        let ne = state.n_elements;
+        let bounds = |physics: &Physics, state: &Solution3D| {
+            let mut steps = vec![0.0; ne];
+            physics.element_steps_into(state, 2.0, SspScheme::Rk3, &mut steps);
+            let limits = physics.time_step_limits(state, 2.0, SspScheme::Rk3);
+            (limits.vertical.dt, steps)
+        };
+        let sim = Simulation3D::new(running, ModeSplitIntegrator::new());
+        let restart = sim.restart(&state, 3600.0);
+        let (vertical, steps) = bounds(sim.physics(), &state);
+        assert!(
+            vertical < 1e4,
+            "the climbs do not bound the stream's step: {vertical:.3e} s"
+        );
+
+        let (fresh, _) = build();
+        let mut resumed = Simulation3D::new(fresh, ModeSplitIntegrator::new());
+        resumed.resume(&restart).expect("resumes");
+        let (resumed_vertical, resumed_steps) = bounds(resumed.physics(), &restart.state);
+        assert_eq!(
+            resumed_vertical.to_bits(),
+            vertical.to_bits(),
+            "the vertical bound: {resumed_vertical:.6e} s resumed, {vertical:.6e} s stopped"
+        );
+        assert!(
+            steps
+                .iter()
+                .zip(&resumed_steps)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the elements' steps: {resumed_steps:?} resumed, {steps:?} stopped"
+        );
+    }
+
     /// TODO P5.3 gate: a restart does not continue on another bed or another
     /// σ-grid.
     #[test]
@@ -3972,6 +4043,38 @@ mod tests {
     /// run's mean profile is between its metres; the fixtures start in the
     /// reference itself, so its distance from `profile`, ≈ 1e-4 of the
     /// profile's range, is no departure from rest).
+    /// Probe (TODO P1.3): `DGRS_ROUTES` gives a gate's physics, which has
+    /// no reference of its own, the reference `profile` (`(T, S)` at a
+    /// height): `0` with the σ-pairs (the control), `1` with the pairs at
+    /// equal heights (the routes), `2` with the routes and the limiter's
+    /// columns at equal heights, `3` with the routes' climbs in the vertical
+    /// scheme besides. Unset, the physics as the gate has it.
+    macro_rules! probed_routes {
+        ($physics:expr, $profile:expr) => {{
+            use crate::solver::rhs::PressureGradientForm;
+            let physics = $physics;
+            match std::env::var("DGRS_ROUTES")
+                .ok()
+                .and_then(|v| v.parse::<u8>().ok())
+            {
+                None => physics,
+                Some(routes) => {
+                    let reference = Arc::new(sampled_reference(&physics.bathymetry, $profile));
+                    let form = if routes != 0 {
+                        PressureGradientForm::EqualHeights
+                    } else {
+                        PressureGradientForm::SigmaPairs
+                    };
+                    physics
+                        .with_reference_profile(reference)
+                        .with_pressure_gradient(form)
+                        .with_net_vertical_flux(routes == 3)
+                        .with_limiter_at_heights(routes >= 2)
+                }
+            }
+        }};
+    }
+
     fn sampled_reference(
         bathymetry: &Bathymetry2D,
         profile: impl Fn(f64) -> (f64, f64),
@@ -4247,6 +4350,75 @@ mod tests {
         assert!(plain.compute_dt(&rest, 1.0) > 100.0);
     }
 
+    /// TODO P1.3 gate: with the pairs at equal heights the step's bound on
+    /// the sloping levels is the routes' own frequency
+    /// (`ReferenceFields::route_frequency`), not the direct pairs'. Over the
+    /// 15 → 300 m cliff the routes' frequency is 0.068 of the pairs' (the
+    /// hops are a layer apart at most where a direct pair's ends are 285 m
+    /// apart): the sloping levels allow SSP-RK3 664 s where the direct pairs
+    /// allow 45 s, so advection and the internal waves set the model's step
+    /// (111 s), and the rest state holds at it with either scheme (6 h
+    /// here; `probe_sloping_level_step` holds it to 2.5 times the direct
+    /// pairs' reach, 134 s, where the direct pairs give NaN at 1.3 times).
+    #[test]
+    fn the_models_step_with_the_routes_is_advections_and_holds_the_reference_over_a_cliff() {
+        use crate::solver::rhs::PressureGradientForm;
+        let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
+        let mesh = || Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+        let bed = |x: f64, _| step_bed(x, 3, -300.0, -15.0);
+        let (pairs, rest) = basin_physics(mesh(), bed, None, pycnocline);
+        let routes = basin_physics(mesh(), bed, None, pycnocline)
+            .0
+            .with_pressure_gradient(PressureGradientForm::EqualHeights)
+            .with_mass_flux_head(true);
+        let frequencies = routes.sloping_frequencies(&rest)[3];
+        let (pair, route) = (
+            frequencies.pairs.expect("the cliff's element"),
+            frequencies.routes.expect("the cliff's element"),
+        );
+        println!("the cliff's element: {frequencies:?}");
+        assert!(
+            route < 0.1 * pair && route > 0.03 * pair,
+            "the routes' frequency {route:.4e} 1/s, the direct pairs' {pair:.4e}"
+        );
+        for scheme in [SspScheme::Rk3, SspScheme::Rk43] {
+            let direct = pairs.time_step_limits(&rest, 1.0, scheme).sloping_levels.dt;
+            let limits = routes.time_step_limits(&rest, 1.0, scheme);
+            let dt = routes.compute_dt_ssp(&rest, 1.0, scheme);
+            println!(
+                "{scheme:?}: the sloping levels allow {:.2} s with the routes ({direct:.2} s \
+                 with the direct pairs), the model's step {dt:.2} s",
+                limits.sloping_levels.dt
+            );
+            // The bound is the routes' frequency: SLOPING_LEVEL_MARGIN of
+            // the scheme's reach over it
+            let reach = Physics::SLOPING_LEVEL_MARGIN * scheme.imaginary_axis_limit();
+            assert!(
+                (limits.sloping_levels.dt * route / reach - 1.0).abs() < 1e-12,
+                "{:?} against the routes' {route:.4e} 1/s",
+                limits.sloping_levels
+            );
+            assert!(limits.sloping_levels.dt > 10.0 * direct);
+            assert!(
+                dt == limits.advection.dt && dt > 100.0 && dt < limits.sloping_levels.dt,
+                "the model's step {dt} s is not advection's: {limits:?}"
+            );
+            let mut state = rest.clone();
+            let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
+            for n in 0..(6.0 * 3600.0 / dt).round() as usize {
+                routes.update_density(&mut state);
+                integrator.step(&mut state, &routes, dt, n as f64 * dt);
+                routes.post_process(&mut state);
+            }
+            let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
+            println!("{scheme:?}: {speed:.3e} m/s after 6 h at the model's {dt:.2} s");
+            assert!(
+                speed < 1e-9,
+                "{scheme:?}: the cliff spun up {speed:.3e} m/s at {dt} s with the routes"
+            );
+        }
+    }
+
     /// TODO P1.3 gate (from the review of 2026-11-21): a state that is the
     /// reference plus a uniform offset is at rest too. The trapezoid rule's
     /// force of a uniform anomaly is zero, and it is no displacement of the
@@ -4447,19 +4619,35 @@ mod tests {
     fn probe_sloping_level_step() {
         let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
         let mesh = || Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
-        let bed = |x: f64, _| step_bed(x, 3, -300.0, -15.0);
+        // DGRS_SLICE=left:right: another step inside the element (m);
+        // DGRS_SHARES: the shares of the reach to run
+        let spec = std::env::var("DGRS_SLICE").unwrap_or_else(|_| "-300:-15".into());
+        let (left, right) = spec.split_once(':').expect("DGRS_SLICE left:right");
+        let (left, right): (f64, f64) = (left.parse().unwrap(), right.parse().unwrap());
+        let bed = move |x: f64, _| step_bed(x, 3, left, right);
         let hours: f64 = env_or("DGRS_HOURS", 6.0);
+        let shares: Vec<f64> = std::env::var("DGRS_SHARES")
+            .unwrap_or_else(|_| "0.85,0.95,1.0,1.05,1.15,1.3".into())
+            .split(',')
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        {
+            let (physics, rest) = basin_physics(mesh(), bed, None, pycnocline);
+            for (k, f) in physics.sloping_frequencies(&rest).iter().enumerate() {
+                println!("element {k}: {f:?}");
+            }
+        }
         for scheme in [SspScheme::Rk3, SspScheme::Rk43] {
             let (physics, rest) = basin_physics(mesh(), bed, None, pycnocline);
             let limits = physics.time_step_limits(&rest, 1.0, scheme);
             let reach = limits.sloping_levels.dt / Physics::SLOPING_LEVEL_MARGIN;
             println!(
                 "{scheme:?}: the model's step {:.2} s, the scheme's reach {reach:.2} s \
-                 (frequency {:.4e} 1/s)",
+                 (frequency {:.4e} 1/s); {limits:?}",
                 limits.sloping_levels.dt,
                 scheme.imaginary_axis_limit() / reach
             );
-            for share in [0.85, 0.95, 1.0, 1.05, 1.15, 1.3] {
+            for &share in &shares {
                 let dt = share * reach;
                 let run = std::panic::catch_unwind(|| {
                     basin_at_rest_with(scheme, mesh(), bed, None, pycnocline, &[hours], dt).0[0]
@@ -4504,6 +4692,500 @@ mod tests {
         );
     }
 
+    /// The 15 → 300 m cliff inside one element of the channel under a
+    /// constant buoyancy frequency of 0.03 s⁻¹, with the pairs at equal
+    /// heights (the routes), with the mass flux's head or without.
+    fn linear_cliff_with_routes(head: bool) -> (Physics, Solution3D) {
+        use crate::solver::rhs::PressureGradientForm;
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+        let bed = |x: f64, _| step_bed(x, 3, -300.0, -15.0);
+        let (physics, rest) = basin_physics(mesh, bed, None, linear);
+        let physics = physics
+            .with_pressure_gradient(PressureGradientForm::EqualHeights)
+            .with_mass_flux_head(head);
+        (physics, rest)
+    }
+
+    /// TODO P1.3 gate (the review of 2026-12-09): the step's vertical bound
+    /// takes the routes' climbs where the tracers' vertical scheme carries
+    /// them (`Hydrostatic3D::with_net_vertical_flux`). A current of one
+    /// speed over the depth, its transport `Dū` the same along a channel
+    /// whose bed falls from 20 to 100 m over 8 km, follows the σ-levels: `Ω`
+    /// is zero to round-off and bounds no step. With the pairs at equal
+    /// heights the water hops at one height and climbs back to its level,
+    /// and crosses the σ-surfaces at `ū |σ| ∂D/∂x`: with the climbs in the
+    /// vertical scheme the bound is `Δσ D / (ū |σ| ∂D/∂x)` at the least over
+    /// the layers, to the routes' discretisation (asserted: within 0.5 to
+    /// 1.5 of it; measured in the test's output), and without them it stays
+    /// `Ω`'s (asserted: over a day, which is the mutant too: the bound that
+    /// leaves the climbs out).
+    #[test]
+    fn the_steps_vertical_bound_takes_the_routes_climbs() {
+        use crate::solver::rhs::PressureGradientForm;
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let (slope, transport) = (0.01, 20.0);
+        let limits = |net: bool| {
+            let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+            let (physics, mut state) =
+                basin_physics(mesh, |x, _| -(20.0 + slope * x), None, linear);
+            let physics = physics
+                .with_pressure_gradient(PressureGradientForm::EqualHeights)
+                .with_net_vertical_flux(net);
+            let nl = state.n_levels;
+            for idx in 0..state.n_elements * state.n_nodes {
+                let depth = state.eta.data[idx] - physics.bathymetry.data[idx];
+                state.ubar.data[idx] = transport / depth;
+                state.u[idx * nl..(idx + 1) * nl].fill(transport / depth);
+            }
+            physics.post_process(&mut state);
+            let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+            // The bound of water that follows the levels, at the layers'
+            // centres
+            let expected = state
+                .eta
+                .data
+                .iter()
+                .zip(&physics.bathymetry.data)
+                .flat_map(|(eta, bed)| {
+                    let depth = eta - bed;
+                    let sigma = &physics.sigma;
+                    sigma
+                        .sigma_rho()
+                        .iter()
+                        .zip(sigma.d_sigma())
+                        .map(move |(s, ds)| ds * depth / (transport / depth * s.abs() * slope))
+                })
+                .fold(f64::INFINITY, f64::min);
+            (limits.vertical, expected)
+        };
+        let (with_climbs, expected) = limits(true);
+        let (omega_alone, _) = limits(false);
+        println!(
+            "the vertical bound: {:.2} s with the climbs (element {}; {expected:.2} s for water along the levels), {:.3e} s of Ω alone",
+            with_climbs.dt, with_climbs.element, omega_alone.dt
+        );
+        assert!(
+            omega_alone.dt > 86400.0,
+            "test regime: Ω bounds the step of a current along the levels, {omega_alone:?}"
+        );
+        assert!(
+            (0.5..1.5).contains(&(with_climbs.dt / expected)),
+            "the vertical bound with the climbs is {:.2} s for the {expected:.2} s of water along the levels",
+            with_climbs.dt
+        );
+    }
+
+    /// TODO P1.3 gate (the second review, 2026-12-10): the step's vertical
+    /// bound leaves out the climbs of an element that the stages put on the
+    /// 2D kernel's subcells, where no scheme carries them. The transports
+    /// that the bound is taken from know such an element by its thin columns
+    /// alone, and the stages by a column under twice the thin depth
+    /// (`Hydrostatic3D::subcell_depth`): in the 2 m seiche over the 2926
+    /// patch that is not smoothed, one minute in, an element whose
+    /// shallowest column is 0.149 m deep (thin depth 0.1 m) bound the step
+    /// at 2.70 s, where the tightest element whose climbs are advected
+    /// allows 3.89 s. Asserted on that state, against the same model
+    /// without the climbs in the vertical scheme: every element on the
+    /// subcells has the step it has without them, to the bit (the mutant:
+    /// the bound as it was); there is such an element with no thin column;
+    /// and off the subcells the climbs still bound some element.
+    ///
+    /// That is the scheme without the routes on the shore elements' own
+    /// interfaces (`Hydrostatic3D::with_shore_routes` off). With them an
+    /// element on the subcells has climbs that the tracers' vertical scheme
+    /// carries, its interfaces', and the bound counts those (2026-12-10):
+    /// on the same state they bound elements with a thin column and
+    /// elements with none (their fluxes the central ones of the columns'
+    /// transports: the bound's transports hold no pass), and off the
+    /// subcells every element has the step it has without the shore
+    /// routes, to the bit.
+    #[test]
+    fn the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells() {
+        use crate::solver::rhs::subcells::on_subcells;
+        let options = || PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let (routed, rest) = patch_physics(shore_patch(), None, options());
+        let (physics, _) = patch_physics(shore_patch(), None, options());
+        let physics = physics.with_shore_routes(false);
+        let (control, _) = patch_physics(shore_patch(), None, options());
+        let control = control.with_net_vertical_flux(false);
+        let (ne, nn, nl) = (rest.n_elements, rest.n_nodes, rest.n_levels);
+
+        // The 2 m seiche's start (`patch_seiche`)
+        let reference = physics.reference_profile().cloned().expect("a reference");
+        let x_of = |idx: usize| {
+            let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+            physics
+                .mesh
+                .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0]
+        };
+        let (x_min, x_max) = (0..ne * nn)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), idx| {
+                (lo.min(x_of(idx)), hi.max(x_of(idx)))
+            });
+        let mut state = rest.clone();
+        for idx in 0..ne * nn {
+            let level = (std::f64::consts::PI * (x_of(idx) - x_min) / (x_max - x_min)).cos();
+            let bed = physics.bathymetry.data[idx];
+            let eta = bed.max(level);
+            state.eta.data[idx] = eta;
+            for (l, &s) in physics.sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * (eta - bed));
+            }
+        }
+        physics.update_density(&mut state);
+        physics.post_process(&mut state);
+        let mut integrator = ModeSplitIntegrator::new();
+        let dt = 5.0;
+        for n in 0..12 {
+            physics.update_density(&mut state);
+            integrator.step(&mut state, &physics, dt, n as f64 * dt);
+            physics.post_process(&mut state);
+        }
+        let mut other = state.clone();
+        control.post_process(&mut other);
+
+        let (mut with_climbs, mut without) = (vec![0.0; ne], vec![0.0; ne]);
+        physics.element_steps_into(&state, 2.0, SspScheme::Rk3, &mut with_climbs);
+        control.element_steps_into(&other, 2.0, SspScheme::Rk3, &mut without);
+        let depth = |idx: usize| state.eta.data[idx] - physics.bathymetry.data[idx];
+        let (thin, subcell_depth) = (physics.min_column_depth, physics.subcell_depth());
+        let (mut between, mut bound_off) = (0, 0);
+        for k in 0..ne {
+            let depths = (0..nn).map(|i| depth(k * nn + i));
+            let shallowest = depths.clone().fold(f64::INFINITY, f64::min);
+            if on_subcells(depths, subcell_depth) {
+                between += usize::from(shallowest >= thin);
+                assert_eq!(
+                    with_climbs[k].to_bits(),
+                    without[k].to_bits(),
+                    "element {k} is on the subcells (shallowest column {shallowest:.3} m) and \
+                     the climbs bound its step: {:.3} s for {:.3} s",
+                    with_climbs[k],
+                    without[k]
+                );
+            } else if with_climbs[k] < without[k] {
+                bound_off += 1;
+            }
+        }
+        let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+        let e = limits.vertical.element;
+        println!(
+            "one minute of the 2 m seiche: the vertical bound {:.3} s (element {e}), advection {:.3} s; \
+             {between} elements on the subcells without a thin column, {bound_off} off them bound by the climbs",
+            limits.vertical.dt, limits.advection.dt
+        );
+        assert!(
+            between > 0,
+            "test regime: no element has its shallowest column between {thin} and {subcell_depth} m"
+        );
+        assert!(
+            bound_off > 0,
+            "the climbs bound no element off the subcells"
+        );
+        assert!(
+            !on_subcells((0..nn).map(|i| depth(e * nn + i)), subcell_depth)
+                && limits.vertical.dt < limits.advection.dt,
+            "the vertical bound {:?} is not an element's off the subcells under advection's {:?}",
+            limits.vertical,
+            limits.advection
+        );
+
+        // With the shore routes: the elements on the subcells are bound by
+        // their own interfaces' climbs
+        let mut third = state.clone();
+        routed.post_process(&mut third);
+        let mut with_shore_routes = vec![0.0; ne];
+        routed.element_steps_into(&third, 2.0, SspScheme::Rk3, &mut with_shore_routes);
+        let (mut bound_thin, mut bound_between) = (0, 0);
+        for k in 0..ne {
+            let depths = (0..nn).map(|i| depth(k * nn + i));
+            let shallowest = depths.clone().fold(f64::INFINITY, f64::min);
+            if on_subcells(depths, subcell_depth) {
+                assert!(
+                    with_shore_routes[k] <= without[k],
+                    "element {k}: {:.3} s with the shore routes' climbs, {:.3} s without",
+                    with_shore_routes[k],
+                    without[k]
+                );
+                if with_shore_routes[k] < without[k] {
+                    if shallowest >= thin {
+                        bound_between += 1;
+                    } else {
+                        bound_thin += 1;
+                    }
+                }
+            } else {
+                assert_eq!(
+                    with_shore_routes[k].to_bits(),
+                    with_climbs[k].to_bits(),
+                    "element {k} is off the subcells"
+                );
+            }
+        }
+        let limits = routed.time_step_limits(&third, 2.0, SspScheme::Rk3);
+        println!(
+            "with the shore routes: the vertical bound {:.3} s (element {}); the climbs bound \
+             {bound_thin} elements with a thin column and {bound_between} on the subcells without one",
+            limits.vertical.dt, limits.vertical.element
+        );
+        assert!(
+            bound_thin > 0 && bound_between > 0,
+            "the shore routes' climbs bound {bound_thin} elements with a thin column and \
+             {bound_between} without one"
+        );
+    }
+
+    /// TODO P1.3 gate (2026-12-09): the implicit vertical advection
+    /// (`Hydrostatic3D::with_implicit_vertical_advection`) takes the routes'
+    /// climbs where the tracers' vertical scheme carries them
+    /// (`Hydrostatic3D::with_net_vertical_flux`): it splits the tracers'
+    /// volume, `Ω` with the climbs, beside `Ω`. A current of one speed over
+    /// the depth (1.2 m/s at the most) crosses a cliff from 100 to 15 m
+    /// inside one element of a walled channel, its transport falling to
+    /// zero at the walls. It follows the σ-levels: `Ω` is small (an outflow
+    /// Courant number of 0.06 in 60 s steps) and the climbs are the water
+    /// through the σ-surfaces (0.81). Over ten minutes of such steps:
+    ///
+    /// - the split has an implicit part where the climbs call for one (15
+    ///   columns at the most), and none with the climbs at their central
+    ///   values, where it is `Ω`'s alone (the mutant: a split of `Ω` alone
+    ///   with the climbs in the scheme);
+    /// - the salt, uniform at the start, stays uniform (measured 6e-14),
+    ///   and the volume, the heat and the salt keep their inventories
+    ///   (1e-14): the explicit and the implicit part carry the one volume
+    ///   between them (the mutant: the tracers relaxed with `Ω`'s implicit
+    ///   part).
+    ///
+    /// T's range is not this gate's: without a limiter the current leaves
+    /// it by 0.53 °C here, explicit or not (the Courant number is within
+    /// the explicit scheme's reach, so the outcome is the same).
+    #[test]
+    fn the_implicit_vertical_advection_takes_the_routes_climbs() {
+        let linear = |z: f64| RHO0 * (1.0 - 0.03 * 0.03 / G * z);
+        let (shallow, deep) = (env_or("DGRS_SHALLOW", 15.0), env_or("DGRS_DEEP", 100.0));
+        let (transport, length) = (env_or("DGRS_TRANSPORT", 20.0), 8000.0);
+        let dt = env_or("DGRS_DT", 60.0);
+        let minutes = env_or("DGRS_MINUTES", 10.0);
+        let run = |net: bool, implicit: bool| {
+            let mesh = Mesh2D::uniform_rectangle(0.0, length, 0.0, 1000.0, 8, 1);
+            let (physics, mut state) =
+                basin_physics(mesh, |x, _| step_bed(x, 3, -deep, -shallow), None, linear);
+            let physics = physics.with_equal_heights(true).with_net_vertical_flux(net);
+            let physics = if implicit {
+                physics.with_implicit_vertical_advection(Default::default())
+            } else {
+                physics
+            };
+            let (nn, nl) = (state.n_nodes, state.n_levels);
+            for idx in 0..state.n_elements * nn {
+                let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+                let x = physics
+                    .mesh
+                    .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0];
+                let depth = state.eta.data[idx] - physics.bathymetry.data[idx];
+                let speed = transport * (std::f64::consts::PI * x / length).sin().powi(2) / depth;
+                state.ubar.data[idx] = speed;
+                state.u[idx * nl..(idx + 1) * nl].fill(speed);
+            }
+            physics.post_process(&mut state);
+            let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+            let reports = patch_seiche(&physics, &state, 0.0, dt, &[minutes], SspScheme::Rk3, 1.0);
+            let stats = physics.take_implicit_advection_stats();
+            (reports, stats, limits)
+        };
+        let (reports, stats, limits) = run(true, true);
+        let (_, central, _) = run(false, true);
+        let report = &reports[0];
+        println!(
+            "the level current in steps of {dt} s (bounds: vertical with the climbs {:.1} s, advection {:.1} s): \
+             implicit in {} columns at the most (Courant number {:.2}; {} and {:.2} with the climbs central), \
+             T {:.2e} °C and S {:.2e} outside, totals {:.1e} {:.1e} {:.1e}, current {:.3} m/s",
+            limits.vertical.dt,
+            limits.advection.dt,
+            stats.columns,
+            stats.largest_courant,
+            central.columns,
+            central.largest_courant,
+            report.most_outside[0],
+            report.most_outside[1],
+            report.totals[0],
+            report.totals[1],
+            report.totals[2],
+            report.current,
+        );
+        if std::env::var("DGRS_EXPLICIT").is_ok() {
+            let (explicit, _, _) = run(true, false);
+            println!(
+                "explicit: T {:.2e} °C and S {:.2e} outside, totals {:.1e} {:.1e} {:.1e}",
+                explicit[0].most_outside[0],
+                explicit[0].most_outside[1],
+                explicit[0].totals[0],
+                explicit[0].totals[1],
+                explicit[0].totals[2],
+            );
+        }
+        let split = crate::physics::implicit_advection::ImplicitVerticalAdvection::default();
+        assert!(
+            central.largest_courant < 0.5 * split.courant_min
+                && stats.largest_courant > 1.5 * split.courant_min,
+            "test regime: outflow Courant numbers of {:.2} for Ω alone and {:.2} with the climbs \
+             about the split's {:.2}",
+            central.largest_courant,
+            stats.largest_courant,
+            split.courant_min
+        );
+        assert!(
+            central.columns == 0 && stats.columns >= 10,
+            "the split leaves the climbs out: {} columns for {} of Ω alone",
+            stats.columns,
+            central.columns
+        );
+        assert!(
+            report.most_outside[1] < 1e-10,
+            "the uniform salt is {:.2e} outside its value",
+            report.most_outside[1]
+        );
+        assert!(
+            report.totals.iter().all(|t| t.abs() < 1e-11),
+            "the inventories changed: {:?}",
+            report.totals
+        );
+    }
+
+    /// TODO P1.3 gate, the routes' slow mode over a cliff. With the pairs at
+    /// equal heights the rest state grew there: the layers carry shares of
+    /// the dissipative part of the 2D mass flux at the element faces, whose
+    /// work against the stratification's depth-mean pressure has no sign
+    /// (`crate::solver::rhs::MassFluxHead`; the hour map's leading pair is
+    /// 1.0796 under this stratification, 1.0172 under the summer
+    /// pycnocline). With the mass flux's head the faces' rate is a square:
+    /// the pseudo-energy of a random departure (1e-6) falls from sample to
+    /// sample through 48 h of 36 s steps and rises over no step (measured
+    /// 2026-12-10: 0.3041, 0.2502, 0.2237 and 0.2065 of its start at 12, 24,
+    /// 36 and 48 h, no step above 1e-7). The control is the same run
+    /// without the head, to 60 h: it turns around between 48 and 60 h
+    /// (0.2399, 0.2674; 0.358 at 72 h and 1.25 at 96 h) and rises over
+    /// 1465 of its 6000 steps, by up to 1.6e-3 of itself.
+    ///
+    /// These are the numbers with the stage thirds that sum to one (the
+    /// SSP-RK thirds of 2026-12-10). With the thirds before them the head's
+    /// run was at 0.3045, 0.2518, 0.2271 and 0.2126, and the control
+    /// turned around between 36 and 48 h (0.2441, 0.2459), which is where
+    /// this gate looked for it until the two changes met.
+    #[test]
+    fn the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff() {
+        let hours = [12.0, 24.0, 36.0, 48.0];
+        let (physics, rest) = linear_cliff_with_routes(true);
+        let (history, rise) = pseudo_energy_history(&physics, &rest, 36.0, &hours);
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]) && history[3] < 0.22,
+            "with the head the pseudo-energy does not fall as measured: {history:?}"
+        );
+        assert!(
+            rise < 1e-6,
+            "with the head the pseudo-energy rose by {rise:.2e} of itself over a step"
+        );
+        let (physics, rest) = linear_cliff_with_routes(false);
+        let (history, rise) =
+            pseudo_energy_history(&physics, &rest, 36.0, &[12.0, 24.0, 36.0, 48.0, 60.0]);
+        assert!(
+            history[4] > 1.05 * history[3] && rise > 1e-4,
+            "the control no longer grows: {history:?}, largest rise {rise:.2e}"
+        );
+    }
+
+    /// The slice of 0.5 m columns beside 150 m of water (the step inside
+    /// one 1 km element of the channel) under the summer pycnocline, at a
+    /// thin depth of 1 m with the first-order shore flux: five of its eight
+    /// elements have a thin column. `at_heights`:
+    /// `Hydrostatic3D::with_thin_interfaces_at_heights`.
+    fn thin_slice(at_heights: bool) -> (Physics, Solution3D) {
+        let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
+        let mesh = Mesh2D::uniform_rectangle(0.0, 8000.0, 0.0, 1000.0, 8, 1);
+        let bed = |x: f64, _| step_bed(x, 3, -150.0, -0.5);
+        let (physics, rest) = basin_physics(mesh, bed, None, pycnocline);
+        let physics = physics
+            .with_min_column_depth(1.0)
+            .with_first_order_shore_flux(true)
+            .with_thin_interfaces_at_heights(at_heights);
+        (physics, rest)
+    }
+
+    /// TODO P1.3 gate, the interface to a thin column that holds water
+    /// beside a deep one. Level by level, every layer of the 75 m column
+    /// beside the 0.5 m ones passes its share of the 2D flux into the thin
+    /// column's level of the same number and takes that level's water back:
+    /// bed water into half a metre and surface water into the bed layer,
+    /// with no force to answer what that does to the stratification. The
+    /// rest state then grows slowly (the pseudo-energy of a 1e-6 departure
+    /// turns around after 250 h and is 0.80 of its start at 1000 h). With the
+    /// exchange at the thin column's heights
+    /// (`Hydrostatic3D::with_thin_interfaces_at_heights`) the deep column's
+    /// water below the interface's open height does not move, and the thin
+    /// columns keep the water they had: after 6 h of 36 s steps their
+    /// largest δT is 3.9e-11 °C (measured 2026-12-07; the control, level by
+    /// level, 5.8e-7), the pseudo-energy falls and rises over no step.
+    /// `a_thin_column_beside_a_deep_one_holds_at_rest_for_a_thousand_hours`
+    /// is the long horizon.
+    #[test]
+    fn a_thin_column_beside_a_deep_one_keeps_its_water_at_rest() {
+        let hours = [2.0, 4.0, 6.0];
+        let run = |at_heights: bool| {
+            let (physics, rest) = thin_slice(at_heights);
+            pseudo_energy_history_with(&physics, &rest, 36.0, &hours, SspScheme::Rk3)
+        };
+        let (history, rise, thin) = run(true);
+        assert!(
+            thin.iter().all(|&t| t < 1e-9),
+            "the thin columns' water changed: δT {thin:?} °C"
+        );
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]) && rise < 1e-6,
+            "the pseudo-energy does not fall: {history:?}, largest rise {rise:.2e}"
+        );
+        let (_, _, thin) = run(false);
+        assert!(
+            thin[2] > 1e-7,
+            "the control's thin columns keep their water: δT {thin:?} °C"
+        );
+    }
+
+    /// The long horizon of
+    /// [`a_thin_column_beside_a_deep_one_keeps_its_water_at_rest`]: the
+    /// pseudo-energy falls through 1000 h and rises over no step, and the
+    /// thin columns' water stays what it was (measured 2026-12-07: 0.2074,
+    /// 0.1666, 0.1486 and 0.1390 of its start at 96, 300, 600 and 1000 h,
+    /// no step of the 100,000 above 1e-7, δT 6.2e-10 °C; seeded in every
+    /// unknown, `DGRS_SEED_STATE=1`, 0.4874, 0.3985, 0.3601 and 0.3387 and
+    /// the seed's own 9.3e-7 °C in the thin columns). Level by level it was
+    /// 0.80 at 1000 h and rising by 3.6e-5 a step.
+    #[test]
+    #[ignore = "long: 1000 h of 36 s steps, half an hour in an optimised build"]
+    fn a_thin_column_beside_a_deep_one_holds_at_rest_for_a_thousand_hours() {
+        let hours = [96.0, 300.0, 600.0, 1000.0];
+        let (physics, rest) = thin_slice(true);
+        let (history, rise, thin) =
+            pseudo_energy_history_with(&physics, &rest, 36.0, &hours, SspScheme::Rk3);
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]) && history[3] < 0.35,
+            "the pseudo-energy does not fall as measured: {history:?}"
+        );
+        assert!(
+            rise < 1e-6,
+            "the pseudo-energy rose by {rise:.2e} of itself over a step"
+        );
+        assert!(
+            thin[3] < 1.01 * thin[0] + 1e-9,
+            "the thin columns' water changed: δT {thin:?} °C"
+        );
+    }
+
     /// The pseudo-energy ([`EnergyCoordinates`]) of a random departure from
     /// `rest` in `physics`' reference stratification (every field, 1e-6 in
     /// the state's units at most, each part of the pseudo-energy with its
@@ -4516,10 +5198,11 @@ mod tests {
         dt: f64,
         hours: &[f64],
     ) -> (Vec<f64>, f64) {
-        pseudo_energy_history_with(physics, rest, dt, hours, SspScheme::Rk3)
+        let (history, rise, _) =
+            pseudo_energy_history_with(physics, rest, dt, hours, SspScheme::Rk3);
+        (history, rise)
     }
 
-    /// [`pseudo_energy_history`] with the 3D stages of `scheme`.
     /// How many elements of `rest` have a thin column, and how many are on
     /// the 2D kernel's subcells without one (a column between the thin
     /// depth and the subcell depth, `Hydrostatic3D::subcell_depth`).
@@ -4539,13 +5222,18 @@ mod tests {
         counts
     }
 
+    /// [`pseudo_energy_history`] with the 3D stages of `scheme`, and with
+    /// it the largest departure of T in the thin columns after each of
+    /// `hours` (°C; the pseudo-energy does not weigh them).
+    /// `DGRS_TRACE=hour:steps` prints the pseudo-energy's parts after each of
+    /// `steps` steps from `hour` on.
     fn pseudo_energy_history_with(
         physics: &Physics,
         rest: &Solution3D,
         dt: f64,
         hours: &[f64],
         scheme: SspScheme,
-    ) -> (Vec<f64>, f64) {
+    ) -> (Vec<f64>, f64, Vec<f64>) {
         let (thin, between) = shore_elements(physics, rest);
         println!(
             "{} elements: {thin} with a thin column, {between} on the subcells without one",
@@ -4610,13 +5298,37 @@ mod tests {
         let initial = energy(&state);
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let (mut last, mut largest_rise, mut n) = (initial, 0.0_f64, 0);
+        // The step of the largest rise, and how many steps rose by 1e-7
+        let (mut rise_at, mut rises) = (0_usize, 0_usize);
         let mut history = Vec::with_capacity(hours.len());
+        let mut thin_history = Vec::with_capacity(hours.len());
+        let trace = std::env::var("DGRS_TRACE")
+            .ok()
+            .and_then(|spec| {
+                let (from, steps) = spec.split_once(':')?;
+                let first = (from.parse::<f64>().ok()? * 3600.0 / dt).round() as usize;
+                Some(first..first + steps.parse::<usize>().ok()?)
+            })
+            .unwrap_or(0..0);
         // DGRS_PROJECT_EVERY=s: every s seconds, the departure through the
         // pseudo-energy coordinates and the totals' deflation, as the
         // spectrum's map takes it at the start of every horizon (the thin
         // columns' departure is then zero)
         let project_every = (env_or("DGRS_PROJECT_EVERY", 0.0) / dt).round() as usize;
         let mut packed = Vec::new();
+        // DGRS_PARTS=1: besides the pseudo-energy's parts, the pseudo-energy
+        // of the departure less what changes the volume, the heat or the
+        // salt (`conserve_totals`: round-off moves the three totals, and a
+        // state with other totals is at rest elsewhere), after every step
+        let parts = env_or("DGRS_PARTS", 0.0) != 0.0;
+        let without_totals = |packed: &[f64]| {
+            let mut kept: Vec<f64> = packed.iter().zip(&x0).map(|(a, b)| a - b).collect();
+            conserve_totals(physics, rest, &mut kept);
+            let energy = 0.5 * coords.energy_of(&kept).iter().map(|y| y * y).sum::<f64>();
+            (energy, kept)
+        };
+        let (mut kept_last, mut kept_rise, mut kept_rise_at, mut kept_rises) =
+            (initial, 0.0_f64, 0_usize, 0_usize);
         for &until in hours {
             while (n as f64) < (until * 3600.0 / dt).round() {
                 if project_every > 0 && n > 0 && n % project_every == 0 {
@@ -4638,8 +5350,41 @@ mod tests {
                 physics.post_process(&mut state);
                 n += 1;
                 let now = energy(&state);
-                largest_rise = largest_rise.max(now / last - 1.0);
+                let rise = now / last - 1.0;
+                if rise > largest_rise {
+                    (largest_rise, rise_at) = (rise, n);
+                }
+                rises += usize::from(rise > 1e-7);
                 last = now;
+                if parts {
+                    pack(&state, &mut packed);
+                    let (kept, _) = without_totals(&packed);
+                    let rise = kept / kept_last - 1.0;
+                    if rise > kept_rise {
+                        (kept_rise, kept_rise_at) = (rise, n);
+                    }
+                    kept_rises += usize::from(rise > 1e-7);
+                    kept_last = kept;
+                }
+                if trace.contains(&n) {
+                    pack(&state, &mut packed);
+                    let raw: Vec<f64> = packed.iter().zip(&x0).map(|(a, b)| a - b).collect();
+                    let y = coords.energy_of(&raw);
+                    let n2 = rest.n_elements * rest.n_nodes;
+                    let field = n2 * rest.n_levels;
+                    let part = |range: std::ops::Range<usize>| {
+                        0.5 * y[range].iter().map(|y| y * y).sum::<f64>() / initial
+                    };
+                    println!(
+                        "trace {n}: shear {:.6e}, density {:.6e}, surface {:.6e}, barotropic \
+                         {:.6e}, sum {:.9e}",
+                        part(0..2 * field),
+                        part(2 * field..4 * field),
+                        part(4 * field..4 * field + n2),
+                        part(4 * field + n2..y.len()),
+                        now / initial
+                    );
+                }
             }
             // The largest departure of T in the thin columns and in the
             // others, and the largest speed in the others
@@ -4663,10 +5408,117 @@ mod tests {
                  others {deep_t:.2e}; speed {speed:.2e} m/s",
                 last / initial
             );
+            // DGRS_PARTS=1: the pseudo-energy's parts, and the density's by
+            // element and by level (of the start's pseudo-energy)
+            if parts {
+                pack(&state, &mut packed);
+                let raw: Vec<f64> = packed.iter().zip(&x0).map(|(a, b)| a - b).collect();
+                // What the totals' deflation took out: a uniform η, T and S
+                let (_, kept) = without_totals(&packed);
+                let first = (0..ne * nn)
+                    .find(|&idx| {
+                        rest.eta.data[idx] - physics.bathymetry.data[idx]
+                            >= physics.min_column_depth
+                    })
+                    .expect("a column that is not thin");
+                let field = ne * nn * nl;
+                let taken = [
+                    4 * field + first,
+                    2 * field + first * nl,
+                    3 * field + first * nl,
+                ]
+                .map(|at| raw[at] - kept[at]);
+                println!(
+                    "  less the totals' drift: {:.6} of the start (the volume's δη {:.3e} m, \
+                     the heat's δT {:.3e} °C, the salt's δS {:.3e})",
+                    kept_last / initial,
+                    taken[0],
+                    taken[1],
+                    taken[2]
+                );
+                let y = coords.energy_of(&raw);
+                let n2 = ne * nn;
+                let field = n2 * nl;
+                let part = |range: std::ops::Range<usize>| {
+                    0.5 * y[range].iter().map(|y| y * y).sum::<f64>() / initial
+                };
+                println!(
+                    "  parts: shear {:.3e}, density {:.6}, surface {:.3e}, barotropic {:.3e}",
+                    part(0..2 * field),
+                    part(2 * field..4 * field),
+                    part(4 * field..4 * field + n2),
+                    part(4 * field + n2..y.len()),
+                );
+                let (mut by_element, mut by_level) = (vec![0.0; ne], vec![0.0; nl]);
+                for idx in 0..n2 {
+                    for l in 0..nl {
+                        let e = 0.5 * y[2 * field + idx * nl + l].powi(2) / initial;
+                        by_element[idx / nn] += e;
+                        by_level[l] += e;
+                    }
+                }
+                let mut order: Vec<usize> = (0..ne).collect();
+                order.sort_by(|&a, &b| by_element[b].total_cmp(&by_element[a]));
+                let show = |x: &[f64]| x.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>();
+                println!(
+                    "  density by element: {}",
+                    order
+                        .iter()
+                        .take(12)
+                        .map(|&e| format!("e{e} {:.4}", by_element[e]))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                println!(
+                    "  density by level (bed first): {}",
+                    show(&by_level).join(" ")
+                );
+                // The departures themselves: the largest and the mass-free
+                // mean of δT, δS, δη among the columns that are not thin
+                let (mut most, mut sum, mut count) = ([0.0_f64; 3], [0.0_f64; 3], 0.0);
+                for idx in 0..n2 {
+                    if rest.eta.data[idx] - physics.bathymetry.data[idx] < physics.min_column_depth
+                    {
+                        continue;
+                    }
+                    let eta = raw[4 * field + idx];
+                    most[2] = most[2].max(eta.abs());
+                    sum[2] += eta * nl as f64;
+                    for l in 0..nl {
+                        for (f, at) in [(0, 2 * field), (1, 3 * field)] {
+                            let d = raw[at + idx * nl + l];
+                            most[f] = most[f].max(d.abs());
+                            sum[f] += d;
+                        }
+                        count += 1.0;
+                    }
+                }
+                println!(
+                    "  largest |δT| {:.3e}, |δS| {:.3e}, |δη| {:.3e}; means {:.3e}, {:.3e}, {:.3e}",
+                    most[0],
+                    most[1],
+                    most[2],
+                    sum[0] / count,
+                    sum[1] / count,
+                    sum[2] / count
+                );
+            }
             history.push(last / initial);
+            thin_history.push(thin_t);
         }
-        println!("largest rise over a step: {largest_rise:.2e}");
-        (history, largest_rise)
+        println!(
+            "largest rise over a step: {largest_rise:.2e} (step {rise_at}, {:.2} h; {rises} of \
+             {n} steps rose by more than 1e-7)",
+            rise_at as f64 * dt / 3600.0
+        );
+        if parts {
+            println!(
+                "less the totals' drift, the largest rise over a step: {kept_rise:.2e} (step \
+                 {kept_rise_at}, {:.2} h; {kept_rises} of {n} steps rose by more than 1e-7)",
+                kept_rise_at as f64 * dt / 3600.0
+            );
+        }
+        (history, largest_rise, thin_history)
     }
 
     /// Probe (TODO P1.3): [`pseudo_energy_history`] on the terrace fixture
@@ -4687,7 +5539,15 @@ mod tests {
             .split(',')
             .filter_map(|h| h.parse().ok())
             .collect();
-        let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
+        // DGRS_LINEAR=N: a constant buoyancy frequency N (s⁻¹) in place of
+        // the pycnocline
+        let linear = env_or("DGRS_LINEAR", 0.0);
+        let pycnocline = move |z: f64| {
+            if linear > 0.0 {
+                return RHO0 * (1.0 - linear * linear / G * z);
+            }
+            RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z
+        };
         let (physics, rest, dt) = match std::env::var("DGRS_SLICE") {
             Ok(spec) => {
                 let (left, right) = spec.split_once(':').expect("DGRS_SLICE left:right");
@@ -4760,6 +5620,19 @@ mod tests {
     /// barotropic exchange").
     fn shore_patch() -> (Mesh2D, Bathymetry2D) {
         patch_fixture(include_str!("../../tests/data/froya_shore_patch_2926.txt"))
+    }
+
+    /// The 12 elements of the Frøya coastline mesh within 350 m of its
+    /// element 9092 on the bed that is not smoothed
+    /// (`tests/data/froya_shore_patch_9092.txt`, written by
+    /// `froya_real_data … slopes3d=off debug_3d=around=9092:350,export=…`),
+    /// walls around: seven shore elements, 0 to 104 m of water inside one,
+    /// among them two side by side (its elements 2 and 6, the mesh's 9092
+    /// and 9097) where the full mesh grew at rest from 43 h with the mass
+    /// flux's head at their common face (TODO P1.3; `notes/geometry-mesh.md`,
+    /// "The head between two shore elements").
+    fn shore_patch_9092() -> (Mesh2D, Bathymetry2D) {
+        patch_fixture(include_str!("../../tests/data/froya_shore_patch_9092.txt"))
     }
 
     /// The mesh and the bed (with its gradient per element node, P2) of a
@@ -4847,7 +5720,20 @@ mod tests {
     /// - `DGRS_SHARE`: how the pairs and the subcell interfaces take the
     ///   tangent's share (`baroclinic::PROBE_SHARE`), `DGRS_SHARE_V` the
     ///   σ-surfaces (`PROBE_SHARE_VERTICAL`); `DGRS_FORCE` bit 4 (16): no
-    ///   take-back of step 3.
+    ///   take-back of step 3;
+    /// - `DGRS_HEAD=1`: the mass flux's head
+    ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 6 (64)
+    ///   leaves the faces without it, bit 5 (32) the faces between two
+    ///   shore elements, bit 7 (128) the shore elements' own interfaces
+    ///   (128: the scheme until 2026-12-10; 160: its first cure);
+    /// - `DGRS_THIN_HEIGHTS=1`: a thin column's interfaces at equal heights
+    ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`);
+    /// - `DGRS_NET=1`: the routes' climbs in the tracers' vertical scheme
+    ///   (`Hydrostatic3D::with_net_vertical_flux`);
+    /// - `DGRS_SHORE_ROUTES=1`: the routes on a shore element's own
+    ///   interfaces (`Hydrostatic3D::with_shore_routes`);
+    /// - `DGRS_IMPLICIT=1`: the adaptive implicit vertical advection of the
+    ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
@@ -4895,6 +5781,40 @@ mod tests {
         } else {
             physics
         };
+        // DGRS_HEAD=1: the 2D mass flux dissipates the whole depth-mean
+        // pressure's jump
+        let physics = if asked("DGRS_HEAD").is_some_and(|h| h != 0.0) {
+            physics.with_mass_flux_head(true)
+        } else {
+            physics
+        };
+        // DGRS_THIN_HEIGHTS=1: a thin column's interfaces at equal heights
+        let physics = if asked("DGRS_THIN_HEIGHTS").is_some_and(|h| h != 0.0) {
+            physics.with_thin_interfaces_at_heights(true)
+        } else {
+            physics
+        };
+        // DGRS_NET=1: the routes' climbs join Ω in the tracers' vertical
+        // scheme
+        let physics = if asked("DGRS_NET").is_some_and(|h| h != 0.0) {
+            physics.with_net_vertical_flux(true)
+        } else {
+            physics
+        };
+        // DGRS_SHORE_ROUTES=1: the routes on a shore element's own
+        // interfaces
+        let physics = if asked("DGRS_SHORE_ROUTES").is_some_and(|h| h != 0.0) {
+            physics.with_shore_routes(true)
+        } else {
+            physics
+        };
+        // DGRS_IMPLICIT=1: the vertical advection beyond an explicit Courant
+        // number implicitly, as the runs take it
+        let physics = if asked("DGRS_IMPLICIT").is_some_and(|h| h != 0.0) {
+            physics.with_implicit_vertical_advection(Default::default())
+        } else {
+            physics
+        };
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
             .ok()
@@ -4921,6 +5841,16 @@ mod tests {
         thin: f64,
         /// `Hydrostatic3D::with_first_order_shore_flux`
         first_order_shore_flux: bool,
+        /// `Hydrostatic3D::with_equal_heights`: the routes with their
+        /// climbs in the vertical scheme, the mass flux's head, a thin
+        /// column's interfaces and the limiter's columns at equal heights
+        equal_heights: bool,
+        /// The runs' tracer limiter ([`production_limiter`])
+        limiter: bool,
+        /// The pycnocline's bottom (m) the bed is smoothed for
+        /// (`ElementSlopeBound::for_pycnocline`): the control whose levels
+        /// do not cross the pycnocline
+        smoothed_for: Option<f64>,
     }
 
     impl Default for PatchOptions {
@@ -4929,6 +5859,9 @@ mod tests {
                 order: 2,
                 thin: Physics::DEFAULT_MIN_COLUMN_DEPTH,
                 first_order_shore_flux: false,
+                equal_heights: false,
+                limiter: false,
+                smoothed_for: None,
             }
         }
     }
@@ -4940,7 +5873,7 @@ mod tests {
         let options = PatchOptions {
             order: env_or("DGRS_ORDER", 2.0) as usize,
             thin: env_or("DGRS_THIN", Physics::DEFAULT_MIN_COLUMN_DEPTH),
-            first_order_shore_flux: false,
+            ..PatchOptions::default()
         };
         patch_physics(terrace_patch(), scheme, options)
     }
@@ -4974,6 +5907,15 @@ mod tests {
             bathymetry = corners;
         }
         assert_eq!(bathymetry.n_nodes, ops.n_nodes, "the fixture's order");
+        // Probes (P1.3): DGRS_SMOOTH is the pycnocline's bottom (m) the bed
+        // is smoothed for (`ElementSlopeBound::for_pycnocline`): the control
+        // whose levels do not cross the pycnocline
+        let smooth = env_or("DGRS_SMOOTH", options.smoothed_for.unwrap_or(0.0));
+        if smooth > 0.0 {
+            let bound = ElementSlopeBound::for_pycnocline(smooth);
+            let report = bathymetry.smooth_element_slopes(&mesh, &ops, &geom, bound, options.thin);
+            println!("patch bed smoothed: {report:?}");
+        }
         let bathymetry = Arc::new(bathymetry);
         // Probes (P1.3): DGRS_F is the Coriolis parameter
         let f = CoriolisSource2D::f_plane(env_or("DGRS_F", 1.31e-4));
@@ -5030,8 +5972,18 @@ mod tests {
         physics.update_density(&mut state);
         // Probes (P1.3): DGRS_LIMITER=1 is the runs' tracer limiter
         // (horizontal Kuzmin about the reference)
-        let physics = if env_or("DGRS_LIMITER", 0.0) != 0.0 {
-            physics.with_tracer_limiter(production_limiter(reference.clone()))
+        // (DGRS_LIMITER=2: with its columns at equal heights)
+        let limiter = env_or("DGRS_LIMITER", f64::from(u8::from(options.limiter)));
+        let physics = if limiter != 0.0 {
+            physics
+                .with_tracer_limiter(production_limiter(reference.clone()))
+                .with_limiter_at_heights(limiter == 2.0)
+        } else {
+            physics
+        };
+        // (after the limiter, whose columns it sets at equal heights)
+        let physics = if options.equal_heights {
+            physics.with_equal_heights(true)
         } else {
             physics
         };
@@ -5124,6 +6076,15 @@ mod tests {
         speed: f64,
         /// How far T and S lie outside the initial state's ranges (°C, psu)
         outside: [f64; 2],
+        /// … in the elements off the 2D kernel's subcells alone (every
+        /// column deeper than twice the thin depth: the ones whose pairs
+        /// the routes take)
+        #[allow(dead_code)]
+        outside_off_subcells: [f64; 2],
+        /// The furthest outside over every step so far: the patch's …
+        most_outside: [f64; 2],
+        /// … and the elements' off the subcells
+        most_outside_off_subcells: [f64; 2],
         /// The volume's, the heat's and the salt's relative change
         totals: [f64; 3],
         /// The pseudo-energy of the departure from rest over its start
@@ -5141,12 +6102,25 @@ mod tests {
     /// a stratified reference: what a tracer's constancy has to survive), in
     /// between `T̄(0) + b (T̄(z) − T̄(0))`. Steps of `dt` to each of
     /// `minutes`.
-    #[allow(clippy::too_many_arguments)]
     fn patch_seiche(
         physics: &Physics,
         rest: &Solution3D,
         tilt: f64,
         dt: f64,
+        minutes: &[f64],
+        scheme: SspScheme,
+        fraction: f64,
+    ) -> Vec<SeicheReport> {
+        patch_seiche_stepped(physics, rest, tilt, &|_| dt, minutes, scheme, fraction)
+    }
+
+    /// [`patch_seiche`] in steps of `step(state)`, each from the state it
+    /// starts at (the last one before each of `minutes` cut to end there).
+    fn patch_seiche_stepped(
+        physics: &Physics,
+        rest: &Solution3D,
+        tilt: f64,
+        step: &dyn Fn(&Solution3D) -> f64,
         minutes: &[f64],
         scheme: SspScheme,
         fraction: f64,
@@ -5260,22 +6234,61 @@ mod tests {
         let start = totals(&state);
         let initial = energy(&state);
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
-        let (mut last, mut rise, mut n) = (initial, 0.0_f64, 0);
+        let (mut last, mut rise, mut t) = (initial, 0.0_f64, 0.0_f64);
         let mut reports = Vec::with_capacity(minutes.len());
+        let outside =
+            |(lo, hi): (f64, f64), (lo0, hi0): (f64, f64)| (lo0 - lo).max(hi - hi0).max(0.0);
+        let outside_now = |state: &Solution3D| {
+            [
+                outside(range(state, &state.temp), t_range),
+                outside(range(state, &state.salt), s_range),
+            ]
+        };
+        // How far out the elements off the subcells are, and which
+        let off_subcells = |state: &Solution3D| {
+            let mut off = [(0.0_f64, 0usize); 2];
+            let deep = |e: usize| (0..nn).all(|j| depth(state, e * nn + j) > 2.0 * thin);
+            for e in (0..n2 / nn).filter(|&e| deep(e)) {
+                for p in e * nn * nl..(e + 1) * nn * nl {
+                    let (t, s) = (state.temp[p], state.salt[p]);
+                    let out = [
+                        (t_range.0 - t).max(t - t_range.1),
+                        (s_range.0 - s).max(s - s_range.1),
+                    ];
+                    for c in 0..2 {
+                        if out[c] > off[c].0 {
+                            off[c] = (out[c], e);
+                        }
+                    }
+                }
+            }
+            off
+        };
+        // The furthest out over every step so far
+        let (mut most, mut most_off) = ([0.0_f64; 2], [(0.0_f64, 0usize); 2]);
         for &until in minutes {
-            while (n as f64) < (until * 60.0 / dt).round() {
+            let end = until * 60.0;
+            while end - t > 1e-9 * end {
+                let dt = step(&state).min(end - t);
                 if let Some(twin) = twin.as_mut() {
                     physics.update_density(twin);
-                    twin_integrator.step(twin, physics, dt, n as f64 * dt);
+                    twin_integrator.step(twin, physics, dt, t);
                     physics.post_process(twin);
                 }
                 physics.update_density(&mut state);
-                integrator.step(&mut state, physics, dt, n as f64 * dt);
+                integrator.step(&mut state, physics, dt, t);
                 physics.post_process(&mut state);
-                n += 1;
+                t += dt;
                 let now = energy(&state);
                 rise = rise.max(now / last - 1.0);
                 last = now;
+                let (out, off) = (outside_now(&state), off_subcells(&state));
+                for c in 0..2 {
+                    most[c] = max_or_nan([most[c], out[c]]);
+                    if off[c].0 > most_off[c].0 {
+                        most_off[c] = off[c];
+                    }
+                }
             }
             let current = max_or_nan(
                 (0..n2)
@@ -5283,17 +6296,16 @@ mod tests {
                     .map(|idx| state.ubar.data[idx].hypot(state.vbar.data[idx])),
             );
             let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
-            let outside =
-                |(lo, hi): (f64, f64), (lo0, hi0): (f64, f64)| (lo0 - lo).max(hi - hi0).max(0.0);
             let now = totals(&state);
+            let off = off_subcells(&state);
             let report = SeicheReport {
                 minutes: until,
                 current,
                 speed,
-                outside: [
-                    outside(range(&state, &state.temp), t_range),
-                    outside(range(&state, &state.salt), s_range),
-                ],
+                outside: outside_now(&state),
+                outside_off_subcells: [off[0].0, off[1].0],
+                most_outside: most,
+                most_outside_off_subcells: [most_off[0].0, most_off[1].0],
                 totals: [0, 1, 2].map(|j| now[j] / start[j] - 1.0),
                 energy: last / initial,
                 rise,
@@ -5313,8 +6325,53 @@ mod tests {
                     apart(&twin.salt, &state.salt)
                 );
             }
-            // DGRS_DUMP: where T lies furthest outside its start's range
+            // DGRS_DUMP: where T and S lie furthest outside their start's
+            // ranges
             if env_or("DGRS_DUMP", 0.0) != 0.0 {
+                let depths = |e: usize| {
+                    (0..nn)
+                        .map(|j| format!("{:.1}", depth(&state, e * nn + j)))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                {
+                    let mut worst = (0.0_f64, 0usize);
+                    for idx in (0..n2).filter(|&idx| wet(&state, idx)) {
+                        for l in 0..nl {
+                            let s = state.salt[idx * nl + l];
+                            let out = (s_range.0 - s).max(s - s_range.1);
+                            if out > worst.0 {
+                                worst = (out, idx * nl + l);
+                            }
+                        }
+                    }
+                    let (idx, l) = (worst.1 / nl, worst.1 % nl);
+                    let e = idx / nn;
+                    let z = state.eta.data[idx] + sigma.sigma_rho()[l] * depth(&state, idx);
+                    println!(
+                        "  furthest out: S {:.4} (range {:.4}..{:.4}; the reference there {:.4}) \
+                         in element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, \
+                         speed there {:.3} m/s; the element's depths {}; thin columns in it: {}; \
+                         the level's S in the element {}; the column's S {}",
+                        state.salt[worst.1],
+                        s_range.0,
+                        s_range.1,
+                        reference.at(z).1,
+                        idx % nn,
+                        depth(&state, idx),
+                        state.u[worst.1].hypot(state.v[worst.1]),
+                        depths(e),
+                        (0..nn).filter(|&j| !wet(&state, e * nn + j)).count(),
+                        (0..nn)
+                            .map(|j| format!("{:.4}", state.salt[(e * nn + j) * nl + l]))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        (0..nl)
+                            .map(|m| format!("{:.4}", state.salt[idx * nl + m]))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                }
                 let mut worst = (0.0_f64, 0usize);
                 for idx in (0..n2).filter(|&idx| wet(&state, idx)) {
                     for l in 0..nl {
@@ -5326,15 +6383,12 @@ mod tests {
                     }
                 }
                 let (idx, l) = (worst.1 / nl, worst.1 % nl);
-                let (e, depths) = (idx / nn, |e: usize| {
-                    (0..nn)
-                        .map(|j| format!("{:.1}", depth(&state, e * nn + j)))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
+                let e = idx / nn;
                 let z = state.eta.data[idx] + sigma.sigma_rho()[l] * depth(&state, idx);
                 println!(
-                    "  furthest out: T {:.3} (range {:.3}..{:.3}; the reference there {:.3}) in                      element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, speed there                      {:.3} m/s; the element's depths {}; thin columns in it: {}",
+                    "  furthest out: T {:.3} (range {:.3}..{:.3}; the reference there {:.3}) in \
+                     element {e} node {} level {l} at z {z:.1}, column {:.1} m deep, speed there \
+                     {:.3} m/s; the element's depths {}; thin columns in it: {}",
                     state.temp[worst.1],
                     t_range.0,
                     t_range.1,
@@ -5365,6 +6419,32 @@ mod tests {
                     depths(e),
                     (0..nn).filter(|&j| !wet(&state, e * nn + j)).count()
                 );
+                // … and how far out the elements off the 2D kernel's
+                // subcells are
+                println!(
+                    "  off the subcells: T {:.2e} °C (element {}) and S {:.2e} (element {}) outside",
+                    off[0].0, off[0].1, off[1].0, off[1].1
+                );
+                println!(
+                    "  the most so far: T {:.2e} °C and S {:.2e}; off the subcells T {:.2e} °C (element {}) and S {:.2e} (element {})",
+                    most[0], most[1], most_off[0].0, most_off[0].1, most_off[1].0, most_off[1].1
+                );
+                let limits = physics.time_step_limits(&state, 2.0, scheme);
+                println!(
+                    "  the step's bounds: advection {:.2} s (element {}), vertical {:.2} s (element {}), sloping levels {:.2} s",
+                    limits.advection.dt,
+                    limits.advection.element,
+                    limits.vertical.dt,
+                    limits.vertical.element,
+                    limits.sloping_levels.dt
+                );
+                if physics.implicit_vertical_advection.is_some() {
+                    let stats = physics.take_implicit_advection_stats();
+                    println!(
+                        "  implicit vertical advection: {} columns at the most, largest outflow Courant number {:.2}",
+                        stats.columns, stats.largest_courant
+                    );
+                }
             }
             println!(
                 "seiche, {until:5.1} min: current {current:.3} m/s, layer speed {speed:.3} m/s, \
@@ -5548,13 +6628,122 @@ mod tests {
             ),
         ] {
             let (physics, rest) = patch_physics(shore_patch(), None, options);
-            let (history, rise) = pseudo_energy_history_with(&physics, &rest, 30.0, &hours, scheme);
+            let (history, rise, _) =
+                pseudo_energy_history_with(&physics, &rest, 30.0, &hours, scheme);
             assert!(
                 history[1] < history[0] && rise <= 1e-9,
                 "{options:?}, {scheme:?}: the pseudo-energy went {history:?} of its start, \
                  rising by {rise:.2e} over a step"
             );
         }
+    }
+
+    /// TODO P1.3 gate: two steep shore elements side by side hold at rest
+    /// with the scheme at equal heights and the runs' SSP-RK(4,3) stages
+    /// ([`shore_patch_9092`]: its elements 2 and 6, the mesh's 9092 and
+    /// 9097, share a face with 77, 88 and 32 m of water and have land
+    /// nodes). The pseudo-energy of a random departure falls at every step
+    /// of 48 h in 18 s steps (the runs' step there is 18.35 s): measured
+    /// 0.1968 of its start at 24 h and 0.1783 at 48 h (0.1590 at 192 h).
+    ///
+    /// What it guards is where the mass flux's head is taken
+    /// (`MassFluxHead`, "Where the head is taken"): at the faces and on the
+    /// shore elements' own interfaces. With the head at the faces alone,
+    /// the scheme until 2026-12-10, the same departure went 0.2342 at 24 h,
+    /// 0.4029 at 36 h, 1.480 at 48 h and 46.3 at 72 h (`probe_pseudo_energy`
+    /// with `DGRS_FORCE=128 DGRS_RK=43` on this fixture), and the full
+    /// coastline mesh grew at these two elements from 43 h. With SSP-RK3
+    /// stages in 18 s steps that scheme did not grow by 192 h, so this gate
+    /// takes SSP-RK(4,3). Without a head between two shore elements either
+    /// (`DGRS_FORCE=160`) it was 0.1981 and 0.1815, rising at 2 steps in 3
+    /// from 72 h on: the steps that rise are what tells that from the
+    /// scheme within this gate's horizon. The controls are probes and not
+    /// run here: where the head is taken is no switch of the model.
+    #[test]
+    fn two_shore_elements_side_by_side_hold_at_rest_at_equal_heights() {
+        let options = PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch_9092(), None, options);
+        let (history, rise, _) =
+            pseudo_energy_history_with(&physics, &rest, 18.0, &[24.0, 48.0], SspScheme::Rk43);
+        assert!(
+            history[1] < history[0] && history[1] < 0.25 && rise <= 1e-9,
+            "the pseudo-energy went {history:?} of its start, rising by {rise:.2e} over a step \
+             (with the head at the faces alone it was 0.234 and 1.48)"
+        );
+    }
+
+    /// Where the mass flux's head is on a shore element's own interfaces
+    /// (`MassFluxHead::subcell`): after a step from a seeded departure on
+    /// [`shore_patch_9092`], a fully wet element has none, an interface
+    /// with a thin column has none, and the shore elements have one between
+    /// their columns that are not thin.
+    #[test]
+    fn the_shore_elements_interfaces_carry_the_mass_fluxs_head() {
+        use crate::solver::rhs::subcells::{line_node, subcell_interfaces, subcell_slot};
+        let options = PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch_9092(), None, options);
+        let mut state = rest.clone();
+        // Warmer water in every other column: pressure differences on every
+        // interface between two columns of water
+        let (nn, nl) = (state.n_nodes, state.n_levels);
+        for idx in (0..state.n_elements * nn).step_by(2) {
+            for t in &mut state.temp[idx * nl..(idx + 1) * nl] {
+                *t += 1e-3;
+            }
+        }
+        let mut integrator = ModeSplitIntegrator::new();
+        physics.update_density(&mut state);
+        integrator.step(&mut state, &physics, 1.0, 0.0);
+        let head = physics
+            .swe_physics
+            .mass_flux_head
+            .as_deref()
+            .expect("the scheme has the head");
+        let n1 = physics.ops.n_1d;
+        let thin = physics.min_column_depth;
+        let bed = &physics.bathymetry.data;
+        let depth = |k: usize, i: usize| rest.eta.data[k * nn + i] - bed[k * nn + i];
+        let (mut shore_elements, mut headed) = (0, 0);
+        for k in 0..rest.n_elements {
+            let shore = (0..nn).any(|i| depth(k, i) < thin);
+            shore_elements += usize::from(shore);
+            if !shore {
+                for slot in 0..subcell_interfaces(n1) {
+                    assert_eq!(
+                        head.subcell(k, slot),
+                        0.0,
+                        "fully wet element {k}, slot {slot}"
+                    );
+                }
+                continue;
+            }
+            for dir in 0..2 {
+                for line in 0..n1 {
+                    for a in 0..n1 - 1 {
+                        let (i, j) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                        let value = head.subcell(k, subcell_slot(n1, dir, line, a));
+                        if depth(k, i) < thin || depth(k, j) < thin {
+                            assert_eq!(value, 0.0, "element {k}: a thin column at {i} or {j}");
+                        } else {
+                            assert!(value != 0.0, "element {k}: no head between {i} and {j}");
+                            headed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            shore_elements == 7 && headed > 0,
+            "{shore_elements} shore elements, {headed} interfaces with a head"
+        );
     }
 
     /// The first-order shore flux where an element's shallowest column lies
@@ -5679,35 +6868,475 @@ mod tests {
         );
     }
 
-    /// TODO P1.3 gate, open: the seiche of
+    /// TODO P1.3 gate: the seiche of
     /// [`a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls`]
-    /// keeps T and S in the range of its start (to round-off, 1e-10). It
-    /// does not: T leaves it by 0.17 to 0.20 °C and S by 0.06 (0.70 °C for a
-    /// tilt of 1 m), with the first-order shore flux or without, with the
-    /// tangent's share of 2026-11-29 or the one before. The values furthest
-    /// out are in the bed layer of 3.8 to 13.6 m columns of elements without
-    /// a thin column, beside 50 to 100 m: the central value between two
-    /// nodes of a level that are 4 °C apart. This fixture runs without the
-    /// tracer limiter; with the runs' horizontal Kuzmin limiter about the
-    /// reference it is 0.33 °C, then in a shore element. Without the
-    /// reference at all it is 2 to 19 °C: the σ-pairs' own defect on a bed
-    /// that is not smoothed, which the reference cures only for the
-    /// reference itself (`notes/geometry-mesh.md`, "The tangent's share").
+    /// on the bed that is not smoothed, with the scheme at equal heights
+    /// ([`Hydrostatic3D::with_equal_heights`]) and the first-order shore
+    /// flux, keeps T and S in the range of their start as well as the
+    /// control does and better: the same seiche over the same bed smoothed
+    /// for the pycnocline ([`ElementSlopeBound::for_pycnocline`], 19 m),
+    /// whose levels do not cross it, with today's σ-pairs.
+    ///
+    /// The thresholds are the control's, not round-off. No scheme without a
+    /// limiter keeps the range here: the layers' fluxes take central values
+    /// (an upwind value along a level moved a steep shore's stratification
+    /// by 8e-3 °C at rest), and a central scheme is not monotone. The
+    /// control, whose levels lie along the stratification, leaves the range
+    /// by 3.81e-2 °C and 1.46e-2 in S after 5 min and by 2.35e-2 °C and
+    /// 8.73e-3 after 20 min. Measured 2026-12-10, with the routes on the
+    /// shore elements' own interfaces ([`Hydrostatic3D::with_shore_routes`];
+    /// 5 and 20 min):
+    ///
+    /// - without a limiter, the scheme 4.02e-5 and 4.25e-5 °C, 4.2e-6 and
+    ///   6.0e-7 in S: a thousandth of the control's. Asserted: under a
+    ///   hundredth of the control's, run beside it.
+    /// - with the runs' limiter (its columns at equal heights) 4.04e-5 and
+    ///   4.28e-5 °C, 1.3e-6 and 8.5e-7 in S; the control with today's
+    ///   limiter 6.79e-5 and 1.03e-4 °C, 2.74e-6 and 2.00e-6 in S.
+    ///   Asserted: 1e-4 °C and 1e-5 in S.
+    ///
+    /// Without the shore routes (the scheme of 2026-12-07, the mutant here)
+    /// it was 4.74e-3 and 3.13e-3 °C, 1.04e-3 and 8.13e-4 in S without a
+    /// limiter, an eighth of the control's, and with the limiter 8.62e-5
+    /// and 4.24e-5 °C, 5.21e-5 and 3.78e-5 in S, the salt 19 times the
+    /// control's: the value furthest out was the bed layer of a 71 m column
+    /// in a shore element, joined along its level to the beds of the
+    /// shallow columns beside it. Asserted: over a twentieth of the
+    /// control's without a limiter.
+    ///
+    /// Before the routes (σ-pairs on this bed) it was 0.17 to 0.20 °C and
+    /// 0.06 in S, and 0.33 °C with the limiter
+    /// (`notes/geometry-mesh.md`, "The tangent's share").
     #[test]
-    #[ignore = "open (TODO P1.3): the tracers leave their range in a seiche over an unsmoothed shore"]
     fn a_seiche_over_a_steep_shore_keeps_its_tracers_in_range() {
+        let seiche = |options: PatchOptions, shore_routes: bool| {
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let physics = if shore_routes {
+                physics
+            } else {
+                physics.with_shore_routes(false)
+            };
+            patch_seiche(&physics, &rest, 0.5, 5.0, &[5.0, 20.0], SspScheme::Rk3, 1.0)
+        };
+        let at_heights = PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let routes = seiche(at_heights, true);
+        let control = seiche(
+            PatchOptions {
+                smoothed_for: Some(19.0),
+                ..PatchOptions::default()
+            },
+            true,
+        );
+        let mutant = seiche(at_heights, false);
+        for ((routes, control), mutant) in routes.iter().zip(&control).zip(&mutant) {
+            println!(
+                "without a limiter: {:?}, the control {:?}; without the shore routes {:?}",
+                routes.outside, control.outside, mutant.outside
+            );
+            for f in 0..2 {
+                assert!(
+                    routes.outside[f] < 0.01 * control.outside[f],
+                    "T or S further outside the start's range than a hundredth of the smoothed \
+                     control's: {routes:?}, the control {control:?}"
+                );
+                assert!(
+                    mutant.outside[f] > 0.05 * control.outside[f],
+                    "without the shore routes T or S stay within a twentieth of the smoothed \
+                     control's: {mutant:?}, the control {control:?}"
+                );
+            }
+        }
+        let limited = seiche(
+            PatchOptions {
+                limiter: true,
+                ..at_heights
+            },
+            true,
+        );
+        for report in &limited {
+            println!("with the limiter at equal heights: {:?}", report.outside);
+            assert!(
+                report.outside[0] < 1e-4 && report.outside[1] < 1e-5,
+                "T or S outside the start's range with the limiter: {report:?}"
+            );
+        }
+    }
+
+    /// TODO P1.3 gate (the review of 2026-12-09): under a seiche of 2 m over
+    /// the bed that is not smoothed (depth-mean currents of 0.78 m/s, layers
+    /// at 2.2 m/s) the elements whose pairs the routes take keep T and S
+    /// near the range of their start, with the scheme at equal heights and
+    /// the runs' limiter. Measured over every step of the first 5 min (5 s
+    /// steps): 9.4e-2 °C and 3.9e-2 in S at the most (the bed that is
+    /// smoothed, with σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted:
+    /// 0.15 °C and 7e-2.
+    ///
+    /// The control is the same scheme with the routes' climbs at the central
+    /// value of their two cells beside `Ω` at the vertical scheme's
+    /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
+    /// review): 1.0 °C and 0.42, in a cell at the pycnocline's base of an
+    /// element with columns of 6 to 59 m. Asserted: over 0.5 °C. The shore
+    /// routes are not taken then, whatever
+    /// [`Hydrostatic3D::with_shore_routes`] says (asserted: the same run
+    /// to the bit). Their climbs at central values, explicit beside a split
+    /// of `Ω` alone, are in no bound: taken, the routed elements were 26 °C
+    /// out within 5 min and the patch 1e4 °C (the review of 2026-12-10).
+    ///
+    /// The shore elements (2026-12-10). Without the routes on their own
+    /// interfaces ([`Hydrostatic3D::with_shore_routes`] off, the scheme
+    /// until then) the patch as a whole was further out, 1.3 °C and 0.49:
+    /// a shore element's 63 m column beside its dry node, its levels
+    /// joined along σ to its neighbours' of 6 to 9 m. With them the patch
+    /// is where its routed elements are (9.5e-2 °C and 4.0e-2). Asserted:
+    /// the patch under 0.15 °C and 7e-2, and over 0.5 °C without the shore
+    /// routes.
+    ///
+    /// The runs take the vertical advection's implicit split
+    /// ([`Hydrostatic3D::with_implicit_vertical_advection`]), and so does
+    /// this gate: the shore routes' climbs pass the thin layers of shallow
+    /// columns, at Courant numbers over one in these steps (explicit, the
+    /// run is not a number by the fifth minute; the step's vertical bound
+    /// counts them, `the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells`).
+    #[test]
+    fn a_strong_seiche_keeps_the_routed_elements_tracers_in_range() {
+        let seiche = |net: bool, shore_routes: bool| {
+            let options = PatchOptions {
+                first_order_shore_flux: true,
+                equal_heights: true,
+                limiter: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let physics = physics
+                .with_net_vertical_flux(net)
+                .with_shore_routes(shore_routes)
+                .with_implicit_vertical_advection(Default::default());
+            patch_seiche(&physics, &rest, 2.0, 5.0, &[2.0, 5.0], SspScheme::Rk3, 1.0)
+        };
+        let reports = seiche(true, true);
+        assert!(
+            reports[0].current > 0.5,
+            "test regime: the seiche is weak, {:?}",
+            reports[0]
+        );
+        for report in &reports {
+            println!(
+                "the routed elements so far: {:?} (the patch {:?})",
+                report.most_outside_off_subcells, report.most_outside
+            );
+            assert!(
+                report.totals.iter().all(|t| t.abs() < 1e-11),
+                "the volume, the heat or the salt changed: {report:?}"
+            );
+        }
+        let [t, s] = reports[1].most_outside_off_subcells;
+        assert!(
+            t < 0.15 && s < 0.07,
+            "T or S of the routed elements outside the start's range: {:?}",
+            reports[1]
+        );
+        let [t, s] = reports[1].most_outside;
+        assert!(
+            t < 0.15 && s < 0.07,
+            "T or S of the patch outside the start's range: {:?}",
+            reports[1]
+        );
+        let control = seiche(false, true);
+        println!(
+            "the control (central climbs) so far: {:?}",
+            control[1].most_outside_off_subcells
+        );
+        assert!(
+            control[1].most_outside_off_subcells[0] > 0.5,
+            "the control: the climbs at central values keep the range ({:?})",
+            control[1]
+        );
+        let bits = |reports: &[SeicheReport]| -> Vec<u64> {
+            reports
+                .iter()
+                .flat_map(|r| {
+                    r.most_outside
+                        .into_iter()
+                        .chain(r.most_outside_off_subcells)
+                })
+                .map(f64::to_bits)
+                .collect()
+        };
+        assert_eq!(
+            bits(&control),
+            bits(&seiche(false, false)),
+            "the shore routes are taken with their climbs at central values"
+        );
+        let control = seiche(true, false);
+        println!(
+            "the control (no shore routes) so far: the patch {:?}, the routed elements {:?}",
+            control[1].most_outside, control[1].most_outside_off_subcells
+        );
+        assert!(
+            control[1].most_outside[0] > 0.5 && control[1].most_outside_off_subcells[0] < 0.15,
+            "the control: the shore elements keep the range without their routes ({:?})",
+            control[1]
+        );
+    }
+
+    /// TODO P1.3 gate (2026-12-10): the step's vertical bound holds a run
+    /// with explicit vertical advection over the shore routes' climbs
+    /// ([`Hydrostatic3D::with_shore_routes`]). The 2 m seiche of
+    /// [`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`] with
+    /// the runs' limiter and no implicit split, each step the model's own
+    /// ([`Hydrostatic3D::compute_dt_ssp`], 5 s at the most). A shore
+    /// element's deep column sends its water up through the thin layers at
+    /// its top to the shallow column beside it: the bound falls to 0.27 s
+    /// (272 steps in the 5 min) where the pairs' climbs alone allow 2.4 s.
+    /// Measured over every step of the first 5 min: the patch 9.4e-2 °C
+    /// and 3.9e-2 in S outside its start's ranges, what it is with the
+    /// implicit split. Asserted: under 0.15 °C and 7e-2, the inventories
+    /// to round-off.
+    ///
+    /// The mutant is the bound as it was, of the same model without the
+    /// shore routes (an element on the subcells counting for nothing): in
+    /// its steps (65, of 2.4 s and more) T is 12 °C out after 2 min and
+    /// 2.6e4 °C within 5 (asserted: over 1 °C).
+    #[test]
+    fn a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes() {
+        use std::cell::Cell;
+        let model = |shore_routes: bool| {
+            let options = PatchOptions {
+                first_order_shore_flux: true,
+                equal_heights: true,
+                limiter: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            (physics.with_shore_routes(shore_routes), rest)
+        };
+        let seiche = |bound_with_shore_routes: bool| {
+            let (physics, rest) = model(true);
+            let (pairs, _) = model(false);
+            let (shortest, steps) = (Cell::new(f64::INFINITY), Cell::new(0_usize));
+            let step = |state: &Solution3D| {
+                let dt = if bound_with_shore_routes {
+                    physics.compute_dt_ssp(state, 2.0, SspScheme::Rk3)
+                } else {
+                    // (its rates are of the state it was last asked about)
+                    pairs.forget_net_vertical_rates();
+                    pairs.compute_dt_ssp(state, 2.0, SspScheme::Rk3)
+                }
+                .min(5.0);
+                shortest.set(shortest.get().min(dt));
+                steps.set(steps.get() + 1);
+                dt
+            };
+            let reports = patch_seiche_stepped(
+                &physics,
+                &rest,
+                2.0,
+                &step,
+                &[2.0, 5.0],
+                SspScheme::Rk3,
+                1.0,
+            );
+            println!(
+                "the bound {} the shore routes: {} steps, the shortest {:.3} s; the patch so far {:?}",
+                if bound_with_shore_routes {
+                    "with"
+                } else {
+                    "without"
+                },
+                steps.get(),
+                shortest.get(),
+                reports[1].most_outside
+            );
+            (reports, shortest.get())
+        };
+        let (reports, shortest) = seiche(true);
+        assert!(
+            reports[0].current > 0.5,
+            "test regime: the seiche is weak, {:?}",
+            reports[0]
+        );
+        for report in &reports {
+            assert!(
+                report.totals.iter().all(|t| t.abs() < 1e-11),
+                "the volume, the heat or the salt changed: {report:?}"
+            );
+        }
+        let [t, s] = reports[1].most_outside;
+        assert!(
+            t < 0.15 && s < 0.07,
+            "T or S of the patch outside the start's range in steps of the bound: {:?}",
+            reports[1]
+        );
+        let (mutant, shortest_pairs) = seiche(false);
+        assert!(
+            shortest < shortest_pairs,
+            "test regime: the shore routes' climbs do not shorten the step ({shortest} s for \
+             {shortest_pairs} s)"
+        );
+        // (not a number: further out than any)
+        let out = mutant[1].most_outside[0];
+        assert!(
+            out.is_nan() || out > 1.0,
+            "the mutant: steps of the bound without the shore elements' climbs keep the range \
+             ({:?})",
+            mutant[1]
+        );
+    }
+
+    /// A resumed run's first bound with the shore routes
+    /// ([`a_resumed_run_keeps_the_climbs_in_its_first_steps_bound`], which
+    /// has no shore element; the review of 2026-12-10). One minute into the
+    /// 2 m seiche of the 2926 patch with the scheme at equal heights (1 s
+    /// steps), the vertical bound is a shore element's (2.65 s, element 33,
+    /// on the subcells for a column between the thin depth and twice it):
+    /// the bound and every element's step of a model that forgot its rates
+    /// (a resume) and takes them from the state are the stopped model's to
+    /// the bit.
+    #[test]
+    fn a_resumed_runs_first_bound_counts_the_shore_routes_climbs() {
+        use crate::solver::rhs::subcells::on_subcells;
         let options = PatchOptions {
             first_order_shore_flux: true,
+            equal_heights: true,
+            limiter: true,
             ..PatchOptions::default()
         };
         let (physics, rest) = patch_physics(shore_patch(), None, options);
-        let reports = patch_seiche(&physics, &rest, 0.5, 5.0, &[5.0, 20.0], SspScheme::Rk3, 1.0);
-        for report in &reports {
-            assert!(
-                report.outside[0] < 1e-10 && report.outside[1] < 1e-10,
-                "T or S outside the start's range: {report:?}"
-            );
+        let (ne, nn, nl) = (rest.n_elements, rest.n_nodes, rest.n_levels);
+        let reference = physics.reference_profile().cloned().expect("a reference");
+        let x_of = |idx: usize| {
+            let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+            physics
+                .mesh
+                .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0]
+        };
+        let (x_min, x_max) = (0..ne * nn)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), idx| {
+                (lo.min(x_of(idx)), hi.max(x_of(idx)))
+            });
+        let mut state = rest.clone();
+        for idx in 0..ne * nn {
+            let level = (std::f64::consts::PI * (x_of(idx) - x_min) / (x_max - x_min)).cos();
+            let bed = physics.bathymetry.data[idx];
+            let eta = bed.max(level);
+            state.eta.data[idx] = eta;
+            for (l, &s) in physics.sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * (eta - bed));
+            }
         }
+        physics.update_density(&mut state);
+        physics.post_process(&mut state);
+        let mut integrator = ModeSplitIntegrator::new();
+        let dt = 1.0;
+        for n in 0..60 {
+            physics.update_density(&mut state);
+            integrator.step(&mut state, &physics, dt, n as f64 * dt);
+            physics.post_process(&mut state);
+        }
+        let bounds = |physics: &Physics| {
+            let mut steps = vec![0.0; ne];
+            physics.element_steps_into(&state, 2.0, SspScheme::Rk3, &mut steps);
+            let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+            (limits.vertical, steps)
+        };
+        let (kept, kept_steps) = bounds(&physics);
+        let depth = |idx: usize| state.eta.data[idx] - physics.bathymetry.data[idx];
+        let e = kept.element;
+        println!("the vertical bound: {:.6} s, element {e}", kept.dt);
+        assert!(
+            on_subcells((0..nn).map(|i| depth(e * nn + i)), physics.subcell_depth()),
+            "test regime: the vertical bound ({:.3} s) is element {e}'s, which is not on the \
+             subcells",
+            kept.dt
+        );
+        physics.forget_net_vertical_rates();
+        let (taken, taken_steps) = bounds(&physics);
+        assert_eq!(
+            (kept.dt.to_bits(), kept.element),
+            (taken.dt.to_bits(), taken.element),
+            "the vertical bound {:.6} s kept, {:.6} s taken from the state",
+            kept.dt,
+            taken.dt
+        );
+        let differing = kept_steps
+            .iter()
+            .zip(&taken_steps)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert_eq!(differing, 0, "elements' steps differ after a resume");
+    }
+
+    /// TODO P1.3 gate (2026-12-09): the routes' climbs are in the implicit
+    /// vertical advection's split
+    /// (`Hydrostatic3D::with_implicit_vertical_advection` with
+    /// `with_net_vertical_flux`). The 2 m seiche of
+    /// [`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`],
+    /// without a limiter and in steps of 20 s, several times the vertical
+    /// bound with the climbs (2.7 to 10 s in its first minutes): with the
+    /// implicit vertical advection the routed elements' T is 0.62 °C
+    /// outside the range of its start within 10 min, which is the scheme's
+    /// own value without a limiter (0.62 °C in explicit steps of 10 s and
+    /// less). Asserted: under 1 °C, and the inventories to round-off.
+    ///
+    /// The control is the same run in explicit steps: 2.5 °C at 5 min and
+    /// 53 °C at 10 (asserted: over 10 °C). A split of `Ω` alone, the
+    /// scheme until 2026-12-09, is the mutant: 49 °C, the climbs explicit
+    /// at their own Courant number.
+    #[test]
+    fn a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split() {
+        let seiche = |implicit: bool| {
+            let options = PatchOptions {
+                first_order_shore_flux: true,
+                equal_heights: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let physics = if implicit {
+                physics.with_implicit_vertical_advection(Default::default())
+            } else {
+                physics
+            };
+            let reports = patch_seiche(&physics, &rest, 2.0, 20.0, &[10.0], SspScheme::Rk3, 1.0);
+            (reports, physics.take_implicit_advection_stats())
+        };
+        let (reports, stats) = seiche(true);
+        let report = &reports[0];
+        println!(
+            "implicit in {} columns at the most (outflow Courant number {:.2}): the routed elements {:?}, the patch {:?}",
+            stats.columns,
+            stats.largest_courant,
+            report.most_outside_off_subcells,
+            report.most_outside
+        );
+        assert!(
+            stats.columns > 0,
+            "test regime: nothing was implicit, {stats:?}"
+        );
+        assert!(
+            report.totals.iter().all(|t| t.abs() < 1e-11),
+            "the volume, the heat or the salt changed: {report:?}"
+        );
+        assert!(
+            report.most_outside_off_subcells[0] < 1.0,
+            "T of the routed elements outside the start's range: {report:?}"
+        );
+        let (control, _) = seiche(false);
+        println!(
+            "the control (explicit steps): {:?}",
+            control[0].most_outside_off_subcells
+        );
+        // (not a number, if it has blown up, is the control's outcome too)
+        let outside = control[0].most_outside_off_subcells[0];
+        assert!(
+            outside.is_nan() || outside >= 10.0,
+            "the control: explicit steps of 20 s hold ({:?})",
+            control[0]
+        );
     }
 
     /// A mixed water column under a stratified reference keeps its one T
@@ -5803,6 +7432,58 @@ mod tests {
         let mut integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(scheme);
         let dt = number("DGRS_DT", 5.0);
         let steps = number("DGRS_STEPS", 200.0) as usize;
+        // DGRS_STEP=1: the step the model would take of this state, and
+        // what bounds it, at a Courant number of 1 and at the runs' (2 with
+        // SSP-RK3, 4 with SSP-RK(4,3))
+        if number("DGRS_STEP", 0.0) != 0.0 {
+            for (scheme, cfl) in [
+                (SspScheme::Rk3, 1.0),
+                (SspScheme::Rk43, 1.0),
+                (SspScheme::Rk3, 2.0),
+                (SspScheme::Rk43, 4.0),
+            ] {
+                let limits = physics.time_step_limits(&state, cfl, scheme);
+                println!(
+                    "{scheme:?}, Courant number {cfl}: the model's step {:.2} s; advection \
+                     {:.2} s (element {}), the sloping levels {:.2} s (element {})",
+                    physics.compute_dt_ssp(&state, cfl, scheme),
+                    limits.advection.dt,
+                    limits.advection.element,
+                    limits.sloping_levels.dt,
+                    limits.sloping_levels.element
+                );
+            }
+        }
+        // How much of the fixture the routes have work in: the levels of
+        // the pairs of every element without a thin column whose two ends
+        // lie further apart in height than the thinner of their two layers
+        // (the routes' price is paid on every pair and level)
+        let (mut steep, mut pairs, mut routed_elements) = (0_usize, 0_usize, 0_usize);
+        for k in 0..state.n_elements {
+            let depth = |i: usize| state.eta.data[k * nn + i] - physics.bathymetry.data[k * nn + i];
+            if (0..nn).any(|i| depth(i) < physics.min_column_depth) {
+                continue;
+            }
+            routed_elements += 1;
+            for i in 0..nn {
+                for j in physics.ops.line_nodes(i).filter(|&j| j > i) {
+                    let d_eta = state.eta.data[k * nn + j] - state.eta.data[k * nn + i];
+                    let (d_i, d_j) = (depth(i), depth(j));
+                    for (&s, &ds) in sigma.sigma_rho().iter().zip(sigma.d_sigma()) {
+                        pairs += 1;
+                        if (d_eta + s * (d_j - d_i)).abs() > ds * d_i.min(d_j) {
+                            steep += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "pair-levels more than a layer apart in height: {steep} of {pairs} ({:.1} %), \
+             in {routed_elements} of {} elements without a thin column",
+            100.0 * steep as f64 / pairs.max(1) as f64,
+            state.n_elements
+        );
         let start = std::time::Instant::now();
         for n in 0..steps {
             physics.update_density(&mut state);
@@ -6165,6 +7846,27 @@ mod tests {
             dt = physics.compute_dt_ssp(rest, 1.0, scheme);
             let limits = physics.last_time_step_limits().expect("limits");
             println!("{label}: the model's step {dt:.3} s with {scheme:?} ({limits:?})");
+            // The sloping levels' frequencies: the largest of each, and
+            // the routes' against the direct pairs' bound and frequency
+            let frequencies = physics.sloping_frequencies(rest);
+            let largest = |f: &dyn Fn(&crate::physics::SlopingFrequencies) -> f64| {
+                frequencies
+                    .iter()
+                    .enumerate()
+                    .map(|(k, s)| (f(s), k))
+                    .fold((0.0_f64, 0), |a, b| if b.0 > a.0 { b } else { a })
+            };
+            let measured = frequencies.iter().filter(|s| s.routes.is_some()).count();
+            println!(
+                "{label}: {measured} of {} elements off the subcells; largest bound {:?}, \
+                 pairs {:?}, routes {:?}; routes over the bound {:?}, over the pairs {:?}",
+                frequencies.len(),
+                largest(&|s| s.bound),
+                largest(&|s| s.pairs.unwrap_or(0.0)),
+                largest(&|s| s.routes.unwrap_or(0.0)),
+                largest(&|s| s.routes.unwrap_or(0.0) / s.bound.max(1e-300)),
+                largest(&|s| s.routes.unwrap_or(0.0) / s.pairs.unwrap_or(0.0).max(1e-300)),
+            );
         }
         let steps = (horizon / dt).round() as usize;
         // The step map over the horizon, from a fresh integrator each time
@@ -6785,8 +8487,71 @@ mod tests {
                 state.salt[idx * nl + l] = eos.s0;
             }
         }
+        let physics = if form == crate::solver::rhs::PressureGradientForm::SigmaPairs {
+            probed_routes!(physics, |z| (
+                eos.t0 + (1.0 - rho(z) / eos.rho0) / eos.alpha,
+                eos.s0
+            ))
+        } else {
+            physics
+        };
         physics.update_density(&mut state);
         (physics, state)
+    }
+
+    /// The pairs at equal heights are about a reference: without one the
+    /// model runs the σ-pairs, bit for bit
+    /// (`Hydrostatic3D::pressure_gradient_in_use`; the routed force alone,
+    /// with the tracers along the σ-levels, would be the adjoint of
+    /// nothing). A pycnocline over the seamount, which the σ-pairs without
+    /// a reference set in motion; with a reference the two forms differ.
+    #[test]
+    fn the_pairs_at_equal_heights_without_a_reference_are_the_sigma_pairs() {
+        use crate::solver::rhs::PressureGradientForm;
+        let pycnocline = |z: f64| RHO0 - 1.5 + 1.5 * (-(z + 30.0) / 10.0).tanh();
+        let eos = LinearEOS::default();
+        let run = |form: PressureGradientForm, reference: bool| {
+            let (physics, mut state) = seamount(PressureGradientForm::SigmaPairs, pycnocline);
+            let physics = physics.with_pressure_gradient(form);
+            let physics = if reference {
+                let profile = sampled_reference(&physics.bathymetry, |z| {
+                    (
+                        eos.t0 + (1.0 - pycnocline(z) / eos.rho0) / eos.alpha,
+                        eos.s0,
+                    )
+                });
+                physics.with_reference_profile(Arc::new(profile))
+            } else {
+                assert!(physics.reference_profile().is_none());
+                physics
+            };
+            // Off the rest state, so that the reference's scheme moves too
+            for (i, t) in state.temp.iter_mut().enumerate() {
+                *t += 0.05 * (0.37 * i as f64).sin();
+            }
+            let mut integrator = ModeSplitIntegrator::new();
+            for n in 0..5 {
+                physics.update_density(&mut state);
+                integrator.step(&mut state, &physics, 100.0, n as f64 * 100.0);
+                physics.post_process(&mut state);
+            }
+            (physics.pressure_gradient_in_use(), state)
+        };
+        let (pairs_form, pairs) = run(PressureGradientForm::SigmaPairs, false);
+        let (routes_form, routes) = run(PressureGradientForm::EqualHeights, false);
+        assert_eq!(pairs_form, PressureGradientForm::SigmaPairs);
+        assert_eq!(routes_form, PressureGradientForm::SigmaPairs);
+        assert!(max_or_nan(pairs.u.iter().map(|u| u.abs())) > 1e-6);
+        assert_bitwise_equal(&pairs, &routes);
+
+        let (_, pairs) = run(PressureGradientForm::SigmaPairs, true);
+        let (routes_form, routes) = run(PressureGradientForm::EqualHeights, true);
+        assert_eq!(routes_form, PressureGradientForm::EqualHeights);
+        let apart = max_or_nan(pairs.u.iter().zip(&routes.u).map(|(a, b)| (a - b).abs()));
+        assert!(
+            apart > 1e-9,
+            "with a reference the routes are not the σ-pairs: {apart:.2e} m/s apart"
+        );
     }
 
     /// TODO P4.5 gate: the 3D stage operations on an element list give the
@@ -7039,7 +8804,9 @@ mod tests {
             integrator.step(&mut state, &physics, dt, n as f64 * dt);
             physics.post_process(&mut state);
         }
-        max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)))
+        let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
+        println!("the seamount at rest ({form:?}): {speed:.3e} m/s after 36 h");
+        speed
     }
 
     /// TODO P4.6 gate (regression): a stratified fluid at rest over a steep
@@ -8837,6 +10604,7 @@ mod tests {
         // N² = gα dT/dz
         let gradient = n_buoyancy.powi(2) / (G * eos.alpha);
         let background = |z: f64| eos.t0 + gradient * (z + 0.5 * depth);
+        let physics = probed_routes!(physics, |z| (background(z), eos.s0));
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
         let sigma_rho = sigma.sigma_rho();
         let shape: Vec<f64> = sigma_rho
@@ -8916,6 +10684,12 @@ mod tests {
     fn a_mode_1_internal_seiche_has_the_internal_wave_speed() {
         use crate::solver::rhs::VerticalAdvection::Akima;
         let (fine, loss) = internal_seiche(20, Akima);
+        println!(
+            "the internal seiche on 20 levels: its period {:+.4} % off 2L/c₁, {:.4} % of its \
+             amplitude lost per period",
+            100.0 * (fine - 1.0),
+            100.0 * loss
+        );
         assert!(
             (fine - 1.0).abs() < 1.5e-3,
             "the internal seiche's period is {:+.3} % off 2L/c₁",
@@ -8927,6 +10701,10 @@ mod tests {
             100.0 * loss
         );
         let (coarse, _) = internal_seiche(10, Akima);
+        println!(
+            "the internal seiche on 10 levels: its period {:+.4} % off",
+            100.0 * (coarse - 1.0)
+        );
         assert!(
             coarse - 1.0 > 3.0 * (fine - 1.0).abs(),
             "period error {:+.3} % on 10 levels, {:+.3} % on 20: not second order",
@@ -9118,6 +10896,7 @@ mod tests {
             ..TracerLimiter3DConfig::default()
         });
         let eos = LinearEOS::default();
+        let physics = probed_routes!(physics, |_| (eos.t0, eos.s0));
         let speed_scale = (G * eos.alpha * delta_t * depth).sqrt();
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
         let x_of = |idx: usize| {
@@ -9227,6 +11006,10 @@ mod tests {
             Akima,
             30.0,
             [3600.0, 10800.0],
+        );
+        println!(
+            "the lock exchange: the fronts run at Fr = {dense:.4} (dense) and {light:.4} \
+             (light), T left its range by {t_excess:.3e} °C"
         );
         assert!(
             t_excess < 1e-9,
@@ -9399,6 +11182,10 @@ mod tests {
             VerticalAdvection::default(),
             40.0,
             [3600.0, 10800.0],
+        );
+        println!(
+            "the sharp lock exchange: the fronts run at Fr = {dense:.4} (dense) and \
+             {light:.4} (light), T left its range by {t_excess:.3e} °C"
         );
         assert!(
             t_excess < 1e-9,
@@ -10195,6 +11982,7 @@ mod tests {
             ..TracerLimiter3DConfig::default()
         });
 
+        let physics = probed_routes!(physics, |_| (eos.t0, s_sea));
         let (nn, nl) = (ops.n_nodes, n_levels);
         let mut state = Solution3D::new(mesh.n_elements, nn, nl);
         state.temp.fill(eos.t0);
@@ -10304,6 +12092,10 @@ mod tests {
             }
         }
         assert_eq!(physics.swe_physics.negative_depth_clips(), 0);
+        println!(
+            "the estuary's salinity: [{salt_low:.4}, {s_sea} {:+.2e}]",
+            salt_high - s_sea
+        );
         // Measured [0.65, 30 + 1.1e-11]
         assert!(
             salt_low >= -1e-9 && salt_high <= s_sea + 1e-9,
@@ -10316,6 +12108,13 @@ mod tests {
         for &x in &sections {
             let idx = node_at(x);
             let (u, s) = (&state.u[idx * nl..][..nl], &state.salt[idx * nl..][..nl]);
+            println!(
+                "x = {x}: u {:+.4} m/s at the surface and {:+.4} at the bed, S {:.3} and {:.3}",
+                u[nl - 1],
+                u[0],
+                s[nl - 1],
+                s[0]
+            );
             assert!(
                 u[nl - 1] > 0.1 && u[0] < -0.02,
                 "x = {x}: no exchange flow, u = {u:?}"
@@ -10340,6 +12139,11 @@ mod tests {
             let (v1, m1) = landward(&state, x);
             let (v0, m0) = start[j];
             let f = &flux[j];
+            println!(
+                "x = {x}: inflow {:.2} and outflow {:.2} m³/s (the river's {discharge})",
+                f.into / window,
+                f.out / window
+            );
             // The compensating inflow: entrainment
             assert!(
                 f.into > 0.25 * discharge * window,

@@ -280,6 +280,38 @@ pub(crate) fn hll_flux_face_aligned<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> SWEState2D<T> {
+    hll_flux_face_aligned_headed(l, r, l.h.constant(0.0), false, g, h_min)
+}
+
+/// [`hll_flux_face_aligned`] whose star region's mass flux, if `headed`,
+/// dissipates the jump of the depths plus `head` (m, from left to right):
+/// the jump of a pressure the depths do not hold, as a head of water
+/// ([`crate::solver::rhs::MassFluxHead`]),
+///
+/// ```text
+///     F_h = [s_r f_l − s_l f_r + s_l s_r (h_r − h_l + head)] / (s_r − s_l),
+/// ```
+///
+/// kept between the two one-sided fluxes that the flux without a head lies
+/// between: the left side's water leaving at the right-going speed,
+/// `h_l s_r (uₙ_l − s_l)/(s_r − s_l) ≥ 0`, and the right side's leaving at
+/// the left-going one, `−h_r s_l (uₙ_r − s_r)/(s_r − s_l) ≤ 0`. Those bounds
+/// are all the positivity of the depths asks of the flux (Einfeldt et al.
+/// 1991: no more leaves a side than its own depth times its outward wave
+/// speed), so the same step keeps the depths positive with a head, and a
+/// dry side gives none of what it does not have. The momentum fluxes and
+/// the one-sided fluxes of a supercritical face are unchanged. Not `headed`,
+/// `head` is not read and the flux is [`hll_flux_face_aligned`]'s to the
+/// bit.
+#[inline(always)]
+pub(crate) fn hll_flux_face_aligned_headed<T: Lane>(
+    l: HllSide<T>,
+    r: HllSide<T>,
+    head: T,
+    headed: bool,
+    g: f64,
+    h_min: f64,
+) -> SWEState2D<T> {
     let (h_l, h_r) = (l.h, r.h);
     let zero = h_l.constant(0.0);
     let h_min_v = h_l.constant(h_min);
@@ -310,8 +342,18 @@ pub(crate) fn hll_flux_face_aligned<T: Lane>(
     // HLL flux in rotated coordinates
     let inv_ds = h_l.constant(1.0) / (s_r - s_l);
     let s_lr = s_l * s_r;
+    let star_h = inv_ds * (s_r * f_l.h - s_l * f_r.h + s_lr * (h_r - h_l));
+    let star_h = if headed {
+        let from_left = inv_ds * (s_r * f_l.h - s_lr * h_l);
+        let from_right = inv_ds * (s_lr * h_r - s_l * f_r.h);
+        (star_h + inv_ds * (s_lr * head))
+            .max(from_right)
+            .min(from_left)
+    } else {
+        star_h
+    };
     let star = SWEState2D {
-        h: inv_ds * (s_r * f_l.h - s_l * f_r.h + s_lr * (h_r - h_l)),
+        h: star_h,
         hu: inv_ds * (s_r * f_l.hu - s_l * f_r.hu + s_lr * (r.hun - l.hun)),
         hv: inv_ds * (s_r * f_l.hv - s_l * f_r.hv + s_lr * (r.hut - l.hut)),
     };

@@ -1091,8 +1091,44 @@ where
         if physics.momentum_advection_form != MomentumAdvectionForm::Split {
             return refuse("the momentum's conservative advection form");
         }
-        if physics.pressure_gradient != PressureGradientForm::SigmaPairs {
-            return refuse("the constant-depth pressure gradient");
+        match physics.pressure_gradient {
+            PressureGradientForm::SigmaPairs => {}
+            PressureGradientForm::EqualHeights => {
+                return refuse(
+                    "the pressure gradient at equal heights (the routes, \
+                     `PressureGradientForm::EqualHeights`)",
+                );
+            }
+            PressureGradientForm::ConstantDepth => {
+                return refuse("the constant-depth pressure gradient");
+            }
+        }
+        if physics.mass_flux_head() {
+            return refuse("the mass flux's head (`with_mass_flux_head`)");
+        }
+        if physics.thin_interfaces_at_heights {
+            return refuse(
+                "a thin column's interfaces at equal heights \
+                 (`with_thin_interfaces_at_heights`)",
+            );
+        }
+        if physics.shore_routes {
+            return refuse(
+                "the routes on a shore element's own interfaces \
+                 (`with_shore_routes`)",
+            );
+        }
+        if physics.net_vertical_flux {
+            return refuse(
+                "the routes' climbs in the tracers' vertical scheme \
+                 (`with_net_vertical_flux`)",
+            );
+        }
+        if physics.tracer_limiter.columns_at_heights {
+            return refuse(
+                "the tracer limiter's columns at equal heights \
+                 (`with_limiter_at_heights`)",
+            );
         }
         if physics.first_order_shore_flux() {
             return refuse("the first-order shore flux (`with_first_order_shore_flux`)");

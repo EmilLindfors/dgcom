@@ -63,6 +63,9 @@ pub struct Route {
 
 /// The levels of the column of level heights `z` (ascending) around the
 /// height `at`, with their linear weights (clamped to the end levels).
+/// Heights that are not numbers (a run that has blown up) give weights that
+/// are not numbers and no panic: the run then stops at its own check of the
+/// state.
 #[inline]
 pub fn bracket(z: &[f64], at: f64) -> [(usize, f64); 2] {
     let top = z.len() - 1;
@@ -72,8 +75,39 @@ pub fn bracket(z: &[f64], at: f64) -> [(usize, f64); 2] {
     if at >= z[top] {
         return [(top, 1.0), (top, 0.0)];
     }
+    // z[m] ≤ at < z[m + 1] (the bounds only bind for heights that are not
+    // numbers, where no level compares)
+    let m = z
+        .partition_point(|&zl| zl <= at)
+        .saturating_sub(1)
+        .min(top - 1);
+    let w = (at - z[m]) / (z[m + 1] - z[m]);
+    [(m, 1.0 - w), (m + 1, w)]
+}
+
+/// [`bracket`], searched from `cursor`, the lower level of the bracket
+/// found last: for the heights of one column's levels in another, which rise
+/// with the level, the search is a step or two (the kernels' routes of a
+/// pair, level by level). The same bracket as [`bracket`]'s for heights
+/// that are numbers, whatever the order.
+#[inline]
+pub fn bracket_from(z: &[f64], at: f64, cursor: &mut usize) -> [(usize, f64); 2] {
+    let top = z.len() - 1;
+    if top == 0 || at <= z[0] {
+        return [(0, 1.0), (0, 0.0)];
+    }
+    if at >= z[top] {
+        return [(top, 1.0), (top, 0.0)];
+    }
     // z[m] ≤ at < z[m + 1]
-    let m = z.partition_point(|&zl| zl <= at) - 1;
+    let mut m = (*cursor).min(top - 1);
+    while m + 1 < top && z[m + 1] <= at {
+        m += 1;
+    }
+    while m > 0 && z[m] > at {
+        m -= 1;
+    }
+    *cursor = m;
     let w = (at - z[m]) / (z[m + 1] - z[m]);
     [(m, 1.0 - w), (m + 1, w)]
 }
@@ -82,6 +116,20 @@ pub fn bracket(z: &[f64], at: f64) -> [(usize, f64); 2] {
 /// heights `z_a`, `z_b` (ascending) over the beds `bed_a`, `bed_b`.
 #[inline]
 pub fn route(l: usize, z_a: &[f64], bed_a: f64, z_b: &[f64], bed_b: f64) -> Route {
+    route_from(l, z_a, bed_a, z_b, bed_b, &mut [l, l])
+}
+
+/// [`route`], its two brackets searched from `cursors` ([`bracket_from`]):
+/// start a pair's levels with `[0, 0]` and take them in order.
+#[inline]
+pub fn route_from(
+    l: usize,
+    z_a: &[f64],
+    bed_a: f64,
+    z_b: &[f64],
+    bed_b: f64,
+    cursors: &mut [usize; 2],
+) -> Route {
     let (at_a, at_b) = (z_a[l], z_b[l]);
     // Column a holds water at z_b; column b at z_a (one of them does: the
     // shallower node's height is above both beds)
@@ -91,10 +139,11 @@ pub fn route(l: usize, z_a: &[f64], bed_a: f64, z_b: &[f64], bed_b: f64) -> Rout
         (false, true) => [0.0, 1.0],
         _ => [0.5, 0.5],
     };
+    let [cursor_a, cursor_b] = cursors;
     Route {
         via,
-        a: bracket(z_a, at_b),
-        b: bracket(z_b, at_a),
+        a: bracket_from(z_a, at_b, cursor_a),
+        b: bracket_from(z_b, at_a, cursor_b),
     }
 }
 
@@ -152,6 +201,64 @@ pub fn add_climb(up: &mut [f64], from: usize, to: usize, flux: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (2026-12-07): a run that had blown up panicked in a
+    /// kernel thread here (`partition_point` of heights that are not
+    /// numbers is 0, less one), before the run's own check of its state
+    /// could name the field and the elements. Heights that are not numbers
+    /// give levels of the column and no panic; numbers give what they gave.
+    #[test]
+    fn a_bracket_of_heights_that_are_not_numbers_does_not_panic() {
+        let z = [-30.0, -20.0, -10.0];
+        assert_eq!(bracket(&z, -25.0), [(0, 0.5), (1, 0.5)]);
+        assert_eq!(bracket(&z, -15.0), [(1, 0.5), (2, 0.5)]);
+        assert_eq!(bracket(&z, -40.0), [(0, 1.0), (0, 0.0)]);
+        assert_eq!(bracket(&z, 0.0), [(2, 1.0), (2, 0.0)]);
+        for (z, at) in [
+            ([f64::NAN; 3], -15.0),
+            (z, f64::NAN),
+            ([-30.0, f64::NAN, -10.0], -15.0),
+            ([f64::NAN, -20.0, -10.0], -25.0),
+        ] {
+            let around = bracket(&z, at);
+            assert!(around.iter().all(|&(level, _)| level < 3), "{around:?}");
+            let r = route(1, &z, -35.0, &z, -35.0);
+            assert!(r.a.iter().chain(&r.b).all(|&(level, _)| level < 3));
+        }
+    }
+
+    /// The walking search finds the binary search's bracket to the bit,
+    /// from any cursor and for heights in any order.
+    #[test]
+    fn the_walking_bracket_is_the_searched_one() {
+        // Stretched levels, and heights below, between, on and above them
+        let z: Vec<f64> = (0..12)
+            .map(|l| -80.0 + 0.5 * (l * l) as f64 + l as f64)
+            .collect();
+        let heights: Vec<f64> = (0..200).map(|i| -90.0 + 0.61 * i as f64).collect();
+        let on_levels = z.iter().copied();
+        for start in [0, 3, 11, 40] {
+            // rising, as the kernels take them
+            let mut cursor = start;
+            for at in heights.iter().copied().chain(on_levels.clone()) {
+                assert_eq!(bracket_from(&z, at, &mut cursor), bracket(&z, at), "{at}");
+            }
+            // falling, and jumping
+            for at in heights.iter().rev().copied() {
+                assert_eq!(bracket_from(&z, at, &mut cursor), bracket(&z, at), "{at}");
+            }
+            for i in 0..200 {
+                let at = heights[(i * 73) % 200];
+                assert_eq!(bracket_from(&z, at, &mut cursor), bracket(&z, at), "{at}");
+            }
+        }
+        // one level, and two
+        for z in [&[-5.0][..], &[-5.0, -1.0][..]] {
+            for at in [-9.0, -5.0, -3.0, -1.0, 2.0] {
+                assert_eq!(bracket_from(z, at, &mut 7), bracket(z, at), "{at}");
+            }
+        }
+    }
 
     /// A route's hops leave and land at the other end's height on average,
     /// and every node's net volume is the direct edge's: `a, l` gives one,

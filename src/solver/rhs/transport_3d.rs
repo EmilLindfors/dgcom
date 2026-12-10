@@ -152,7 +152,7 @@ use crate::solver::rhs::advection_3d::{TracerBCContext3D, TracerBoundaryConditio
 use crate::solver::rhs::boundary_3d::{Boundaries3D, Exterior3D, ExteriorField, FaceExterior};
 use crate::solver::rhs::merged_cells::MergedCells;
 use crate::solver::rhs::subcells::{
-    line_metric, line_node, subcell_interfaces, subcell_slot, telescoped_interfaces,
+    line_metric, line_node, on_subcells, subcell_interfaces, subcell_slot, telescoped_interfaces,
 };
 use crate::solver::state::Solution3D;
 use crate::source::RiverInflow;
@@ -658,7 +658,13 @@ pub fn advective_divergence_levels<const N: usize>(
 /// direct edge's volume, so a constant field gets no correction. `heights`
 /// (`[node][level]`) and `beds` are the element's
 /// ([`LayerTransport::heights`]); `up` holds `n_nodes · (n_levels − 1)`
-/// values.
+/// values: on return the volume the climbs carry up each node's σ-surfaces
+/// (surface `s` between the cells `s` and `s + 1`; times the node's mass).
+///
+/// Without `central_climbs` the climbs are left out, for the caller to pass
+/// their volume through the vertical scheme with `Ω`'s
+/// ([`LayerTransport::net_vertical_flux`]); the hops and the direct edges
+/// alone then leave every node the climbs' volume short.
 #[allow(clippy::too_many_arguments)]
 pub fn route_correction_levels<const N: usize>(
     ops: &DGOperators2D,
@@ -672,8 +678,9 @@ pub fn route_correction_levels<const N: usize>(
     phi: [&[f64]; N],
     mut div: [&mut [f64]; N],
     up: &mut [f64],
+    central_climbs: bool,
 ) {
-    use crate::solver::rhs::routes::{Side, add_climb, route};
+    use crate::solver::rhs::routes::{Side, add_climb, route_from};
     let nn = ops.n_nodes;
     let nl = hu.len() / nn;
     if nl < 2 {
@@ -692,6 +699,7 @@ pub fn route_correction_levels<const N: usize>(
             let (ar_j, as_j) = geom.contravariant(k, j);
             let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
             let (z_j, bed_j) = (level_row(heights, j, nl), beds[j]);
+            let mut cursors = [0; 2];
             for l in 0..nl {
                 // The split form's pair flux, as `advective_divergence_levels`
                 // takes it
@@ -714,7 +722,7 @@ pub fn route_correction_levels<const N: usize>(
                 if phi_flux == 0.0 {
                     continue;
                 }
-                let r = route(l, z_i, bed_i, z_j, bed_j);
+                let r = route_from(l, z_i, bed_i, z_j, bed_j, &mut cursors);
                 for (phi, div) in phi.iter().zip(div.iter_mut()) {
                     // The direct edge out
                     let c = 0.5 * (phi[i * nl + l] + phi[j * nl + l]);
@@ -741,6 +749,9 @@ pub fn route_correction_levels<const N: usize>(
                 });
             }
         }
+    }
+    if !central_climbs {
+        return;
     }
     // The climbs, up every σ-surface of each column
     for node in 0..nn {
@@ -959,6 +970,51 @@ pub struct LayerTransport {
     /// (`[element][node]`); empty without.
     pub heights: Vec<f64>,
     pub beds: Vec<f64>,
+    /// A column that is not thin exchanges water with a thin column beside
+    /// it (through their subcell interface) at the thin column's heights:
+    /// its layers carry the interface's flux where the interface is open,
+    /// above the higher of the two beds ([`open_height_share`]), not each
+    /// its share `Δσ_l`. `Ω` then brings the deeper column's water up to
+    /// those layers, and the tracers and the momentum cross between the
+    /// layers of the two columns that lie at one height
+    /// ([`thin_interface_exchange`]). Off: the shares `Δσ_l` on both sides,
+    /// which pass the deeper column's water of every depth into the thin
+    /// one's levels and back, level by level.
+    pub thin_at_heights: bool,
+    /// With [`Self::equal_heights`]: the tracers cross a subcell element's
+    /// own interfaces between two columns that are not thin along their
+    /// routes too ([`shore_route_correction`]), as the force and the
+    /// reference's advection take them there
+    /// (`Hydrostatic3D::with_shore_routes`). Off: along the σ-levels, each
+    /// level's share `Δσ_l` of the interface's flux with the central value
+    /// of the two cells of that level, whatever their heights (the bed
+    /// cell of an 8.6 m column of the Frøya shore patch exchanged with the
+    /// bed cell of the 63 m column beside it, 52 m below, and warmed by
+    /// 1e-2 °C an hour in water at half the reference's stratification).
+    /// The layers' volumes and `Ω` are the same either way. The climbs pass
+    /// thin layers at Courant numbers far over one: they belong in the
+    /// vertical scheme ([`Self::net_vertical_flux`], where the step's bound
+    /// and the implicit split have them), and `Hydrostatic3D` takes the
+    /// shore routes with it alone.
+    pub shore_routes: bool,
+    /// With [`Self::equal_heights`]: the volume the routes' climbs carry
+    /// through a column's σ-surfaces joins `Ω`'s there, and the tracers'
+    /// vertical scheme takes the two as one flux, with one surface value
+    /// (upwind of the sum, limited as the scheme limits). Off: the climbs
+    /// carry the central value of the two cells whatever `Ω` does, so that
+    /// where the water moves level over sloping σ-surfaces (`Ω` and the
+    /// climbs equal and opposite) the scheme's value for `Ω` and the
+    /// climbs' central one leave their difference behind, a flux of the
+    /// size of `Ω` at the pycnocline's kinks.
+    pub net_vertical_flux: bool,
+    /// With [`Self::net_vertical_flux`]: the volume the tracers' vertical
+    /// scheme carries, `Ω` and the routes' climbs together, at the w-points
+    /// (as [`Self::omega`]), where [`Self::fill_tracers_omega`] has filled
+    /// it since the last [`Self::compute`] (`tracers_omega_filled`). The
+    /// tracers' kernel then reads it; without it the kernel forms the same
+    /// volume element by element as it goes.
+    omega_tracers: Vec<f64>,
+    tracers_omega_filled: bool,
     /// The elements of a [`Self::compute`] on a list and their neighbours.
     neighbourhood: Neighbourhood,
 }
@@ -986,6 +1042,11 @@ impl LayerTransport {
             equal_heights: false,
             heights: Vec::new(),
             beds: Vec::new(),
+            thin_at_heights: false,
+            shore_routes: false,
+            net_vertical_flux: false,
+            omega_tracers: Vec::new(),
+            tracers_omega_filled: false,
             neighbourhood: Neighbourhood::default(),
         }
     }
@@ -1054,6 +1115,7 @@ impl LayerTransport {
         let n_sub = subcell_interfaces(n1);
         let d_sigma = sigma.d_sigma();
         self.set_d_sigma(d_sigma);
+        self.tracers_omega_filled = false;
         let Self {
             hu: layer_hu,
             hv: layer_hv,
@@ -1070,9 +1132,11 @@ impl LayerTransport {
             equal_heights,
             heights,
             beds,
+            thin_at_heights,
             ..
         } = self;
         let metric = *metric;
+        let thin_at_heights = *thin_at_heights;
         // The routes' heights (`crate::solver::rhs::routes`)
         if *equal_heights {
             let sigma_rho = sigma.sigma_rho();
@@ -1235,6 +1299,7 @@ impl LayerTransport {
 
         // 2b. Subcell interface fluxes of the subcell elements: each layer's
         // share of the barotropic flux, none between a column and a thin one
+        let open_levels = sigma.sigma_w();
         for_each_block(
             elements,
             [&mut layer_subcell[..]],
@@ -1281,10 +1346,30 @@ impl LayerTransport {
                                 None if thin(ia) || thin(ib) => 0.0,
                                 None => 0.5 * (column(ia) + column(ib)),
                             };
-                            for (flux, &ds) in
-                                sub_k[slot * nl..(slot + 1) * nl].iter_mut().zip(d_sigma)
-                            {
-                                *flux = ds * bar;
+                            let fluxes = &mut sub_k[slot * nl..(slot + 1) * nl];
+                            // Beside a thin column at equal heights: the
+                            // fluxes of the column that is not thin, over
+                            // the open height (the thin column's are its
+                            // shares Δσ_l of their sum)
+                            let deep = match (thin(ia), thin(ib)) {
+                                (true, false) if thin_at_heights => Some((ib, ia)),
+                                (false, true) if thin_at_heights => Some((ia, ib)),
+                                _ => None,
+                            };
+                            match deep {
+                                Some((deep, other)) => {
+                                    let (eta, bed) = (state.eta.data[deep], bathymetry.data[deep]);
+                                    let open = eta - bed.max(bathymetry.data[other]);
+                                    let fraction = open / (eta - bed);
+                                    for (l, flux) in fluxes.iter_mut().enumerate() {
+                                        *flux = bar * open_height_share(open_levels, l, fraction);
+                                    }
+                                }
+                                None => {
+                                    for (flux, &ds) in fluxes.iter_mut().zip(d_sigma) {
+                                        *flux = ds * bar;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1337,6 +1422,18 @@ impl LayerTransport {
                         subcell_divergence_element(ops, geom, k, hu, hv, sub, face, layer_div);
                         for (i, &d) in layer_div.iter().enumerate() {
                             div[i * nl + l] = d;
+                        }
+                    }
+                    // A thin column's levels take their shares of its
+                    // divergence: its interfaces to the columns that are not
+                    // thin hold the other side's fluxes
+                    if thin_at_heights {
+                        for i in (0..nn).filter(|&i| thin(k * nn + i)) {
+                            let div = &mut div[i * nl..(i + 1) * nl];
+                            let total: f64 = div.iter().sum();
+                            for (d, &ds) in div.iter_mut().zip(d_sigma) {
+                                *d = ds * total;
+                            }
                         }
                     }
                 } else {
@@ -1399,6 +1496,159 @@ impl LayerTransport {
         inverse_pair_sums(d_sigma, &mut self.inverse_pairs);
     }
 
+    /// With [`Self::net_vertical_flux`]: every element's largest rate (1/s)
+    /// at which the water its tracers' vertical scheme carries crosses a
+    /// layer, into `out` (`[element]`): `|Ω̃|/H_z`, with `Ω̃` the mean over
+    /// the layer's two σ-surfaces of `Ω` and the routes' climbs together,
+    /// as the time step's vertical bound takes `Ω`'s own
+    /// (`Hydrostatic3D::compute_dt`), over columns of depth `depth(node)`
+    /// (the flat node index). Zero for an element whose climbs the
+    /// vertical scheme does not take: none routed, or one on the subcells
+    /// without [`Self::shore_routes`]. The stages put an element on the
+    /// subcells where a column is under `subcell_depth` (the 2D kernel's,
+    /// twice the thin depth), and these transports, taken at a state
+    /// outside the stages, know only its thin columns: an element with a
+    /// column between the two had its pairs' climbs counted here until
+    /// 2026-12-10, though no scheme carries them (the 2 m seiche over the
+    /// 2926 patch was bound at 2.70 s in its first minute by such an
+    /// element, for 3.89 s). With the shore routes an element on the
+    /// subcells counts, its columns that are not thin: with the fluxes
+    /// these transports hold through its interfaces, or, for one with a
+    /// column between the two depths, with the central flux of its
+    /// columns' transports there ([`central_subcell_fluxes`]: the pass's
+    /// own are not held outside the stages).
+    pub fn net_vertical_rates_into(
+        &self,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        depth: impl Fn(usize) -> f64 + Sync,
+        subcell_depth: f64,
+        out: &mut [f64],
+    ) {
+        let (nn, nl) = (ops.n_nodes, self.n_levels);
+        for_each_block(
+            out.len(),
+            [out],
+            || TransportScratch::take(ops, nl),
+            |scratch, k, [rate]| {
+                let element = self.element(k);
+                rate[0] = 0.0;
+                if !climbs_in_vertical_scheme(&element) {
+                    return;
+                }
+                // On the subcells in the stages, a pairs' element here
+                let between = !element.subcell_element
+                    && on_subcells((0..nn).map(|i| depth(k * nn + i)), subcell_depth);
+                if between && !element.shore_routes {
+                    return;
+                }
+                let scratch: &mut TransportScratch = scratch;
+                let TransportScratch {
+                    climbs, div_levels, ..
+                } = scratch;
+                let up = &mut climbs[..nn * (nl - 1)];
+                if between {
+                    let fluxes = &mut div_levels[..subcell_interfaces(ops.n_1d) * nl];
+                    central_subcell_fluxes(ops, geom, k, &element, fluxes);
+                    shore_routes_of::<0>(
+                        ops,
+                        geom,
+                        k,
+                        &element,
+                        fluxes,
+                        &[false; MAX_NODES][..nn],
+                        [],
+                        &mut [],
+                        up,
+                        false,
+                    );
+                } else {
+                    element_climbs(ops, geom, k, &element, up);
+                }
+                for i in 0..nn {
+                    // (a thin column is the 2D module's)
+                    if element.subcell_element && element.thin[i] {
+                        continue;
+                    }
+                    let mass = geom.node_mass(k, i);
+                    let omega = &element.omega[i * (nl + 1)..][..nl + 1];
+                    let up = &up[i * (nl - 1)..][..nl - 1];
+                    // Through the σ-surface `s` (`Ω`'s index; the climbs
+                    // pass the inner ones)
+                    let net = |s: usize| {
+                        omega[s]
+                            + if (1..nl).contains(&s) {
+                                up[s - 1] / mass
+                            } else {
+                                0.0
+                            }
+                    };
+                    let depth = depth(k * nn + i);
+                    for (l, &d_sigma) in self.d_sigma.iter().enumerate() {
+                        let mean = 0.5 * (net(l) + net(l + 1));
+                        rate[0] = rate[0].max(mean.abs() / (d_sigma * depth));
+                    }
+                }
+            },
+        );
+    }
+
+    /// The volume the tracers' vertical scheme carries through every
+    /// σ-surface of the elements `elements`, kept for the tracers' kernel
+    /// ([`apply_tracer_transport_3d`]) until the next [`Self::compute`]:
+    /// `Ω` with the routes' climbs where [`Self::net_vertical_flux`] puts
+    /// them in the vertical scheme, `Ω` in every other element. The same
+    /// numbers as the kernel forms without this; a caller that splits the
+    /// volume into an explicit and an implicit part
+    /// (`Hydrostatic3D::with_implicit_vertical_advection`) fills it first
+    /// and splits [`Self::tracers_omega_mut`] beside `Ω`, since the climbs
+    /// are no part of `Ω`.
+    pub fn fill_tracers_omega(
+        &mut self,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        elements: Blocks,
+    ) {
+        let (nn, nl) = (ops.n_nodes, self.n_levels);
+        let mut net = std::mem::take(&mut self.omega_tracers);
+        net.resize(self.omega.len(), 0.0);
+        self.tracers_omega_filled = false;
+        let transport = &*self;
+        for_each_block(
+            elements,
+            [&mut net[..]],
+            || TransportScratch::take(ops, nl),
+            |scratch, k, [net]| {
+                let element = transport.element(k);
+                net.copy_from_slice(element.omega);
+                if !climbs_in_vertical_scheme(&element) {
+                    return;
+                }
+                let up = &mut scratch.climbs[..nn * (nl - 1)];
+                element_climbs(ops, geom, k, &element, up);
+                for i in 0..nn {
+                    // Cell `s` passes `up[s] / mass` to the cell above it,
+                    // through the surface that is `Ω`'s `s + 1`
+                    let mass = geom.node_mass(k, i);
+                    let net = &mut net[i * (nl + 1)..][..nl + 1];
+                    let up = &up[i * (nl - 1)..][..nl - 1];
+                    for (s, &climb) in up.iter().enumerate() {
+                        net[s + 1] += climb / mass;
+                    }
+                }
+            },
+        );
+        self.omega_tracers = net;
+        self.tracers_omega_filled = true;
+    }
+
+    /// The volume of [`Self::fill_tracers_omega`] (`[element][node][n_levels
+    /// + 1]`), if it was filled since the last [`Self::compute`].
+    pub fn tracers_omega_mut(&mut self) -> Option<&mut [f64]> {
+        self.tracers_omega_filled
+            .then_some(&mut self.omega_tracers[..])
+    }
+
     /// Element `k`'s block of every field the transport kernels read.
     fn element(&self, k: usize) -> ElementTransport<'_> {
         // Every field is `[element][…]`
@@ -1428,6 +1678,14 @@ impl LayerTransport {
             },
             beds: if self.equal_heights {
                 &self.beds[block_of(&self.beds, k, n_elements)]
+            } else {
+                &[]
+            },
+            thin_at_heights: self.thin_at_heights,
+            shore_routes: self.shore_routes && self.equal_heights,
+            net_vertical_flux: self.net_vertical_flux,
+            omega_tracers: if self.tracers_omega_filled {
+                &self.omega_tracers[block(&self.omega_tracers)]
             } else {
                 &[]
             },
@@ -2134,9 +2392,43 @@ fn advect_fields<const N: usize>(
                         }
                     }
                 }
+                if transport.subcell_element && transport.thin_at_heights {
+                    thin_interface_exchange(
+                        ops,
+                        geom,
+                        k,
+                        transport,
+                        fields.map(|(tracer, ..)| tracer),
+                        InterfaceValue::DonorBesideThin,
+                        &mut rhs_k,
+                    );
+                }
+                // The routes of its own interfaces between two columns
+                // that are not thin, in place of their direct edges
+                if shore_routed(transport) {
+                    shore_route_correction(
+                        ops,
+                        geom,
+                        k,
+                        transport,
+                        fields.map(|(tracer, ..)| tracer),
+                        &mut rhs_k,
+                        &mut scratch.climbs,
+                        !transport.net_vertical_flux,
+                    );
+                }
             }
 
             let ends_from_neighbours = cells == Cells::WPoints;
+            // The routes' climbs join Ω: in the volume a caller filled, or
+            // here (`scratch.climbs`, of the element's routed layers)
+            let volume = if !transport.omega_tracers.is_empty() {
+                VerticalVolume::Tracers
+            } else if climbs_in_vertical_scheme(transport) {
+                VerticalVolume::WithClimbs(geom)
+            } else {
+                VerticalVolume::Omega
+            };
             for (rhs_k, &(tracer, reference, _, _, range)) in rhs_k.iter_mut().zip(&fields) {
                 subtract_vertical_flux(
                     rhs_k,
@@ -2148,6 +2440,7 @@ fn advect_fields<const N: usize>(
                     nn,
                     vertical,
                     ends_from_neighbours,
+                    volume,
                     scratch,
                 );
             }
@@ -2155,10 +2448,29 @@ fn advect_fields<const N: usize>(
     );
 }
 
+/// The volume [`subtract_vertical_flux`] carries through the σ-surfaces.
+#[derive(Clone, Copy)]
+enum VerticalVolume<'a> {
+    /// `Ω` ([`LayerTransport::omega`]).
+    Omega,
+    /// `Ω` and the routes' climbs of the element together
+    /// ([`LayerTransport::net_vertical_flux`]): the climbs as
+    /// [`route_correction_levels`] left them in `scratch.climbs`, over the
+    /// node masses of this geometry.
+    WithClimbs(&'a GeometricFactors2D),
+    /// The same, as [`LayerTransport::fill_tracers_omega`] left it (and a
+    /// caller may have split it).
+    Tracers,
+}
+
 /// Subtract `δ(Ω φ)`, with `φ` at the σ-surfaces reconstructed by `scheme`,
 /// from `rhs_k` (element `k`'s block, `[node][level]`) in every column of
 /// element `k`. With `ends_from_neighbours` (and three cells or more) the
 /// reconstruction takes each column's end values as their neighbours'.
+///
+/// `volume` is the flux through the σ-surfaces: `Ω`, or with
+/// [`LayerTransport::net_vertical_flux`] `Ω` and the routes' climbs
+/// together, one flux through each σ-surface with one surface value.
 #[allow(clippy::too_many_arguments)]
 fn subtract_vertical_flux(
     rhs_k: &mut [f64],
@@ -2170,6 +2482,7 @@ fn subtract_vertical_flux(
     nn: usize,
     scheme: VerticalAdvection,
     ends_from_neighbours: bool,
+    volume: VerticalVolume,
     scratch: &mut TransportScratch,
 ) {
     let nl = transport.n_levels;
@@ -2179,6 +2492,8 @@ fn subtract_vertical_flux(
         slope,
         reference_surface,
         column: own,
+        climbs: up,
+        net_omega,
         ..
     } = scratch;
     for i in 0..nn {
@@ -2190,11 +2505,31 @@ fn subtract_vertical_flux(
             own[nl - 1] = own[nl - 2];
             column = own;
         }
+        let mut omega = &transport.omega[i * (nl + 1)..(i + 1) * (nl + 1)];
+        match volume {
+            VerticalVolume::Omega => {}
+            VerticalVolume::Tracers => {
+                omega = &transport.omega_tracers[i * (nl + 1)..(i + 1) * (nl + 1)];
+            }
+            VerticalVolume::WithClimbs(geom) => {
+                // Cell `s` passes `up[s] / mass` to the cell above it,
+                // through the surface that is `Ω`'s `s + 1` (none through
+                // the bed and the top)
+                let mass = geom.node_mass(k, i);
+                let up = &up[i * (nl - 1)..][..nl - 1];
+                net_omega[0] = omega[0];
+                net_omega[nl] = omega[nl];
+                for (s, &climb) in up.iter().enumerate() {
+                    net_omega[s + 1] = omega[s + 1] + climb / mass;
+                }
+                omega = &net_omega[..nl + 1];
+            }
+        }
         column_vertical_flux(
             &mut rhs_k[i * nl..(i + 1) * nl],
             column,
             reference.map(|reference| &reference[idx * nl..(idx + 1) * nl]),
-            &transport.omega[i * (nl + 1)..(i + 1) * (nl + 1)],
+            omega,
             ColumnCells {
                 d_sigma: transport.d_sigma,
                 inverse_pairs: transport.inverse_pairs,
@@ -2763,10 +3098,24 @@ pub fn apply_momentum_transport_3d(
                         }
                     }
                 }
+                if transport.subcell_element && transport.thin_at_heights {
+                    let interface = InterfaceValue::Central;
+                    thin_interface_exchange(ops, geom, k, transport, [u, v], interface, &mut rhs_k);
+                }
             }
             for (rhs_k, field) in rhs_k.iter_mut().zip([u, v]) {
                 subtract_vertical_flux(
-                    rhs_k, field, None, UNBOUNDED, transport, k, nn, vertical, false, scratch,
+                    rhs_k,
+                    field,
+                    None,
+                    UNBOUNDED,
+                    transport,
+                    k,
+                    nn,
+                    vertical,
+                    false,
+                    VerticalVolume::Omega,
+                    scratch,
                 );
             }
         },
@@ -2800,6 +3149,16 @@ struct ElementTransport<'a> {
     /// the layer centres, `[node][level]`, and the beds, `[node]`
     heights: &'a [f64],
     beds: &'a [f64],
+    /// [`LayerTransport::thin_at_heights`]
+    thin_at_heights: bool,
+    /// [`LayerTransport::shore_routes`], where the transport has the
+    /// routes' heights
+    shore_routes: bool,
+    /// [`LayerTransport::net_vertical_flux`]
+    net_vertical_flux: bool,
+    /// The tracers' vertical volume of [`LayerTransport::fill_tracers_omega`],
+    /// `[node][level + 1]`; empty if not filled
+    omega_tracers: &'a [f64],
 }
 
 /// One element's w-cells of a [`LayerTransport`]
@@ -2889,6 +3248,10 @@ impl WCellBlock {
             // The w-cells are not routed
             heights: &[],
             beds: &[],
+            thin_at_heights: element.thin_at_heights,
+            shore_routes: false,
+            net_vertical_flux: false,
+            omega_tracers: &[],
         }
     }
 }
@@ -2926,11 +3289,363 @@ enum InterfaceValue {
     DonorBesideThin,
 }
 
+/// The share of a flux through the top `fraction` of a column's depth
+/// that its layer `l` carries: the layer's thickness within that height
+/// over the height (`sigma_w`: the σ-surfaces, bed first). All of it in the
+/// top layer where the height is round-off or less.
+#[inline]
+fn open_height_share(sigma_w: &[f64], l: usize, fraction: f64) -> f64 {
+    // (a NaN is no height either)
+    if fraction.is_nan() || fraction <= 1e-12 {
+        return if l + 2 == sigma_w.len() { 1.0 } else { 0.0 };
+    }
+    let fraction = fraction.min(1.0);
+    ((sigma_w[l + 1] - sigma_w[l].max(-fraction)) / fraction).max(0.0)
+}
+
+/// The exchange of `fields` (layout of [`Solution3D`]) through the subcell
+/// interfaces of the subcell element `k` between a thin column and one
+/// that is not, with [`LayerTransport::thin_at_heights`]: its divergence,
+/// subtracted from `rhs` (the element's blocks, `[node][level]`).
+///
+/// Such an interface is open above the higher of the two beds: over the
+/// thin column's whole depth and the top of the other's. The thin
+/// column's cells carry their shares `Δσ_l` of the interface's flux, the
+/// other column's cells carry it where they lie in the open height
+/// ([`LayerTransport::subcell`] holds their side), and both divide the
+/// one flux in order from the bed of the open height up. Where a cell of
+/// one column and a cell of the other overlap in that order, which is in
+/// the height they share, the overlap is the flux between the two, with
+/// `interface`'s value: the donor's for a tracer, so that a thin column's
+/// cell is still a finite volume with the donor's value on every flux
+/// (see the module docs), and the mean of the two for the momentum.
+fn thin_interface_exchange<const N: usize>(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    transport: &ElementTransport,
+    fields: [&[f64]; N],
+    interface: InterfaceValue,
+    rhs: &mut [&mut [f64]; N],
+) {
+    let (n1, nn, nl) = (ops.n_1d, ops.n_nodes, transport.n_levels);
+    let w = &ops.weights_1d;
+    for dir in 0..2 {
+        for line in 0..n1 {
+            for a in 0..n1 - 1 {
+                let (ia, ib) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                if transport.thin[ia] == transport.thin[ib] {
+                    continue;
+                }
+                let slot = subcell_slot(n1, dir, line, a);
+                let deep = &transport.subcell[slot * nl..(slot + 1) * nl];
+                let total: f64 = deep.iter().sum();
+                if total == 0.0 {
+                    continue;
+                }
+                // The interface's flux leaves node a's cells for node a + 1's
+                let (out_a, in_b) = (
+                    geom.jacobian_inv(k, ia) / w[a],
+                    geom.jacobian_inv(k, ib) / w[a + 1],
+                );
+                let thin_is_a = transport.thin[ia];
+                let size = total.abs();
+                // The cell of the column that is not thin, the thin
+                // column's, and what is left of each one's flux
+                let (mut t, mut l) = (0, 0);
+                let (mut left_deep, mut left_thin) = (deep[0].abs(), transport.d_sigma[0] * size);
+                loop {
+                    let moved = left_deep.min(left_thin);
+                    if moved > 0.0 {
+                        let (la, lb) = if thin_is_a { (l, t) } else { (t, l) };
+                        let flux = moved.copysign(total);
+                        for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
+                            let at_a = field[(k * nn + ia) * nl + la];
+                            let at_b = field[(k * nn + ib) * nl + lb];
+                            let value = match interface {
+                                InterfaceValue::DonorBesideThin if flux >= 0.0 => at_a,
+                                InterfaceValue::DonorBesideThin => at_b,
+                                InterfaceValue::Central => 0.5 * (at_a + at_b),
+                            };
+                            rhs[ia * nl + la] -= out_a * flux * value;
+                            rhs[ib * nl + lb] += in_b * flux * value;
+                        }
+                    }
+                    left_deep -= moved;
+                    left_thin -= moved;
+                    if left_deep <= 0.0 {
+                        t += 1;
+                        if t == nl {
+                            break;
+                        }
+                        left_deep = deep[t].abs();
+                    }
+                    if left_thin <= 0.0 {
+                        l += 1;
+                        if l == nl {
+                            break;
+                        }
+                        left_thin = transport.d_sigma[l] * size;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether the tracers cross the element of `transport`'s own subcell
+/// interfaces along their routes ([`LayerTransport::shore_routes`]): it is
+/// on the subcells, and it has σ-surfaces to climb.
+fn shore_routed(transport: &ElementTransport) -> bool {
+    transport.shore_routes
+        && transport.subcell_element
+        && !transport.heights.is_empty()
+        && transport.n_levels >= 2
+}
+
+/// The routes' correction on the subcell interfaces of the subcell element
+/// `k` between two columns that are not thin
+/// ([`LayerTransport::shore_routes`]; pairs at equal heights,
+/// [`crate::solver::rhs::routes`]), to `rhs` (the element's blocks,
+/// `[node][level]`) of the `fields` (layout of [`Solution3D`]). Through
+/// such an interface every level carries its share `q_l = Δσ_l F̄` of the
+/// interface's flux from the cell `(a, l)` to `(b, l)`, with the central
+/// value of the two ([`LayerContext::flux_divergence`]): an edge along the
+/// σ-level, which between a column of 8.6 m and one of 63 m joins two
+/// cells 52 m apart. Here that edge is replaced by its route, each hop
+/// with the central value of its own two cells, which lie at most a layer
+/// apart in height: [`route_correction_levels`], for the interfaces'
+/// fluxes. Every cell keeps the direct edge's volume, so the layers, `Ω`
+/// and the 2D update are untouched and a constant field gets no
+/// correction.
+///
+/// `up` holds `n_nodes · (n_levels − 1)` values: on return the volume the
+/// climbs carry up each node's σ-surfaces (as [`route_correction_levels`]
+/// leaves it). Without `central_climbs` the climbs are left to the caller
+/// ([`LayerTransport::net_vertical_flux`]).
+#[allow(clippy::too_many_arguments)]
+fn shore_route_correction<const N: usize>(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    transport: &ElementTransport,
+    fields: [&[f64]; N],
+    rhs: &mut [&mut [f64]; N],
+    up: &mut [f64],
+    central_climbs: bool,
+) {
+    shore_routes_of(
+        ops,
+        geom,
+        k,
+        transport,
+        transport.subcell,
+        transport.thin,
+        fields,
+        rhs,
+        up,
+        central_climbs,
+    );
+}
+
+/// [`shore_route_correction`] for the fluxes `fluxes` through the
+/// element's subcell interfaces (`[interface][level]`) and its thin
+/// columns `thin` (`[node]`), with the heights and beds of `transport`.
+#[allow(clippy::too_many_arguments)]
+fn shore_routes_of<const N: usize>(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    transport: &ElementTransport,
+    fluxes: &[f64],
+    thin: &[bool],
+    fields: [&[f64]; N],
+    rhs: &mut [&mut [f64]; N],
+    up: &mut [f64],
+    central_climbs: bool,
+) {
+    use crate::solver::rhs::routes::{Side, add_climb, route_from};
+    let (n1, nn, nl) = (ops.n_1d, ops.n_nodes, transport.n_levels);
+    if nl < 2 {
+        return;
+    }
+    let surfaces = nl - 1;
+    up[..nn * surfaces].fill(0.0);
+    let w = &ops.weights_1d;
+    for dir in 0..2 {
+        for line in 0..n1 {
+            for a in 0..n1 - 1 {
+                let (ia, ib) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                if thin[ia] || thin[ib] {
+                    continue;
+                }
+                let slot = subcell_slot(n1, dir, line, a);
+                let fluxes = &fluxes[slot * nl..(slot + 1) * nl];
+                // The interface's flux leaves node a's cells for node a + 1's
+                let (out_a, in_b) = (
+                    geom.jacobian_inv(k, ia) / w[a],
+                    geom.jacobian_inv(k, ib) / w[a + 1],
+                );
+                let (z_a, z_b) = (
+                    level_row(transport.heights, ia, nl),
+                    level_row(transport.heights, ib, nl),
+                );
+                let (bed_a, bed_b) = (transport.beds[ia], transport.beds[ib]);
+                let mut cursors = [0; 2];
+                for (l, &flux) in fluxes.iter().enumerate() {
+                    if flux == 0.0 {
+                        continue;
+                    }
+                    let r = route_from(l, z_a, bed_a, z_b, bed_b, &mut cursors);
+                    for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
+                        let (at_a, at_b) = (
+                            &field[(k * nn + ia) * nl..][..nl],
+                            &field[(k * nn + ib) * nl..][..nl],
+                        );
+                        // The direct edge out
+                        let c = 0.5 * (at_a[l] + at_b[l]);
+                        rhs[ia * nl + l] += out_a * flux * c;
+                        rhs[ib * nl + l] -= in_b * flux * c;
+                        // The route's hops in
+                        r.for_each_hop(l, |ta, tb, share| {
+                            let c = 0.5 * (at_a[ta] + at_b[tb]);
+                            rhs[ia * nl + ta] -= out_a * share * flux * c;
+                            rhs[ib * nl + tb] += in_b * share * flux * c;
+                        });
+                    }
+                    // (the flux is per unit of the line's weight)
+                    r.for_each_climb(l, |side, from, to, share| {
+                        let node = match side {
+                            Side::A => ia,
+                            Side::B => ib,
+                        };
+                        add_climb(
+                            &mut up[node * surfaces..][..surfaces],
+                            from,
+                            to,
+                            share * flux * w[line],
+                        );
+                    });
+                }
+            }
+        }
+    }
+    if !central_climbs {
+        return;
+    }
+    // The climbs, up every σ-surface of each column
+    for node in 0..nn {
+        let mass = geom.node_mass(k, node);
+        let up = &up[node * surfaces..][..surfaces];
+        for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
+            let column = &field[(k * nn + node) * nl..][..nl];
+            for (s, &v) in up.iter().enumerate() {
+                if v == 0.0 {
+                    continue;
+                }
+                let c = 0.5 * (column[s] + column[s + 1]);
+                rhs[node * nl + s] -= v * c / mass;
+                rhs[node * nl + s + 1] += v * c / mass;
+            }
+        }
+    }
+}
+
+/// The layers' shares `Δσ_l F̄` of the central flux of the columns'
+/// transports, `F̄ = ½ m·(Q̄_a + Q̄_b)`, through every subcell interface of
+/// element `k`, into `fluxes` (`[interface][level]`): what
+/// [`LayerTransport::compute`] takes through the interfaces of a subcell
+/// element the pass did not move, between two columns that are not thin.
+fn central_subcell_fluxes(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    element: &ElementTransport,
+    fluxes: &mut [f64],
+) {
+    let (n1, nl) = (ops.n_1d, element.n_levels);
+    let mut metric = [(0.0, 0.0); MAX_N_1D];
+    let mut interfaces = [(0.0, 0.0); MAX_N_1D + 1];
+    let column = |node: usize, m: (f64, f64)| -> f64 {
+        (0..nl)
+            .map(|l| m.0 * element.hu[node * nl + l] + m.1 * element.hv[node * nl + l])
+            .sum()
+    };
+    for dir in 0..2 {
+        for line in 0..n1 {
+            let affine = line_metric(ops, geom, k, dir, line, &mut metric[..n1]);
+            telescoped_interfaces(
+                &ops.weights_1d,
+                &ops.dr_1d_row_major,
+                &metric[..n1],
+                affine,
+                &mut interfaces,
+            );
+            for a in 0..n1 - 1 {
+                let m = interfaces[a + 1];
+                let (ia, ib) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                let bar = 0.5 * (column(ia, m) + column(ib, m));
+                let slot = subcell_slot(n1, dir, line, a);
+                for (flux, &ds) in fluxes[slot * nl..(slot + 1) * nl]
+                    .iter_mut()
+                    .zip(element.d_sigma)
+                {
+                    *flux = ds * bar;
+                }
+            }
+        }
+    }
+}
+
+/// The volume the routes' climbs of element `k` carry up each node's
+/// σ-surfaces, into `up` (`n_nodes · (n_levels − 1)` values, times the
+/// node's mass): the pairs' ([`route_correction_levels`]), or in a subcell
+/// element its own interfaces' ([`shore_route_correction`]). Only where
+/// [`climbs_in_vertical_scheme`].
+fn element_climbs(
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+    k: usize,
+    element: &ElementTransport,
+    up: &mut [f64],
+) {
+    if element.subcell_element {
+        shore_route_correction::<0>(ops, geom, k, element, [], &mut [], up, false);
+    } else {
+        route_correction_levels::<0>(
+            ops,
+            geom,
+            element.metric,
+            k,
+            element.hu,
+            element.hv,
+            element.heights,
+            element.beds,
+            [],
+            [],
+            up,
+            true,
+        );
+    }
+}
+
 /// Whether [`LayerContext::flux_divergence_levels`] takes the element of
 /// `transport` (in split form, unless its layers move through the subcell
 /// interfaces).
 fn levels_at_once(transport: &ElementTransport, split: bool) -> bool {
     split && !transport.subcell_element
+}
+
+/// Whether the tracers' vertical scheme takes the routes' climbs of the
+/// element of `transport` together with `Ω`
+/// ([`LayerTransport::net_vertical_flux`]): its pairs are routed (it is
+/// not on the subcells), or its own interfaces are
+/// ([`LayerTransport::shore_routes`]), and it has σ-surfaces to climb.
+fn climbs_in_vertical_scheme(transport: &ElementTransport) -> bool {
+    transport.net_vertical_flux
+        && (levels_at_once(transport, true) || transport.shore_routes)
+        && !transport.heights.is_empty()
+        && transport.n_levels >= 2
 }
 
 /// What the horizontal flux divergence of a layer needs besides the
@@ -3018,7 +3733,11 @@ impl LayerContext<'_> {
                         let flux = transport.subcell[slot * nl + l];
                         let (ia, ib) =
                             (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
-                        sub[slot] = if donor && (transport.thin[ia] || transport.thin[ib]) {
+                        let (thin_a, thin_b) = (transport.thin[ia], transport.thin[ib]);
+                        sub[slot] = if transport.thin_at_heights && thin_a != thin_b {
+                            // Every level at once: `thin_interface_exchange`
+                            0.0
+                        } else if donor && (thin_a || thin_b) {
                             flux * if flux >= 0.0 { phi[ia] } else { phi[ib] }
                         } else {
                             flux * 0.5 * (phi[ia] + phi[ib])
@@ -3143,6 +3862,7 @@ impl LayerContext<'_> {
                 fields.map(|field| &field[block.clone()]),
                 [(); N].map(|()| divs.next().expect("a divergence block per field")),
                 climbs,
+                !transport.net_vertical_flux,
             );
         }
         &div_levels[..N * div_len]
@@ -3181,6 +3901,8 @@ struct TransportScratch {
     /// The routes' climbs up every node's σ-surfaces
     /// ([`route_correction_levels`])
     climbs: Vec<f64>,
+    /// A column's `Ω` with its climbs ([`LayerTransport::net_vertical_flux`])
+    net_omega: Vec<f64>,
 }
 
 impl TransportScratch {
@@ -3216,6 +3938,7 @@ impl TransportScratch {
             div_levels: vec![0.0; MAX_FIELDS * ops.n_nodes * n_levels],
             levels: LevelScratch::new(ops.n_nodes, n_levels),
             climbs: vec![0.0; ops.n_nodes * n_levels],
+            net_omega: vec![0.0; n_levels + 1],
         }
     }
 }
@@ -3259,9 +3982,14 @@ mod tests {
 
     impl Case {
         fn new(mesh: Mesh2D, closed: bool) -> Self {
-            let ops = DGOperators2D::new(2);
+            Self::of(mesh, closed, 2, 4)
+        }
+
+        /// [`Self::new`] at polynomial order `order` with `levels` layers.
+        fn of(mesh: Mesh2D, closed: bool, order: usize, levels: usize) -> Self {
+            let ops = DGOperators2D::new(order);
             let geom = GeometricFactors2D::compute(&mesh, &ops);
-            let sigma = SigmaGrid::uniform(4);
+            let sigma = SigmaGrid::uniform(levels);
             let (nn, nfn, nl) = (ops.n_nodes, ops.n_face_nodes, sigma.n_levels());
             let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
                 -20.0 - 0.01 * x + 2.0 * (PI * y / LY).cos()
@@ -3354,6 +4082,20 @@ mod tests {
             Self::new(Mesh2D::uniform_rectangle(0.0, LX, 0.0, LY, 4, 3), true)
         }
 
+        /// [`Self::closed`] at polynomial order `order` with `levels`
+        /// layers, its elements general quadrilaterals if `distort`.
+        fn closed_at(order: usize, levels: usize, distort: bool) -> Self {
+            let mut mesh = Mesh2D::uniform_rectangle(0.0, LX, 0.0, LY, 4, 3);
+            if distort {
+                for v in &mut mesh.vertices {
+                    let [x, y] = *v;
+                    let bump = 40.0 * (PI * x / LX).sin() * (PI * y / LY).sin();
+                    *v = [x + bump, y - 0.7 * bump];
+                }
+            }
+            Self::of(mesh, true, order, levels)
+        }
+
         /// Open on all four sides, with flow through them.
         fn open() -> Self {
             let mesh = Mesh2D::uniform_rectangle_with_bc(0.0, LX, 0.0, LY, 4, 3, BoundaryTag::Open);
@@ -3369,8 +4111,32 @@ mod tests {
         }
 
         fn transport_with(&self, exterior: &Exterior3D) -> LayerTransport {
+            self.transport_set(exterior, |_| {})
+        }
+
+        /// [`Self::transport_with`] of a transport that `set` has set first
+        /// (its switches).
+        fn transport_set(
+            &self,
+            exterior: &Exterior3D,
+            set: impl FnOnce(&mut LayerTransport),
+        ) -> LayerTransport {
+            self.transport_of(exterior, 0.0, true, set)
+        }
+
+        /// [`Self::transport_set`] at the thin depth `thin`, with the
+        /// pass's barotropic flux or (without `pass`) the state's own
+        /// transports, as a caller outside the stages takes them.
+        fn transport_of(
+            &self,
+            exterior: &Exterior3D,
+            thin: f64,
+            pass: bool,
+            set: impl FnOnce(&mut LayerTransport),
+        ) -> LayerTransport {
             let mut transport =
                 LayerTransport::new(self.mesh.n_elements, &self.ops, self.sigma.n_levels());
+            set(&mut transport);
             let barotropic = BarotropicFlux {
                 dt: 1.0,
                 euler_dt: &vec![1.0; self.mesh.n_elements],
@@ -3384,7 +4150,7 @@ mod tests {
             };
             transport.compute(
                 &self.state,
-                Some(barotropic),
+                pass.then_some(barotropic),
                 &self.mesh,
                 &self.ops,
                 &self.geom,
@@ -3392,7 +4158,7 @@ mod tests {
                 &self.bathymetry,
                 &self.boundaries,
                 exterior,
-                0.0,
+                thin,
                 self.mesh.n_elements.into(),
             );
             transport
@@ -3642,6 +4408,786 @@ mod tests {
                     assert!(
                         (got - expected).abs() < 1e-12 * scale,
                         "node {idx}, layer {l}: {got:.6e} vs C·Δσ·∂η/∂t = {expected:.6e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The routes' climbs through the vertical scheme
+    /// ([`LayerTransport::net_vertical_flux`]) carry the volume the climbs
+    /// with central values carry, through the same σ-surfaces:
+    ///
+    /// - with the centred vertical scheme both are `(Ω + U)·½(C_s + C_s+1)`,
+    ///   and the tendencies agree to round-off (the sign and the scale of
+    ///   the climbs beside `Ω`);
+    /// - with the tracers' default scheme a uniform tracer follows its
+    ///   layer's thickness (constancy) and a closed basin keeps its
+    ///   inventory, as with the central climbs, while the tendencies of a
+    ///   tracer that curves in the vertical differ: the climbs are there,
+    ///   and they take the scheme's value.
+    #[test]
+    fn the_climbs_through_the_vertical_scheme_carry_the_central_climbs_volume() {
+        let case = Case::closed();
+        let routed = |net: bool| {
+            case.transport_set(&Exterior3D::default(), |transport| {
+                transport.equal_heights = true;
+                transport.net_vertical_flux = net;
+            })
+        };
+        let (central, net) = (routed(false), routed(true));
+        let rhs = |transport: &LayerTransport, tracer: &[f64], vertical: VerticalAdvection| {
+            let mut rhs = vec![f64::NAN; tracer.len()];
+            apply_tracer_transport_3d(
+                [AdvectedTracer::new(
+                    &mut rhs,
+                    tracer,
+                    &ExtrapolationTracerBC3D,
+                )],
+                transport,
+                &case.mesh,
+                &case.ops,
+                &case.geom,
+                &case.boundaries,
+                vertical,
+                case.mesh.n_elements.into(),
+            );
+            rhs
+        };
+        let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+        // A tracer that curves in the vertical (the fixture's is linear in
+        // the level, which every scheme takes at its centred value)
+        let mut tracer = case.state.temp.clone();
+        for (idx, t) in tracer.iter_mut().enumerate() {
+            let l = idx % nl;
+            *t += 0.7 * (l * l) as f64;
+        }
+        let hu_scale = max_abs(central.hu.iter().copied());
+        let scale = hu_scale / 1000.0 * max_abs(tracer.iter().copied());
+
+        // The routes carry something here: without them the tendencies
+        // differ
+        let direct = rhs(&case.transport(), &tracer, VerticalAdvection::Centred);
+        let centred = rhs(&central, &tracer, VerticalAdvection::Centred);
+        let routes = max_abs(direct.iter().zip(&centred).map(|(a, b)| a - b));
+        assert!(
+            routes > 1e-3 * scale,
+            "the fixture's routes change nothing ({routes:.3e} of {scale:.3e})"
+        );
+        let centred_net = rhs(&net, &tracer, VerticalAdvection::Centred);
+        let difference = max_abs(centred.iter().zip(&centred_net).map(|(a, b)| a - b));
+        assert!(
+            difference < 1e-12 * scale,
+            "centred: the tendencies differ by {difference:.3e} (scale {scale:.3e})"
+        );
+
+        let scheme = VerticalAdvection::default();
+        assert_ne!(scheme, VerticalAdvection::Centred);
+        let (limited, limited_net) = (rhs(&central, &tracer, scheme), rhs(&net, &tracer, scheme));
+        let difference = max_abs(limited.iter().zip(&limited_net).map(|(a, b)| a - b));
+        assert!(
+            difference > 1e-4 * scale,
+            "the climbs take the central value still ({difference:.3e} of {scale:.3e})"
+        );
+        let integral_scale = case.integral(&vec![scale; tracer.len()]);
+        for (name, r) in [("central", &limited), ("net", &limited_net)] {
+            let tendency = case.integral(r);
+            assert!(
+                tendency.abs() < 1e-12 * integral_scale,
+                "{name}: inventory tendency {tendency:.3e} (scale {integral_scale:.3e})"
+            );
+        }
+        let c = 34.7;
+        let uniform = vec![c; tracer.len()];
+        let follows = rhs(&net, &uniform, scheme);
+        let rate_scale = c * max_abs(case.eta_rate.iter().copied());
+        for idx in 0..case.mesh.n_elements * nn {
+            for l in 0..nl {
+                let expected = c * case.sigma.d_sigma()[l] * case.eta_rate[idx];
+                let got = follows[idx * nl + l];
+                assert!(
+                    (got - expected).abs() < 1e-12 * rate_scale,
+                    "node {idx}, layer {l}: {got:.6e} vs C·Δσ·∂η/∂t = {expected:.6e}"
+                );
+            }
+        }
+    }
+
+    /// The tracers' vertical volume that a caller fills
+    /// ([`LayerTransport::fill_tracers_omega`], for the split of an implicit
+    /// vertical advection) is the one the kernel forms as it goes, and the
+    /// kernel then advects with what the caller left of it:
+    ///
+    /// - filled and untouched, the tendencies are the kernel's own to the
+    ///   bit;
+    /// - it is `Ω` with the routes' climbs: it differs from `Ω` in this
+    ///   fixture;
+    /// - with all of it taken away (an implicit part of everything) a
+    ///   uniform tracer's tendency is short of its layer's rate by
+    ///   `C δ(Ω + U/m)` in every cell, the volume that was taken.
+    #[test]
+    fn the_filled_tracers_volume_is_the_kernels_own() {
+        let case = Case::closed();
+        let routed = || {
+            case.transport_set(&Exterior3D::default(), |transport| {
+                transport.equal_heights = true;
+                transport.net_vertical_flux = true;
+            })
+        };
+        let rhs = |transport: &LayerTransport, tracer: &[f64]| {
+            let mut rhs = vec![f64::NAN; tracer.len()];
+            apply_tracer_transport_3d(
+                [AdvectedTracer::new(
+                    &mut rhs,
+                    tracer,
+                    &ExtrapolationTracerBC3D,
+                )],
+                transport,
+                &case.mesh,
+                &case.ops,
+                &case.geom,
+                &case.boundaries,
+                VerticalAdvection::default(),
+                case.mesh.n_elements.into(),
+            );
+            rhs
+        };
+        let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+        let mut tracer = case.state.temp.clone();
+        for (idx, t) in tracer.iter_mut().enumerate() {
+            let l = idx % nl;
+            *t += 0.7 * (l * l) as f64;
+        }
+        let mut kernel = routed();
+        assert!(kernel.tracers_omega_mut().is_none());
+        let own = rhs(&kernel, &tracer);
+        let mut filled = routed();
+        filled.fill_tracers_omega(&case.ops, &case.geom, case.mesh.n_elements.into());
+        let same = rhs(&filled, &tracer);
+        assert!(
+            own.iter()
+                .zip(&same)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the filled volume is not the kernel's own"
+        );
+
+        let omega = filled.omega.clone();
+        let net = filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .to_vec();
+        let scale = max_abs(omega.iter().copied());
+        let climbs = max_abs(net.iter().zip(&omega).map(|(a, b)| a - b));
+        assert!(
+            climbs > 1e-3 * scale,
+            "the fixture's routes climb nothing ({climbs:.3e} of {scale:.3e})"
+        );
+
+        let c = 34.7;
+        let uniform = vec![c; tracer.len()];
+        let whole = rhs(&filled, &uniform);
+        filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .fill(0.0);
+        let none = rhs(&filled, &uniform);
+        for idx in 0..case.mesh.n_elements * nn {
+            let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+            for l in 0..nl {
+                let taken = c * (net[l + 1] - net[l]);
+                let got = none[idx * nl + l] - whole[idx * nl + l];
+                assert!(
+                    (got - taken).abs() < 1e-12 * c * scale,
+                    "node {idx}, layer {l}: {got:.6e} vs C δ(Ω + U/m) = {taken:.6e}"
+                );
+            }
+        }
+
+        // The rates of the step's vertical bound are this volume's: the
+        // mean of a layer's two σ-surfaces over the layer, at its largest
+        // in the element (they form the climbs again, with the surfaces'
+        // indices of their own: a climb one surface off is the mutant). An
+        // element on the subcells has none
+        let ne = case.mesh.n_elements;
+        let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
+        let mut rates = vec![f64::NAN; ne];
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        let d_sigma = filled.d_sigma().to_vec();
+        for (k, &rate) in rates.iter().enumerate() {
+            let expected = (k * nn..(k + 1) * nn)
+                .flat_map(|idx| {
+                    let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+                    let depth = depth(idx);
+                    d_sigma
+                        .iter()
+                        .enumerate()
+                        .map(move |(l, ds)| (0.5 * (net[l] + net[l + 1])).abs() / (ds * depth))
+                })
+                .fold(0.0, f64::max);
+            assert!(
+                expected > 0.0 && (rate - expected).abs() < 1e-12 * expected,
+                "element {k}: the bound's rate {rate:.6e} for the volume's {expected:.6e}"
+            );
+        }
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        assert!(
+            rates.iter().all(|&rate| rate == 0.0),
+            "elements on the subcells are in the vertical bound: {rates:?}"
+        );
+    }
+
+    /// The routes on a subcell element's own interfaces
+    /// ([`LayerTransport::shore_routes`]) change where the water passes on
+    /// its way and nothing else. Two elements of the fixture on the
+    /// subcells (the pass's fluxes through their interfaces), none of their
+    /// columns thin:
+    ///
+    /// - a uniform tracer's tendency is the direct edges', in every cell
+    ///   (each cell keeps the direct edge's volume);
+    /// - every element's inventory tendency is the direct edges';
+    /// - a tracer that varies gets other tendencies in the two elements
+    ///   (the routes are there), and the same to the bit in the others;
+    /// - with the centred vertical scheme the climbs through the vertical
+    ///   scheme and the central climbs agree to round-off (the climbs'
+    ///   sign and scale beside `Ω`), and with the tracers' default scheme
+    ///   they differ (the scheme has them);
+    /// - the volume a caller fills ([`LayerTransport::fill_tracers_omega`])
+    ///   is the kernel's own, to the bit, and the step's vertical rates
+    ///   count the two elements.
+    #[test]
+    fn the_shore_routes_keep_the_direct_edges_volumes() {
+        let mut case = Case::closed();
+        let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+        let ne = case.mesh.n_elements;
+        let n_sub = subcell_interfaces(case.ops.n_1d);
+        let shore = [1, 6];
+        for k in shore {
+            for (j, flux) in case.du_subcell[k * n_sub..(k + 1) * n_sub]
+                .iter_mut()
+                .enumerate()
+            {
+                *flux = 2.0 * (0.7 * j as f64 + k as f64).sin();
+            }
+        }
+        // A bed steep enough for the routes to cross levels in the two
+        for k in shore {
+            for i in 0..nn {
+                case.bathymetry.data[k * nn + i] -= 9.0 * ((i * 5 + k) % 4) as f64;
+            }
+        }
+        let set = |routes: bool, net: bool| {
+            case.transport_set(&Exterior3D::default(), |transport| {
+                transport.equal_heights = true;
+                transport.shore_routes = routes;
+                transport.net_vertical_flux = net;
+            })
+        };
+        let rhs = |transport: &LayerTransport, tracer: &[f64], vertical: VerticalAdvection| {
+            let mut rhs = vec![f64::NAN; tracer.len()];
+            apply_tracer_transport_3d(
+                [AdvectedTracer::new(
+                    &mut rhs,
+                    tracer,
+                    &ExtrapolationTracerBC3D,
+                )],
+                transport,
+                &case.mesh,
+                &case.ops,
+                &case.geom,
+                &case.boundaries,
+                vertical,
+                ne.into(),
+            );
+            rhs
+        };
+        let (direct, routed, routed_net) = (set(false, false), set(true, false), set(true, true));
+        assert!(shore.iter().all(|&k| routed.subcell_elements[k]));
+        assert_eq!(routed.subcell_elements.iter().filter(|&&s| s).count(), 2);
+        // The volumes are the same either way
+        assert_eq!(direct.omega, routed.omega);
+        assert_eq!(direct.subcell, routed.subcell);
+
+        let mut tracer = case.state.temp.clone();
+        for (idx, t) in tracer.iter_mut().enumerate() {
+            let l = idx % nl;
+            *t += 0.7 * (l * l) as f64;
+        }
+        let scale =
+            max_abs(direct.subcell.iter().copied()) / 1000.0 * max_abs(tracer.iter().copied());
+        let element = |r: &[f64], k: usize| -> f64 {
+            (0..nn)
+                .map(|i| {
+                    let column = &r[(k * nn + i) * nl..(k * nn + i + 1) * nl];
+                    case.geom.node_mass(k, i) * column.iter().sum::<f64>()
+                })
+                .sum()
+        };
+        let mass_scale = scale * case.geom.node_mass(0, 0) * (nn * nl) as f64;
+        let centred = VerticalAdvection::Centred;
+        let scheme = VerticalAdvection::default();
+        assert_ne!(scheme, centred);
+
+        // A uniform tracer: no correction
+        let uniform = vec![34.7; tracer.len()];
+        for vertical in [centred, scheme] {
+            let (a, b, c) = (
+                rhs(&direct, &uniform, vertical),
+                rhs(&routed, &uniform, vertical),
+                rhs(&routed_net, &uniform, vertical),
+            );
+            let uniform_scale = 34.7 * max_abs(a.iter().copied());
+            for other in [&b, &c] {
+                let difference = max_abs(a.iter().zip(other).map(|(a, b)| a - b));
+                assert!(
+                    difference < 1e-12 * uniform_scale,
+                    "{vertical:?}: a uniform tracer's tendency moved by {difference:.3e}"
+                );
+            }
+        }
+
+        // A tracer that varies
+        let (a, b) = (
+            rhs(&direct, &tracer, centred),
+            rhs(&routed, &tracer, centred),
+        );
+        for k in 0..ne {
+            let block = k * nn * nl..(k + 1) * nn * nl;
+            let difference = max_abs(a[block.clone()].iter().zip(&b[block]).map(|(a, b)| a - b));
+            if shore.contains(&k) {
+                assert!(
+                    difference > 1e-3 * scale,
+                    "element {k}: the routes change nothing ({difference:.3e} of {scale:.3e})"
+                );
+            } else {
+                assert_eq!(difference, 0.0, "element {k} is not on the subcells");
+            }
+            let (direct, routed) = (element(&a, k), element(&b, k));
+            assert!(
+                (direct - routed).abs() < 1e-12 * mass_scale,
+                "element {k}: the inventory tendency {routed:.6e} for {direct:.6e}"
+            );
+        }
+
+        // The climbs through the vertical scheme
+        let c = rhs(&routed_net, &tracer, centred);
+        let difference = max_abs(b.iter().zip(&c).map(|(a, b)| a - b));
+        assert!(
+            difference < 1e-12 * scale,
+            "centred: the tendencies differ by {difference:.3e} (scale {scale:.3e})"
+        );
+        let (limited, limited_net) = (
+            rhs(&routed, &tracer, scheme),
+            rhs(&routed_net, &tracer, scheme),
+        );
+        for k in shore {
+            let block = k * nn * nl..(k + 1) * nn * nl;
+            let difference = max_abs(
+                limited[block.clone()]
+                    .iter()
+                    .zip(&limited_net[block])
+                    .map(|(a, b)| a - b),
+            );
+            assert!(
+                difference > 1e-4 * scale,
+                "element {k}: the climbs take the central value still ({difference:.3e})"
+            );
+            let (central, net) = (element(&limited, k), element(&limited_net, k));
+            assert!(
+                (central - net).abs() < 1e-12 * mass_scale,
+                "element {k}: the inventory tendency {net:.6e} for {central:.6e}"
+            );
+        }
+
+        // The filled volume, and the bound's rates
+        let mut filled = set(true, true);
+        filled.fill_tracers_omega(&case.ops, &case.geom, ne.into());
+        let same = rhs(&filled, &tracer, scheme);
+        assert!(
+            limited_net
+                .iter()
+                .zip(&same)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the filled volume is not the kernel's own"
+        );
+        let net = filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .to_vec();
+        let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
+        let mut rates = vec![f64::NAN; ne];
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        let d_sigma = filled.d_sigma().to_vec();
+        for k in shore {
+            let climbs = max_abs(
+                (k * nn * (nl + 1)..(k + 1) * nn * (nl + 1)).map(|i| net[i] - filled.omega[i]),
+            );
+            assert!(climbs > 0.0, "element {k}: its routes climb nothing");
+            let expected = (k * nn..(k + 1) * nn)
+                .flat_map(|idx| {
+                    let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+                    let depth = depth(idx);
+                    d_sigma
+                        .iter()
+                        .enumerate()
+                        .map(move |(l, ds)| (0.5 * (net[l] + net[l + 1])).abs() / (ds * depth))
+                })
+                .fold(0.0, f64::max);
+            assert!(
+                expected > 0.0 && (rates[k] - expected).abs() < 1e-12 * expected,
+                "element {k}: the bound's rate {:.6e} for the volume's {expected:.6e}",
+                rates[k]
+            );
+        }
+        // An element the stages put on the subcells for a column under the
+        // subcell depth, which these transports do not know: it counts
+        // with the central flux of its columns' transports through its
+        // interfaces (none without the shore routes: the pairs' climbs are
+        // no scheme's there)
+        let pairs = rates.clone();
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        for k in 0..ne {
+            if shore.contains(&k) {
+                assert_eq!(rates[k], pairs[k], "element {k} is on the subcells already");
+            } else {
+                assert!(
+                    rates[k] > 0.0 && rates[k].is_finite() && rates[k] != pairs[k],
+                    "element {k}: the rate {:.3e} (the pairs' {:.3e})",
+                    rates[k],
+                    pairs[k]
+                );
+            }
+        }
+        let mut without = set(false, true);
+        without.fill_tracers_omega(&case.ops, &case.geom, ne.into());
+        without.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        assert!(rates.iter().all(|&rate| rate == 0.0), "{rates:?}");
+    }
+
+    /// The checks of [`the_shore_routes_keep_the_direct_edges_volumes`] on
+    /// the closed fixture at polynomial order `order` with `levels` layers,
+    /// its elements general quadrilaterals if `distort`; with `thin_node`,
+    /// the column of that node of the two shore elements is thin (its
+    /// interfaces at equal heights if `thin_at_heights`), and then also:
+    /// the routes leave a thin column's cells alone, to the bit (an
+    /// interface beside a thin column is the thin exchange's), and the
+    /// step's rates leave the thin columns out.
+    fn shore_routes_hold(
+        order: usize,
+        levels: usize,
+        distort: bool,
+        thin_node: Option<usize>,
+        thin_at_heights: bool,
+    ) {
+        let label = format!(
+            "P{order}, {levels} levels, distorted {distort}, thin node {thin_node:?}, thin at \
+             heights {thin_at_heights}"
+        );
+        let mut case = Case::closed_at(order, levels, distort);
+        let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+        let ne = case.mesh.n_elements;
+        let n_sub = subcell_interfaces(case.ops.n_1d);
+        let shore = [1, 6];
+        for k in shore {
+            for (j, flux) in case.du_subcell[k * n_sub..(k + 1) * n_sub]
+                .iter_mut()
+                .enumerate()
+            {
+                *flux = 2.0 * (0.7 * j as f64 + k as f64).sin();
+            }
+            for i in 0..nn {
+                case.bathymetry.data[k * nn + i] -= 9.0 * ((i * 5 + k) % 4) as f64;
+            }
+            if let Some(i) = thin_node {
+                let idx = k * nn + i.min(nn - 1);
+                case.bathymetry.data[idx] = case.state.eta.data[idx] - 0.05;
+            }
+        }
+        let thin = if thin_node.is_some() { 0.1 } else { 0.0 };
+        let set = |routes: bool, net: bool| {
+            case.transport_of(&Exterior3D::default(), thin, true, |transport| {
+                transport.equal_heights = true;
+                transport.shore_routes = routes;
+                transport.net_vertical_flux = net;
+                transport.thin_at_heights = thin_at_heights;
+            })
+        };
+        let rhs = |transport: &LayerTransport, tracer: &[f64], vertical: VerticalAdvection| {
+            let mut rhs = vec![f64::NAN; tracer.len()];
+            apply_tracer_transport_3d(
+                [AdvectedTracer::new(
+                    &mut rhs,
+                    tracer,
+                    &ExtrapolationTracerBC3D,
+                )],
+                transport,
+                &case.mesh,
+                &case.ops,
+                &case.geom,
+                &case.boundaries,
+                vertical,
+                ne.into(),
+            );
+            rhs
+        };
+        let (direct, routed, routed_net) = (set(false, false), set(true, false), set(true, true));
+        assert!(shore.iter().all(|&k| routed.subcell_elements[k]), "{label}");
+        assert_eq!(direct.omega, routed.omega, "{label}");
+        assert_eq!(direct.subcell, routed.subcell, "{label}");
+        let mut tracer = case.state.temp.clone();
+        for (idx, t) in tracer.iter_mut().enumerate() {
+            let l = idx % nl;
+            *t += 0.7 * (l * l) as f64;
+        }
+        let scale =
+            max_abs(direct.subcell.iter().copied()) / 1000.0 * max_abs(tracer.iter().copied());
+        let element = |r: &[f64], k: usize| -> f64 {
+            (0..nn)
+                .map(|i| {
+                    let column = &r[(k * nn + i) * nl..(k * nn + i + 1) * nl];
+                    case.geom.node_mass(k, i) * column.iter().sum::<f64>()
+                })
+                .sum()
+        };
+        let mass_scale = scale * case.geom.node_mass(0, 0) * (nn * nl) as f64;
+        let centred = VerticalAdvection::Centred;
+        let scheme = VerticalAdvection::default();
+
+        // A uniform tracer: no correction, the thin columns' cells included
+        let uniform = vec![34.7; tracer.len()];
+        for vertical in [centred, scheme] {
+            let a = rhs(&direct, &uniform, vertical);
+            let uniform_scale = 34.7 * max_abs(a.iter().copied());
+            for (name, other) in [("routed", &routed), ("routed, net", &routed_net)] {
+                let b = rhs(other, &uniform, vertical);
+                let (mut worst, mut at) = (0.0_f64, 0);
+                for (p, (a, b)) in a.iter().zip(&b).enumerate() {
+                    if (a - b).abs() > worst {
+                        (worst, at) = ((a - b).abs(), p);
+                    }
+                }
+                assert!(
+                    worst < 1e-11 * uniform_scale,
+                    "{label}; {name}, {vertical:?}: a uniform tracer's tendency moved by \
+                     {worst:.3e} of {uniform_scale:.3e} (element {}, node {}, level {})",
+                    at / (nn * nl),
+                    at / nl % nn,
+                    at % nl
+                );
+            }
+        }
+        // A tracer that varies: the inventories, and the routes are there
+        let (a, b) = (
+            rhs(&direct, &tracer, centred),
+            rhs(&routed, &tracer, centred),
+        );
+        let mut changed = 0.0_f64;
+        for k in 0..ne {
+            let block = k * nn * nl..(k + 1) * nn * nl;
+            let difference = max_abs(a[block.clone()].iter().zip(&b[block]).map(|(a, b)| a - b));
+            if shore.contains(&k) {
+                changed = changed.max(difference);
+            } else {
+                assert_eq!(
+                    difference, 0.0,
+                    "{label}; element {k} is not on the subcells"
+                );
+            }
+            let (direct, routed) = (element(&a, k), element(&b, k));
+            assert!(
+                (direct - routed).abs() < 1e-11 * mass_scale,
+                "{label}; element {k}: the inventory tendency {routed:.6e} for {direct:.6e}"
+            );
+        }
+        if nl < 2 {
+            assert_eq!(changed, 0.0, "{label}: one layer has no routes");
+        } else if thin_node.is_some() {
+            assert!(changed > 0.0, "{label}: the routes change nothing");
+        } else {
+            assert!(changed > 1e-3 * scale, "{label}: the routes change nothing");
+        }
+        // A thin column's cells are the thin exchange's: no route passes them
+        let mut thin_columns = 0;
+        for k in shore {
+            let flags = routed.element(k).thin;
+            for i in (0..nn).filter(|&i| flags[i]) {
+                thin_columns += 1;
+                let cells = (k * nn + i) * nl..(k * nn + i + 1) * nl;
+                assert!(
+                    a[cells.clone()]
+                        .iter()
+                        .zip(&b[cells])
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{label}; element {k}, node {i}: a route passes a thin column"
+                );
+            }
+        }
+        assert_eq!(
+            thin_columns > 0,
+            thin_node.is_some(),
+            "{label}: test regime"
+        );
+        // The climbs through the vertical scheme: centred, the central ones
+        let c = rhs(&routed_net, &tracer, centred);
+        let difference = max_abs(b.iter().zip(&c).map(|(a, b)| a - b));
+        assert!(
+            difference < 1e-11 * scale,
+            "{label}; centred: the tendencies differ by {difference:.3e} (scale {scale:.3e})"
+        );
+        // The filled volume, and the bound's rates
+        let limited_net = rhs(&routed_net, &tracer, scheme);
+        let mut filled = set(true, true);
+        filled.fill_tracers_omega(&case.ops, &case.geom, ne.into());
+        let same = rhs(&filled, &tracer, scheme);
+        assert!(
+            limited_net
+                .iter()
+                .zip(&same)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{label}: the filled volume is not the kernel's own"
+        );
+        let net = filled
+            .tracers_omega_mut()
+            .expect("the volume was filled")
+            .to_vec();
+        let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
+        let mut rates = vec![f64::NAN; ne];
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        let d_sigma = filled.d_sigma().to_vec();
+        if nl < 2 {
+            assert!(rates.iter().all(|&r| r == 0.0), "{label}: {rates:?}");
+        } else {
+            for k in shore {
+                let expected = (k * nn..(k + 1) * nn)
+                    .filter(|&idx| depth(idx) >= thin)
+                    .flat_map(|idx| {
+                        let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+                        let depth = depth(idx);
+                        d_sigma
+                            .iter()
+                            .enumerate()
+                            .map(move |(l, ds)| (0.5 * (net[l] + net[l + 1])).abs() / (ds * depth))
+                    })
+                    .fold(0.0, f64::max);
+                assert!(
+                    (rates[k] - expected).abs() <= 1e-12 * expected,
+                    "{label}; element {k}: the bound's rate {:.6e} for the volume's {expected:.6e}",
+                    rates[k]
+                );
+            }
+        }
+        // Every other element as one between the two depths
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        assert!(rates.iter().all(|r| r.is_finite()), "{label}: {rates:?}");
+    }
+
+    /// [`the_shore_routes_keep_the_direct_edges_volumes`] is not a matter of
+    /// the fixture's order, its layer count or its rectangles: P1 to P4,
+    /// one to five layers (one layer has no routes, and none is taken),
+    /// general quadrilaterals (the review of 2026-12-10).
+    #[test]
+    fn the_shore_routes_hold_at_other_orders_and_layer_counts() {
+        for (order, levels, distort) in [
+            (1, 4, false),
+            (3, 4, false),
+            (4, 3, false),
+            (2, 2, false),
+            (2, 1, false),
+            (1, 2, false),
+            (1, 1, false),
+            (2, 4, true),
+            (1, 3, true),
+            (3, 5, true),
+        ] {
+            shore_routes_hold(order, levels, distort, None, false);
+        }
+    }
+
+    /// The shore routes beside a thin column (the review of 2026-12-10): an
+    /// interface with a thin column on either side is left to the thin
+    /// column's exchange ([`LayerTransport::thin_at_heights`] or the
+    /// levels' shares), and the routes through the element's other
+    /// interfaces keep every cell's volume. A thin column at a corner, on
+    /// an edge and (P2 and up) inside the element. The mutant that routes
+    /// an interface with one thin column passes every other check here and
+    /// the pseudo-energy's exchange identity (whose thin interfaces carry
+    /// nothing); it fails the thin column's cells.
+    #[test]
+    fn the_shore_routes_leave_the_interfaces_beside_a_thin_column() {
+        for (order, levels, distort) in [(2, 4, false), (1, 4, false), (3, 3, true), (2, 2, true)] {
+            for thin_at_heights in [false, true] {
+                for node in [0, 1, 4] {
+                    shore_routes_hold(order, levels, distort, Some(node), thin_at_heights);
+                }
+            }
+        }
+    }
+
+    /// The step's vertical bound takes an element the stages put on the
+    /// subcells for a column between the thin depth and twice it with the
+    /// central flux of its columns' transports
+    /// ([`central_subcell_fluxes`], in
+    /// [`LayerTransport::net_vertical_rates_into`]). That flux is what
+    /// [`LayerTransport::compute`] itself puts through the interfaces of a
+    /// subcell element the pass did not move, between two columns that are
+    /// not thin: to the bit, at P1 to P3 and on general quadrilaterals,
+    /// with the state's own transports and with the pass's. (The review of
+    /// 2026-12-10: its sign reversed, a tenth of it or the next interface's
+    /// metric passed every other gate, the seiche in steps of the bound
+    /// with 271 and 275 steps for 272.)
+    #[test]
+    fn the_bounds_central_fluxes_are_the_transports_own() {
+        for (order, distort) in [(2, false), (2, true), (1, true), (3, true)] {
+            let mut case = Case::closed_at(order, 4, distort);
+            let (nn, nl) = (case.ops.n_nodes, case.sigma.n_levels());
+            let n1 = case.ops.n_1d;
+            let n_sub = subcell_interfaces(n1);
+            let shore = [1, 6];
+            for k in shore {
+                let idx = k * nn;
+                case.bathymetry.data[idx] = case.state.eta.data[idx] - 0.05;
+            }
+            // (the fixture's pass has no fluxes through the subcell
+            // interfaces: the fallback either way)
+            for pass in [false, true] {
+                let transport = case.transport_of(&Exterior3D::default(), 0.1, pass, |transport| {
+                    transport.equal_heights = true;
+                    transport.shore_routes = true;
+                    transport.net_vertical_flux = true;
+                });
+                for k in shore {
+                    assert!(transport.subcell_elements[k] && transport.fallback[k]);
+                    let element = transport.element(k);
+                    let mut fluxes = vec![f64::NAN; n_sub * nl];
+                    central_subcell_fluxes(&case.ops, &case.geom, k, &element, &mut fluxes);
+                    let (mut compared, mut largest) = (0, 0.0_f64);
+                    for dir in 0..2 {
+                        for line in 0..n1 {
+                            for a in 0..n1 - 1 {
+                                let (ia, ib) =
+                                    (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                                let slot = subcell_slot(n1, dir, line, a);
+                                for l in 0..nl {
+                                    let held = element.subcell[slot * nl + l];
+                                    if element.thin[ia] || element.thin[ib] {
+                                        assert_eq!(held, 0.0);
+                                        continue;
+                                    }
+                                    assert_eq!(
+                                        held.to_bits(),
+                                        fluxes[slot * nl + l].to_bits(),
+                                        "P{order}, distorted {distort}, pass {pass}, element {k}, \
+                                         slot {slot}, level {l}: {held:e} for {:e}",
+                                        fluxes[slot * nl + l]
+                                    );
+                                    compared += 1;
+                                    largest = largest.max(held.abs());
+                                }
+                            }
+                        }
+                    }
+                    assert!(
+                        compared > 0 && largest > 0.0,
+                        "test regime: nothing to compare"
                     );
                 }
             }

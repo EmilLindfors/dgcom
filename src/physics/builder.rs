@@ -115,6 +115,12 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     /// with
     /// [`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
     pub subcell_reconstruction: crate::solver::SubcellReconstruction,
+    /// `WetDry` only: the head of the mass flux at the interior faces and
+    /// on the subcell interfaces, if any
+    /// ([`crate::solver::rhs::MassFluxHead`]; a 3D model with
+    /// [`crate::physics::Hydrostatic3D::with_mass_flux_head`] writes it at
+    /// every step). None in a 2D run.
+    pub mass_flux_head: Option<Arc<crate::solver::rhs::MassFluxHead>>,
     /// Bottom friction applied point-implicitly, if any
     pub friction: Option<Arc<dyn BottomFriction2D>>,
     /// Net-cage drag applied point-implicitly, if any
@@ -404,6 +410,7 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
             config = config.with_subcell_depth(depth);
         }
         config = config.with_subcell_reconstruction(self.subcell_reconstruction);
+        config.mass_flux_head = self.mass_flux_head.as_deref();
         if let Some(ref viscosity) = self.viscosity {
             config = config.with_viscosity(viscosity.as_ref());
         }
@@ -1184,6 +1191,7 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
             wet_dry: self.wet_dry,
             subcell_depth: None,
             subcell_reconstruction: crate::solver::SubcellReconstruction::State,
+            mass_flux_head: None,
             friction: self.friction,
             cages: self.cages,
             viscosity: self.viscosity,

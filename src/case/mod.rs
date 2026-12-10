@@ -924,6 +924,18 @@ file = \"parent.nc\"
         .unwrap();
         let slopes = with_slopes.bathymetry.slopes_3d_for(true).unwrap();
         assert_eq!(slopes.thin_depth(with_slopes.three_d.as_ref()), 1.0);
+        // The switches of a bed that is not smoothed (TODO P1.3): off by
+        // default, and not written back when off
+        assert!(!d.first_order_shore_flux && !d.equal_heights);
+        let written = toml::to_string(&case).unwrap();
+        assert!(!written.contains("equal_heights") && !written.contains("first_order_shore_flux"));
+        let at_heights = parse(&three_d(&format!(
+            "{profile}\nequal_heights = true\nfirst_order_shore_flux = true"
+        )))
+        .unwrap();
+        at_heights.validate().unwrap();
+        let d_heights = at_heights.three_d.as_ref().unwrap();
+        assert!(d_heights.equal_heights && d_heights.first_order_shore_flux);
 
         for (text, says) in [
             (
@@ -951,6 +963,13 @@ file = \"parent.nc\"
             (
                 format!("{}\n[output]\nvtk = true\n", three_d(profile)),
                 "2D only",
+            ),
+            (
+                three_d(&format!("{profile}\nequal_heights = true")).replace(
+                    "[bathymetry]",
+                    "[physics]\nwetting_drying = false\n[bathymetry]",
+                ),
+                "equal_heights needs",
             ),
         ] {
             let err = parse(&text).unwrap().validate().unwrap_err().to_string();

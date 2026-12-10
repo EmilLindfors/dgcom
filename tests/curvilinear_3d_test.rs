@@ -230,6 +230,7 @@ impl Case {
             form,
             metric,
             None,
+            None,
             &mut fx,
             &mut fy,
             self.mesh.n_elements.into(),

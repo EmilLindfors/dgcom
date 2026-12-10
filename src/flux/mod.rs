@@ -29,7 +29,7 @@ mod upwind;
 
 pub use hll::{hll_flux_jump_swe, hll_flux_swe, hll_flux_swe_normal, hllc_flux_swe};
 pub use roe::{roe_flux_jump_swe, roe_flux_swe, roe_flux_swe_normal};
-pub(crate) use swe_2d::{HllSide, hll_flux_face_aligned, rotate_from_normal};
+pub(crate) use swe_2d::{HllSide, hll_flux_face_aligned_headed, rotate_from_normal};
 pub use swe_2d::{
     SWEFluxType2D, compute_flux_swe_2d, hll_flux_swe_2d, roe_flux_swe_2d, rusanov_flux_swe_2d,
 };

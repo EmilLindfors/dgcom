@@ -96,7 +96,7 @@
 
 use crate::boundary::{BoundaryState, SWEBoundaryCondition2D};
 use crate::flux::{
-    HllSide, SWENodeState2D, entropy_stable_dissipation_2d, hll_flux_face_aligned,
+    HllSide, SWENodeState2D, entropy_stable_dissipation_2d, hll_flux_face_aligned_headed,
     rotate_from_normal, wintermeyer_bed_interface_term_2d, wintermeyer_flux_2d,
 };
 use crate::mesh::Mesh2D;
@@ -443,6 +443,42 @@ pub fn hydrostatic_hll<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> (SWEState2D<T>, SWEState2D<T>) {
+    hydrostatic_hll_impl(q_a, q_b, m.0.constant(0.0), false, m, g, h_min)
+}
+
+/// [`hydrostatic_hll`] whose mass flux dissipates the jump of the
+/// reconstructed depths plus `head` (m, from side a to side b): the jump of
+/// a pressure that the depths do not hold, as a head of water. The
+/// barotropic pass of a 3D model hands it the depth mean of the baroclinic
+/// pressure difference across the interface
+/// ([`crate::solver::rhs::MassFluxHead`]), so that the dissipation lowers
+/// the jump of the whole depth-mean pressure, the one the columns answer
+/// to, and not the free surface's alone. The flux stays within the range of
+/// HLL's one-sided fluxes ([`crate::flux::hll_flux_face_aligned_headed`]):
+/// positive depths under the same step, nothing out of a dry side.
+#[inline(always)]
+pub fn hydrostatic_hll_headed<T: Lane>(
+    q_a: &SWESide2D<T>,
+    q_b: &SWESide2D<T>,
+    head: T,
+    m: (T, T),
+    g: f64,
+    h_min: f64,
+) -> (SWEState2D<T>, SWEState2D<T>) {
+    hydrostatic_hll_impl(q_a, q_b, head, true, m, g, h_min)
+}
+
+/// [`hydrostatic_hll`], or [`hydrostatic_hll_headed`] if `headed`.
+#[inline(always)]
+fn hydrostatic_hll_impl<T: Lane>(
+    q_a: &SWESide2D<T>,
+    q_b: &SWESide2D<T>,
+    head: T,
+    headed: bool,
+    m: (T, T),
+    g: f64,
+    h_min: f64,
+) -> (SWEState2D<T>, SWEState2D<T>) {
     let zero = m.0.constant(0.0);
     let h_min_v = m.0.constant(h_min);
     let norm = (m.0 * m.0 + m.1 * m.1).sqrt();
@@ -465,7 +501,8 @@ pub fn hydrostatic_hll<T: Lane>(
         }
     };
     let (a, b) = (side(q_a), side(q_b));
-    let rotated = rotate_from_normal(&hll_flux_face_aligned(a, b, g, h_min), nx, ny);
+    let star = hll_flux_face_aligned_headed(a, b, head, headed, g, h_min);
+    let rotated = rotate_from_normal(&star, nx, ny);
     let flux = SWEState2D {
         h: norm * rotated.h,
         hu: norm * rotated.hu,
@@ -852,11 +889,16 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             };
             let rfi = n_face_nodes - 1 - fi;
             let right_node = self.ops.face_nodes[right.face][rfi];
+            let head = self
+                .config
+                .mass_flux_head
+                .map(|head| head.face(edge.left.element, edge.left.face, fi));
             let (f_left, f_right) = self.surface_flux(
                 &node(left_k, left_node),
                 &node(right_k, right_node),
                 normal,
                 g,
+                head,
             );
             left_out[fi] = f_left;
             right_out[rfi] = f_right;
@@ -870,6 +912,9 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
     /// The two-point flux and the dissipation are antisymmetric under
     /// swapping the sides and the normal, so they are evaluated once. Only
     /// the bed term (and, for HLL, the hydrostatic correction) is per side.
+    ///
+    /// `head`: the head of the mass flux from a to b, if the run has one
+    /// ([`crate::solver::rhs::MassFluxHead`]; the hydrostatic HLL flux only).
     #[inline]
     fn surface_flux(
         &self,
@@ -877,12 +922,18 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         q_b: &SWENodeState2D,
         n: (f64, f64),
         g: f64,
+        head: Option<f64>,
     ) -> (SWEState2D, SWEState2D) {
         match self.surface {
             SurfaceFlux::HydrostaticHll => {
+                let h_min = self.reconstruction.h_min;
                 #[allow(unused_mut)]
-                let (mut f_a, mut f_b) =
-                    hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, self.reconstruction.h_min);
+                let (mut f_a, mut f_b) = match head {
+                    None => hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, h_min),
+                    Some(head) => {
+                        hydrostatic_hll_headed(&q_a.into(), &q_b.into(), head, n, g, h_min)
+                    }
+                };
                 #[cfg(test)]
                 {
                     let share = probe::share(&probe::FACE_DISSIPATION);
@@ -998,7 +1049,8 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 let mass = subcell_mass
                     .as_deref_mut()
                     .map(|m| &mut m[first..first + n1 - 1]);
-                self.line_subcells(ws, r_line, ends, affine, g, mass);
+                let head = self.config.mass_flux_head.map(|head| (head, ki, first));
+                self.line_subcells(ws, r_line, ends, affine, g, mass, head);
             } else if affine {
                 self.line_volume::<true>(ws, r_line, affine_r, g);
             } else {
@@ -1018,7 +1070,8 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 let mass = subcell_mass
                     .as_deref_mut()
                     .map(|m| &mut m[first..first + n1 - 1]);
-                self.line_subcells(ws, s_line, ends, affine, g, mass);
+                let head = self.config.mass_flux_head.map(|head| (head, ki, first));
+                self.line_subcells(ws, s_line, ends, affine, g, mass, head);
             } else if affine {
                 self.line_volume::<true>(ws, s_line, affine_s, g);
             } else {
@@ -1190,7 +1243,12 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
     /// `mass`, if given (`n₁ − 1` values), receives the mass flux `F̂_h`
     /// through each interface of the line, from node `a` to `a + 1`
     /// ([`crate::solver::rhs::subcells`]).
+    ///
+    /// `head`: the run's mass-flux heads, if it has them, with the element
+    /// and the slot of the line's first interface
+    /// ([`crate::solver::rhs::MassFluxHead::subcell`]).
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn line_subcells(
         &self,
         ws: &mut SplitFormWorkspace,
@@ -1199,6 +1257,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         affine: bool,
         g: f64,
         mut mass: Option<&mut [f64]>,
+        head: Option<(&super::MassFluxHead, usize, usize)>,
     ) {
         let n1 = self.ops.n_1d;
         let w = &self.ops.weights_1d;
@@ -1258,14 +1317,15 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         for a in 0..n1 - 1 {
             let (ia, ib) = (idx(a), idx(a + 1));
             let m = ws.interfaces[a + 1];
+            let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
+            let h_min = self.reconstruction.h_min;
             #[allow(unused_mut)]
-            let (mut f_a, mut f_b) = hydrostatic_hll(
-                &ws.faces[a].1,
-                &ws.faces[a + 1].0,
-                m,
-                g,
-                self.reconstruction.h_min,
-            );
+            let (mut f_a, mut f_b) = match head {
+                None => hydrostatic_hll(q_a, q_b, m, g, h_min),
+                Some((head, k, first)) => {
+                    hydrostatic_hll_headed(q_a, q_b, head.subcell(k, first + a), m, g, h_min)
+                }
+            };
             #[cfg(test)]
             {
                 let h_min = self.reconstruction.h_min;
@@ -1394,7 +1454,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             }
             BoundaryState::Ghost(q) => {
                 let q_ext = SWENodeState2D::new(&q, q_int.b, h_min);
-                self.surface_flux(q_int, &q_ext, normal, g).0
+                self.surface_flux(q_int, &q_ext, normal, g, None).0
             }
         }
     }

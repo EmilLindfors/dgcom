@@ -366,6 +366,12 @@
 //! `shore1` (`Hydrostatic3D::with_first_order_shore_flux`: the shore
 //! elements' barotropic exchange skew about rest, for the unsmoothed bed;
 //! also in the tidal run),
+//! `heights` (`Hydrostatic3D::with_equal_heights`: the scheme at equal
+//! heights, for the unsmoothed bed, with `shore1`; also in the tidal run),
+//! `nohead`, `nothin`, `noroutes`, `noshoreroutes` (`heights` less the
+//! mass flux's head, the thin column's interfaces at equal heights, the
+//! pairs' routes, or the routes on the shore elements' own interfaces:
+//! which piece a behaviour needs),
 //! `tadv=none|centred` (the turbulence's advection) and
 //! `export=PATH` (with `around=`: the patch as a test fixture).
 //!
@@ -4145,7 +4151,10 @@ fn tidal_run_3d<'a>(
         TracerLimiter3DConfig::none()
     } else {
         limiter
-    });
+    })
+    // `debug_3d=heights`: the scheme at equal heights (TODO P1.3; after
+    // the limiter, whose columns it sets at equal heights)
+    .with_equal_heights(dbg("heights"));
     if let Some(drag) = farm.and_then(|(case, run)| case.cage_drag(&domain.mesh, &domain.ops, run))
     {
         physics = physics.with_cage_drag(drag);
@@ -5250,7 +5259,14 @@ fn cost_3d(domain: &Domain, opts: &Options) {
                 .split(',')
                 .find_map(|f| f.strip_prefix("export="))
             {
-                write_patch_fixture(path, &mesh, &bathymetry, k, radius);
+                write_patch_fixture(
+                    path,
+                    &mesh,
+                    &bathymetry,
+                    k,
+                    radius,
+                    opts.slopes_3d.is_some(),
+                );
             }
             patch = Domain {
                 name: domain.name,
@@ -5386,7 +5402,24 @@ fn cost_3d(domain: &Domain, opts: &Options) {
             ..TracerLimiter3DConfig::default()
         };
         config.with_reference_profile(reference.clone())
-    });
+    })
+    // `debug_3d=heights`: the scheme at equal heights (TODO P1.3)
+    .with_equal_heights(dbg("heights"));
+    // ... less one piece, to see which of them a behaviour needs
+    let physics = if dbg("nohead") {
+        physics.with_mass_flux_head(false)
+    } else {
+        physics
+    };
+    let physics = physics.with_thin_interfaces_at_heights(dbg("heights") && !dbg("nothin"));
+    let physics = physics.with_shore_routes(dbg("heights") && !dbg("noshoreroutes"));
+    let physics = if dbg("noroutes") {
+        physics
+            .with_pressure_gradient(Default::default())
+            .with_net_vertical_flux(false)
+    } else {
+        physics
+    };
 
     let (ne, nn) = (domain.mesh.n_elements, domain.ops.n_nodes);
     let mut state = Solution3D::new(ne, nn, nl);
@@ -5833,19 +5866,26 @@ fn write_mode_geometry(
 /// Write a patch of the domain (`debug_3d=around=K:R,export=PATH`) as a text
 /// fixture: the vertices (m, relative to the first), the quadrilaterals, and
 /// per element node its bed elevation and the bed's gradient (all faces
-/// walls). Read by the 3D tests (`tests/data/`).
+/// walls). `smoothed`: whether the bed is the one smoothed for 3D
+/// (`slopes3d`). Read by the 3D tests (`tests/data/`).
 fn write_patch_fixture(
     path: &str,
     mesh: &dgcom::mesh::Mesh2D,
     bathymetry: &Bathymetry2D,
     element: usize,
     radius: f64,
+    smoothed: bool,
 ) {
     use std::fmt::Write as _;
     let [x0, y0] = mesh.vertices[0];
+    let bed = if smoothed {
+        "bed smoothed for 3D (slopes3d)"
+    } else {
+        "unsmoothed bed (slopes3d=off)"
+    };
     let mut text = format!(
         "# dgcom patch fixture: the elements of froya_coast.msh within {radius} m of element \
-         {element}, bed smoothed for 3D (slopes3d), walls around\n"
+         {element}, {bed}, walls around\n"
     );
     writeln!(text, "vertices {}", mesh.vertices.len()).unwrap();
     for &[x, y] in &mesh.vertices {
