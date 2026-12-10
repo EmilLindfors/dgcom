@@ -1222,8 +1222,9 @@ of the term above that has no sign, so the total-pressure jump is the
 first thing to try; that it cures either is not shown. (Tried 2026-12-07:
 alone it makes the slice grow twenty times faster. Both are closed by the
 exchange at the thin column's heights instead, and the total-pressure jump
-is kept at the element faces only: "Pairs at equal heights" below, pieces
-2 and 3.) Step 5's force
+was kept at the element faces only, and since 2026-12-10 is on those
+interfaces too, between columns that are not thin: "Pairs at equal heights"
+below, pieces 2 and 3.) Step 5's force
 helps on the fixture and hurts on the slice. And one thing is not
 understood: on the fixture at 1.5 and 2 m the pseudo-energy of a random
 departure of the same size (1e-6) does not grow at the map's rate. At
@@ -1441,7 +1442,7 @@ states that are not the reference keep the σ form's error of their anomaly
 (above): that, not the share, is what still blocks dropping the bed's
 smoothing for 3D.
 
-### Pairs at equal heights (2026-11-30, 2026-12-07, 2026-12-09)
+### Pairs at equal heights (2026-11-30, 2026-12-07, 2026-12-09, 2026-12-10)
 
 The reference cures the σ form for itself and its displacements. Other
 water keeps the σ form's error of its anomaly, because the pairs along a
@@ -1572,7 +1573,10 @@ The cure makes the mass flux dissipate the jump of the whole depth-mean
 pressure. The pressure gradient writes `π` at every interior face node at
 the slow state of each step, a by-product of its face terms: the two sides
 of a face are two columns at one place, and `π` is the jump of their
-depth-mean pressures at equal heights. The barotropic pass's face flux
+depth-mean pressures at equal heights. On a shore element's own subcell
+interfaces between two columns that are not thin it writes the means of its
+depth-mean term (the section above, step 5) the same way; how that came
+about is below. The barotropic pass's face flux
 takes `δh* + π` as the jump of its mass dissipation
 (`hll_flux_face_aligned_headed`):
 
@@ -1597,26 +1601,90 @@ cliff under N = 0.03 s⁻¹, 48 h seeded: with the routes alone the
 pseudo-energy turns, 0.2441 at 36 h and 0.2459 at 48 h, rising over 857 of
 4800 steps; with the head 0.2271 and 0.2126 and no step rising).
 
-*Not on a shore element's own interfaces.* The same term is there, between
+*On a shore element's own interfaces too.* The same term is there, between
 two columns of a shore element that are not thin (the section above:
-`−½ w |m| c ρ₀ g Δη (Δη + 𝒫/ρ₀)`), and the head was first built there too,
-from step 5's depth-mean term. It was taken out again, on three
+`−½ w |m| c ρ₀ g Δη (Δη + 𝒫/ρ₀)`), and with the head from step 5's
+depth-mean term, the same means over `ρ₀`, its rate is
+`−½ w |m| c ρ₀ g (Δη + 𝒫/ρ₀)²` as at the faces. It took three tries to
+keep it there.
+
+*First (2026-12-07) it was built and taken out again*, on three
 measurements. Without piece 3 it made the thin column's slice grow twenty
 times faster (15.8 of its start at 1000 h against 0.80; the faces' head
 alone 0.83): what grows there is fed through the thin column's interface,
-which no head reaches. With piece 3 it was neutral at rest: the slice at
-1000 h 0.13883 with it and 0.13884 without, the 2926 patch at 300 h 0.2100
-and 0.2104 (thin depth 1 m), 0.2140 and 0.2147 (1.5 m). And under flow it
-moved water that is not the reference: the pressure differences on those
-interfaces are taken along the levels between columns of different depths,
-exact for the reference and no more, so for other water the head holds the
-σ form's error as a head of water, and the mass flux answers it. A seiche
-at half the reference's stratification over the 2926 patch left its range
-in one shore element's column an hour earlier with it (1.2e-2 °C at two
-hours against 4.4e-5, with the limiter; "Where this stops"). So a shore
-element's own interfaces keep the term as it was, bounded and without a
-sign. A head there belongs with pressure differences at equal heights on
-those interfaces, which is the open item below.
+which no head reaches. With piece 3 it was neutral at rest on the fixtures
+of that day: the slice at 1000 h 0.13883 with it and 0.13884 without, the
+2926 patch at 300 h 0.2100 and 0.2104 (thin depth 1 m), 0.2140 and 0.2147
+(1.5 m). And under flow it moved water that is not the reference: the
+pressure differences on those interfaces are taken along the levels between
+columns of different depths, exact for the reference and no more, so for
+other water the head holds the σ form's error as a head of water, and the
+mass flux answers it ("Where this stops" has the numbers).
+
+*Then, with the head at the faces alone, the real bed grew at rest*
+(2026-12-10). The full coastline mesh that is not smoothed grew from 43 h
+where two shore elements stand side by side (the mesh's elements 9092 and
+9097: land nodes, 60 to 90 m columns, and a common face with 77, 88 and
+32 m of water), and so did cut-outs of 104, 51, 28 and 12 elements around
+them ("Two shore elements side by side" below has the numbers). With one
+piece off at a time on the 104 elements only the head mattered: without it
+nothing grew; without the routes (the head with σ-pairs) or without piece 3
+it grew as before. Of the faces, only those between two shore elements
+mattered: with no head there nothing grew, the same to three digits as with
+no head at any face of a shore element; with none between a shore element
+and a fully wet one, and the head kept between two shore elements, it grew
+as before. The reading: the face's own term keeps its sign with the head,
+so the growth is not that term; but the head at the common face of two
+shore elements holds the surfaces of their columns apart by `−π` for as
+long as their densities differ, and their own interfaces, which dissipated
+the free surface's jump alone, had that `Δη` to work on with a rate that
+has no sign.
+
+It is the space scheme's growth and not the stages': on the 12 elements the
+pseudo-energy rose 5.4 to 6.0 times in 12 h with SSP-RK(4,3) stages in 18 s
+steps (the runs' scheme, and their step there), and 21 to 31 times in 12 h
+in 9 s steps with either scheme, while SSP-RK3 stages in 18 s steps damped
+it (nothing by 192 h). The fixtures' long runs and the first probes of the
+cut-outs were on SSP-RK3, which is how the head at the faces alone had
+passed them.
+
+*A first cure, no head between two shore elements, left a slow rise.* The
+fast growth was gone (the 12 elements 0.1815 of the start at 48 h for
+1.480), but their pseudo-energy turned at 72 h and rose: 0.1787, 0.1851 and
+0.2052 at 72, 96 and 120 h, 0.6268 at 192 h (SSP-RK3), two steps in three
+rising, the largest `|δT|` from 4.6e-7 to 6.3e-6 °C at speeds of 2e-8 m/s:
+an e-folding of about 55 h in the amplitude. It sat in the density's part
+of two other shore elements (land nodes beside 52 to 105 m columns), was
+the same with the first-order shore flux alone (σ-pairs: 0.6060 at 192 h),
+at a thin depth of 1 m, with either stage scheme and at half the step, and
+absent at P1 and on the 2926 patch. Its source is the term at the head of
+this item: with the depth-mean force along the shore elements' interfaces
+taken out (a probe; `𝒫` is that force's), the rise was gone (0.1570 at
+120 h and 0.1565 at 144 h, falling). So the shore flux's scheme of
+2026-11-29 already had it on this bed, at a rate no 48 h run shows.
+
+*So the head is on those interfaces again, and at every face.* On the 12
+elements the pseudo-energy then falls at every step for 192 h in 18 s
+steps (0.178 of the start at 48 h and 0.159 at 192 h, the
+largest `|δT|` 4.5e-7 °C, the seed's), with SSP-RK(4,3) and with SSP-RK3,
+at a thin depth of 1 m and with the implicit vertical advection, and the
+same to four digits with a head between two shore elements and without; at
+P1 0.163 at 192 h. In 9 s steps it falls from each sample to the next for 288 h (0.163 at 192 h, 0.159 at 288 h), and single steps rise (113 of 115,200 by more than 1e-7 of the start with SSP-RK(4,3), 9 with SSP-RK3): the round-off drift of the totals (the mean level by -8.7e-9 m in 288 h), less which no step rises (0.149 at 288 h with either). The fixtures of 2026-12-07 are where
+they were (the thin column's slice 0.1485 at 600 h for 0.1485; the 2926
+patch at 96 h 0.2240 for 0.2243, thin depth 1 m). The rest state of the
+real bed is a constraint, and the water of a shore element's bed cell that
+is not the reference is an error with a known cure (pressure differences at
+equal heights on those interfaces: the open item), so the head stays there
+and that cell is the price: at half the reference's stratification it
+leaves the range sooner and twice as fast ("Where this stops").
+
+Gates: `the_head_is_taken_at_every_interior_face`,
+`the_shore_elements_interfaces_carry_the_mass_fluxs_head` (which
+interfaces: none in a fully wet element, none beside a thin column) and
+`two_shore_elements_side_by_side_hold_at_rest_at_equal_heights` (the 12
+elements, `tests/data/froya_shore_patch_9092.txt`, SSP-RK(4,3) in 18 s
+steps, 48 h: falling at every step, 0.1968 and 0.1783 at 24 and 48 h; the
+head at the faces alone 0.2342 and 1.480).
 
 **3. A thin column's interfaces at equal heights**
 (`Hydrostatic3D::with_thin_interfaces_at_heights`,
@@ -1757,6 +1825,11 @@ their scale, which is the sign and the scale of the climbs beside `Ω`).
 What changes is the limited part: it acts on the water that crosses the
 σ-surface, not on a volume that the climbs take back.
 
+(Measured again on 2026-12-10 with the head on the shore elements' own
+interfaces: every entry of the scheme's two columns as below to the digits
+printed, but for the patch at a quarter of the stratification, 1.7e-2 /
+6.2e-3 at 1 m and 0.175 / 6.7e-2 at 2 m.)
+
 Measured on the 2926 patch (not smoothed, every other piece and the limiter
 at heights on, 1 s steps; T in °C / S, the furthest outside the range of
 their start over every step of the first 20 min; "routed" is the elements
@@ -1814,21 +1887,30 @@ first-order shore flux is the sum of:
   `−½ ρ₀ g w c (δη + π)²` per node, except where the positivity bound cuts
   the head (above);
 - the same part on a shore element's own interfaces between two columns
-  that are not thin: `−½ w |m| c ρ₀ g Δη (Δη + 𝒫/ρ₀)` as the section above
-  left it, bounded, with no sign;
+  that are not thin: `−½ w |m| c ρ₀ g (Δη + 𝒫/ρ₀)²`, with the same
+  exception;
 - a thin column's interface: the two bounded terms of piece 3, with no
   sign;
 - the dissipation of the momentum's Riemann fluxes, of the upwind face
   values and of the mixing: signed.
 
 So the rest state over a bed that is not smoothed is neutral or damped by
-construction in the fully wet elements and at every face. What has no sign
-is confined to the shore elements' own interfaces: between two columns that
-are not thin as it was before this section, and at a thin column that holds
-water bounded by the interface's depth over the neighbour's. Time is not
+construction wherever the columns are not thin: in the fully wet elements,
+at every face, and between a shore element's columns of water. What has no
+sign is a thin column that holds water, bounded by the interface's depth
+over the neighbour's, and the positivity bound's cut of a head. Time is not
 covered: the barotropic pass and the 3D stages are split, the head is held
 over the pass, and the proof is for neither. The runs below are what stands
 for that.
+
+Until 2026-12-10 the third item read "bounded, with no sign", without a
+head there, and the conclusion was claimed for the fully wet elements and
+every face. Term by term that was true, and the rest state grew all the
+same (piece 2): a head that was right for its own face changed what the
+term without a sign beside it had to work on. One term without a sign among
+signed ones decides, so the claim now is for the places where every term
+has one, and the thin columns' terms are the ones to watch in the checks on
+the real mesh.
 
 **The step.** Every edge of a route is an edge as the direct one is, so the
 frequency of the reference's waves along the routes is the largest singular
@@ -1871,7 +1953,8 @@ the cliff, not the routes'.
 `|Ω| Δt/H_z ≤ 1`, was `Ω`'s alone. With piece 5 it holds for the volume the
 tracers' vertical scheme carries, `Ω` and the climbs together, beside `Ω`'s
 own for the momentum (`LayerTransport::net_vertical_rates_into`, from the
-last `post_process` as `Ω` is). The gate
+last `post_process` as `Ω` is, or from the state itself where there has
+been none: a first step, a resume). The gate
 `the_steps_vertical_bound_takes_the_routes_climbs` has a current of one
 speed over the depth along a channel that falls from 20 to 100 m over 8 km:
 it follows the levels, `Ω` is zero to round-off and bounds nothing (4e17 s),
@@ -1887,14 +1970,18 @@ Courant number 2):
 |---|---|---|---|---|---|
 | advection and internal waves | 21.8 s | 12.4 s | 10.2 s | 8.5 s | 36.1 s |
 | vertical, `Ω` alone (the climbs central) | 44.6 s | 12.4 s | 17.0 s | 23.2 s | 19.5 s |
-| vertical, `Ω` with the climbs | 2.7 s | 9.9 s | 16.5 s | 5.7 s | 19.5 s |
+| vertical, `Ω` with the climbs | 3.9 s | 9.9 s | 16.5 s | 5.7 s | 19.5 s |
+
+(The first entry read 2.7 s until 2026-12-10: the bound counted the climbs
+of an element on the subcells, which no scheme carries; the second review,
+1, below.)
 
 (in the 1 m seiche 19.8, 16.9, 25.6, 19.4 and 67.9 s with the climbs for
 170, 28.4, 32.9, 80.1 and 90.3 s of `Ω` alone, beside advection's 43.1,
 17.9, 15.1, 18.8 and 61 s). It is the forward-Euler bound of an
 upwind-limited flux, taken at its largest over the columns, and a run can
 be over it for a while: the 2 m seiche in steps of 1, 2.5, 5 and 10 s, up
-to 3.7 times the bound in its first minute, leaves the routed elements the
+to 2.6 times the bound in its first minute, leaves the routed elements the
 same excursions to three digits without a limiter (0.20, 0.59 and 0.12 °C
 at 2, 3 and 5 min), and with the limiter at heights 7.3e-3 to 3.9e-3,
 8.3e-2 and 3.1e-3 to 1.7e-3 °C, the smaller at the longer steps. In steps
@@ -1990,6 +2077,47 @@ over 300 h at thin depths of 1 and 1.5 m with either seeding (to 0.2104 and
 96 h at P1, with SSP-RK(4,3) and with both, at thin depths of 0.1 and 1 m
 (to 0.224 to 0.251; 0.322 to 0.407 seeded in every unknown).
 
+**Two shore elements side by side (2026-12-10).** The coastline mesh that
+is not smoothed, at rest, seeded 1e-6 in T, every piece. Runs of
+`froya_real_data` (SSP-RK(4,3) stages at the runs' Courant number), the
+largest speed:
+
+- *The full mesh with the head at the faces alone* (10.61 s steps, 48 h):
+  at the seed's level in the walled corners to 43 h (1.2 to 1.7e-6 m/s),
+  then at elements 9097 and 9092: 1.93e-6 m/s at 43.5 h, 3.11e-6 at 47.2 h,
+  the largest `|δT|` from 1.5e-5 to 5.7e-5 °C over the last hour.
+- *The 104 elements within 1.5 km of element 9092* (18.35 s steps), the
+  head at the faces alone: 3.5e-7 m/s at 59 h, 1.1e-6 at 74 h, 5.0e-6 at
+  97 h, 1.7e-5 at 112 h, 6.8e-5 at 135 h, at the 32 m column the two
+  elements share. Without the head 2.0e-7 at 104 h and falling; without the
+  routes 1.7e-5 at 112 h; without piece 3 as with it. With no head between
+  two shore elements 1.7e-7 at 120 h (`|δT|` 3.5e-6 °C, rising: 1.5e-6 at
+  74 h); with no head at any face of a shore element the same at every
+  printed step; with none between a shore element and a fully wet one only,
+  8.3e-6 at 120 h (`|δT|` 5.1e-4 °C). With the head at the faces and on the
+  shore elements' interfaces, the scheme: 4.4e-7 m/s at 18 h, 1.7e-7 at 120 h and 1.2e-7 at 219 h, the kinetic energy falling at every printing from 2.6 h on (19 times less at 219 h than at 18 h), the largest `|T - T(0)|` between 1.2 and 1.6e-6 °C from 18 h on (1.58e-6 at 41 h, 1.49e-6 at 120 h, 1.23e-6 at 219 h).
+- *Smaller cut-outs, at 120 h, the head at the faces alone / none between
+  two shore elements:* 51 elements 5.4e-6 / 1.1e-7 m/s (`|δT|` 2.9e-4 /
+  8.6e-7 °C), 28 elements 1.3e-5 / 1.2e-7 (7.1e-4 / 1.3e-6), 12 elements
+  6.2e-6 / 9.2e-8 (3.6e-4 / 1.5e-6). The 12 elements with the scheme:
+  3.7e-7 m/s at 18 h, 9.2e-8 at 120 h and 6.8e-8 at 219 h, the kinetic energy falling at every printing from 2.6 h on (33 times less at 219 h than at 18 h), the largest `|T - T(0)|` from 6.0e-7 °C at 25 h to 1.07e-6 at 219 h, ever more slowly (by 2e-9 over the last 8 h): the size of the seed, 1e-6, from which that difference is measured.
+
+The 12 elements in the test harness (the pseudo-energy of a 1e-6 departure
+in the columns that are not thin, of its start, at 24 / 48 / 72 / 96 h and,
+where run, 192 h):
+
+| stages, step | the head at the faces alone | ... and none between two shore elements | at the faces and on the shore elements' interfaces (the scheme) |
+|---|---|---|---|
+| SSP-RK(4,3), 18 s | 0.2342 / 1.480 / 46.34 / 1623 | 0.1981 / 0.1815 / 0.1787 / 0.1851 | 0.1968 / 0.1783 / 0.1712 / 0.1675 / 0.1590 |
+| SSP-RK3, 18 s | 0.1987 / 0.1828 / 0.1805 / 0.1876 / 0.6378 | 0.1975 / 0.1813 / 0.1786 / 0.1846 / 0.6268 | 0.1963 / 0.1781 / 0.1710 / 0.1669 / 0.1574 |
+| SSP-RK(4,3), 9 s | 1.205 / 983.2 / 6.84e5 / 8.90e6 | 0.2006 / 0.1829 / 0.1800 / 0.1867 | 0.1985 / 0.1790 / 0.1717 / 0.1684 / 0.1633 |
+| SSP-RK3, 9 s | 0.8422 / 404.7 / 2.12e5 / 6.82e6 | 0.1997 / 0.1822 / 0.1792 / 0.1859 | 0.1980 / 0.1787 / 0.1715 / 0.1680 / 0.1617 |
+
+The first column is a mode of the space scheme, which SSP-RK3's damping at
+18 s hid. The second turns at 72 h and rises, with either scheme and step.
+The third falls at every step in 18 s steps, and in 9 s steps less the
+totals' round-off drift (piece 2).
+
 **After hundreds of hours: the totals' round-off.** The pseudo-energy of
 the 150 → 0.5 m slice with the routes and the head stops falling at about
 800 h and rises slowly after: 0.2390 at 800 h, 0.2403 at 1000 h, 0.2506 at
@@ -2045,7 +2173,13 @@ of their start at 5 and 20 min):
 
 The scheme's column is that of the five pieces (measured again on
 2026-12-09: the four pieces' to the digits printed, but for the salt at
-`f` = 0.5 with the limiter, 2.4e-4 at 20 min for 3.6e-4).
+`f` = 0.5 with the limiter, 2.4e-4 at 20 min for 3.6e-4), and of the head
+at the faces alone. With the head on the shore elements' own interfaces
+(2026-12-10) the two samples are the same to the digits printed but for
+`f` = 0.5: without a limiter the salt 1.3e-3 and 9.1e-4, with it 1.7e-4
+and 2.6e-4; at rest without a limiter 3.2e-4 °C at 120 min for 2.4e-4; and
+uniform water with the limiter 1.6e-8 and 1.9e-8 °C. What it changes is
+after the first 20 minutes, in the next table.
 
 Two samples miss what happens between them. The same runs with the furthest
 outside the range over every step (2026-12-09, `SeicheReport::most_outside`;
@@ -2057,17 +2191,23 @@ bit):
 |---|---|---|---|
 | `f` = 1, no limiter | 0.32 / 0.12, the same | 7.2e-3 / 1.9e-3, the same | 4.9e-2 / 1.8e-2, the same |
 | `f` = 1, the runs' limiter | 0.44 / 0.17, the same | 1.3e-4 / 6.8e-5, 1.3e-4 / 1.2e-4 | 3.0e-2 / 1.2e-2, 3.4e-2 / 1.3e-2 |
-| `f` = 0.5, no limiter | 2.4 / 0.88, 21 / 5.1 | 5.6e-3 / 1.8e-3, 5.6e-3 / 3.1e-3 | 0.37 / 0.15, 1.6 / 0.64 |
-| `f` = 0.5, the runs' limiter | 2.1 / 0.81, 4.0 / 1.5 | 6.4e-5 / 3.0e-4, 6.4e-5 / 1.4e-3 | 0.46 / 0.18, 0.47 / 0.18 |
+| `f` = 0.5, no limiter | 2.4 / 0.88, 21 / 5.1 | 5.6e-3 / 1.8e-3, 2.1e-2 / 9.7e-3 (5.6e-3 / 3.1e-3 until 2026-12-10) | 0.37 / 0.15, 1.6 / 0.64 |
+| `f` = 0.5, the runs' limiter | 2.1 / 0.81, 4.0 / 1.5 | 6.3e-5 / 3.1e-4, 1.2e-2 / 5.1e-3 (6.4e-5 / 1.4e-3 until 2026-12-10) | 0.46 / 0.18, 0.47 / 0.18 |
 | `f` = 0, no limiter | 1.4e-12, 8.4e-12 °C | 1.4e-12, 8.5e-12 °C | 1.4e-12, 8.5e-12 °C |
-| `f` = 0, the runs' limiter | 4.9 / 1.8, 6.9 / 2.6 | 5.0e-6 / 4.1e-8, 6.0e-6 / 4.1e-8 | 0.74 / 0.28, 1.4 / 0.53 |
+| `f` = 0, the runs' limiter | 4.9 / 1.8, 6.9 / 2.6 | 5.6e-6 / 4.2e-8, 5.8e-6 / 4.2e-8 | 0.74 / 0.28, 1.4 / 0.53 |
+
+(The scheme's column is with the head on the shore elements' own
+interfaces, measured on 2026-12-10; its rows at the reference's
+stratification are what they were. At half of it the two hours' values are
+the price of that head: one bed cell of a shore element, the first item of
+"Where this stops".)
 
 So the control with its limiter, 6.8e-5 and 1.0e-4 °C at the two samples, is
 3.0e-2 °C outside between them, and the scheme at equal heights is then the
-closer of the two in every row, by two orders with a limiter. Its salt at
-`f` = 0.5 is what grows over the two hours (3.0e-4 to 1.4e-3 with the
-limiter, in a shore element: the elements off the subcells stay at 3.0e-4):
-the first item of "Where this stops".
+closer of the two in every row, with a limiter by 39 times at the least. At
+`f` = 0.5 a shore element's bed cell is what grows over the two hours (to
+1.2e-2 °C and 5.1e-3 with the limiter: the elements off the subcells stay
+at 3.2e-5 °C and 3.1e-4): the first item of "Where this stops".
 
 The gate `a_seiche_over_a_steep_shore_keeps_its_tracers_in_range` runs the
 first two rows beside the control. Its thresholds are the control's and not
@@ -2095,23 +2235,26 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
 
 - *The shore elements' own interfaces.* Between two columns of a shore
   element the layers still move on the levels' shares of the 2D flux, with
-  central values and no route, and the force and the reference's advection
-  there are taken along the levels. For water that is not the reference
-  that is the σ form's error where it was: at half the reference's
+  central values and no route, and the force, the head and the reference's
+  advection there are taken along the levels. For water that is not the
+  reference that is the σ form's error where it was, and since 2026-12-10
+  the head hands it to the mass flux as well. At half the reference's
   stratification the bed layer of an 8.6 m column in a shore element of the
   2926 patch, joined along its level to the bed of a 63 m column, leaves
-  the range of the start from the third hour of the seiche and goes on
-  (without a limiter 3.1e-3, 1.6e-2 and 2.9e-2 °C at two, three and four
-  hours; with it 4.4e-5, 1.0e-2 and 2.2e-2: the level's inventory in the
-  element is what is wrong, which no limiter among its nodes mends). The
-  fifth piece does not reach it: with the five and the limiter, the
-  furthest over every step is 6.4e-5, 1.0e-2, 2.2e-2 and 3.4e-2 °C by two,
-  three, four and five hours (S 1.4e-3, 5.6e-3, 9.6e-3 and 1.4e-2), a
-  hundredth of a degree an hour and not slowing, while the elements off
-  the subcells stay at 3.2e-5 °C (S 1.4e-3 by five hours). The
-  smoothed control is at 1.5 °C at two hours (0.47 with its limiter, within
-  its first two hours, and no further by five). The
-  routes, and a head, on those interfaces are the next piece. The step
+  the range of the start and goes on: with the limiter, the furthest over
+  every step is 1.2e-2, 3.3e-2, 5.3e-2 and 7.2e-2 °C by two, three, four and five hours (S
+  5.1e-3, 1.0e-2, 1.7e-2 and 2.3e-2); without the head on the interfaces it was 6.4e-5, 1.0e-2,
+  2.2e-2 and 3.4e-2 °C (S 1.4e-3, 5.6e-3, 9.6e-3 and 1.4e-2). So the cell
+  leaves the range an hour or more sooner and drifts by two hundredths of a
+  degree an hour where it drifted by one, the price of the rest state of
+  piece 2, while the elements off the subcells stay at 3.2e-5 °C (S
+  2.3e-3 by five hours). The level's inventory in the element is what
+  is wrong, which no limiter among its nodes mends. The smoothed control
+  is at 1.5 °C at two hours (0.47 with its limiter, within its first two
+  hours, and no further by five). The
+  routes on those interfaces are the next piece: with pressure differences
+  at equal heights there the head is exact for any water, as at the faces.
+  The step
   waits for them too: a shore element keeps the bound's first rule, and
   on the coastline mesh that is not smoothed it is a shore element that
   binds (one dry node beside 60 to 80 m columns), so that mesh steps at
@@ -2120,7 +2263,8 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   leaves the range first and furthest (the table of piece 5): in the 2 m
   seiche a 63 m column beside a node that is nearly dry is 1.3 °C outside
   within five minutes (the smoothed control's patch 0.31 °C), in the 1 m
-  seiche a 0.3 m column 2.9e-2 °C (the control 5.7e-2).
+  seiche a 0.3 m column 2.9e-2 °C (the control 5.7e-2); the head on the
+  interfaces changes neither (1.30 and 2.85e-2 °C with it).
 - *The climbs' implicit part mixes.* Where water moves level over steep
   σ-surfaces at an outflow Courant number over 0.4, the part of the
   climbs' volume beyond it is advected first-order upwind and backward
@@ -2139,7 +2283,9 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   has one, in the force, in the reference's advection and in the tracers'
   transport. With every piece on a step costs 58 to 61 % more on the
   fixtures at one thread (`notes/geometry-mesh.md`, "The price": the 2926
-  patch and `examples/profile_3d.rs`; 22 to 42 % on four threads), and 22
+  patch and `examples/profile_3d.rs`; 22 to 42 % on four threads; timed
+  again on 2026-12-10 with the fifth piece and the interfaces' head,
+  beside another run, 52 % and 26 to 41 %), and 22
   to 25 % more on the nested Frøya run on 24 threads (13 to 15 % per model
   hour, its step being longer), where the
   aim was 10 %. Where the sloping levels bound the step the routes give
@@ -2156,11 +2302,12 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   stay whole for that reason.
 - *Time*, as above, and the positivity bound's cut of the head beside a
   side that is nearly dry.
-- *A tide over the real bed.* The fixtures are slices and a 52-element
-  patch between walls. The full coastline mesh at rest, its day's tide and
+- *A tide over the real bed.* The fixtures are slices and two patches
+  between walls. The full coastline mesh at rest, its day's tide and
   the 72 h nested run on the bed that is not smoothed are the checks of
   `notes/geometry-mesh.md`; `slopes_3d` stays the 3D default until they
-  have passed.
+  have passed. The first of them is what found the two shore elements, at
+  43 h: with the scheme as it is now the full mesh at rest had not reached 43 h when this was written (2026-12-10; at 7.1 h it is where the earlier runs were, the largest speed 1.30e-6 m/s in a walled corner), and the 104 and the 12 elements around the two fall to 219 h (above).
 
 **The independent review (2026-12-09).** A fresh agent read the diff at
 1969b6b and this section without the reasoning (its runs and temporary
@@ -2192,6 +2339,53 @@ clamp rather than passed on, and that the head is written per element by
 the pressure gradient and read from the left element's slot, which element
 lists for the 3D stages would let lag a stage (they are not run on lists
 today); both are Parked.
+
+A second reviewing agent (2026-12-10, the diff from 1969b6b to 79ee51f:
+the fifth piece and the fixes above) reran the fast gates and wrote tests of
+its own (`output/p13_routes/review3/`, not tracked). It found the default
+path unchanged by reading, the limiter's fix caught by its gate (the fix
+reverted: the element's heat changed by 6.3e-3 of itself), and five things:
+
+1. *The step's vertical bound counted climbs that no scheme carries.* The
+   transports the bound is taken from know an element on the subcells by
+   its thin columns alone; the stages put it there when a column is under
+   twice the thin depth. In the first minute of the 2 m seiche an element
+   whose shallowest column was 0.149 m deep (thin depth 0.1 m) bound the
+   step at 2.70 s, where the tightest element whose climbs are advected
+   allows 3.89 s. Speed, not safety. Fixed
+   (`LayerTransport::net_vertical_rates_into` leaves out an element with a
+   column under `Hydrostatic3D::subcell_depth`); gate
+   `the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells` (the
+   bound as it was fails it at that element: 2.699 s for 34.100 s). The
+   table of "The step" above has the corrected entry.
+2. *A resumed run's first step was without the climbs' bound.* The rates
+   were kept from the last `post_process` and a restart does not hold them:
+   a run resumed at one minute of that seiche stepped at 21.80 s where the
+   stopped run took 2.70 s (the elements' steps differed in 14 of 52
+   elements; with the implicit vertical advection in 3). Fixed: where the
+   model keeps no rates (before its first step, after a resume) the bound
+   takes them from its own state (`Hydrostatic3D::net_vertical_rates_at`);
+   gate `a_resumed_run_keeps_the_climbs_in_its_first_steps_bound` (the
+   vertical bound and every element's step of the resumed model to the
+   bit).
+3. *The reference's advection on the vertical edges is not split as the
+   tracers' volume is.* With the implicit vertical advection on, the
+   correction about the reference (`add_reference_advection`) takes `Ω`'s
+   explicit part and the whole of the climbs, where the tracers' explicit
+   volume is `Ω` with the climbs less their own implicit part. With the two
+   aligned (the reviewer's patch) the 2 m seiche in 20 s steps without a
+   limiter has the routed elements at 0.639 °C and 0.297 for 0.624 and
+   0.291 as it is, the patch's energy the same to five digits; with nothing
+   implicit the two are the same to every digit. Left as it is; Parked.
+4. *The bound's gate would have passed a climb one surface off* (it asks
+   0.5 to 1.5 of the bound of water along the levels). The rates are now
+   held to the volume the tracers' kernel carries, to 1e-12
+   (`the_filled_tracers_volume_is_the_kernels_own`: a climb one surface off
+   is 1.0945e-3 for 1.1000e-3 1/s there and fails; the older gate passes
+   it).
+5. *The tracers' filled volume on a list of elements* leaves the other
+   elements' stale and marks all as filled. Nothing runs the 3D stages on a
+   list today; Parked.
 
 ### Measurements
 

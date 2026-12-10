@@ -4776,6 +4776,115 @@ mod tests {
         );
     }
 
+    /// TODO P1.3 gate (the second review, 2026-12-10): the step's vertical
+    /// bound leaves out the climbs of an element that the stages put on the
+    /// 2D kernel's subcells, where no scheme carries them. The transports
+    /// that the bound is taken from know such an element by its thin columns
+    /// alone, and the stages by a column under twice the thin depth
+    /// (`Hydrostatic3D::subcell_depth`): in the 2 m seiche over the 2926
+    /// patch that is not smoothed, one minute in, an element whose
+    /// shallowest column is 0.149 m deep (thin depth 0.1 m) bound the step
+    /// at 2.70 s, where the tightest element whose climbs are advected
+    /// allows 3.89 s. Asserted on that state, against the same model
+    /// without the climbs in the vertical scheme: every element on the
+    /// subcells has the step it has without them, to the bit (the mutant:
+    /// the bound as it was); there is such an element with no thin column;
+    /// and off the subcells the climbs still bound some element.
+    #[test]
+    fn the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells() {
+        use crate::solver::rhs::subcells::on_subcells;
+        let options = || PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch(), None, options());
+        let (control, _) = patch_physics(shore_patch(), None, options());
+        let control = control.with_net_vertical_flux(false);
+        let (ne, nn, nl) = (rest.n_elements, rest.n_nodes, rest.n_levels);
+
+        // The 2 m seiche's start (`patch_seiche`)
+        let reference = physics.reference_profile().cloned().expect("a reference");
+        let x_of = |idx: usize| {
+            let (r, s) = (physics.ops.nodes_r[idx % nn], physics.ops.nodes_s[idx % nn]);
+            physics
+                .mesh
+                .reference_to_physical(ElementIndex::new(idx / nn), r, s)[0]
+        };
+        let (x_min, x_max) = (0..ne * nn)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), idx| {
+                (lo.min(x_of(idx)), hi.max(x_of(idx)))
+            });
+        let mut state = rest.clone();
+        for idx in 0..ne * nn {
+            let level = (std::f64::consts::PI * (x_of(idx) - x_min) / (x_max - x_min)).cos();
+            let bed = physics.bathymetry.data[idx];
+            let eta = bed.max(level);
+            state.eta.data[idx] = eta;
+            for (l, &s) in physics.sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * (eta - bed));
+            }
+        }
+        physics.update_density(&mut state);
+        physics.post_process(&mut state);
+        let mut integrator = ModeSplitIntegrator::new();
+        let dt = 5.0;
+        for n in 0..12 {
+            physics.update_density(&mut state);
+            integrator.step(&mut state, &physics, dt, n as f64 * dt);
+            physics.post_process(&mut state);
+        }
+        let mut other = state.clone();
+        control.post_process(&mut other);
+
+        let (mut with_climbs, mut without) = (vec![0.0; ne], vec![0.0; ne]);
+        physics.element_steps_into(&state, 2.0, SspScheme::Rk3, &mut with_climbs);
+        control.element_steps_into(&other, 2.0, SspScheme::Rk3, &mut without);
+        let depth = |idx: usize| state.eta.data[idx] - physics.bathymetry.data[idx];
+        let (thin, subcell_depth) = (physics.min_column_depth, physics.subcell_depth());
+        let (mut between, mut bound_off) = (0, 0);
+        for k in 0..ne {
+            let depths = (0..nn).map(|i| depth(k * nn + i));
+            let shallowest = depths.clone().fold(f64::INFINITY, f64::min);
+            if on_subcells(depths, subcell_depth) {
+                between += usize::from(shallowest >= thin);
+                assert_eq!(
+                    with_climbs[k].to_bits(),
+                    without[k].to_bits(),
+                    "element {k} is on the subcells (shallowest column {shallowest:.3} m) and \
+                     the climbs bound its step: {:.3} s for {:.3} s",
+                    with_climbs[k],
+                    without[k]
+                );
+            } else if with_climbs[k] < without[k] {
+                bound_off += 1;
+            }
+        }
+        let limits = physics.time_step_limits(&state, 2.0, SspScheme::Rk3);
+        let e = limits.vertical.element;
+        println!(
+            "one minute of the 2 m seiche: the vertical bound {:.3} s (element {e}), advection {:.3} s; \
+             {between} elements on the subcells without a thin column, {bound_off} off them bound by the climbs",
+            limits.vertical.dt, limits.advection.dt
+        );
+        assert!(
+            between > 0,
+            "test regime: no element has its shallowest column between {thin} and {subcell_depth} m"
+        );
+        assert!(
+            bound_off > 0,
+            "the climbs bound no element off the subcells"
+        );
+        assert!(
+            !on_subcells((0..nn).map(|i| depth(e * nn + i)), subcell_depth)
+                && limits.vertical.dt < limits.advection.dt,
+            "the vertical bound {:?} is not an element's off the subcells under advection's {:?}",
+            limits.vertical,
+            limits.advection
+        );
+    }
+
     /// TODO P1.3 gate (2026-12-09): the implicit vertical advection
     /// (`Hydrostatic3D::with_implicit_vertical_advection`) takes the routes'
     /// climbs where the tracers' vertical scheme carries them
@@ -5550,8 +5659,9 @@ mod tests {
     ///   take-back of step 3;
     /// - `DGRS_HEAD=1`: the mass flux's head
     ///   (`Hydrostatic3D::with_mass_flux_head`); `DGRS_FORCE` bit 6 (64)
-    ///   leaves the faces without it, bit 5 (32) gives it to the faces
-    ///   between two shore elements too (the scheme until 2026-12-10);
+    ///   leaves the faces without it, bit 5 (32) the faces between two
+    ///   shore elements, bit 7 (128) the shore elements' own interfaces
+    ///   (128: the scheme until 2026-12-10; 160: its first cure);
     /// - `DGRS_THIN_HEIGHTS=1`: a thin column's interfaces at equal heights
     ///   (`Hydrostatic3D::with_thin_interfaces_at_heights`);
     /// - `DGRS_NET=1`: the routes' climbs in the tracers' vertical scheme
@@ -6444,20 +6554,23 @@ mod tests {
     /// with the scheme at equal heights and the runs' SSP-RK(4,3) stages
     /// ([`shore_patch_9092`]: its elements 2 and 6, the mesh's 9092 and
     /// 9097, share a face with 77, 88 and 32 m of water and have land
-    /// nodes). The pseudo-energy of a random departure falls from 24 h to
-    /// 48 h in 18 s steps (the runs' step there is 18.35 s): measured
-    /// 0.1981 of its start at 24 h and 0.1815 at 48 h.
+    /// nodes). The pseudo-energy of a random departure falls at every step
+    /// of 48 h in 18 s steps (the runs' step there is 18.35 s): measured
+    /// 0.1968 of its start at 24 h and 0.1783 at 48 h (0.1590 at 192 h).
     ///
     /// What it guards is where the mass flux's head is taken
-    /// (`MassFluxHead`, "Where the head is taken"): not at a face between
-    /// two shore elements. With the head there too, the scheme until
-    /// 2026-12-10, the same departure went 0.2342 at 24 h, 0.4029 at 36 h,
-    /// 1.480 at 48 h and 46.3 at 72 h (`probe_pseudo_energy` with
-    /// `DGRS_FORCE=32 DGRS_RK=43` on this fixture), and the full coastline
-    /// mesh grew at these two elements from 43 h. With SSP-RK3 stages in
-    /// 18 s steps that scheme did not grow by 192 h, so this gate takes
-    /// SSP-RK(4,3). The control is a probe and not run here: the head's
-    /// faces are no switch of the model.
+    /// (`MassFluxHead`, "Where the head is taken"): at the faces and on the
+    /// shore elements' own interfaces. With the head at the faces alone,
+    /// the scheme until 2026-12-10, the same departure went 0.2342 at 24 h,
+    /// 0.4029 at 36 h, 1.480 at 48 h and 46.3 at 72 h (`probe_pseudo_energy`
+    /// with `DGRS_FORCE=128 DGRS_RK=43` on this fixture), and the full
+    /// coastline mesh grew at these two elements from 43 h. With SSP-RK3
+    /// stages in 18 s steps that scheme did not grow by 192 h, so this gate
+    /// takes SSP-RK(4,3). Without a head between two shore elements either
+    /// (`DGRS_FORCE=160`) it was 0.1981 and 0.1815, rising at 2 steps in 3
+    /// from 72 h on: the steps that rise are what tells that from the
+    /// scheme within this gate's horizon. The controls are probes and not
+    /// run here: where the head is taken is no switch of the model.
     #[test]
     fn two_shore_elements_side_by_side_hold_at_rest_at_equal_heights() {
         let options = PatchOptions {
@@ -6466,12 +6579,82 @@ mod tests {
             ..PatchOptions::default()
         };
         let (physics, rest) = patch_physics(shore_patch_9092(), None, options);
-        let (history, _, _) =
+        let (history, rise, _) =
             pseudo_energy_history_with(&physics, &rest, 18.0, &[24.0, 48.0], SspScheme::Rk43);
         assert!(
-            history[1] < history[0] && history[1] < 0.25,
-            "the pseudo-energy went {history:?} of its start (with the head between two shore \
-             elements it was 0.234 and 1.48)"
+            history[1] < history[0] && history[1] < 0.25 && rise <= 1e-9,
+            "the pseudo-energy went {history:?} of its start, rising by {rise:.2e} over a step \
+             (with the head at the faces alone it was 0.234 and 1.48)"
+        );
+    }
+
+    /// Where the mass flux's head is on a shore element's own interfaces
+    /// (`MassFluxHead::subcell`): after a step from a seeded departure on
+    /// [`shore_patch_9092`], a fully wet element has none, an interface
+    /// with a thin column has none, and the shore elements have one between
+    /// their columns that are not thin.
+    #[test]
+    fn the_shore_elements_interfaces_carry_the_mass_fluxs_head() {
+        use crate::solver::rhs::subcells::{line_node, subcell_interfaces, subcell_slot};
+        let options = PatchOptions {
+            first_order_shore_flux: true,
+            equal_heights: true,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch_9092(), None, options);
+        let mut state = rest.clone();
+        // Warmer water in every other column: pressure differences on every
+        // interface between two columns of water
+        let (nn, nl) = (state.n_nodes, state.n_levels);
+        for idx in (0..state.n_elements * nn).step_by(2) {
+            for t in &mut state.temp[idx * nl..(idx + 1) * nl] {
+                *t += 1e-3;
+            }
+        }
+        let mut integrator = ModeSplitIntegrator::new();
+        physics.update_density(&mut state);
+        integrator.step(&mut state, &physics, 1.0, 0.0);
+        let head = physics
+            .swe_physics
+            .mass_flux_head
+            .as_deref()
+            .expect("the scheme has the head");
+        let n1 = physics.ops.n_1d;
+        let thin = physics.min_column_depth;
+        let bed = &physics.bathymetry.data;
+        let depth = |k: usize, i: usize| rest.eta.data[k * nn + i] - bed[k * nn + i];
+        let (mut shore_elements, mut headed) = (0, 0);
+        for k in 0..rest.n_elements {
+            let shore = (0..nn).any(|i| depth(k, i) < thin);
+            shore_elements += usize::from(shore);
+            if !shore {
+                for slot in 0..subcell_interfaces(n1) {
+                    assert_eq!(
+                        head.subcell(k, slot),
+                        0.0,
+                        "fully wet element {k}, slot {slot}"
+                    );
+                }
+                continue;
+            }
+            for dir in 0..2 {
+                for line in 0..n1 {
+                    for a in 0..n1 - 1 {
+                        let (i, j) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
+                        let value = head.subcell(k, subcell_slot(n1, dir, line, a));
+                        if depth(k, i) < thin || depth(k, j) < thin {
+                            assert_eq!(value, 0.0, "element {k}: a thin column at {i} or {j}");
+                        } else {
+                            assert!(value != 0.0, "element {k}: no head between {i} and {j}");
+                            headed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            shore_elements == 7 && headed > 0,
+            "{shore_elements} shore elements, {headed} interfaces with a head"
         );
     }
 

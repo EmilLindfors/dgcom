@@ -430,10 +430,12 @@ pub enum ShorePairing {
 
 /// Probes (P1.3): bit 0 takes the depth-mean force along a shore element's
 /// subcell interfaces out, bit 1 the pressure's face terms of a shore
-/// element, bit 2 the depth mean of those face terms alone. Bit 6 (64)
-/// leaves the faces without a head of the mass flux ([`MassFluxHead`]), bit
-/// 5 (32) gives one to the faces between two shore elements too (the scheme
-/// until 2026-12-10, under which the rest state grew there).
+/// element, bit 2 the depth mean of those face terms alone. Of the mass
+/// flux's head ([`MassFluxHead`]): bit 6 (64) leaves the faces without one,
+/// bit 5 (32) the faces between two shore elements, bit 7 (128) the shore
+/// elements' own interfaces. Bit 7 alone is the scheme until 2026-12-10,
+/// under which the rest state grew between two shore elements; bits 5 and 7
+/// the rule of that morning, under which it rose slowly.
 #[cfg(test)]
 pub(crate) static PROBE_FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -1285,9 +1287,10 @@ fn monotone_slopes(z: &[f64], rho: &[f64], slope: &mut [f64]) {
 /// * `metric` - The 3D advection's volume form, whose adjoint the volume term
 ///   is on general quadrilaterals (see "Curvilinear elements")
 /// * `head` - If given, receives the head of the 2D mass flux at every
-///   interior face node of `elements`: the depth mean of the face's pressure
-///   differences over `rho_0`, in metres of water, and none at a face
-///   between two shore elements ([`MassFluxHead`])
+///   interior face node of `elements` and, about a reference, on the subcell
+///   interfaces of its shore elements between two columns that are not
+///   thin: the depth mean of the pressure differences there over `rho_0`,
+///   in metres of water ([`MassFluxHead`])
 /// * `grad_px` - Output x-component of PGF (m/s²)
 /// * `grad_py` - Output y-component of PGF (m/s²)
 pub fn compute_pressure_gradient(
@@ -1393,8 +1396,8 @@ impl PressureScratch {
 /// `∂p/∂x`, `∂p/∂y` per `g` of element `k` into `px`, `py` (`[node][level]`),
 /// with the columns of its nodes in `own` and of a face's neighbours in
 /// `across`, and one pair's pressure differences in `dp` (see
-/// [`compute_pressure_gradient`]). `head`: where the faces' heads go, and
-/// `ρ₀`.
+/// [`compute_pressure_gradient`]). `head`: where the heads of the faces
+/// and of a shore element's own interfaces go, and `ρ₀`.
 #[allow(clippy::too_many_arguments)]
 fn pressure_gradient_element(
     k: usize,
@@ -1422,6 +1425,11 @@ fn pressure_gradient_element(
     }
     px.fill(0.0);
     py.fill(0.0);
+    // A head on the element's own interfaces only where the force takes a
+    // pressure difference below
+    if let Some((head, _)) = head {
+        head.clear_subcells(k);
+    }
 
     // An element on the 2D kernel's subcells (a thin column, or one under
     // twice the thin depth) moves its layers through the subcell interfaces
@@ -1453,6 +1461,7 @@ fn pressure_gradient_element(
             fields.shore,
             &state.eta.data,
             &bathymetry.data,
+            head.filter(|_| probe_force() & 128 == 0),
             own,
             px,
             py,
@@ -1477,15 +1486,14 @@ fn pressure_gradient_element(
                 fi, state, bathymetry, sigma, nb_el, nb_node, rho_ref, reference,
             );
         }
-        // The head goes with the pairs: a face between two shore elements,
-        // whose layers both cross it and their own subcell interfaces with
-        // the barotropic shares alone, takes none, as those interfaces take
-        // none (`MassFluxHead`, "Where the head is taken")
+        // Every interior face takes the head, as every subcell interface
+        // of a shore element does (`MassFluxHead`, "Where the head is
+        // taken"; the probes' bits take it from all faces, or from those
+        // between two shore elements)
         let headed = head.filter(|_| {
             probe_force() & 64 == 0
-                && (!shore
-                    || probe_force() & 32 != 0
-                    || !own.shore_element(state, bathymetry, nb_el, nn))
+                && (probe_force() & 32 == 0
+                    || !(shore && own.shore_element(state, bathymetry, nb_el, nn)))
         });
         for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
             // The two sides of a face are at one height: no displacement
@@ -1639,8 +1647,10 @@ fn dg_volume_term(
 /// velocity moves the interface's depth of water, not its own. The
 /// barotropic flow that moves the stratification along a shore element's
 /// sloping levels then feels the anomaly it makes; the layers exchange no
-/// baroclinic transport there, and get no baroclinic force. (Nor does the
-/// 2D mass flux take a head from these means: [`MassFluxHead`].)
+/// baroclinic transport there, and get no baroclinic force.
+///
+/// `head`: where the interfaces' heads of the 2D mass flux go, the same
+/// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`.
 #[allow(clippy::too_many_arguments)]
 fn subcell_mean_term(
     k: usize,
@@ -1653,6 +1663,7 @@ fn subcell_mean_term(
     shore: ShorePairing,
     eta: &[f64],
     bed: &[f64],
+    head: Option<(&MassFluxHead, f64)>,
     own: &Columns,
     px: &mut [f64],
     py: &mut [f64],
@@ -1687,6 +1698,9 @@ fn subcell_mean_term(
                 }
                 pressure_differences(&own.view(i), &own.view(j), form, displacement, dp);
                 let mean: f64 = dp.iter().zip(sigma.d_sigma()).map(|(dp, ds)| dp * ds).sum();
+                if let Some((head, rho_0)) = head {
+                    head.set_subcell(k, subcell_slot(n1, dir, line, a), mean / rho_0);
+                }
                 let (mx, my) = interfaces[a + 1];
                 let half = 0.5 * ops.weights_1d[line] * mean;
                 let carried = depths.map(|depths| depths[subcell_slot(n1, dir, line, a)]);
@@ -5470,16 +5484,16 @@ mod tests {
         }
     }
 
-    /// The mass flux's head, where it is taken ([`MassFluxHead`]): four
-    /// elements down a slope, each a little denser than the one before, of
-    /// which the last two are shore elements (a column shallower than the
-    /// subcells' depth). The faces of the elements that move their layers by
-    /// the pairs carry the depth mean of the face's pressure differences,
-    /// from each side with its sign; the face between the two shore elements
-    /// carries none (with one there the rest state grew on the coastline
-    /// mesh: `notes/geometry-mesh.md`, 2026-12-10).
+    /// The mass flux's head at the faces ([`MassFluxHead`]): four elements
+    /// down a slope, each a little denser than the one before, of which the
+    /// last two are shore elements (a column shallower than the subcells'
+    /// depth). Every interior face carries the depth mean of its pressure
+    /// differences, from each side with its sign, the face between the two
+    /// shore elements too (the shore elements' own interfaces have theirs
+    /// about a reference:
+    /// `the_shore_elements_interfaces_carry_the_mass_fluxs_head`).
     #[test]
-    fn the_head_is_taken_at_the_faces_of_elements_with_pairs() {
+    fn the_head_is_taken_at_every_interior_face() {
         let (length, nx) = (4000.0, 4);
         let depth = |x: f64| 100.0 - 90.0 * x / length;
         let mut case = Column3D::new(
@@ -5535,7 +5549,7 @@ mod tests {
                 })
                 .expect("neighbours along the channel")
         };
-        for (k, to, headed) in [(0, 1, true), (1, 2, true), (2, 3, false)] {
+        for (k, to) in [(0, 1), (1, 2), (2, 3)] {
             // The denser element's pressure is the higher by g Δρ (η − z):
             // its depth mean over ρ₀ is Δρ D / (2 ρ₀), in metres of water
             let expected = step * depth(1000.0 * to as f64) / (2.0 * RHO0);
@@ -5543,15 +5557,11 @@ mod tests {
                 let f = face_to(from, to);
                 for fi in 0..nfn {
                     let value = head.face(from, f, fi);
-                    if headed {
-                        assert!(
-                            (value - sign * expected).abs() < 1e-12 * expected,
-                            "face {from} → {to}, node {fi}: head {value:.6e}, not {:.6e}",
-                            sign * expected
-                        );
-                    } else {
-                        assert_eq!(value, 0.0, "face {from} → {to}, node {fi}");
-                    }
+                    assert!(
+                        (value - sign * expected).abs() < 1e-12 * expected,
+                        "face {from} → {to}, node {fi}: head {value:.6e}, not {:.6e}",
+                        sign * expected
+                    );
                 }
             }
         }

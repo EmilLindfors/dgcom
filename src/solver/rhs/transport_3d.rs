@@ -152,7 +152,7 @@ use crate::solver::rhs::advection_3d::{TracerBCContext3D, TracerBoundaryConditio
 use crate::solver::rhs::boundary_3d::{Boundaries3D, Exterior3D, ExteriorField, FaceExterior};
 use crate::solver::rhs::merged_cells::MergedCells;
 use crate::solver::rhs::subcells::{
-    line_metric, line_node, subcell_interfaces, subcell_slot, telescoped_interfaces,
+    line_metric, line_node, on_subcells, subcell_interfaces, subcell_slot, telescoped_interfaces,
 };
 use crate::solver::state::Solution3D;
 use crate::source::RiverInflow;
@@ -1486,12 +1486,20 @@ impl LayerTransport {
     /// as the time step's vertical bound takes `Ω`'s own
     /// (`Hydrostatic3D::compute_dt`), over columns of depth `depth(node)`
     /// (the flat node index). Zero for an element whose climbs the
-    /// vertical scheme does not take (one on the subcells, or none routed).
+    /// vertical scheme does not take: none routed, or one on the subcells.
+    /// The stages put an element on the subcells where a column is under
+    /// `subcell_depth` (the 2D kernel's, twice the thin depth), and these
+    /// transports, taken at a state outside the stages, know only its thin
+    /// columns: an element with a column between the two had its climbs
+    /// counted here until 2026-12-10, though no scheme carries them (the
+    /// 2 m seiche over the 2926 patch was bound at 2.70 s in its first
+    /// minute by such an element, for 3.89 s).
     pub fn net_vertical_rates_into(
         &self,
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         depth: impl Fn(usize) -> f64 + Sync,
+        subcell_depth: f64,
         out: &mut [f64],
     ) {
         let (nn, nl) = (ops.n_nodes, self.n_levels);
@@ -1502,7 +1510,9 @@ impl LayerTransport {
             |scratch, k, [rate]| {
                 let element = self.element(k);
                 rate[0] = 0.0;
-                if !climbs_in_vertical_scheme(&element) {
+                if !climbs_in_vertical_scheme(&element)
+                    || on_subcells((0..nn).map(|i| depth(k * nn + i)), subcell_depth)
+                {
                     return;
                 }
                 let up = &mut scratch.climbs[..nn * (nl - 1)];
@@ -4278,6 +4288,38 @@ mod tests {
                 );
             }
         }
+
+        // The rates of the step's vertical bound are this volume's: the
+        // mean of a layer's two σ-surfaces over the layer, at its largest
+        // in the element (they form the climbs again, with the surfaces'
+        // indices of their own: a climb one surface off is the mutant). An
+        // element on the subcells has none
+        let ne = case.mesh.n_elements;
+        let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
+        let mut rates = vec![f64::NAN; ne];
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        let d_sigma = filled.d_sigma().to_vec();
+        for (k, &rate) in rates.iter().enumerate() {
+            let expected = (k * nn..(k + 1) * nn)
+                .flat_map(|idx| {
+                    let net = &net[idx * (nl + 1)..(idx + 1) * (nl + 1)];
+                    let depth = depth(idx);
+                    d_sigma
+                        .iter()
+                        .enumerate()
+                        .map(move |(l, ds)| (0.5 * (net[l] + net[l + 1])).abs() / (ds * depth))
+                })
+                .fold(0.0, f64::max);
+            assert!(
+                expected > 0.0 && (rate - expected).abs() < 1e-12 * expected,
+                "element {k}: the bound's rate {rate:.6e} for the volume's {expected:.6e}"
+            );
+        }
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        assert!(
+            rates.iter().all(|&rate| rate == 0.0),
+            "elements on the subcells are in the vertical bound: {rates:?}"
+        );
     }
 
     /// Conservation: the inventory tendency integrates to zero in a closed

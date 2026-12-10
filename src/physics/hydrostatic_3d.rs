@@ -768,14 +768,13 @@ where
     }
 
     /// The barotropic pass's mass flux dissipates the jump of the whole
-    /// depth-mean pressure across the element faces: the free surface's and
-    /// the stratification's, the depth mean of the baroclinic pressure
-    /// differences that the force takes there, as a head of water
-    /// ([`crate::solver::rhs::MassFluxHead`], written at the slow state of
-    /// every step; a shore element's own subcell interfaces and the faces
-    /// between two shore elements get none, see there). Off by default: the
-    /// 2D kernel's flux, which dissipates the jump of the free surface
-    /// alone.
+    /// depth-mean pressure across the element faces, and across a shore
+    /// element's subcell interfaces between two columns that are not thin:
+    /// the free surface's and the stratification's, the depth mean of the
+    /// baroclinic pressure differences that the force takes there, as a
+    /// head of water ([`crate::solver::rhs::MassFluxHead`], written at the
+    /// slow state of every step). Off by default: the 2D kernel's flux,
+    /// which dissipates the jump of the free surface alone.
     ///
     /// # Panics
     /// If the 2D module is not `SWEFormulation2D::WetDry` (the flux is the
@@ -2984,6 +2983,7 @@ where
                 &self.ops,
                 &self.geom,
                 |idx| eta[idx] - bed[idx],
+                self.subcell_depth(),
                 &mut rates,
             );
         }
@@ -3062,6 +3062,7 @@ where
             &self.ops,
             &self.geom,
             |idx| eta[idx] - bed[idx],
+            self.subcell_depth(),
             &mut rates,
         );
         rates

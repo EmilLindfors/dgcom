@@ -865,8 +865,16 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
                     #[allow(unused_mut)]
-                    let (mut f_a, mut f_b) =
-                        hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min);
+                    let (mut f_a, mut f_b) = match self.config.mass_flux_head {
+                        None => hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min),
+                        Some(heads) => {
+                            let slot = (direction * N1 + line) * (N1 - 1) + a;
+                            let head = lanes.map(|k| heads.subcell(k, slot));
+                            let head = f64x8::<S>::from_slice(simd, &head);
+                            let (q_a, q_b) = (&faces[a].1, &faces[a + 1].0);
+                            hydrostatic_hll_headed(q_a, q_b, head, (m.0, m.1), g, h_min)
+                        }
+                    };
                     #[cfg(test)]
                     {
                         use super::probe;
