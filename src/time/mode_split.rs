@@ -128,7 +128,7 @@ use crate::time::multirate::{
     ElementStage, LocalTimeStepping, Multirate, MultiratePass, MultirateStats, MultirateStepper,
     RhsStencil, StagePlan,
 };
-use crate::time::{IntegratorInfo, SSPRK3, SspScheme};
+use crate::time::{IntegratorInfo, ONE_THIRD, SSPRK3, SspScheme, TWO_THIRDS};
 use crate::types::ElementIndex;
 use crate::vertical::SigmaGrid;
 use std::sync::Mutex;
@@ -3595,8 +3595,8 @@ const SSP_RK3_STAGES: [RkStage; 3] = [
         target: Slot::Q,
         combination: Combination::Rk3Third,
         time: 0.5,
-        weight: 2.0 / 3.0,
-        dt_fraction: 2.0 / 3.0,
+        weight: TWO_THIRDS,
+        dt_fraction: TWO_THIRDS,
     },
 ];
 
@@ -3607,7 +3607,9 @@ const SSP_RK43_STAGES: [RkStage; 4] = [
         target: Slot::U1,
         combination: Combination::Advance,
         time: 0.0,
-        weight: 1.0 / 6.0,
+        // (half a step through the third stage's weight of `u₂`, as the
+        // state takes it: `ONE_THIRD` is not `fl(⅓)`)
+        weight: 0.5 * ONE_THIRD,
         dt_fraction: 0.5,
     },
     RkStage {
@@ -3615,7 +3617,7 @@ const SSP_RK43_STAGES: [RkStage; 4] = [
         target: Slot::U2,
         combination: Combination::Advance,
         time: 0.5,
-        weight: 1.0 / 6.0,
+        weight: 0.5 * ONE_THIRD,
         dt_fraction: 0.5,
     },
     RkStage {
@@ -3833,7 +3835,7 @@ fn barotropic_stage(
                     }
                     Combination::Rk3Third => {
                         for (i, (new, &x)) in new.iter_mut().zip(x).enumerate() {
-                            *new = *new * (1.0 / 3.0) + 2.0 / 3.0 * x + 2.0 / 3.0 * dt * rate(i);
+                            *new = *new * ONE_THIRD + TWO_THIRDS * x + TWO_THIRDS * dt * rate(i);
                         }
                     }
                     Combination::Rk43Third => {
@@ -3843,7 +3845,7 @@ fn barotropic_stage(
                         for (i, (new, (&x, &q))) in
                             new.iter_mut().zip(x.iter().zip(start)).enumerate()
                         {
-                            *new = q * (2.0 / 3.0) + 1.0 / 3.0 * x + step * rate(i);
+                            *new = q * TWO_THIRDS + ONE_THIRD * x + step * rate(i);
                         }
                     }
                 }

@@ -202,6 +202,22 @@ pub trait IntegratorInfo: Send + Sync {
 // Two-register SSP schemes (Shu–Osher form)
 // =============================================================================
 
+/// Two thirds: the larger weight of SSP-RK3's last combination and of
+/// SSP-RK(4,3)'s third.
+pub const TWO_THIRDS: f64 = 2.0 / 3.0;
+
+/// One third as the complement of [`TWO_THIRDS`], so that the two weights of
+/// those combinations sum to one.
+///
+/// `1 − fl(⅔)` is exact in floating point (Sterbenz' lemma) and lies one
+/// unit in the last place above `fl(⅓)`. With `fl(⅓)` the weights sum to
+/// `1 − 2⁻⁵⁴`: a state that varies between the stages then loses that
+/// fraction of itself at every step, so volume, heat and salt drift at
+/// round-off's size but with one sign (`notes/3d-numerics.md`, "The thirds
+/// of the last combination"). Every combination of a step start with a
+/// stage value takes this constant, on the CPU and on the GPU.
+pub const ONE_THIRD: f64 = 1.0 - TWO_THIRDS;
+
 /// One stage of an [`SspScheme`]: from the step start `u⁽⁰⁾` and the previous
 /// stage value `u⁽ⁱ⁻¹⁾`,
 /// `u⁽ⁱ⁾ = start·u⁽⁰⁾ + input·u⁽ⁱ⁻¹⁾ + beta·dt·L(u⁽ⁱ⁻¹⁾, t + c·dt)`.
@@ -248,12 +264,12 @@ impl SspScheme {
         const RK3: [ShuOsherStage; 3] = [
             stage(1.0, 0.0, 1.0, 0.0),
             stage(0.75, 0.25, 0.25, 1.0),
-            stage(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.5),
+            stage(ONE_THIRD, TWO_THIRDS, TWO_THIRDS, 0.5),
         ];
         const RK43: [ShuOsherStage; 4] = [
             stage(1.0, 0.0, 0.5, 0.0),
             stage(0.0, 1.0, 0.5, 0.5),
-            stage(2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.0),
+            stage(TWO_THIRDS, ONE_THIRD, 1.0 / 6.0, 1.0),
             stage(0.0, 1.0, 0.5, 0.5),
         ];
         match self {
@@ -499,8 +515,8 @@ impl<S: Integrable> TimeIntegrator<S> for SSPRK3 {
 
         // Stage 3: u_new = 1/3 * u + 2/3 * u2 + 2/3 * dt * L(u2, t + dt/2)
         rhs(u2, t + 0.5 * dt, k);
-        state.combine(None, 1.0 / 3.0, &[(2.0 / 3.0, u2), (2.0 / 3.0 * dt, k)]);
-        relax(state, u2, 2.0 / 3.0 * dt);
+        state.combine(None, ONE_THIRD, &[(TWO_THIRDS, u2), (TWO_THIRDS * dt, k)]);
+        relax(state, u2, TWO_THIRDS * dt);
         stage_hook(state);
     }
 }
@@ -1187,6 +1203,10 @@ mod tests {
             for (i, stage) in stages.iter().enumerate() {
                 assert!(close(stage.c, c[i]), "{scheme:?}: c of stage {i}");
                 assert!(close(stage.start + stage.input, 1.0));
+                // ... and to one exactly: the start's weight is the input's
+                // complement, with no rounding (`ONE_THIRD`)
+                assert_eq!(stage.start, 1.0 - stage.input, "{scheme:?}: stage {i}");
+                assert_eq!(stage.input, 1.0 - stage.start, "{scheme:?}: stage {i}");
                 assert!(stage.start >= 0.0 && stage.input >= 0.0 && stage.beta > 0.0);
             }
             // SSP coefficient: min over the stages of (weight of the RHS
@@ -1202,6 +1222,80 @@ mod tests {
         assert_eq!(SSPRK43.ssp_coefficient(), 2.0);
         assert_eq!(SSPRK3.ssp_coefficient(), 1.0);
         assert_eq!(ForwardEuler.ssp_coefficient(), 1.0);
+    }
+
+    /// The combinations lose nothing of a state: the weights of a step start
+    /// and a stage value sum to one ([`ONE_THIRD`]).
+    ///
+    /// Two boxes exchange at a rate that depends on time alone, so every RHS
+    /// evaluation keeps their total, and their values change at every stage.
+    /// The control is the same stages written out with `fl(⅓)` beside
+    /// `fl(⅔)`, which sum to `1 − 2⁻⁵⁴`: the total falls by that fraction a
+    /// step.
+    #[test]
+    fn test_ssp_combinations_keep_a_conserved_total() {
+        const STEPS: usize = 200_000;
+        let dt = 0.05;
+        let rate = |time: f64| (0.37 * time).cos();
+        let start = [300.25, 299.125];
+        let drift = |u: [f64; 2]| (u[0] + u[1]) / (start[0] + start[1]) - 1.0;
+        // The steppers
+        let stepped = |integrator: StandardIntegrator| {
+            let mut u = DGSolution1D::new(2, 1);
+            u.data.copy_from_slice(&start);
+            for n in 0..STEPS {
+                integrator.step(&mut u, dt, n as f64 * dt, |state, time| {
+                    let mut rhs = state.clone();
+                    rhs.data.copy_from_slice(&[rate(time), -rate(time)]);
+                    rhs
+                });
+            }
+            drift([u.data[0], u.data[1]])
+        };
+        // The stages written out, with the given weights of the thirds
+        let written_out = |scheme: SspScheme, third: f64, two_thirds: f64| {
+            let mut u = start;
+            for n in 0..STEPS {
+                let (t, u0) = (n as f64 * dt, u);
+                for stage in scheme.stages() {
+                    let (a, b) = if stage.input == TWO_THIRDS {
+                        (third, two_thirds)
+                    } else if stage.input == ONE_THIRD {
+                        (two_thirds, third)
+                    } else {
+                        (stage.start, stage.input)
+                    };
+                    let k = stage.beta * dt * rate(t + stage.c * dt);
+                    u = [a * u0[0] + b * u[0] + k, a * u0[1] + b * u[1] - k];
+                }
+            }
+            drift(u)
+        };
+        let deficit = STEPS as f64 * 2f64.powi(-54);
+        for (scheme, integrator) in [
+            (SspScheme::Rk3, StandardIntegrator::SSPRK3),
+            (SspScheme::Rk43, StandardIntegrator::SSPRK43),
+        ] {
+            let (kept, kept_written, lost) = (
+                stepped(integrator),
+                written_out(scheme, ONE_THIRD, TWO_THIRDS),
+                written_out(scheme, 1.0 / 3.0, 2.0 / 3.0),
+            );
+            println!(
+                "{scheme:?}: the total's drift over {STEPS} steps {kept:.3e} (written out \
+                 {kept_written:.3e}); with fl(1/3) {lost:.3e}, for a deficit of {:.3e}",
+                -deficit
+            );
+            assert!(kept.abs() < 0.05 * deficit, "{scheme:?}: {kept:e}");
+            assert!(
+                kept_written.abs() < 0.05 * deficit,
+                "{scheme:?}: {kept_written:e}"
+            );
+            assert!(
+                lost < -0.5 * deficit && lost > -1.5 * deficit,
+                "{scheme:?}: the control's drift {lost:e} for a deficit of {deficit:e}"
+            );
+        }
     }
 
     /// The stages on `y′ = iωy`: the amplification's modulus is 1 at most

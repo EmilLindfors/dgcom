@@ -52,6 +52,7 @@ pub use ssp_rk3_swe_2d::{
 
 // Integrator trait exports
 pub use integrator::{
-    BoxedIntegratorInfo, ForwardEuler, Integrable, IntegratorInfo, SSPRK3, SSPRK43, ShuOsherStage,
-    SspScheme, StageWorkspace, StandardIntegrator, TimeIntegrator, create_integrator_info,
+    BoxedIntegratorInfo, ForwardEuler, Integrable, IntegratorInfo, ONE_THIRD, SSPRK3, SSPRK43,
+    ShuOsherStage, SspScheme, StageWorkspace, StandardIntegrator, TWO_THIRDS, TimeIntegrator,
+    create_integrator_info,
 };
