@@ -247,12 +247,13 @@ pub mod kernels_pass {
             return;
         }
         let step = dt_fraction * dt;
-        // The combination as `barotropic_stage` writes it
+        // The combination as `barotropic_stage` writes it. The third is
+        // `1 − fl(⅔)`, dgcom's `time::ONE_THIRD`: the two weights sum to one
         let combine = |x: f64, q: f64, old: f64, rate: f64| match combination {
             ADVANCE => x + step * rate,
             RK3_SECOND => q * 0.75 + 0.25 * x + 0.25 * dt * rate,
-            RK3_THIRD => old * (1.0 / 3.0) + 2.0 / 3.0 * x + 2.0 / 3.0 * dt * rate,
-            _ => q * (2.0 / 3.0) + 1.0 / 3.0 * x + step * rate,
+            RK3_THIRD => old * (1.0 - 2.0 / 3.0) + 2.0 / 3.0 * x + 2.0 / 3.0 * dt * rate,
+            _ => q * (2.0 / 3.0) + (1.0 - 2.0 / 3.0) * x + step * rate,
         };
         let reads_q = combination == RK3_SECOND || combination == RK43_THIRD;
         let reads_old = combination == RK3_THIRD;

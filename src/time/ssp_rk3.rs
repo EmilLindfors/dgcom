@@ -5,6 +5,7 @@
 
 use crate::mesh::Mesh1D;
 use crate::solver::DGSolution1D;
+use crate::time::{ONE_THIRD, TWO_THIRDS};
 
 /// Perform one step of SSP-RK3 time integration.
 ///
@@ -37,9 +38,9 @@ where
 
     // Stage 3: u_new = 1/3 * u + 2/3 * u2 + 2/3 * dt * L(u2)
     let l_u2 = rhs_fn(&u2);
-    u.scale(1.0 / 3.0);
-    u.axpy(2.0 / 3.0, &u2);
-    u.axpy(2.0 / 3.0 * dt, &l_u2);
+    u.scale(ONE_THIRD);
+    u.axpy(TWO_THIRDS, &u2);
+    u.axpy(TWO_THIRDS * dt, &l_u2);
 }
 
 /// Perform one step of SSP-RK3 with time-dependent RHS.
@@ -81,9 +82,9 @@ where
     // The standard SSP-RK3 stage times are: t, t+dt, t+dt/2
     let t2 = t + 0.5 * dt;
     let l_u2 = rhs_fn(&u2, t2);
-    u.scale(1.0 / 3.0);
-    u.axpy(2.0 / 3.0, &u2);
-    u.axpy(2.0 / 3.0 * dt, &l_u2);
+    u.scale(ONE_THIRD);
+    u.axpy(TWO_THIRDS, &u2);
+    u.axpy(TWO_THIRDS * dt, &l_u2);
 }
 
 /// Compute the CFL-limited time step for advection.

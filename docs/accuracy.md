@@ -64,6 +64,7 @@ n= 24: error=6.52e-10, ratio=59.18, order=5.89
 
 ### Time Integration
 - SSP-RK3 and SSP-RK(4,3) are 3rd order in time (`integrator::tests::test_ssp_schemes_converge_at_third_order`); multirate (local time stepping) is 2nd order across level interfaces, measured 2.4–2.8 against the global solution
+- The stage combinations keep a conserved total: their weights sum to one exactly since 2026-12-10 (`integrator::tests::test_ssp_combinations_keep_a_conserved_total`: 0 over 200,000 steps of two exchanging boxes; −1.05e-11 of the total with `fl(⅓)` beside `fl(⅔)`, the weights before)
 - For high spatial orders (P5+), temporal error can dominate on fine meshes
 - Mitigation: Use smaller CFL or shorter integration times for P5+ tests
 
