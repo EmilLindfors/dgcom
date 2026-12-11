@@ -14,7 +14,8 @@ use dgcom::mesh::{Bathymetry2D, BoundaryTag, ElementFace, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{PhysicsBuilder, PhysicsModule, SWEPhysics2D};
 use dgcom::solver::{
-    SWE2DRhsConfig, SWEFormulation2D, SWESolution2D, StandardLimiter2D, WetDryConfig,
+    SWE2DRhsConfig, SWEFormulation2D, SWESolution2D, StandardLimiter2D, SubcellReconstruction,
+    WetDryConfig,
 };
 use dgcom::source::{CoriolisSource2D, ManningFriction2D};
 use dgcom::time::Integrable;
@@ -187,6 +188,7 @@ impl Case {
             formulation: Formulation::WetDry {
                 subcell_depth: H_DRY,
                 h_dry: H_DRY,
+                reconstruction: SubcellReconstruction::State,
             },
             manning: Some(0.025),
             // A β-plane: f of each node's y
@@ -205,11 +207,22 @@ impl Case {
             Formulation::WetDry {
                 subcell_depth,
                 h_dry,
+                reconstruction,
             } => config
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_dry_threshold(h_dry)
-                .with_subcell_depth(subcell_depth),
+                .with_subcell_depth(subcell_depth)
+                .with_subcell_reconstruction(reconstruction),
         }
+    }
+
+    /// This case with subcells that reconstruct the bed alone
+    /// (`SubcellReconstruction::Bed`, a 3D model's first-order shore flux).
+    pub fn with_bed_subcells(mut self) -> Self {
+        if let Formulation::WetDry { reconstruction, .. } = &mut self.formulation {
+            *reconstruction = SubcellReconstruction::Bed;
+        }
+        self
     }
 
     pub fn n_elements(&self) -> usize {
@@ -266,7 +279,11 @@ impl Case {
         if let Some(n) = self.manning {
             builder = builder.with_implicit_friction(ManningFriction2D::new(G, n));
         }
-        builder.build()
+        let mut physics = builder.build();
+        if let Formulation::WetDry { reconstruction, .. } = self.formulation {
+            physics.subcell_reconstruction = reconstruction;
+        }
+        physics
     }
 }
 
@@ -389,6 +406,40 @@ fn run_case(
     Ok(())
 }
 
+/// The mutant of the subcells' reconstruction: the device with `mutant`'s
+/// subcells (the state's reconstruction) against the CPU with `case`'s (the
+/// bed alone) must not hold.
+fn bed_mutant(
+    case: &Case,
+    mutant: &Case,
+    gpu: &Arc<Gpu>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let wall = Reflective2D::new();
+    let config = case.rhs_config(&wall);
+    let n_el = case.n_elements();
+    let mut cpu = SWESolution2D::new(n_el, NN);
+    compute_rhs_swe_2d_parallel_into(
+        &case.q, &case.mesh, &case.ops, &case.geom, &config, 0.0, &mut cpu,
+    );
+    let twin = mutant.cpu_physics();
+    let physics = mutant.gpu_physics(gpu, &twin);
+    let state = DeviceState::upload(gpu, &case.q);
+    let mut out = state.zeros_like();
+    physics.compute_rhs_into(&state, 0.0, &mut out);
+    let (identical, _, worst_rel) = agreement(&cpu, &out.download());
+    let n = n_el * NN;
+    let (caught, verdict) = gate::mutant(!holds(identical, n, worst_rel), identical < n);
+    println!(
+        "  mutant (the subcells reconstruct the state, not the bed alone): {} of {n} nodes \
+         differ, by up to {worst_rel:.1e} of the field's largest{verdict}",
+        n - identical
+    );
+    if !caught {
+        return Err("phase0: the mutant of the subcells' reconstruction went uncaught".into());
+    }
+    Ok(())
+}
+
 pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     println!("== The RHS: EntropyStable, periodic ==");
     gate::start("phase0", Bar::MIRRORED);
@@ -404,6 +455,11 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         0,
     )?;
     run_case("films, jittered", &Case::beach(36, 20, 0.2, true), gpu, 0)?;
+    // The subcells that reconstruct the bed alone (a 3D model's first-order
+    // shore flux), and as a mutant the state's reconstruction against them
+    let bed = Case::beach(36, 20, 0.2, true).with_bed_subcells();
+    run_case("films, jittered, the subcells' bed alone", &bed, gpu, 0)?;
+    bed_mutant(&bed, &Case::beach(36, 20, 0.2, true), gpu)?;
     run_case(
         "films, jittered, timing",
         &Case::beach(320, 300, 0.2, true),

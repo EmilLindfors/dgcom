@@ -12,7 +12,10 @@
 //! a power iteration): they are listed on the device and taken by a fixed
 //! grid of warps, a warp an element and a lane a level, every sum over the
 //! element's values gathered from the lanes in the CPU's order
-//! (`warp_frequency`; at most 32 levels). The static bounds (Coriolis, a viscosity without Smagorinsky) are the host's,
+//! (`warp_frequency`; at most 32 levels). With the pairs at equal heights the
+//! frequency is the routes' own, dgcom's `route_frequency_of` called by a
+//! thread per listed element through a scratch in global memory
+//! (`route_frequencies`). The static bounds (Coriolis, a viscosity without Smagorinsky) are the host's,
 //! once; Smagorinsky's largest viscosity of every element is the device's
 //! viscosity module's (`Viscosity3D::largest`). Every per-element step comes
 //! to the host, which takes the smallest with its element in the CPU's order
@@ -36,8 +39,9 @@ use dgcom::physics::{
     sloping_level_step_unmeasured,
 };
 use dgcom::solver::SWESolution2D;
+use dgcom::solver::rhs::PressureGradientForm;
 use dgcom::solver::rhs::baroclinic::{
-    ElementReference, SlopingElement, has_residual, sloping_level_rate_of,
+    ElementReference, SlopingElement, has_residual, route_frequency_of, sloping_level_rate_of,
 };
 use dgcom::solver::rhs::subcells::subcell_slot;
 use dgcom::solver::rhs::{viscous_dt, viscous_metric};
@@ -57,6 +61,13 @@ const FREQUENCY_WARPS: usize = 256;
 /// The lanes of a warp: a measured element's levels, one each, so at most
 /// this many.
 pub const LANES: usize = 32;
+
+/// Threads of the routes' frequencies' grid: each takes every this many'th
+/// listed element, with scratch for one.
+const ROUTE_THREADS: usize = 512;
+
+/// `route_frequency_of`'s scratch: numbers per node and level.
+const ROUTE_SCRATCH: usize = 8;
 
 /// The pairs `(i, j)`, `i < j`, of an element's nodes: two a lane at most,
 /// a bit each of a `u64`.
@@ -79,6 +90,11 @@ pub struct DeviceElement<'a> {
     pub sub_metric: &'a [[f64; 2]],
     /// On the 2D kernel's subcells (`SlopingElement::on_subcells`)
     pub subcells: bool,
+    /// Each side's share `h*/D` of its column's depth at every subcell
+    /// interface (`k·NSUB + slot`; `Baroclinic3D::interface_shares` of this
+    /// free surface: the first-order shore flux), or empty: one
+    /// (`SlopingElement::interface_shares`)
+    pub shares: &'a [[f64; 2]],
 }
 
 impl SlopingElement for DeviceElement<'_> {
@@ -136,6 +152,17 @@ impl SlopingElement for DeviceElement<'_> {
         self.weights[at]
     }
 
+    /// `CpuElement`'s `carried / depth` of the interface's two nodes, which
+    /// `Baroclinic3D::interface_shares` tabled.
+    #[inline(always)]
+    fn interface_shares(&self, dir: usize, at: usize, a: usize) -> [f64; 2] {
+        if self.shares.is_empty() {
+            [1.0, 1.0]
+        } else {
+            self.shares[self.k * NSUB + subcell_slot(N1, dir, at, a)]
+        }
+    }
+
     /// `Statics3D::sub_metric` holds `telescoped_interfaces` of each line's
     /// `line_metric`, as `CpuElement` computes them.
     #[inline(always)]
@@ -159,7 +186,12 @@ pub mod kernels_bound {
     /// vertical one `1 / vertical` (`element_column_rates`) and the bound on
     /// its sloping levels' frequency (`sloping_level_rate_of` about the
     /// reference's `stratification`; zero without one: `stratification`
-    /// empty), one thread per element (`Hydrostatic3D::element_rates`).
+    /// empty), one thread per element (`Hydrostatic3D::element_rates`). The
+    /// vertical rate is at least the columns' `net_vertical` (`[column]`,
+    /// or empty: the water of the tracers' vertical scheme with the routes'
+    /// climbs in it, `Transport3D::net_vertical_rates`). A shore element's
+    /// bound takes the interfaces' shares `sub_share` of this free surface
+    /// (`Baroclinic3D::interface_shares`; empty: the columns' transports).
     #[kernel]
     pub fn bound_rates(
         ne: u32,
@@ -186,9 +218,11 @@ pub mod kernels_bound {
         ds: &[f64],
         weights: &[f64],
         sub_metric: &[[f64; 2]],
+        sub_share: &[[f64; 2]],
         sigma_rho: &[f64],
         d_sigma: &[f64],
         stratification: &[f64],
+        net_vertical: &[f64],
         mut advection: DisjointSlice<f64>,
         mut vertical: DisjointSlice<f64>,
         mut sloping: DisjointSlice<f64>,
@@ -238,6 +272,9 @@ pub mod kernels_bound {
                 weights,
                 sub_metric,
                 subcells,
+                // (`ReferenceFields::sloping_level_rate` takes them for a
+                // shore element alone; the others' are never read)
+                shares: sub_share,
             };
             let mut scratch = [0.0; 5 * NN];
             sloping_level_rate_of(
@@ -250,10 +287,17 @@ pub mod kernels_bound {
                 &mut scratch,
             )
         };
+        // (the element's is the largest of its columns')
+        let mut net = 0.0_f64;
+        if !net_vertical.is_empty() {
+            for i in 0..NN {
+                net = net.max(net_vertical[k * NN + i]);
+            }
+        }
         // SAFETY: thread k alone writes element k.
         unsafe {
             *advection.get_unchecked_mut(k) = cfl / rates.wave / order_factor;
-            *vertical.get_unchecked_mut(k) = 1.0 / rates.vertical;
+            *vertical.get_unchecked_mut(k) = 1.0 / rates.vertical.max(net);
             *sloping.get_unchecked_mut(k) = rate;
         }
     }
@@ -685,6 +729,8 @@ pub mod kernels_bound {
                 weights,
                 sub_metric,
                 subcells: false,
+                // (no subcell interface is read: none)
+                shares: &sub_metric[..0],
             };
             let block = k * per_element..(k + 1) * per_element;
             let frequency = warp_frequency(
@@ -712,6 +758,96 @@ pub mod kernels_bound {
                 unsafe { *steps.get_unchecked_mut(k) = dt };
             }
             c += warps;
+        }
+    }
+
+    /// The listed elements' steps `limit / frequency` with the pairs at
+    /// equal heights: the routes' own frequency (dgcom's
+    /// `route_frequency_of` about the reference `density`, `stratification`,
+    /// `residual`), a fixed grid of `threads` taking every `threads`'th of
+    /// them, thread `t` with the scratch from `t·8·NN·nl` of `scratch`: one
+    /// thread's serial work an element (the routes' hops and climbs cross
+    /// the levels, which a warp's lanes would have to exchange).
+    #[kernel]
+    pub fn route_frequencies(
+        threads: u32,
+        nl: u32,
+        limit: f64,
+        buoyancy: f64,
+        min_column_depth: f64,
+        count: &[u32],
+        candidates: &[u32],
+        eta: &[f64],
+        bed: &[f64],
+        mass: &[f64],
+        averaged: &[u32],
+        contra: &[[f64; 4]],
+        jinv: &[f64],
+        dr: &[f64],
+        ds: &[f64],
+        weights: &[f64],
+        sub_metric: &[[f64; 2]],
+        sigma_rho: &[f64],
+        d_sigma: &[f64],
+        density: &[f64],
+        stratification: &[f64],
+        residual: &[f64],
+        scratch: *mut f64,
+        mut steps: DisjointSlice<f64>,
+    ) {
+        let t = thread::index_1d().get();
+        let (threads, nl) = (threads as usize, nl as usize);
+        if t >= threads {
+            return;
+        }
+        let (sigma_rho, d_sigma) = (&sigma_rho[..nl], &d_sigma[..nl]);
+        let per_element = NN * nl;
+        let len = ROUTE_SCRATCH * per_element;
+        // SAFETY: `scratch` holds `8·NN·nl` numbers for each of `threads`
+        // threads; thread t alone touches its own.
+        let scratch = unsafe { core::slice::from_raw_parts_mut(scratch.add(t * len), len) };
+        let mut c = t;
+        while c < count[0] as usize {
+            let k = candidates[c] as usize;
+            // (a candidate is not on the subcells: `sloping_steps`)
+            let element = DeviceElement {
+                k,
+                averaged: averaged[k] != 0,
+                eta,
+                bed,
+                mass,
+                contra,
+                jinv,
+                dr,
+                ds,
+                weights,
+                sub_metric,
+                subcells: false,
+                // (no subcell interface is read: none)
+                shares: &sub_metric[..0],
+            };
+            let block = k * per_element..(k + 1) * per_element;
+            let frequency = route_frequency_of(
+                &element,
+                ElementReference {
+                    density: &density[block.clone()],
+                    stratification: &stratification[block.clone()],
+                    residual: &residual[block],
+                },
+                sigma_rho,
+                d_sigma,
+                buoyancy,
+                min_column_depth,
+                scratch,
+            );
+            // A listed element has no thin column (`sloping_steps`)
+            let dt = match frequency {
+                Some(frequency) => limit / frequency,
+                None => f64::NAN,
+            };
+            // SAFETY: an element is listed once.
+            unsafe { *steps.get_unchecked_mut(k) = dt };
+            c += threads;
         }
     }
 }
@@ -752,6 +888,9 @@ pub struct Bound3D {
     /// The elements whose frequency is measured, and how many
     candidates: DeviceBuffer<u32>,
     count: DeviceBuffer<u32>,
+    /// With the pairs at equal heights and a reference: the scratch of the
+    /// routes' frequencies (`route_frequencies`)
+    route_scratch: Option<DeviceBuffer<f64>>,
     /// Coriolis's bound (static), and every element's
     coriolis: TimeStepLimit,
     coriolis_each: Vec<f64>,
@@ -766,7 +905,8 @@ pub struct Bound3D {
 impl Bound3D {
     /// The bound of `physics` on `statics`' mesh, with or without a
     /// reference (`reference`: the sloping levels' frequencies, a warp's
-    /// lane per level, so at most [`LANES`] levels).
+    /// lane per level, so at most [`LANES`] levels; the routes' own with
+    /// the pairs at equal heights, a thread an element).
     pub fn new<BC: SWEBoundaryCondition2D>(
         gpu: &Arc<Gpu>,
         statics: &Statics3D,
@@ -775,7 +915,10 @@ impl Bound3D {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let st = &gpu.stream;
         let (ne, nl) = (statics.n_elements, statics.n_levels);
-        if reference && nl > LANES {
+        // (`Hydrostatic3D::pressure_gradient_in_use`: the routes are about
+        // a reference)
+        let routed = reference && physics.pressure_gradient == PressureGradientForm::EqualHeights;
+        if reference && !routed && nl > LANES {
             return Err(format!(
                 "{nl} levels: the device measures the sloping levels' frequency on at most {LANES}"
             )
@@ -823,6 +966,11 @@ impl Bound3D {
             steps: zeros(ne)?,
             candidates: DeviceBuffer::zeroed(st, ne)?,
             count: DeviceBuffer::zeroed(st, 1)?,
+            route_scratch: if routed {
+                Some(zeros(ROUTE_THREADS * ROUTE_SCRATCH * NN * nl)?)
+            } else {
+                None
+            },
             coriolis,
             coriolis_each,
             needed: zeros(ne)?,
@@ -832,10 +980,12 @@ impl Bound3D {
     }
 
     /// `Hydrostatic3D::time_step_limits` of the device state `s` (its `w`
-    /// in `w`) at Courant number `cfl` in `scheme`: the reference at its
-    /// levels first (`baroclinic`'s, as a stage takes it), Smagorinsky's
-    /// viscosity from `viscosity`; and how many elements had their
-    /// sloping levels' frequency measured.
+    /// in `w`; with the routes' climbs in the tracers' vertical scheme its
+    /// columns' rates of that water in `net_vertical`,
+    /// `Transport3D::net_vertical_rates`) at Courant number `cfl` in
+    /// `scheme`: the reference at its levels first (`baroclinic`'s, as a
+    /// stage takes it), Smagorinsky's viscosity from `viscosity`; and how
+    /// many elements had their sloping levels' frequency measured.
     pub fn limits<BC: SWEBoundaryCondition2D>(
         &mut self,
         statics: &Statics3D,
@@ -843,13 +993,13 @@ impl Bound3D {
         baroclinic: &mut Baroclinic3D,
         viscosity: &mut Viscosity3D,
         s: &State3D,
-        w: &DeviceBuffer<f64>,
+        (w, net_vertical): (&DeviceBuffer<f64>, Option<&DeviceBuffer<f64>>),
         cfl: f64,
         scheme: SspScheme,
     ) -> Result<(TimeStepLimits, usize), Box<dyn std::error::Error>> {
         let gpu = self.gpu.clone();
         let st = &gpu.stream;
-        self.rates(statics, physics, baroclinic, s, w, cfl)?;
+        self.rates(statics, physics, baroclinic, s, (w, net_vertical), cfl)?;
         let viscosity = self.viscosity_limit(statics, physics, viscosity, s, cfl)?;
         let [advection_h, vertical_h, _] = &mut self.host;
         self.advection.copy_to_host(st, advection_h)?;
@@ -875,7 +1025,9 @@ impl Bound3D {
     }
 
     /// `Hydrostatic3D::element_steps_into` of the device state `s` (its `w`
-    /// in `w`) into `out`: every element's step for local time stepping,
+    /// in `w`, its net vertical rates in `net_vertical` as
+    /// [`Self::limits`]) into `out`: every element's step for local time
+    /// stepping,
     /// from the device's own rates. The advective bound is the least over
     /// the element and its face neighbours; then Coriolis's, the vertical
     /// advection's (at `LOCAL_STEP_IMPLICIT_COURANT` times its explicit
@@ -891,7 +1043,7 @@ impl Bound3D {
         baroclinic: &mut Baroclinic3D,
         viscosity: &mut Viscosity3D,
         s: &State3D,
-        w: &DeviceBuffer<f64>,
+        (w, net_vertical): (&DeviceBuffer<f64>, Option<&DeviceBuffer<f64>>),
         cfl: f64,
         scheme: SspScheme,
         out: &mut [f64],
@@ -905,7 +1057,7 @@ impl Bound3D {
         let mesh = &physics.mesh;
         let ne = statics.n_elements;
         assert_eq!(out.len(), ne, "one step per element");
-        self.rates(statics, physics, baroclinic, s, w, cfl)?;
+        self.rates(statics, physics, baroclinic, s, (w, net_vertical), cfl)?;
         let [advection_h, vertical_h, _] = &mut self.host;
         self.advection.copy_to_host(st, advection_h)?;
         self.vertical.copy_to_host(st, vertical_h)?;
@@ -978,7 +1130,7 @@ impl Bound3D {
         physics: &Hydrostatic3D<LinearEOS, GlsMixing, BC>,
         baroclinic: &mut Baroclinic3D,
         s: &State3D,
-        w: &DeviceBuffer<f64>,
+        (w, net_vertical): (&DeviceBuffer<f64>, Option<&DeviceBuffer<f64>>),
         cfl: f64,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let gpu = self.gpu.clone();
@@ -986,6 +1138,9 @@ impl Bound3D {
         let t = statics;
         let (ne, nl) = (t.n_elements, t.n_levels as u32);
         baroclinic.reference(t, &s.eta, &s.rho)?;
+        // (with the first-order shore flux: the interfaces' depths at this
+        // free surface, as `ReferenceFields::sloping_level_rate` takes them)
+        baroclinic.interface_shares(t, &s.eta)?;
         let none = DeviceBuffer::<f64>::zeroed(st, 0)?;
         let fields = baroclinic.fields.as_ref();
         let stratification = fields.map_or(&none, |f| &f.stratification);
@@ -1020,9 +1175,11 @@ impl Bound3D {
                 &t.ds,
                 &t.w,
                 &t.sub_metric,
+                baroclinic.shares(),
                 &t.sigma_rho,
                 &t.d_sigma,
                 stratification,
+                net_vertical.unwrap_or(&none),
                 &mut self.advection,
                 &mut self.vertical,
                 &mut self.sloping,
@@ -1075,33 +1232,70 @@ impl Bound3D {
                 &mut self.candidates,
                 &mut self.steps,
             )?;
-            m.sloping_frequencies(
-                st,
-                launch(FREQUENCY_WARPS * LANES, COLUMN_BLOCK),
-                FREQUENCY_WARPS as u32,
-                nl,
-                limit,
-                buoyancy,
-                mcd,
-                &self.count,
-                &self.candidates,
-                &s.eta,
-                &t.bed,
-                &t.mass,
-                &t.averaged,
-                &t.contra,
-                &t.jinv,
-                &t.dr,
-                &t.ds,
-                &t.w,
-                &t.sub_metric,
-                &t.sigma_rho,
-                &t.d_sigma,
-                &fields.density,
-                &fields.stratification,
-                &fields.residual,
-                &mut self.steps,
-            )?;
+        }
+        // The measured frequencies: the routes' own with the pairs at equal
+        // heights (`Hydrostatic3D::sloping_level_step`), the direct pairs'
+        // otherwise
+        // SAFETY: as above; `route_scratch` holds `ROUTE_THREADS` threads'
+        // (`Self::new`).
+        unsafe {
+            match &self.route_scratch {
+                Some(scratch) => m.route_frequencies(
+                    st,
+                    launch(ROUTE_THREADS, COLUMN_BLOCK),
+                    ROUTE_THREADS as u32,
+                    nl,
+                    limit,
+                    buoyancy,
+                    mcd,
+                    &self.count,
+                    &self.candidates,
+                    &s.eta,
+                    &t.bed,
+                    &t.mass,
+                    &t.averaged,
+                    &t.contra,
+                    &t.jinv,
+                    &t.dr,
+                    &t.ds,
+                    &t.w,
+                    &t.sub_metric,
+                    &t.sigma_rho,
+                    &t.d_sigma,
+                    &fields.density,
+                    &fields.stratification,
+                    &fields.residual,
+                    scratch.cu_deviceptr() as *mut f64,
+                    &mut self.steps,
+                )?,
+                None => m.sloping_frequencies(
+                    st,
+                    launch(FREQUENCY_WARPS * LANES, COLUMN_BLOCK),
+                    FREQUENCY_WARPS as u32,
+                    nl,
+                    limit,
+                    buoyancy,
+                    mcd,
+                    &self.count,
+                    &self.candidates,
+                    &s.eta,
+                    &t.bed,
+                    &t.mass,
+                    &t.averaged,
+                    &t.contra,
+                    &t.jinv,
+                    &t.dr,
+                    &t.ds,
+                    &t.w,
+                    &t.sub_metric,
+                    &t.sigma_rho,
+                    &t.d_sigma,
+                    &fields.density,
+                    &fields.stratification,
+                    &fields.residual,
+                    &mut self.steps,
+                )?,
+            }
         }
         Ok(self.count.to_host_vec(st)?[0] as usize)
     }

@@ -60,6 +60,9 @@ use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::builder::LINE_LOCAL_HEADROOM;
 use dgcom::physics::{PhysicsModule, PhysicsModuleInfo, SWEDeviceForm2D};
 use dgcom::solver::rhs::subcells::{subcell_slot, telescoped_interfaces};
+use dgcom::solver::rhs::{
+    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, reconstruct_subcell_bed,
+};
 use dgcom::solver::{
     PositivityBound, SUBCELL_CAP_DEPTH_FACTOR, SWEFormulation2D, SWESide2D, SWESolution2D,
     WetDryConfig, damp_node, dt_from_reference_rate, hydrostatic_hll, node_reference_rate,
@@ -463,9 +466,11 @@ fn node_state(
 }
 
 /// `SplitFormSWE2D::surface_flux`: `F*·n` seen from side a, and `F*·(−n)`
-/// from side b; the hydrostatic HLL of `WetDry` if `hll`, else the
-/// entropy-stable flux.
+/// from side b; the hydrostatic HLL of `WetDry` if `hll` (its mass flux
+/// with the head `head` from a to b if `headed`: a 3D model's
+/// `MassFluxHead`), else the entropy-stable flux.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn surface_flux(
     q_a: &SWENodeState2D,
     q_b: &SWENodeState2D,
@@ -473,9 +478,14 @@ fn surface_flux(
     g: f64,
     hll: bool,
     h_min: f64,
+    (head, headed): (f64, bool),
 ) -> (SWEState2D, SWEState2D) {
     if hll {
-        let (f_a, f_b) = hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, h_min);
+        let (f_a, f_b) = if headed {
+            hydrostatic_hll_headed(&q_a.into(), &q_b.into(), head, n, g, h_min)
+        } else {
+            hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, h_min)
+        };
         return (f_a, -f_b);
     }
     let mut shared = wintermeyer_flux_2d(q_a, q_b, n, g);
@@ -558,7 +568,9 @@ pub const LINE_TERMS: usize = 3;
 /// then `[1]`, then `[2]` (the end flux or an interface's HLL flux, an
 /// interface's HLL flux, the bed and metric balance). A subtraction on the
 /// CPU is the negated term's sum here, the same bits. Also each interface's
-/// mass flux (`line_subcells`' `mass`). Not generic, so that it inlines (a
+/// mass flux (`line_subcells`' `mass`). The subcells' face states are
+/// `reconstruct_subcell`'s, or with `bed_only` `reconstruct_subcell_bed`'s
+/// (`SubcellReconstruction`). Not generic, so that it inlines (a
 /// generic `#[device]` function stays a call), and the GLL data are arrays,
 /// so that its loops have constant trip counts.
 #[allow(clippy::too_many_arguments)]
@@ -578,6 +590,8 @@ fn line_terms(
     g: f64,
     h_min: f64,
     h_dry: f64,
+    bed_only: bool,
+    (heads, headed): ([f64; N1 - 1], bool),
 ) -> ([[SWEState2D; LINE_TERMS]; N1], [f64; N1 - 1]) {
     let mut terms = [[SWEState2D::zero(); LINE_TERMS]; N1];
     let mut mass = [0.0; N1 - 1];
@@ -607,15 +621,19 @@ fn line_terms(
         } else {
             (SWESide2D::from(&ends[1].0), 1.0 + ends[1].1, ends[1].2)
         };
-        faces[a] = if has_left && has_right {
+        faces[a] = if !(has_left && has_right) {
+            (side, side)
+        } else if bed_only {
+            // `SubcellReconstruction::Bed`: first order in the departure
+            // from rest
+            reconstruct_subcell_bed([left, side, right], [x_l, xi[a], x_r], (x_left, x_right))
+        } else {
             reconstruct_subcell(
                 [left, side, right],
                 [x_l, xi[a], x_r],
                 (x_left, x_right),
                 h_dry,
             )
-        } else {
-            (side, side)
         };
         x_left = x_right;
     }
@@ -625,7 +643,11 @@ fn line_terms(
     #[unroll]
     for a in 0..N1 - 1 {
         let m = interfaces[a + 1];
-        let (f_a, f_b) = hydrostatic_hll(&faces[a].1, &faces[a + 1].0, m, g, h_min);
+        let (f_a, f_b) = if headed {
+            hydrostatic_hll_headed(&faces[a].1, &faces[a + 1].0, heads[a], m, g, h_min)
+        } else {
+            hydrostatic_hll(&faces[a].1, &faces[a + 1].0, m, g, h_min)
+        };
         mass[a] = f_a.h;
         terms[a][1] = -((1.0 / w[a]) * f_a);
         terms[a + 1][if a + 1 == N1 - 1 { 1 } else { 0 }] = (1.0 / w[a + 1]) * f_b;
@@ -719,7 +741,7 @@ fn wall_flux(
     let ctx = BCContext2D::new(time, (0.0, 0.0), state, bed, normal, g, h_min);
     let ghost = Reflective2D::with_h_min(wall_h_min).ghost_state(&ctx);
     let q_ext = SWENodeState2D::new(&ghost, q_int.b, h_min);
-    surface_flux(q_int, &q_ext, normal, g, hll, h_min).0
+    surface_flux(q_int, &q_ext, normal, g, hll, h_min, (0.0, false)).0
 }
 
 /// The external state of open boundary `i` at a face node over bed `bed`:
@@ -817,7 +839,9 @@ fn rate_metric(grads: [f64; 4]) -> ((f64, f64), (f64, f64), f64, f64) {
 
 /// `SplitFormSWE2D::edge_fluxes` of interior edge `e`, into `slot`: both
 /// sides' F* (left first, each in its own face-node order), the hydrostatic
-/// HLL if `HLL`, else the entropy-stable flux.
+/// HLL if `HLL` (with the head of the face nodes of the edge's left element,
+/// `head`: `[element][face][face node]`, or empty for none), else the
+/// entropy-stable flux.
 #[allow(clippy::too_many_arguments)]
 #[device]
 fn edge_body<const HLL: bool>(
@@ -829,6 +853,7 @@ fn edge_body<const HLL: bool>(
     egeom: &[[f64; EG]],
     fgeom: &[[f64; 3]],
     edges: &[[u32; 4]],
+    head: &[f64],
     slot: &mut [[f64; 3]; NF],
 ) {
     let [le, lf, re, rf] = edges[e];
@@ -845,6 +870,7 @@ fn edge_body<const HLL: bool>(
         let q_left = node_state(h, hu, hv, bed, left, h_min);
         let rfi = N1 - 1 - fi;
         let right = re * NN + face_node(rf, rfi);
+        let headed = !head.is_empty();
         let (f_left, f_right) = surface_flux(
             &q_left,
             &node_state(h, hu, hv, bed, right, h_min),
@@ -852,6 +878,14 @@ fn edge_body<const HLL: bool>(
             g,
             HLL,
             h_min,
+            (
+                if headed {
+                    head[(le * 4 + lf) * N1 + fi]
+                } else {
+                    0.0
+                },
+                headed,
+            ),
         );
         slot[fi] = [f_left.h, f_left.hu, f_left.hv];
         slot[N1 + rfi] = [f_right.h, f_right.hu, f_right.hv];
@@ -1084,12 +1118,14 @@ pub mod kernels {
             egeom,
             fgeom,
             edges,
+            &h[..0],
             slot,
         );
     }
 
     /// The hydrostatic HLL F* of the listed interior edges (`WetDry`, one
-    /// thread per edge).
+    /// thread per edge), its mass flux with the faces' `head`
+    /// (`MassFluxHead::face`: `[element][face][face node]`; empty: none).
     #[kernel]
     #[allow(clippy::too_many_arguments)]
     pub fn edge_fluxes_hll(
@@ -1105,6 +1141,7 @@ pub mod kernels {
         egeom: &[[f64; EG]],
         fgeom: &[[f64; 3]],
         edges: &[[u32; 4]],
+        head: &[f64],
         mut out: DisjointSlice<[[f64; 3]; NF]>,
     ) {
         let Some(e) = item(thread::index_1d().get(), list, n) else {
@@ -1122,6 +1159,7 @@ pub mod kernels {
             egeom,
             fgeom,
             edges,
+            head,
             slot,
         );
     }
@@ -1548,7 +1586,10 @@ pub mod kernels {
     /// which `element_rhs_subcells` sums, and, unless `mass` is empty, the
     /// mass flux through each of the line's subcell interfaces into `mass`
     /// (`k·NSUB + subcell_slot(N1, d, l, a)`, as the CPU's `subcell_mass`;
-    /// the barotropic pass of the 3D model sums them). A line is a sixth of
+    /// the barotropic pass of the 3D model sums them); the interfaces' mass
+    /// fluxes with their `head` (`MassFluxHead::subcell`, `k·NSUB + slot`;
+    /// empty: none); with `bed_only` the subcells reconstruct the bed alone
+    /// (`SubcellReconstruction::Bed`). A line is a sixth of
     /// an element's subcell work: the chain each thread runs, which bounds a
     /// short pass of local time stepping, is a sixth as long.
     #[kernel]
@@ -1557,6 +1598,7 @@ pub mod kernels {
         g: f64,
         h_min: f64,
         h_dry: f64,
+        bed_only: u32,
         list: &[u32],
         counts: &[u32],
         h: &[f64],
@@ -1572,6 +1614,7 @@ pub mod kernels {
         xi: &[f64],
         element_edges: &[[u32; 4]],
         edges: &[[u32; 4]],
+        head: &[f64],
         mut terms: DisjointSlice<[f64; 3]>,
         mut mass: DisjointSlice<f64>,
     ) {
@@ -1642,8 +1685,29 @@ pub mod kernels {
         } else {
             [outer(0, fwd), outer(2, rev)]
         };
-        let (line_t, line_mass) =
-            line_terms(&q, &metric, ends, aff, &w_a, &xi_a, &d1_a, g, h_min, h_dry);
+        // The interfaces' heads (`MassFluxHead::subcell`), if any
+        let headed = !head.is_empty();
+        let mut heads = [0.0; N1 - 1];
+        if headed {
+            #[unroll]
+            for a in 0..N1 - 1 {
+                heads[a] = head[k * NSUB + subcell_slot(N1, direction, line, a)];
+            }
+        }
+        let (line_t, line_mass) = line_terms(
+            &q,
+            &metric,
+            ends,
+            aff,
+            &w_a,
+            &xi_a,
+            &d1_a,
+            g,
+            h_min,
+            h_dry,
+            bed_only != 0,
+            (heads, headed),
+        );
         if !mass.is_empty() {
             #[unroll]
             for a in 0..N1 - 1 {
@@ -2804,8 +2868,13 @@ pub enum Formulation {
     /// Flux differencing everywhere, the entropy-stable interface flux
     EntropyStable,
     /// Subcells in elements with a node shallower than `subcell_depth`, the
-    /// hydrostatic HLL at faces, `h_dry` for the reconstruction
-    WetDry { subcell_depth: f64, h_dry: f64 },
+    /// hydrostatic HLL at faces, `h_dry` for the reconstruction, which is
+    /// the state's or the bed's alone (`SWE2DRhsConfig::subcell_reconstruction`)
+    WetDry {
+        subcell_depth: f64,
+        h_dry: f64,
+        reconstruction: SubcellReconstruction,
+    },
 }
 
 /// The 2D SWE physics module on the GPU: dgcom's `SWEPhysics2D` as a device
@@ -2883,6 +2952,60 @@ pub struct GpuSWE2D<'a> {
     no_list: DeviceBuffer<u32>,
     no_rows: Mutex<[DeviceBuffer<f64>; 3]>,
     no_mass: Mutex<DeviceBuffer<f64>>,
+    /// The head of the interface fluxes' mass part (a 3D model's
+    /// `with_mass_flux_head`), which that model writes at every step's slow
+    /// state ([`Self::heads`]); none: empty buffers
+    heads: Option<Mutex<Heads>>,
+    no_head: DeviceBuffer<f64>,
+}
+
+/// The head `π` (m) of the barotropic pass's mass flux on the device
+/// (dgcom's `MassFluxHead`): of every face node, from its element to the
+/// one across (`[element][face][face node]`; the kernel reads a face's from
+/// its left element), and of every subcell interface, from its first node
+/// to its second (`[element][NSUB]` in the subcells' numbering). Zero until
+/// written.
+pub struct Heads {
+    pub faces: DeviceBuffer<f64>,
+    pub subcells: DeviceBuffer<f64>,
+}
+
+impl Heads {
+    /// No head anywhere, on `n_elements` elements.
+    pub fn zeroed(gpu: &Gpu, n_elements: usize) -> Result<Self, String> {
+        let zeroed = |n| DeviceBuffer::zeroed(&gpu.stream, n).map_err(|e| e.to_string());
+        Ok(Self {
+            faces: zeroed(n_elements * 4 * N1)?,
+            subcells: zeroed(n_elements * NSUB)?,
+        })
+    }
+
+    /// The values of dgcom's `head` on `n_elements` elements, in the
+    /// buffers' order: the faces', the subcell interfaces'.
+    pub fn host(head: &MassFluxHead, n_elements: usize) -> [Vec<f64>; 2] {
+        let elements = 0..n_elements;
+        let faces = elements
+            .clone()
+            .flat_map(|k| (0..4 * N1).map(move |s| head.face(k, s / N1, s % N1)))
+            .collect();
+        let subcells = elements
+            .flat_map(|k| (0..NSUB).map(move |slot| head.subcell(k, slot)))
+            .collect();
+        [faces, subcells]
+    }
+
+    /// `head`'s values on the device (a gate's made-up head: a 3D model
+    /// writes the device's own, `Baroclinic3D::mass_flux_heads`).
+    pub fn upload(gpu: &Gpu, head: &MassFluxHead, n_elements: usize) -> Result<Self, String> {
+        let [faces, subcells] = Self::host(head, n_elements);
+        let up = |values: &[f64]| {
+            DeviceBuffer::from_host(&gpu.stream, values).map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            faces: up(&faces)?,
+            subcells: up(&subcells)?,
+        })
+    }
 }
 
 /// A source the RHS adds after the element kernels (which add the Coriolis
@@ -3478,6 +3601,15 @@ impl Schedule {
 }
 
 impl<'a> GpuSWE2D<'a> {
+    /// The head of the interface fluxes' mass part, if this module takes
+    /// one (`SWEDeviceForm2D::mass_flux_head`): the 3D model writes it at
+    /// every step's slow state, the passes read it.
+    pub fn heads(&self) -> Option<std::sync::MutexGuard<'_, Heads>> {
+        self.heads
+            .as_ref()
+            .map(|heads| heads.lock().expect("the mass flux's head"))
+    }
+
     /// dgcom's physics module as its device form describes it
     /// (`SWEPhysics2D::device_form`), on `gpu`; what the kernels do not run
     /// is refused, named.
@@ -3494,6 +3626,7 @@ impl<'a> GpuSWE2D<'a> {
             (SWEFormulation2D::WetDry, Some((subcell_depth, h_dry))) => Formulation::WetDry {
                 subcell_depth,
                 h_dry,
+                reconstruction: form.subcell_reconstruction,
             },
             (other, _) => return Err(format!("the {other:?} formulation")),
         };
@@ -3705,6 +3838,11 @@ impl<'a> GpuSWE2D<'a> {
             no_list: DeviceBuffer::zeroed(stream, 0).map_err(|e| e.to_string())?,
             no_rows: Mutex::new([zeroed(0)?, zeroed(0)?, zeroed(0)?]),
             no_mass: Mutex::new(zeroed(0)?),
+            heads: match form.mass_flux_head {
+                true => Some(Mutex::new(Heads::zeroed(gpu, mesh.n_elements)?)),
+                false => None,
+            },
+            no_head: zeroed(0)?,
             boundary: Mutex::new(BoundaryUploads::new(gpu, forcing.width)?),
             parents,
             relaxations,
@@ -3812,15 +3950,22 @@ impl<'a> GpuSWE2D<'a> {
         let (gpu, s) = (&self.gpu, &self.statics);
         // The element kernels split at the subcell depth (none for the
         // entropy-stable form: no depth is below −∞)
-        let (hll, subcell_depth, h_dry) = match self.formulation {
-            Formulation::EntropyStable => (false, f64::NEG_INFINITY, 0.0),
+        let (hll, subcell_depth, h_dry, bed_only) = match self.formulation {
+            Formulation::EntropyStable => (false, f64::NEG_INFINITY, 0.0, false),
             Formulation::WetDry {
                 subcell_depth,
                 h_dry,
-            } => (true, subcell_depth, h_dry),
+                reconstruction,
+            } => (
+                true,
+                subcell_depth,
+                h_dry,
+                reconstruction == SubcellReconstruction::Bed,
+            ),
         };
         let mut faces = self.faces.lock().expect("face buffer");
         let mut no_mass = self.no_mass.lock().expect("empty rows");
+        let heads = self.heads();
         let mut uploads = self.boundary.lock().expect("boundary data");
         let mut weather = self.weather.lock().expect("weather slots");
         weather.rhs += 1;
@@ -3895,6 +4040,7 @@ impl<'a> GpuSWE2D<'a> {
                         &s.egeom,
                         &s.fgeom,
                         &s.edges,
+                        heads.as_ref().map_or(&self.no_head, |h| &h.faces),
                         &mut faces,
                     )
                 } else {
@@ -4003,6 +4149,7 @@ impl<'a> GpuSWE2D<'a> {
                         self.g,
                         self.h_min,
                         h_dry,
+                        u32::from(bed_only),
                         &*shallow,
                         &*counts,
                         &state.h,
@@ -4018,6 +4165,7 @@ impl<'a> GpuSWE2D<'a> {
                         &s.xi,
                         &s.element_edges,
                         &s.edges,
+                        heads.as_ref().map_or(&self.no_head, |h| &h.subcells),
                         &mut terms,
                         match fluxes.as_mut() {
                             Some(fluxes) => fluxes.subcell,
@@ -4349,6 +4497,7 @@ impl<'a> GpuSWE2D<'a> {
             Formulation::WetDry {
                 subcell_depth,
                 h_dry,
+                ..
             } => (subcell_depth, h_dry),
         }
     }

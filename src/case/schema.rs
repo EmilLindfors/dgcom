@@ -1098,7 +1098,7 @@ pub struct ThreeDSection {
     /// barotropic pass moves the water of its subcell elements (a column
     /// shallower than twice the thin depth) on subcells that are first
     /// order in the departure from rest, and the stratification's force
-    /// there is that flux's adjoint. The CPU alone runs it.
+    /// there is that flux's adjoint. The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_order_shore_flux: bool,
     /// The scheme at equal heights, for a bed that is not smoothed
@@ -1108,9 +1108,9 @@ pub struct ThreeDSection {
     /// σ-levels (on a shore element's own interfaces too; the routes'
     /// climbs in the tracers' vertical scheme), the barotropic mass flux's
     /// head, a thin column's interfaces and the tracer limiter's columns at
-    /// equal heights. A bed with shores that is
-    /// not smoothed needs `first_order_shore_flux` as well. Needs
-    /// `[physics] wetting_drying`. The CPU alone runs it.
+    /// equal heights. A bed with shores that is not smoothed needs
+    /// `first_order_shore_flux` as well. Needs `[physics] wetting_drying`.
+    /// The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equal_heights: bool,
 }

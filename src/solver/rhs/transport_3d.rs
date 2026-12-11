@@ -151,6 +151,7 @@ use crate::solver::core::blocks::{Blocks, Neighbourhood, Pooled, for_each_block,
 use crate::solver::rhs::advection_3d::{TracerBCContext3D, TracerBoundaryCondition3D};
 use crate::solver::rhs::boundary_3d::{Boundaries3D, Exterior3D, ExteriorField, FaceExterior};
 use crate::solver::rhs::merged_cells::MergedCells;
+use crate::solver::rhs::routes::Water;
 use crate::solver::rhs::subcells::{
     line_metric, line_node, on_subcells, subcell_interfaces, subcell_slot, telescoped_interfaces,
 };
@@ -656,7 +657,7 @@ pub fn advective_divergence_levels<const N: usize>(
 /// central value of its ends, is replaced by its route, each hop and each
 /// climb with the central value of its own ends. Every node keeps the
 /// direct edge's volume, so a constant field gets no correction. `heights`
-/// (`[node][level]`) and `beds` are the element's
+/// (`[node][level]`) and `water` (`[node]`) are the element's
 /// ([`LayerTransport::heights`]); `up` holds `n_nodes · (n_levels − 1)`
 /// values: on return the volume the climbs carry up each node's σ-surfaces
 /// (surface `s` between the cells `s` and `s + 1`; times the node's mass).
@@ -674,7 +675,7 @@ pub fn route_correction_levels<const N: usize>(
     hu: &[f64],
     hv: &[f64],
     heights: &[f64],
-    beds: &[f64],
+    water: &[Water],
     phi: [&[f64]; N],
     mut div: [&mut [f64]; N],
     up: &mut [f64],
@@ -694,35 +695,27 @@ pub fn route_correction_levels<const N: usize>(
     for i in 0..nn {
         let w_i = mass[i] * geom.jacobian_inv(k, i);
         let (ar_i, as_i) = geom.contravariant(k, i);
-        let (z_i, bed_i) = (level_row(heights, i, nl), beds[i]);
+        let (z_i, water_i) = (level_row(heights, i, nl), water[i]);
         for j in ops.line_nodes(i).filter(|&j| j > i) {
             let (ar_j, as_j) = geom.contravariant(k, j);
             let (dr, ds) = (ops.dr[(i, j)], ops.ds[(i, j)]);
-            let (z_j, bed_j) = (level_row(heights, j, nl), beds[j]);
+            let (z_j, water_j) = (level_row(heights, j, nl), water[j]);
             let mut cursors = [0; 2];
             for l in 0..nl {
-                // The split form's pair flux, as `advective_divergence_levels`
-                // takes it
-                let flux = if averaged {
-                    let (qx, qy) = (
-                        hu[i * nl + l] + hu[j * nl + l],
-                        hv[i * nl + l] + hv[j * nl + l],
-                    );
-                    let (rx, ry) = (ar_i.0 + ar_j.0, ar_i.1 + ar_j.1);
-                    let (sx, sy) = (as_i.0 + as_j.0, as_i.1 + as_j.1);
-                    0.5 * (dr * (rx * qx + ry * qy) + ds * (sx * qx + sy * qy))
-                } else {
-                    // fr_i + fr_j with fr = J∇r·q at each node
-                    let (hu_i, hv_i) = (hu[i * nl + l], hv[i * nl + l]);
-                    let (hu_j, hv_j) = (hu[j * nl + l], hv[j * nl + l]);
-                    dr * (ar_i.0 * hu_i + ar_i.1 * hv_i + ar_j.0 * hu_j + ar_j.1 * hv_j)
-                        + ds * (as_i.0 * hu_i + as_i.1 * hv_i + as_j.0 * hu_j + as_j.1 * hv_j)
-                };
+                let flux = pair_flux(
+                    averaged,
+                    (dr, ds),
+                    [(ar_i, as_i), (ar_j, as_j)],
+                    [
+                        (hu[i * nl + l], hv[i * nl + l]),
+                        (hu[j * nl + l], hv[j * nl + l]),
+                    ],
+                );
                 let phi_flux = w_i * flux;
                 if phi_flux == 0.0 {
                     continue;
                 }
-                let r = route_from(l, z_i, bed_i, z_j, bed_j, &mut cursors);
+                let r = route_from(l, z_i, water_i, z_j, water_j, &mut cursors);
                 for (phi, div) in phi.iter().zip(div.iter_mut()) {
                     // The direct edge out
                     let c = 0.5 * (phi[i * nl + l] + phi[j * nl + l]);
@@ -766,6 +759,34 @@ pub fn route_correction_levels<const N: usize>(
                 div[node * nl + s + 1] -= v * c / mass[node];
             }
         }
+    }
+}
+
+/// The split form's flux of a pair of nodes `i`, `j` on one GLL line of an
+/// element, on one level, as [`advective_divergence_levels`] takes it
+/// (`averaged`: in the averaged metric form): `(dr, ds)` the entries
+/// `D_r[i][j]`, `D_s[i][j]`, `metric` the nodes' `(J∇r, J∇s)`
+/// ([`GeometricFactors2D::contravariant`]), `q` their layer transports
+/// `(H_z u, H_z v)`. Times `w_i = m_i / J_i` it is the volume the pair moves
+/// from `i` to `j` ([`route_correction_levels`], and the device's kernels of
+/// the routes, `gpu/src/three_d.rs`: one expression, so the same bits).
+#[inline]
+pub fn pair_flux(
+    averaged: bool,
+    (dr, ds): (f64, f64),
+    [(ar_i, as_i), (ar_j, as_j)]: [((f64, f64), (f64, f64)); 2],
+    [(hu_i, hv_i), (hu_j, hv_j)]: [(f64, f64); 2],
+) -> f64 {
+    if averaged {
+        // 2{{Ja}}·{{q}} = ½(Ja_i + Ja_j)·(q_i + q_j)
+        let (qx, qy) = (hu_i + hu_j, hv_i + hv_j);
+        let (rx, ry) = (ar_i.0 + ar_j.0, ar_i.1 + ar_j.1);
+        let (sx, sy) = (as_i.0 + as_j.0, as_i.1 + as_j.1);
+        0.5 * (dr * (rx * qx + ry * qy) + ds * (sx * qx + sy * qy))
+    } else {
+        // fr_i + fr_j with fr = J∇r·q at each node
+        dr * (ar_i.0 * hu_i + ar_i.1 * hv_i + ar_j.0 * hu_j + ar_j.1 * hv_j)
+            + ds * (as_i.0 * hu_i + as_i.1 * hv_i + as_j.0 * hu_j + as_j.1 * hv_j)
     }
 }
 
@@ -966,10 +987,11 @@ pub struct LayerTransport {
     /// layers' volumes and `Ω` are the same either way.
     pub equal_heights: bool,
     /// With [`Self::equal_heights`], the heights of the layer centres at
-    /// the last [`Self::compute`] (`[element][node][level]`) and the beds
-    /// (`[element][node]`); empty without.
+    /// the last [`Self::compute`] (`[element][node][level]`) and where each
+    /// column holds water, from its bed to its surface (`[element][node]`);
+    /// empty without.
     pub heights: Vec<f64>,
-    pub beds: Vec<f64>,
+    pub water: Vec<Water>,
     /// A column that is not thin exchanges water with a thin column beside
     /// it (through their subcell interface) at the thin column's heights:
     /// its layers carry the interface's flux where the interface is open,
@@ -1041,7 +1063,7 @@ impl LayerTransport {
             metric: MetricForm::default(),
             equal_heights: false,
             heights: Vec::new(),
-            beds: Vec::new(),
+            water: Vec::new(),
             thin_at_heights: false,
             shore_routes: false,
             net_vertical_flux: false,
@@ -1131,7 +1153,7 @@ impl LayerTransport {
             neighbourhood,
             equal_heights,
             heights,
-            beds,
+            water,
             thin_at_heights,
             ..
         } = self;
@@ -1141,11 +1163,11 @@ impl LayerTransport {
         if *equal_heights {
             let sigma_rho = sigma.sigma_rho();
             heights.resize(state.n_elements * nn * nl, 0.0);
-            beds.resize(state.n_elements * nn, 0.0);
+            water.resize(state.n_elements * nn, Water::default());
             for k in elements.iter() {
                 for flat in k * nn..(k + 1) * nn {
                     let (eta, bed) = (state.eta.data[flat], bathymetry.data[flat]);
-                    beds[flat] = bed;
+                    water[flat] = Water { bed, surface: eta };
                     for (z, &s) in heights[flat * nl..(flat + 1) * nl]
                         .iter_mut()
                         .zip(sigma_rho)
@@ -1676,8 +1698,8 @@ impl LayerTransport {
             } else {
                 &[]
             },
-            beds: if self.equal_heights {
-                &self.beds[block_of(&self.beds, k, n_elements)]
+            water: if self.equal_heights {
+                &self.water[block_of(&self.water, k, n_elements)]
             } else {
                 &[]
             },
@@ -3146,9 +3168,9 @@ struct ElementTransport<'a> {
     inverse_pairs: &'a [f64],
     metric: MetricForm,
     /// With [`LayerTransport::equal_heights`] (else empty): the heights of
-    /// the layer centres, `[node][level]`, and the beds, `[node]`
+    /// the layer centres, `[node][level]`, and the columns' water, `[node]`
     heights: &'a [f64],
-    beds: &'a [f64],
+    water: &'a [Water],
     /// [`LayerTransport::thin_at_heights`]
     thin_at_heights: bool,
     /// [`LayerTransport::shore_routes`], where the transport has the
@@ -3247,7 +3269,7 @@ impl WCellBlock {
             metric: element.metric,
             // The w-cells are not routed
             heights: &[],
-            beds: &[],
+            water: &[],
             thin_at_heights: element.thin_at_heights,
             shore_routes: false,
             net_vertical_flux: false,
@@ -3294,7 +3316,7 @@ enum InterfaceValue {
 /// over the height (`sigma_w`: the σ-surfaces, bed first). All of it in the
 /// top layer where the height is round-off or less.
 #[inline]
-fn open_height_share(sigma_w: &[f64], l: usize, fraction: f64) -> f64 {
+pub fn open_height_share(sigma_w: &[f64], l: usize, fraction: f64) -> f64 {
     // (a NaN is no height either)
     if fraction.is_nan() || fraction <= 1e-12 {
         return if l + 2 == sigma_w.len() { 1.0 } else { 0.0 };
@@ -3450,7 +3472,7 @@ fn shore_route_correction<const N: usize>(
 
 /// [`shore_route_correction`] for the fluxes `fluxes` through the
 /// element's subcell interfaces (`[interface][level]`) and its thin
-/// columns `thin` (`[node]`), with the heights and beds of `transport`.
+/// columns `thin` (`[node]`), with the heights and waters of `transport`.
 #[allow(clippy::too_many_arguments)]
 fn shore_routes_of<const N: usize>(
     ops: &DGOperators2D,
@@ -3490,13 +3512,13 @@ fn shore_routes_of<const N: usize>(
                     level_row(transport.heights, ia, nl),
                     level_row(transport.heights, ib, nl),
                 );
-                let (bed_a, bed_b) = (transport.beds[ia], transport.beds[ib]);
+                let (water_a, water_b) = (transport.water[ia], transport.water[ib]);
                 let mut cursors = [0; 2];
                 for (l, &flux) in fluxes.iter().enumerate() {
                     if flux == 0.0 {
                         continue;
                     }
-                    let r = route_from(l, z_a, bed_a, z_b, bed_b, &mut cursors);
+                    let r = route_from(l, z_a, water_a, z_b, water_b, &mut cursors);
                     for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
                         let (at_a, at_b) = (
                             &field[(k * nn + ia) * nl..][..nl],
@@ -3620,7 +3642,7 @@ fn element_climbs(
             element.hu,
             element.hv,
             element.heights,
-            element.beds,
+            element.water,
             [],
             [],
             up,
@@ -3858,7 +3880,7 @@ impl LayerContext<'_> {
                 transport.hu,
                 transport.hv,
                 transport.heights,
-                transport.beds,
+                transport.water,
                 fields.map(|field| &field[block.clone()]),
                 [(); N].map(|()| divs.next().expect("a divergence block per field")),
                 climbs,

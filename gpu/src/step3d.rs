@@ -15,7 +15,11 @@
 //! levels, each side assigning the levels of its own state before every
 //! step as `Simulation3D` does). The walled beach (films, dry and thin
 //! columns, merged cells) starts with no turbulence, as a case does, so the
-//! first step allocates it.
+//! first step allocates it. With the pairs at equal heights (TODO P1.3:
+//! the routes of the force, the tracers and the reference's advection,
+//! their climbs in the tracers' vertical scheme or at central values) the
+//! same steps, global and local, and the step's bound with the climbs'
+//! rates and the routes' own frequency.
 //!
 //! The mutants give the device's side another input than the CPU's: a term
 //! left out of its physics, or another integrator.
@@ -31,8 +35,9 @@ use dgcom::physics::{
     SeaSurface, SurfaceFluxFields, SurfaceFluxes3D, TimeStepLimit, TimeStepLimits,
 };
 use dgcom::simulation::{NonFinite, RunModel3D, non_finite_field};
+use dgcom::solver::rhs::{PressureGradientForm, ShorePairing};
 use dgcom::solver::state::Solution3D;
-use dgcom::solver::{TracerLimiter3DConfig, TracerLimiterType3D};
+use dgcom::solver::{SubcellReconstruction, TracerLimiter3DConfig, TracerLimiterType3D};
 use dgcom::time::{ModeSplitIntegrator, ModeSplitPhysics, SplitModel, SplitWork, SspScheme};
 
 use crate::forcing3d::{cages, coriolis, wind};
@@ -69,6 +74,25 @@ pub(crate) struct Terms {
     pub(crate) flux_sst: bool,
     /// The shear's viscosity once per step (`with_viscosity_once_per_step`)
     pub(crate) viscosity_once: bool,
+    /// The pairs at equal heights (`PressureGradientForm::EqualHeights`),
+    /// their routes' climbs in the tracers' vertical scheme
+    /// (`with_net_vertical_flux`) or at central values; `None`: the σ-pairs
+    pub(crate) routes: Option<bool>,
+    /// The barotropic pass's mass flux with the head of the slow state's
+    /// pressures (`with_mass_flux_head`)
+    pub(crate) head: bool,
+    /// A thin column's interfaces at equal heights
+    /// (`with_thin_interfaces_at_heights`)
+    pub(crate) thin_at_heights: bool,
+    /// The limiter's columns at equal heights (`with_limiter_at_heights`)
+    pub(crate) limiter_at_heights: bool,
+    /// With the routes, their climbs in the vertical scheme: a shore
+    /// element's own interfaces along them too (`with_shore_routes`)
+    pub(crate) shore_routes: bool,
+    /// The first-order shore flux (`with_first_order_shore_flux`): the 2D
+    /// kernel's subcells reconstruct the bed alone, and the shore elements'
+    /// depth-mean force and bound take the interfaces' depths
+    pub(crate) shore_flux: bool,
 }
 
 impl Terms {
@@ -84,6 +108,12 @@ impl Terms {
         fluxes: Some(JerlovWater::III),
         flux_sst: true,
         viscosity_once: false,
+        routes: None,
+        head: false,
+        thin_at_heights: false,
+        limiter_at_heights: false,
+        shore_routes: false,
+        shore_flux: false,
     };
 }
 
@@ -157,6 +187,9 @@ pub(crate) fn physics_with(
     if let Some(profile) = &fx.profile {
         limiter = limiter.with_reference_profile(profile.clone());
     }
+    if terms.limiter_at_heights {
+        limiter = limiter.with_columns_at_heights(true);
+    }
     if !terms.limiter {
         limiter = TracerLimiter3DConfig::none();
     }
@@ -199,6 +232,23 @@ pub(crate) fn physics_with(
     }
     if terms.viscosity_once {
         physics = physics.with_viscosity_once_per_step();
+    }
+    if let Some(net) = terms.routes {
+        physics = physics
+            .with_pressure_gradient(PressureGradientForm::EqualHeights)
+            .with_net_vertical_flux(net);
+    }
+    if terms.head {
+        physics = physics.with_mass_flux_head(true);
+    }
+    if terms.thin_at_heights {
+        physics = physics.with_thin_interfaces_at_heights(true);
+    }
+    if terms.shore_routes {
+        physics = physics.with_shore_routes(true);
+    }
+    if terms.shore_flux {
+        physics = physics.with_first_order_shore_flux(true);
     }
     physics.boundaries = fx.boundaries.clone();
     match &fx.profile {
@@ -440,7 +490,100 @@ fn gate(
         let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
         same &= report_mutant("the viscosity at every stage", &cpu, &mutant);
     }
+    if let Some(net) = base.routes {
+        let others = [
+            ("the pairs along the σ-levels, not at equal heights", None),
+            (
+                if net {
+                    "the climbs at central values, not in the vertical scheme"
+                } else {
+                    "the climbs in the vertical scheme, not at central values"
+                },
+                Some(!net),
+            ),
+        ];
+        for (what, routes) in others {
+            let mutant = self::physics(&fx, Terms { routes, ..base });
+            let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+            same &= report_mutant(what, &cpu, &mutant);
+        }
+    }
+    if base.head {
+        let mutant = self::physics(
+            &fx,
+            Terms {
+                head: false,
+                ..base
+            },
+        );
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        same &= report_mutant("the mass flux without its head", &cpu, &mutant);
+    }
+    if base.thin_at_heights {
+        let mutant = self::physics(
+            &fx,
+            Terms {
+                thin_at_heights: false,
+                ..base
+            },
+        );
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        let what = "a thin column's interfaces along the σ-levels, not at equal heights";
+        same &= report_mutant(what, &cpu, &mutant);
+    }
+    if base.limiter_at_heights {
+        let mutant = self::physics(
+            &fx,
+            Terms {
+                limiter_at_heights: false,
+                ..base
+            },
+        );
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        let what = "the limiter's columns along the layers, not at equal heights";
+        same &= report_mutant(what, &cpu, &mutant);
+    }
+    if base.shore_routes {
+        let mutant = self::physics(
+            &fx,
+            Terms {
+                shore_routes: false,
+                ..base
+            },
+        );
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        let what = "the shore elements' own interfaces along the σ-levels, not along their routes";
+        same &= report_mutant(what, &cpu, &mutant);
+    }
+    if base.shore_flux {
+        let mutant = self::physics(
+            &fx,
+            Terms {
+                shore_flux: false,
+                ..base
+            },
+        );
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        let what = "the subcells' reconstruction of the state and the columns' own depths, \
+                    not the first-order shore flux";
+        same &= report_mutant(what, &cpu, &mutant);
+        // The 2D kernel's half of it alone: the force and the bound keep
+        // the interfaces' depths
+        let mut mutant = self::physics(&fx, base);
+        mutant.swe_physics.subcell_reconstruction = SubcellReconstruction::State;
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        let what = "the subcells' reconstruction of the state under the interfaces' depths";
+        same &= report_mutant(what, &cpu, &mutant);
+        // ... and the 3D kernels' half alone
+        let mut mutant = self::physics(&fx, base);
+        mutant.shore_pairing = ShorePairing::ColumnTransports;
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        let what = "the columns' own depths in the shore elements' force over the bed-alone \
+                    subcells";
+        same &= report_mutant(what, &cpu, &mutant);
+    }
     if !mutants {
+        println!("    {}", gate::verdict(label, same));
         return Ok(same);
     }
     let terms: [(&str, Terms); 11] = [
@@ -621,10 +764,13 @@ fn bounds_agree(
     // frequencies measured for them
     let mut steps = (0, 0, 0);
     for (n, state) in states.iter().enumerate() {
-        // The state's `w` comes with the work (`new_work`: the host's)
+        // The state's `w` comes with the work (`new_work`: the host's), the
+        // climbs' rates from the state on both sides (the CPU keeps its last
+        // step's: `Hydrostatic3D::net_vertical_rates_at`)
         model.start_from(state);
         let s = State3D::upload(gpu, state)?;
         let mut work = model.new_work(&s);
+        physics.forget_net_vertical_rates();
         for cfl in [CFL, 100.0 * CFL] {
             let scheme = SspScheme::Rk43;
             let cpu = physics.time_step_limits(state, cfl, scheme);
@@ -672,9 +818,13 @@ fn bounds_agree(
 /// The bound's gate on one fixture: the start and the CPU's states after
 /// each of the steps, and the mutants (the device's side with another
 /// input); whether all agree to the bit and every mutant is caught.
-fn bound_gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn Error>> {
+fn bound_gate(
+    gpu: &Arc<Gpu>,
+    label: &str,
+    shape: Shape,
+    base: Terms,
+) -> Result<bool, Box<dyn Error>> {
     let fx = Fixture::new(shape);
-    let base = Terms::CASE_RUNNER;
     let physics = physics(&fx, base);
     let mut state = start_state(&fx);
     state.tke.clear();
@@ -702,7 +852,7 @@ fn bound_gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn
     // The mutants: another input on the device's side
     let mut thicker = self::physics(&fx, base);
     thicker.min_column_depth *= 1.5;
-    let mutants: [(&str, Physics); 3] = [
+    let mut mutants: Vec<(&str, Physics)> = vec![
         (
             "no reference",
             self::physics(
@@ -725,6 +875,53 @@ fn bound_gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn
         ),
         ("thin columns to 1.5× the depth", thicker),
     ];
+    if let Some(net) = base.routes {
+        // (the routes' own frequency, and the climbs' rates)
+        mutants.push((
+            "the pairs along the σ-levels, not at equal heights",
+            self::physics(
+                &fx,
+                Terms {
+                    routes: None,
+                    ..base
+                },
+            ),
+        ));
+        if net {
+            mutants.push((
+                "the climbs at central values, not in the vertical scheme",
+                self::physics(
+                    &fx,
+                    Terms {
+                        routes: Some(false),
+                        ..base
+                    },
+                ),
+            ));
+        }
+    }
+    if base.shore_routes {
+        // (the rates of the shore elements' climbs)
+        mutants.push((
+            "the shore elements' own interfaces along the σ-levels, not along their routes",
+            self::physics(
+                &fx,
+                Terms {
+                    shore_routes: false,
+                    ..base
+                },
+            ),
+        ));
+    }
+    if base.shore_flux {
+        // (the shore elements' bound with each column's own depth)
+        let mut columns = self::physics(&fx, base);
+        columns.shore_pairing = ShorePairing::ColumnTransports;
+        mutants.push((
+            "the columns' own depths in the shore elements' bound, not the interfaces'",
+            columns,
+        ));
+    }
     for (what, mutant) in mutants {
         // (Bit for bit a bound that agrees is one not caught; within a
         // tolerance it may differ under it, which the other build judges)
@@ -733,12 +930,19 @@ fn bound_gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn
         println!("    mutant {what}{verdict}");
         same &= caught;
     }
-    // `w` at rest on the device's side
+    // Another `w` on the device's side: at rest, or (with the routes'
+    // climbs in the vertical scheme, whose rate holds Ω's and binds over
+    // w's on a beach's slopes: a `w` at rest then changes no bound) a
+    // hundredfold
+    let (what, factor) = match base.routes {
+        Some(true) => ("w a hundredfold", 100.0),
+        _ => ("w at rest", 0.0),
+    };
     let rest: Vec<Solution3D> = states
         .iter()
         .map(|s| {
             let mut s = s.clone();
-            s.w.iter_mut().for_each(|w| *w = 0.0);
+            s.w.iter_mut().for_each(|w| *w *= factor);
             s
         })
         .collect();
@@ -748,12 +952,13 @@ fn bound_gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn
         model.start_from(at_rest);
         let s = State3D::upload(gpu, state)?;
         let mut work = model.new_work(&s);
+        physics.forget_net_vertical_rates();
         let cpu = physics.time_step_limits(state, CFL, SspScheme::Rk43);
         let (limits, _) = model.time_step_limits(&s, &mut work, CFL, SspScheme::Rk43);
         agree &= same_limits(label, &cpu, &limits, false);
     }
     let (caught, verdict) = gate::mutant(!agree, !gate::exact());
-    println!("    mutant w at rest{verdict}");
+    println!("    mutant {what}{verdict}");
     same &= caught;
     Ok(same)
 }
@@ -832,10 +1037,17 @@ fn non_finite_gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Bo
     Ok(same)
 }
 
-/// Whole steps of the case runner's model on `fx`, after one untimed step
-/// on each side: the CPU's 24 threads against the device.
-fn time(gpu: &Arc<Gpu>, fx: &Fixture, steps: usize) -> Result<(), Box<dyn Error>> {
-    let physics = physics(fx, Terms::CASE_RUNNER);
+/// Whole steps of the case runner's model on `fx` with `terms` (`what`
+/// names them in the line), after one untimed step on each side: the CPU's
+/// 24 threads against the device.
+fn time(
+    gpu: &Arc<Gpu>,
+    fx: &Fixture,
+    terms: Terms,
+    what: &str,
+    steps: usize,
+) -> Result<(), Box<dyn Error>> {
+    let physics = physics(fx, terms);
     let mut start = start_state(fx);
     start.tke.clear();
     start.gls.clear();
@@ -873,7 +1085,7 @@ fn time(gpu: &Arc<Gpu>, fx: &Fixture, steps: usize) -> Result<(), Box<dyn Error>
     }
     let (cpu_ms, gpu_ms) = (1e3 * cpu_time / steps as f64, 1e3 * gpu_time / steps as f64);
     println!(
-        "timing, the whole 3D step: {} elements × {} levels, steps of {dt:.1} s with \
+        "timing, the whole 3D step{what}: {} elements × {} levels, steps of {dt:.1} s with \
          {substeps} barotropic substeps: {cpu_ms:.0} ms a step on the CPU's threads, \
          {gpu_ms:.0} ms on the GPU ({:.1}×)",
         fx.n_elements(),
@@ -888,8 +1100,13 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     // Four whole steps. Within a tolerance the first is judged: contraction
     // moves 0.4 % of T's values by more than 1e-9 in it (a merged cell more
     // or fewer), and from the second step on that cell's pass differs at
-    // every node, as a mutant's does
-    gate::start("step3d", Bar::within(1e-6).with_outliers(0.02));
+    // every node, as a mutant's does. The share is twice the most measured
+    // (2026-12-11, by more than 1e-6: up to 0.74 % of T's values in the
+    // fixtures without the first-order shore flux, 0.72 to 2.01 % with it,
+    // all but a few of them in thin columns, whose T is a ratio of two small
+    // numbers that the bed-alone subcells' contracted `b + slope·dx` moves:
+    // `notes/gpu.md`)
+    gate::start("step3d", Bar::within(1e-6).with_outliers(0.04));
     gate::scope(Some("step 0"));
     let base = Terms::CASE_RUNNER;
     let run = Run::CASE_RUNNER;
@@ -939,21 +1156,220 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         local(3),
         false,
     )?;
+    // The pairs at equal heights (TODO P1.3), their climbs in the tracers'
+    // vertical scheme and at central values
+    let routed = |net| Terms {
+        routes: Some(net),
+        ..base
+    };
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, at equal heights",
+        jittered,
+        routed(true),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, at equal heights, central climbs",
+        Shape::BEACH,
+        routed(false),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, at equal heights, local 3D steps",
+        jittered,
+        routed(true),
+        local(2),
+        false,
+    )?;
+    // The barotropic pass's mass flux with the head of the slow state's
+    // pressures, along the σ-levels and at equal heights
+    let headed = |routes| Terms {
+        head: true,
+        routes,
+        ..base
+    };
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, the mass flux's head",
+        jittered,
+        headed(None),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, at equal heights, the mass flux's head, local 3D steps",
+        Shape::BEACH,
+        headed(Some(true)),
+        local(2),
+        false,
+    )?;
+    // A thin column's interfaces at equal heights, along the σ-levels and
+    // with the rest of the scheme at equal heights that the device runs
+    let thin = |routes, head| Terms {
+        thin_at_heights: true,
+        head,
+        routes,
+        ..base
+    };
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, thin interfaces at equal heights",
+        jittered,
+        thin(None, false),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, thin interfaces and pairs at equal heights, the mass flux's head, local 3D steps",
+        Shape::BEACH,
+        thin(Some(true), true),
+        local(2),
+        false,
+    )?;
+    // The limiter's columns at equal heights, alone and with the rest of the
+    // scheme at equal heights that the device runs
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, the limiter at equal heights",
+        jittered,
+        Terms {
+            limiter_at_heights: true,
+            ..base
+        },
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, the scheme at equal heights but for the shore routes, local 3D steps",
+        Shape::BEACH,
+        Terms {
+            limiter_at_heights: true,
+            ..thin(Some(true), true)
+        },
+        local(2),
+        false,
+    )?;
+    // The routes on the shore elements' own interfaces: with the pairs' alone,
+    // and the scheme at equal heights whole (`with_equal_heights`), on
+    // global and on local 3D steps
+    let shore = |terms: Terms| Terms {
+        shore_routes: true,
+        ..terms
+    };
+    let equal_heights = shore(Terms {
+        limiter_at_heights: true,
+        ..thin(Some(true), true)
+    });
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, at equal heights, the shore routes",
+        jittered,
+        shore(routed(true)),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, the scheme at equal heights",
+        jittered,
+        equal_heights,
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, the scheme at equal heights, local 3D steps",
+        Shape::BEACH,
+        equal_heights,
+        local(2),
+        false,
+    )?;
+    // The first-order shore flux (`with_first_order_shore_flux`): alone on
+    // global and on local 3D steps, and under the scheme at equal heights,
+    // as the checks on a bed that is not smoothed take the two
+    // (`debug_3d=shore1,heights`)
+    let shore_flux = |terms: Terms| Terms {
+        shore_flux: true,
+        ..terms
+    };
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, the first-order shore flux",
+        jittered,
+        shore_flux(base),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, the first-order shore flux, local 3D steps",
+        Shape::BEACH,
+        shore_flux(base),
+        local(2),
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, the scheme at equal heights, the first-order shore flux",
+        jittered,
+        shore_flux(equal_heights),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, the scheme at equal heights, the first-order shore flux, local 3D steps",
+        Shape::BEACH,
+        shore_flux(equal_heights),
+        local(2),
+        false,
+    )?;
     // One state's bound and its blow-up check: a single evaluation's bar
     gate::set(Bar::MIRRORED);
     gate::scope(None);
     println!("3D blow-up check: the device's against non_finite_field");
     same &= non_finite_gate(gpu, "beach", Shape::BEACH)?;
     println!("3D step's bound: the device's against Hydrostatic3D::time_step_limits");
-    same &= bound_gate(gpu, "beach", Shape::BEACH)?;
+    same &= bound_gate(gpu, "beach", Shape::BEACH, base)?;
+    same &= bound_gate(gpu, "beach, jittered and stretched", jittered, base)?;
+    same &= bound_gate(gpu, "beach, at equal heights", Shape::BEACH, routed(true))?;
     same &= bound_gate(
         gpu,
-        "beach, jittered and stretched",
-        Shape {
-            jitter: 0.2,
-            stretched: true,
-            ..Shape::BEACH
-        },
+        "beach, jittered and stretched, at equal heights",
+        jittered,
+        routed(true),
+    )?;
+    same &= bound_gate(
+        gpu,
+        "beach, jittered and stretched, at equal heights, the shore routes",
+        jittered,
+        shore(routed(true)),
+    )?;
+    same &= bound_gate(
+        gpu,
+        "beach, the scheme at equal heights",
+        Shape::BEACH,
+        equal_heights,
+    )?;
+    same &= bound_gate(
+        gpu,
+        "beach, jittered and stretched, the first-order shore flux",
+        jittered,
+        shore_flux(base),
+    )?;
+    same &= bound_gate(
+        gpu,
+        "beach, the scheme at equal heights, the first-order shore flux",
+        Shape::BEACH,
+        shore_flux(equal_heights),
     )?;
     // 48,000 elements by default: the model takes ≈ 136 kB an element
     // (6.5 GB at 48,000), and a card that cannot hold it pages to the
@@ -972,7 +1388,28 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         stretched: true,
         ..Shape::BEACH
     });
-    time(gpu, &large, 3)?;
+    time(gpu, &large, Terms::CASE_RUNNER, "", 3)?;
+    time(
+        gpu,
+        &large,
+        equal_heights,
+        ", the scheme at equal heights",
+        3,
+    )?;
+    time(
+        gpu,
+        &large,
+        shore_flux(Terms::CASE_RUNNER),
+        ", the first-order shore flux",
+        3,
+    )?;
+    time(
+        gpu,
+        &large,
+        shore_flux(equal_heights),
+        ", the scheme at equal heights with the first-order shore flux",
+        3,
+    )?;
     if !same {
         return Err("the 3D steps differ, or a mutant went uncaught".into());
     }

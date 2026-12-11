@@ -204,14 +204,7 @@ pub fn interface_depths(
     out: &mut [[f64; 2]],
 ) {
     let (n1, nn) = (ops.n_1d, ops.n_nodes);
-    let (w, xi) = (&ops.weights_1d, &ops.nodes_1d);
-    let side = |flat: usize| SWESide2D {
-        h: eta[flat] - bed[flat],
-        u: 0.0,
-        v: 0.0,
-        b: bed[flat],
-    };
-    let mut faces = [(SWESide2D::default(), SWESide2D::default()); 16];
+    let mut nodes = [SWESide2D::default(); MAX_LINE];
     for dir in 0..2 {
         for line in 0..n1 {
             // Line ends on faces 3/1 (r-lines) and 0/2 (s-lines); faces 2
@@ -222,46 +215,96 @@ pub fn interface_depths(
             } else {
                 [(0, fwd), (2, rev)]
             }
-            .map(|(face, fi)| outer_neighbour(mesh, ops, geom, k, face, fi));
-            let node = |a: usize| k * nn + line_node(n1, dir, line, a);
-            let mut x_left = -1.0;
-            for a in 0..n1 {
-                let q = side(node(a));
-                let x_right = x_left + w[a];
-                let left = if a > 0 {
-                    Some((side(node(a - 1)), xi[a - 1]))
-                } else {
-                    ends[0].map(|(flat, d)| (side(flat), -1.0 - d))
-                };
-                let right = if a + 1 < n1 {
-                    Some((side(node(a + 1)), xi[a + 1]))
-                } else {
-                    ends[1].map(|(flat, d)| (side(flat), 1.0 + d))
-                };
-                faces[a] = match (left, right) {
-                    (Some((l, x_l)), Some((r, x_r))) => {
-                        reconstruct_subcell_bed([l, q, r], [x_l, xi[a], x_r], (x_left, x_right))
-                    }
-                    _ => (q, q),
-                };
-                x_left = x_right;
+            .map(|(face, fi)| {
+                outer_neighbour(mesh, ops, geom, k, face, fi)
+                    .map(|(flat, distance)| (side_at_rest(eta, bed, flat), distance))
+            });
+            for (a, node) in nodes[..n1].iter_mut().enumerate() {
+                *node = side_at_rest(eta, bed, k * nn + line_node(n1, dir, line, a));
             }
-            for a in 0..n1 - 1 {
-                let (q_a, q_b) = (faces[a].1, faces[a + 1].0);
-                let b_face = q_a.b.max(q_b.b);
-                let star = |q: SWESide2D| (q.h + q.b - b_face).max(0.0);
-                let (h_a, h_b) = (star(q_a), star(q_b));
-                let closed = h_a <= h_min && h_b <= h_min;
-                let carried = |q: SWESide2D, h_star: f64| {
-                    if closed || q.h <= h_min || h_star <= h_min {
-                        0.0
-                    } else {
-                        h_star
-                    }
-                };
-                out[subcell_slot(n1, dir, line, a)] = [carried(q_a, h_a), carried(q_b, h_b)];
-            }
+            let first = subcell_slot(n1, dir, line, 0);
+            line_interface_depths(
+                &ops.weights_1d,
+                &ops.nodes_1d,
+                &nodes[..n1],
+                ends,
+                h_min,
+                &mut out[first..first + n1 - 1],
+            );
         }
+    }
+}
+
+/// Most nodes of a GLL line in [`line_interface_depths`]'s stack buffer.
+const MAX_LINE: usize = 16;
+
+/// The column `flat` at rest as the 2D kernel's subcells read it: its depth
+/// under the free surface `eta` over the bed `bed`, no velocity.
+#[inline]
+pub fn side_at_rest(eta: &[f64], bed: &[f64], flat: usize) -> SWESide2D {
+    SWESide2D {
+        h: eta[flat] - bed[flat],
+        u: 0.0,
+        v: 0.0,
+        b: bed[flat],
+    }
+}
+
+/// [`interface_depths`] of one GLL line: `out[a] = [h*_a, h*_b]` for the
+/// interface between its nodes `a` and `a + 1`, from the line's nodes at
+/// rest `nodes` ([`side_at_rest`]; `w.len()` of them, on the GLL nodes `xi`
+/// with the weights `w`) and its end subcells' outer slope neighbours
+/// `ends` (the neighbour element's first node on the line and its distance
+/// from the face, [`outer_neighbour`]; `None` at a boundary, where the end
+/// subcell is flat). A device's kernel calls it too: the depths of a line
+/// are the same bits everywhere.
+#[inline]
+pub fn line_interface_depths(
+    w: &[f64],
+    xi: &[f64],
+    nodes: &[SWESide2D],
+    ends: [Option<(SWESide2D, f64)>; 2],
+    h_min: f64,
+    out: &mut [[f64; 2]],
+) {
+    let n1 = w.len();
+    let mut faces = [(SWESide2D::default(), SWESide2D::default()); MAX_LINE];
+    let mut x_left = -1.0;
+    for a in 0..n1 {
+        let q = nodes[a];
+        let x_right = x_left + w[a];
+        let left = if a > 0 {
+            Some((nodes[a - 1], xi[a - 1]))
+        } else {
+            ends[0].map(|(side, d)| (side, -1.0 - d))
+        };
+        let right = if a + 1 < n1 {
+            Some((nodes[a + 1], xi[a + 1]))
+        } else {
+            ends[1].map(|(side, d)| (side, 1.0 + d))
+        };
+        faces[a] = match (left, right) {
+            (Some((l, x_l)), Some((r, x_r))) => {
+                reconstruct_subcell_bed([l, q, r], [x_l, xi[a], x_r], (x_left, x_right))
+            }
+            _ => (q, q),
+        };
+        x_left = x_right;
+    }
+    for a in 0..n1 - 1 {
+        let (q_a, q_b) = (faces[a].1, faces[a + 1].0);
+        let b_face = q_a.b.max(q_b.b);
+        let star = |q: SWESide2D| (q.h + q.b - b_face).max(0.0);
+        let (h_a, h_b) = (star(q_a), star(q_b));
+        let closed = h_a <= h_min && h_b <= h_min;
+        let carried = |q: SWESide2D, h_star: f64| {
+            if closed || q.h <= h_min || h_star <= h_min {
+                0.0
+            } else {
+                h_star
+            }
+        };
+        out[a] = [carried(q_a, h_a), carried(q_b, h_b)];
     }
 }
 

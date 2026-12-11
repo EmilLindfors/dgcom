@@ -11,20 +11,24 @@
 //! ends; about a reference profile (evenly spaced and linear, cubic,
 //! unevenly spaced), without one (the anomaly about ρ₀ as a monotone
 //! Hermite cubic), with a balanced reference state; in both metric forms;
-//! f- and β-planes; a constant viscosity and Smagorinsky's. Mutants it must
-//! catch, and timed at Chiloé's size (96,000 P2 elements × 20 levels).
+//! f- and β-planes; a constant viscosity and Smagorinsky's; the pairs at
+//! equal heights (the routes, `PressureGradientForm::EqualHeights`) on the
+//! wet fixtures and the beach. Mutants it must catch, and timed at Chiloé's
+//! size (96,000 P2 elements × 20 levels).
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use cuda_core::DeviceBuffer;
+use dgcom::equations::ShallowWater2D;
 use dgcom::physics::{EquationOfState, LinearEOS};
 use dgcom::solver::Blocks;
+use dgcom::solver::rhs::subcells::{interface_depths, line_node, subcell_slot};
 use dgcom::solver::rhs::{
     BalancedReference, Boundaries3D, Exterior3D, ExtrapolationTracerBC3D, HorizontalViscosity3D,
-    MetricForm, MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig,
-    UNBOUNDED, VerticalAdvection, ViscosityScratch3D, apply_horizontal_viscosity_3d,
-    compute_momentum_rhs_3d,
+    MassFluxHead, MetricForm, MomentumAdvectionForm, PressureGradientForm, ReferenceFields,
+    Rhs3DConfig, ShorePairing, UNBOUNDED, VerticalAdvection, ViscosityScratch3D,
+    apply_horizontal_viscosity_3d, compute_momentum_rhs_3d,
 };
 use dgcom::solver::state::Solution3D;
 use dgcom::source::CoriolisSource2D;
@@ -32,7 +36,7 @@ use dgcom::source::CoriolisSource2D;
 use crate::baroclinic::Baroclinic3D;
 use crate::gate::{self, Bar};
 use crate::listed::On;
-use crate::swe2d::{Gpu, NN, ORDER};
+use crate::swe2d::{Gpu, Heads, N1, NN, ORDER};
 use crate::three_d::Statics3D;
 use crate::transport3d::{Fixture, G, LEVELS, RHO0, Shape, agreement, report, report_reference};
 use crate::viscosity::Viscosity3D;
@@ -55,9 +59,37 @@ struct Case {
     beta: f64,
     balanced: bool,
     viscosity: HorizontalViscosity3D,
+    /// The pairs at equal heights (`PressureGradientForm::EqualHeights`),
+    /// else along the σ-levels
+    routes: bool,
+    /// With the routes: a shore element's own interfaces along them too
+    /// (`ReferenceFields::shore_routes`)
+    shore: bool,
+    /// The shore elements' depth-mean force with the depths the 2D kernel
+    /// leaves at their interfaces (`ShorePairing::InterfaceDepths`, the
+    /// first-order shore flux), else with the columns' own
+    depths: bool,
 }
 
 impl Case {
+    fn form(&self) -> PressureGradientForm {
+        if self.routes {
+            PressureGradientForm::EqualHeights
+        } else {
+            PressureGradientForm::SigmaPairs
+        }
+    }
+
+    fn pairing(&self) -> ShorePairing {
+        if self.depths {
+            ShorePairing::InterfaceDepths {
+                h_min: ShallowWater2D::new(G).h_min.meters(),
+            }
+        } else {
+            ShorePairing::ColumnTransports
+        }
+    }
+
     fn coriolis(&self) -> CoriolisSource2D {
         if self.beta == 0.0 {
             CoriolisSource2D::f_plane(1.3e-4)
@@ -87,14 +119,37 @@ fn balanced(fx: &Fixture, metric: MetricForm) -> BalancedReference {
 }
 
 /// The CPU's `compute_momentum_rhs_3d` of `state` (`fields` its reference
-/// at its levels): the velocity tendencies.
+/// at its levels), the pairs' pressures differenced in `form`: the velocity
+/// tendencies.
+#[allow(clippy::too_many_arguments)]
 fn cpu_momentum(
     fx: &Fixture,
     state: &Solution3D,
     fields: Option<&ReferenceFields>,
     metric: MetricForm,
+    form: PressureGradientForm,
     coriolis: &CoriolisSource2D,
     balanced: Option<&BalancedReference>,
+    rhs: &mut Solution3D,
+) {
+    let head = None;
+    cpu_momentum_headed(
+        fx, state, fields, metric, form, coriolis, balanced, head, rhs,
+    );
+}
+
+/// [`cpu_momentum`], which also writes the head of the barotropic pass's
+/// mass flux into `head` (a step's slow state).
+#[allow(clippy::too_many_arguments)]
+fn cpu_momentum_headed(
+    fx: &Fixture,
+    state: &Solution3D,
+    fields: Option<&ReferenceFields>,
+    metric: MetricForm,
+    form: PressureGradientForm,
+    coriolis: &CoriolisSource2D,
+    balanced: Option<&BalancedReference>,
+    head: Option<&MassFluxHead>,
     rhs: &mut Solution3D,
 ) {
     let bc = ExtrapolationTracerBC3D;
@@ -116,10 +171,10 @@ fn cpu_momentum(
         vertical_advection: VerticalAdvection::LimitedAkima,
         momentum_advection_form: MomentumAdvectionForm::Split,
         momentum_vertical_advection: VerticalAdvection::Centred,
-        pressure_gradient: PressureGradientForm::SigmaPairs,
+        pressure_gradient: form,
         balanced_reference: balanced,
         reference: fields,
-        mass_flux_head: None,
+        mass_flux_head: head,
         metric,
         tracer_range: [UNBOUNDED; 2],
         elements: Blocks::All(fx.n_elements()),
@@ -248,7 +303,12 @@ fn report_mutant(
 /// One case on both: every output compared, and the mutants. Whether all
 /// are the same to the bit (and every mutant caught).
 fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> {
-    let fx = Fixture::new(case.shape);
+    let mut fx = Fixture::new(case.shape);
+    let pairing = case.pairing();
+    if let Some(fields) = &mut fx.fields {
+        fields.shore_routes = case.shore;
+        fields.shore = pairing;
+    }
     let ne = fx.n_elements();
     let coriolis = case.coriolis();
     let below = |depth: f64| {
@@ -262,14 +322,23 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
     let (thin, subcells) = (below(fx.min_column_depth), below(fx.subcell_depth));
     println!(
         "{}: {ne} P{ORDER} elements ({thin} with a thin column, {} on the subcells without one) \
-         × {LEVELS} levels, {:?} metric, {}{}",
+         × {LEVELS} levels, {:?} metric, {}{}{}",
         case.label,
         subcells - thin,
         case.metric,
-        match (&fx.profile, case.balanced) {
-            (Some(_), _) => "about a reference profile",
-            (None, true) => "about ρ₀, with a balanced reference state",
-            (None, false) => "about ρ₀",
+        match (&fx.profile, case.balanced, case.routes) {
+            (Some(_), _, true) => "about a reference profile, the pairs at equal heights",
+            (Some(_), _, false) => "about a reference profile",
+            (None, true, _) => "about ρ₀, with a balanced reference state",
+            (None, false, _) => "about ρ₀",
+        },
+        match (case.shore, case.depths) {
+            (true, true) =>
+                ", the shore elements' own interfaces along their routes, with the \
+                 interfaces' depths",
+            (true, false) => ", the shore elements' own interfaces along their routes",
+            (false, true) => ", the shore elements' force with the interfaces' depths",
+            (false, false) => "",
         },
         match case.viscosity {
             v if v.is_zero() => String::new(),
@@ -281,17 +350,28 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
     );
     let balanced = case.balanced.then(|| balanced(&fx, case.metric));
     let mut rhs = Solution3D::new(ne, NN, LEVELS);
-    cpu_momentum(
+    let head = MassFluxHead::new(&fx.mesh, &fx.ops);
+    cpu_momentum_headed(
         &fx,
         &fx.state,
         fx.fields.as_ref(),
         case.metric,
+        case.form(),
         &coriolis,
         balanced.as_ref(),
+        Some(&head),
         &mut rhs,
     );
-    let statics = fx.statics_in(gpu, case.metric)?;
-    let mut baroclinic = fx.baroclinic(gpu, &statics, &coriolis, balanced.as_ref())?;
+    let mut statics = fx.statics_in(gpu, case.metric)?;
+    // (every module of this gate with the case's pairing)
+    let module = |statics: &Statics3D,
+                  coriolis: &CoriolisSource2D,
+                  balanced: Option<&BalancedReference>,
+                  form: PressureGradientForm| {
+        fx.baroclinic_with(gpu, statics, coriolis, balanced, form, pairing)
+    };
+    let mut baroclinic = module(&statics, &coriolis, balanced.as_ref(), case.form())?;
+    baroclinic.shore_routes = case.shore;
     let mut device = Device::upload(gpu, &fx.state)?;
     device.momentum(&mut baroclinic, &statics)?;
     let mut same = true;
@@ -300,8 +380,166 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
     }
     same &= report(gpu, "pgf + coriolis u", &rhs.u, &device.rhs_u)?;
     same &= report(gpu, "pgf + coriolis v", &rhs.v, &device.rhs_v)?;
+    // The head of the barotropic pass's mass flux, which the CPU writes
+    // with the force (`MassFluxHead`): across the faces between elements
+    // and, about a reference, a shore element's own interfaces
+    let [faces, subcells] = Heads::host(&head, ne);
+    let mut heads = Heads::zeroed(gpu, ne)?;
+    baroclinic.mass_flux_heads(&statics, &device.eta, &device.rho, &mut heads)?;
+    same &= report(gpu, "head, faces", &faces, &heads.faces)?;
+    same &= report(gpu, "head, subcells", &subcells, &heads.subcells)?;
+    let with = |values: &[f64]| values.iter().filter(|&&v| v != 0.0).count();
+    println!(
+        "      ({} face nodes and {} subcell interfaces with a head, up to {:.1e} m)",
+        with(&faces),
+        with(&subcells),
+        faces
+            .iter()
+            .chain(&subcells)
+            .fold(0.0_f64, |m, v| m.max(v.abs())),
+    );
+    {
+        // The heads without this state's pressures and interface sums (a
+        // module that took its reference alone)
+        let mut other = module(&statics, &coriolis, balanced.as_ref(), case.form())?;
+        other.reference(&statics, &device.eta, &device.rho)?;
+        let mut heads = Heads::zeroed(gpu, ne)?;
+        other.mass_flux_heads(&statics, &device.eta, &device.rho, &mut heads)?;
+        let of_faces = agreement(&faces, &heads.faces.to_host_vec(&gpu.stream)?);
+        let of_subcells = agreement(&subcells, &heads.subcells.to_host_vec(&gpu.stream)?);
+        let (caught, verdict) = gate::mutant(
+            of_faces.caught() && (of_subcells.caught() || with(&subcells) == 0),
+            of_faces.identical < of_faces.len || of_subcells.identical < of_subcells.len,
+        );
+        println!(
+            "    mutant (the heads without the columns' pressures): {} faces' and {} subcell              interfaces' differ{verdict}",
+            of_faces.len - of_faces.identical,
+            of_subcells.len - of_subcells.identical,
+        );
+        same &= caught;
+    }
 
     // The mutants: the gate must catch each
+    if case.shore {
+        // A shore element's own interfaces along the σ-levels: the force
+        // and the heads there
+        baroclinic.shore_routes = false;
+        device.momentum(&mut baroclinic, &statics)?;
+        let mut heads = Heads::zeroed(gpu, ne)?;
+        baroclinic.mass_flux_heads(&statics, &device.eta, &device.rho, &mut heads)?;
+        let of_heads = agreement(&subcells, &heads.subcells.to_host_vec(&gpu.stream)?);
+        let (caught, verdict) = gate::mutant(of_heads.caught(), of_heads.identical < of_heads.len);
+        println!(
+            "    mutant (the shore elements' own interfaces along the σ-levels, not along \
+             their routes): {} subcell interfaces' heads differ{verdict}",
+            of_heads.len - of_heads.identical,
+        );
+        same &= caught;
+        same &= report_mutant(
+            gpu,
+            "the shore elements' own interfaces along the σ-levels, not along their routes",
+            &rhs.u,
+            &device,
+        )?;
+        baroclinic.shore_routes = true;
+        device.momentum(&mut baroclinic, &statics)?;
+    }
+    if case.routes {
+        // The pairs along the σ-levels (and how far the routes act: on the
+        // CPU alone)
+        let mut sigma_pairs = module(
+            &statics,
+            &coriolis,
+            balanced.as_ref(),
+            PressureGradientForm::SigmaPairs,
+        )?;
+        device.momentum(&mut sigma_pairs, &statics)?;
+        same &= report_mutant(
+            gpu,
+            "the pairs along the σ-levels, not at equal heights",
+            &rhs.u,
+            &device,
+        )?;
+    }
+    if case.depths {
+        // What the shares are here: the interfaces between two columns
+        // that are not thin of the elements on the subcells, and how many
+        // carry less than their column's depth
+        let (mut interfaces, mut under, mut least) = (0, 0, 1.0_f64);
+        let (eta, bed) = (&fx.state.eta.data, &fx.bathymetry.data);
+        let depth = |idx: usize| eta[idx] - bed[idx];
+        let ShorePairing::InterfaceDepths { h_min } = pairing else {
+            unreachable!("the case's pairing")
+        };
+        let mut carried = [[0.0; 2]; crate::three_d::NSUB];
+        for k in 0..ne {
+            let shore = fx.subcell_depth.max(fx.min_column_depth);
+            if !(k * NN..(k + 1) * NN).any(|idx| depth(idx) < shore) {
+                continue;
+            }
+            interface_depths(
+                &fx.mesh,
+                &fx.ops,
+                &fx.geom,
+                k,
+                eta,
+                bed,
+                h_min,
+                &mut carried,
+            );
+            for dir in 0..2 {
+                for line in 0..N1 {
+                    for a in 0..N1 - 1 {
+                        let ends = [a, a + 1].map(|a| k * NN + line_node(N1, dir, line, a));
+                        if ends.iter().any(|&idx| depth(idx) < fx.min_column_depth) {
+                            continue;
+                        }
+                        interfaces += 1;
+                        let shares = carried[subcell_slot(N1, dir, line, a)];
+                        let smaller = (shares[0] / depth(ends[0])).min(shares[1] / depth(ends[1]));
+                        under += usize::from(smaller < 1.0);
+                        least = least.min(smaller);
+                    }
+                }
+            }
+        }
+        println!(
+            "      ({interfaces} interfaces with their depths, {under} of them under a column's \
+             own, the least share {least:.3})"
+        );
+        // The columns' own depths in the force (`ShorePairing::ColumnTransports`)
+        let mut columns = fx.baroclinic_with(
+            gpu,
+            &statics,
+            &coriolis,
+            balanced.as_ref(),
+            case.form(),
+            ShorePairing::ColumnTransports,
+        )?;
+        columns.shore_routes = case.shore;
+        device.momentum(&mut columns, &statics)?;
+        same &= report_mutant(
+            gpu,
+            "the columns' own depths in the shore elements' force, not the interfaces'",
+            &rhs.u,
+            &device,
+        )?;
+        // The end subcells flat, as at a boundary: no outer slope neighbour
+        let none = vec![crate::three_d::NO_OUTER; ne * 4 * N1];
+        let kept = std::mem::replace(
+            &mut statics.outer,
+            DeviceBuffer::from_host(&gpu.stream, &none)?,
+        );
+        device.momentum(&mut baroclinic, &statics)?;
+        same &= report_mutant(
+            gpu,
+            "the end subcells without their outer slope neighbours",
+            &rhs.u,
+            &device,
+        )?;
+        statics.outer = kept;
+        device.momentum(&mut baroclinic, &statics)?;
+    }
     if let Some(fields) = &mut baroclinic.fields {
         // No displacement term (the momentum without a new reference)
         let kept = std::mem::replace(
@@ -345,17 +583,17 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
         )?;
     }
     if case.beta != 0.0 {
-        let mut f_plane = fx.baroclinic(
-            gpu,
+        let mut f_plane = module(
             &statics,
             &CoriolisSource2D::f_plane(1.3e-4),
             balanced.as_ref(),
+            case.form(),
         )?;
         device.momentum(&mut f_plane, &statics)?;
         same &= report_mutant(gpu, "an f-plane, not the β-plane", &rhs.u, &device)?;
     }
     if case.balanced {
-        let mut without = fx.baroclinic(gpu, &statics, &coriolis, None)?;
+        let mut without = module(&statics, &coriolis, None, case.form())?;
         device.momentum(&mut without, &statics)?;
         same &= report_mutant(gpu, "no balanced reference state", &rhs.u, &device)?;
     }
@@ -381,6 +619,7 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
             &fx.state,
             fx.fields.as_ref(),
             case.metric,
+            case.form(),
             &coriolis,
             balanced.as_ref(),
             &mut full,
@@ -472,6 +711,7 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
             &fx.state,
             fx.fields.as_ref(),
             other,
+            case.form(),
             &coriolis,
             balanced.as_ref(),
             &mut rhs_other,
@@ -497,6 +737,7 @@ fn time(
     gpu: &Arc<Gpu>,
     label: &str,
     shape: Shape,
+    form: PressureGradientForm,
     iterations: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fx = Fixture::new(shape);
@@ -537,7 +778,16 @@ fn time(
             all,
         );
         let t1 = Instant::now();
-        cpu_momentum(&fx, state, Some(&fields), metric, &coriolis, None, &mut rhs);
+        cpu_momentum(
+            &fx,
+            state,
+            Some(&fields),
+            metric,
+            form,
+            &coriolis,
+            None,
+            &mut rhs,
+        );
         let t2 = Instant::now();
         cpu_viscosity(&fx, state, viscosity, &mut scratch, &mut rhs.u, &mut rhs.v);
         let t3 = Instant::now();
@@ -553,7 +803,7 @@ fn time(
         (ne * NN * LEVELS) as f64 / 1e6
     );
     let statics = fx.statics_in(gpu, metric)?;
-    let mut baroclinic = fx.baroclinic(gpu, &statics, &coriolis, None)?;
+    let mut baroclinic = fx.baroclinic_in(gpu, &statics, &coriolis, None, form)?;
     let mut device_viscosity = Viscosity3D::new(
         gpu,
         &statics,
@@ -609,7 +859,10 @@ fn time(
     println!("  per element and level (CPU {threads} threads | GPU, ×):");
     let names = [
         "reference at the levels, displacements",
-        "pressure gradient, Coriolis",
+        match form {
+            PressureGradientForm::EqualHeights => "pressure gradient at equal heights, Coriolis",
+            _ => "pressure gradient, Coriolis",
+        },
         "viscosity of the shear (Smagorinsky 0.1)",
     ];
     let (mut cpu_all, mut gpu_all) = (0.0, 0.0);
@@ -647,6 +900,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 0.0,
             balanced: false,
             viscosity: INVISCID,
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "periodic, jittered, stretched, reference",
@@ -663,6 +919,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
                 background: 0.1,
                 smagorinsky: 0.1,
             },
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "walled, jittered, reference, conservative metric",
@@ -676,6 +935,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 2e-11,
             balanced: false,
             viscosity: HorizontalViscosity3D::constant(5.0),
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "walled, jittered, stretched, no reference",
@@ -689,6 +951,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 0.0,
             balanced: false,
             viscosity: HorizontalViscosity3D::smagorinsky(0.1),
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "walled, jittered, no reference, balanced reference state",
@@ -701,6 +966,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 2e-11,
             balanced: true,
             viscosity: INVISCID,
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "beach, parallelograms, reference",
@@ -709,6 +977,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 0.0,
             balanced: false,
             viscosity: HorizontalViscosity3D::smagorinsky(0.1),
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "beach, jittered, stretched, reference",
@@ -724,6 +995,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
                 background: 0.1,
                 smagorinsky: 0.1,
             },
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "beach, jittered, no reference",
@@ -736,6 +1010,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 0.0,
             balanced: false,
             viscosity: HorizontalViscosity3D::constant(2.0),
+            routes: false,
+            shore: false,
+            depths: false,
         },
         Case {
             label: "channel, open ends, jittered, stretched, reference",
@@ -744,6 +1021,139 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             beta: 2e-11,
             balanced: false,
             viscosity: HorizontalViscosity3D::smagorinsky(0.1),
+            routes: false,
+            shore: false,
+            depths: false,
+        },
+        Case {
+            label: "periodic, parallelograms, reference, at equal heights",
+            shape: Shape {
+                reference: true,
+                ..wet
+            },
+            metric: MetricForm::Averaged,
+            beta: 0.0,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: false,
+            depths: false,
+        },
+        Case {
+            label: "walled, jittered, stretched, reference, at equal heights",
+            shape: Shape {
+                jitter: 0.15,
+                periodic: false,
+                stretched: true,
+                reference: true,
+                ..wet
+            },
+            metric: MetricForm::Averaged,
+            beta: 2e-11,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: false,
+            depths: false,
+        },
+        Case {
+            label: "walled, jittered, reference, conservative metric, at equal heights",
+            shape: Shape {
+                jitter: 0.15,
+                periodic: false,
+                reference: true,
+                ..wet
+            },
+            metric: MetricForm::Conservative,
+            beta: 0.0,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: false,
+            depths: false,
+        },
+        Case {
+            label: "beach, jittered, stretched, reference, at equal heights",
+            shape: Shape {
+                jitter: 0.2,
+                stretched: true,
+                ..Shape::BEACH
+            },
+            metric: MetricForm::Averaged,
+            beta: 0.0,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: false,
+            depths: false,
+        },
+        Case {
+            label: "beach, jittered, stretched, reference, at equal heights, the shore routes",
+            shape: Shape {
+                jitter: 0.2,
+                stretched: true,
+                ..Shape::BEACH
+            },
+            metric: MetricForm::Averaged,
+            beta: 2e-11,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: true,
+            depths: false,
+        },
+        Case {
+            label: "beach, parallelograms, reference, at equal heights, the shore routes",
+            shape: Shape::BEACH,
+            metric: MetricForm::Conservative,
+            beta: 0.0,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: true,
+            depths: false,
+        },
+        Case {
+            label: "beach, jittered, stretched, reference, the interfaces' depths",
+            shape: Shape {
+                jitter: 0.2,
+                stretched: true,
+                ..Shape::BEACH
+            },
+            metric: MetricForm::Averaged,
+            beta: 2e-11,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: false,
+            shore: false,
+            depths: true,
+        },
+        Case {
+            label: "beach, parallelograms, reference, conservative metric, the interfaces' depths",
+            shape: Shape::BEACH,
+            metric: MetricForm::Conservative,
+            beta: 0.0,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: false,
+            shore: false,
+            depths: true,
+        },
+        Case {
+            label: "beach, jittered, stretched, reference, at equal heights, the shore routes, \
+                    the interfaces' depths",
+            shape: Shape {
+                jitter: 0.2,
+                stretched: true,
+                ..Shape::BEACH
+            },
+            metric: MetricForm::Averaged,
+            beta: 0.0,
+            balanced: false,
+            viscosity: INVISCID,
+            routes: true,
+            shore: true,
+            depths: true,
         },
     ];
     let mut failed = Vec::new();
@@ -752,17 +1162,20 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             failed.push(case.label);
         }
     }
+    let chiloe = Shape {
+        nx: 320,
+        ny: 300,
+        jitter: 0.15,
+        stretched: true,
+        reference: true,
+        ..wet
+    };
+    time(gpu, "wet", chiloe, PressureGradientForm::SigmaPairs, 10)?;
     time(
         gpu,
-        "wet",
-        Shape {
-            nx: 320,
-            ny: 300,
-            jitter: 0.15,
-            stretched: true,
-            reference: true,
-            ..wet
-        },
+        "wet, the pairs at equal heights",
+        chiloe,
+        PressureGradientForm::EqualHeights,
         10,
     )?;
     if !failed.is_empty() {

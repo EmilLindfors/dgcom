@@ -42,13 +42,20 @@
 //! once (4.5g), any other parent on the host (`Nesting3D::columns` on the
 //! band's nodes, gathered from the device, its cache the CPU's). The
 //! viscosity once per step keeps the step start's tendency on the device and
-//! adds it at every stage (4.5j; global steps only, as on the CPU). Not yet
-//! on the device:
-//! the conservative momentum form, the constant-depth pressure gradient, the
-//! first-order shore flux (`Hydrostatic3D::with_first_order_shore_flux`: the
-//! 2D kernel's subcells that reconstruct the bed alone, and the depth-mean
-//! force with the interfaces' depths in every element on the subcells;
-//! `notes/gpu.md`, Parked);
+//! adds it at every stage (4.5j; global steps only, as on the CPU). The
+//! scheme at equal heights (`Hydrostatic3D::with_equal_heights`, TODO P1.3)
+//! runs here, each of its six pieces in the kernels of the term it changes:
+//! the pairs' routes and the shore elements' own (`baroclinic`, `three_d`,
+//! `bound3d`), their climbs in the tracers' vertical volume (`three_d`,
+//! `vertical`), the mass flux's head (`baroclinic` writes it at the slow
+//! state, `swe2d` reads it), a thin column's interfaces (`three_d`) and the
+//! limiter's columns (`limiter`) at equal heights. So does the first-order
+//! shore flux (`Hydrostatic3D::with_first_order_shore_flux`): the 2D
+//! kernel's subcells reconstruct the bed alone (`swe2d`), and the
+//! depth-mean force and the step's bound of an element on the subcells take
+//! each column's velocity with the depth the kernel leaves at the interface
+//! (`baroclinic`'s `interface_shares`, `bound3d`). Not yet on the device:
+//! the conservative momentum form and the constant-depth pressure gradient;
 //! [`Model3D::new`] refuses them by name.
 //!
 //! As `Simulation3D`'s model ([`RunModel3D`], 4.5c) it runs the step's
@@ -97,7 +104,8 @@ use crate::parent::Parent3D;
 use crate::pass::{BarotropicPass3D, DevicePass, LocalPass3D};
 use crate::swe2d::{DeviceState, Gpu, GpuSWE2D, NN, level_of};
 use crate::three_d::{
-    Advected, COLUMN_BLOCK, ExteriorDevice, Interface, RiversDevice, Statics3D, Transport3D, launch,
+    Advected, COLUMN_BLOCK, ExteriorDevice, Interface, RiversDevice, Routes, Statics3D,
+    Transport3D, launch,
 };
 use crate::vertical::{Implicit3D, SurfaceDevice, Vertical3D, VerticalSetup, caged_columns};
 use crate::viscosity::Viscosity3D;
@@ -986,6 +994,13 @@ pub struct Work3D {
     nest: Option<Nest3D>,
     /// `w` of the end state (`post_process`), or of the start
     w: DeviceBuffer<f64>,
+    /// With the routes' climbs in the tracers' vertical scheme: every
+    /// column's rate of that water (`Transport3D::net_vertical_rates`, for
+    /// the step's bound), and whether they are of the state the bound is
+    /// asked about: the end state's (`post_process`), or not yet taken (a
+    /// run's start, where the bound takes them from its state first, as
+    /// `Hydrostatic3D::net_vertical_rates_at`)
+    net_vertical: Option<(DeviceBuffer<f64>, bool)>,
     /// The step's bound
     bound: Bound3D,
     /// The blow-up check's masks (an element's fields with a value not
@@ -1091,47 +1106,15 @@ where
         if physics.momentum_advection_form != MomentumAdvectionForm::Split {
             return refuse("the momentum's conservative advection form");
         }
+        // (the pairs at equal heights: the routes of the force, of the
+        // tracers and of the reference's advection, their climbs in the
+        // tracers' vertical scheme or at central values, the step's bounds;
+        // the routes on a shore element's own interfaces with them)
         match physics.pressure_gradient {
-            PressureGradientForm::SigmaPairs => {}
-            PressureGradientForm::EqualHeights => {
-                return refuse(
-                    "the pressure gradient at equal heights (the routes, \
-                     `PressureGradientForm::EqualHeights`)",
-                );
-            }
+            PressureGradientForm::SigmaPairs | PressureGradientForm::EqualHeights => {}
             PressureGradientForm::ConstantDepth => {
                 return refuse("the constant-depth pressure gradient");
             }
-        }
-        if physics.mass_flux_head() {
-            return refuse("the mass flux's head (`with_mass_flux_head`)");
-        }
-        if physics.thin_interfaces_at_heights {
-            return refuse(
-                "a thin column's interfaces at equal heights \
-                 (`with_thin_interfaces_at_heights`)",
-            );
-        }
-        if physics.shore_routes {
-            return refuse(
-                "the routes on a shore element's own interfaces \
-                 (`with_shore_routes`)",
-            );
-        }
-        if physics.net_vertical_flux {
-            return refuse(
-                "the routes' climbs in the tracers' vertical scheme \
-                 (`with_net_vertical_flux`)",
-            );
-        }
-        if physics.tracer_limiter.columns_at_heights {
-            return refuse(
-                "the tracer limiter's columns at equal heights \
-                 (`with_limiter_at_heights`)",
-            );
-        }
-        if physics.first_order_shore_flux() {
-            return refuse("the first-order shore flux (`with_first_order_shore_flux`)");
         }
         for (name, bc) in [("T", &physics.temp_bc), ("S", &physics.salt_bc)] {
             if bc.device_form().is_none() {
@@ -1209,12 +1192,14 @@ where
         cfl: f64,
         scheme: SspScheme,
     ) -> (TimeStepLimits, usize) {
+        self.net_vertical_rates(s, work);
         let Work3D {
             statics,
             baroclinic,
             viscosity,
             bound,
             w,
+            net_vertical,
             ..
         } = work;
         cuda(bound.limits(
@@ -1223,10 +1208,32 @@ where
             baroclinic,
             viscosity,
             s,
-            w,
+            (w, net_vertical.as_ref().map(|(rates, _)| rates)),
             cfl,
             scheme,
         ))
+    }
+
+    /// The rates of the water the tracers' vertical scheme carries with the
+    /// routes' climbs in it, of the state `s`, for the step's bound, unless
+    /// `work` holds them (`post_process` took the end state's): from the
+    /// state's own layer transports, its thin columns at rest
+    /// (`Hydrostatic3D::net_vertical_rates_at`).
+    fn net_vertical_rates(&self, s: &State3D, work: &mut Work3D) {
+        let Some((rates, taken)) = &mut work.net_vertical else {
+            return;
+        };
+        if *taken {
+            return;
+        }
+        cuda(work.forcing.layer_transports(s));
+        let subcell_depth = self.physics.subcell_depth();
+        cuda(
+            work.forcing
+                .layers
+                .net_vertical_rates(&s.eta, subcell_depth, rates),
+        );
+        *taken = true;
     }
 
     /// `Hydrostatic3D::element_steps_into` of the device state `s` (its `w`
@@ -1241,12 +1248,14 @@ where
         scheme: SspScheme,
         out: &mut [f64],
     ) -> usize {
+        self.net_vertical_rates(s, work);
         let Work3D {
             statics,
             baroclinic,
             viscosity,
             bound,
             w,
+            net_vertical,
             ..
         } = work;
         cuda(bound.element_steps(
@@ -1255,7 +1264,7 @@ where
             baroclinic,
             viscosity,
             s,
-            w,
+            (w, net_vertical.as_ref().map(|(rates, _)| rates)),
             cfl,
             scheme,
             out,
@@ -1498,8 +1507,18 @@ where
                     .transpose(),
             ),
         ));
+        // Pairs at equal heights: the tracers along the force's routes
+        // (`Hydrostatic3D::configure_transport`)
+        let mut transport = match p.pressure_gradient_in_use() {
+            PressureGradientForm::EqualHeights => cuda(transport.with_routes(Routes {
+                net_vertical_flux: p.net_vertical_flux,
+            })),
+            _ => transport,
+        };
+        transport.thin_at_heights = p.thin_interfaces_at_heights;
+        transport.shore_routes = p.shore_routes_in_use();
         let reference = p.active_reference();
-        let baroclinic = cuda(Baroclinic3D::new(
+        let mut baroclinic = cuda(Baroclinic3D::new(
             gpu,
             &statics,
             &p.mesh,
@@ -1509,13 +1528,22 @@ where
                 coriolis: &p.coriolis,
                 eos: p.eos,
                 profile: reference,
-                balanced: p.balanced_reference.as_deref(),
+                // (the σ-pairs' alone, as `Hydrostatic3D::rhs_config`)
+                balanced: match p.pressure_gradient_in_use() {
+                    PressureGradientForm::SigmaPairs => p.balanced_reference.as_deref(),
+                    _ => None,
+                },
                 g: p.g,
                 rho0: p.rho0,
                 min_column_depth: thin,
                 subcell_depth: p.subcell_depth(),
+                form: p.pressure_gradient_in_use(),
+                // (the first-order shore flux: the 2D module's subcells
+                // reconstruct the bed alone, `SWEDeviceForm2D`)
+                shore: p.shore_pairing,
             },
         ));
+        baroclinic.shore_routes = p.shore_routes_in_use();
         let viscosity = cuda(Viscosity3D::new(
             gpu,
             &statics,
@@ -1549,11 +1577,18 @@ where
                 min_column_depth: thin,
             },
         ));
-        let implicit = p
-            .implicit_vertical_advection
-            .map(|split| cuda(Implicit3D::new(gpu, &statics, split, thin)));
+        // (the tracers' vertical volume is split beside Ω where it is
+        // another: `Hydrostatic3D::split_vertical_velocity`)
+        let implicit = p.implicit_vertical_advection.map(|split| {
+            let implicit = cuda(Implicit3D::new(gpu, &statics, split, thin));
+            if transport.tracers_volume() {
+                cuda(implicit.with_tracers_volume(&statics))
+            } else {
+                implicit
+            }
+        });
         let f = p.forcing;
-        let forcing = cuda(SlowForcing3D::new(
+        let mut forcing = cuda(SlowForcing3D::new(
             gpu,
             self.statics(&p.sigma),
             self.statics(&SigmaGrid::uniform(1)),
@@ -1574,6 +1609,10 @@ where
                 vertical: p.momentum_vertical_advection,
             },
         ));
+        // (the layers' own transports take the model's switches too:
+        // `Hydrostatic3D::configure_transport`)
+        forcing.layers.thin_at_heights = p.thin_interfaces_at_heights;
+        forcing.layers.shore_routes = p.shore_routes_in_use();
         let pass = cuda(BarotropicPass3D::new(
             gpu,
             &self.module,
@@ -1632,6 +1671,9 @@ where
                 .map(|nesting| Nest3D::new(gpu, &statics, nesting, NN, p.min_column_depth)),
             // The start's (its bound reads it before the first step)
             w: up(&self.host_copy().state.w),
+            net_vertical: (p.net_vertical_flux
+                && p.pressure_gradient_in_use() == PressureGradientForm::EqualHeights)
+                .then(|| (zeros(n_columns), false)),
             bound,
             non_finite: [ne, 1].map(|n| cuda(DeviceBuffer::zeroed(st, n).map_err(Into::into))),
             lists: Lists::new(crate::listed::neighbours_of(&self.physics.mesh)),
@@ -1707,6 +1749,12 @@ where
                 rhs_v,
                 On::ALL,
             );
+            // The head of the pass's mass flux: the slow state's, frozen
+            // over the pass as the slow forcing is (the columns' pressures
+            // and the subcell interfaces' sums are this state's)
+            if let Some(mut heads) = self.module.heads() {
+                cuda(baroclinic.mass_flux_heads(statics, &state.eta, &state.rho, &mut heads));
+            }
         }
         self.stress_at(t, work);
         let Work3D {
@@ -2058,7 +2106,12 @@ where
         let parent = ext_velocity[0].zip(ext_velocity[1]).map(|(u, v)| [u, v]);
         cuda(transport.compute_on(&vals.eta, &vals.u, &vals.v, Some(&pass.flux), parent, on));
         if let Some(implicit) = implicit {
-            cuda(implicit.split_on(s, &vals.eta, &pass.flux.euler_dt, &mut transport.omega, on));
+            let euler_dt = &pass.flux.euler_dt;
+            cuda(implicit.split_on(s, &vals.eta, euler_dt, &mut transport.omega, on));
+            if transport.tracers_volume() {
+                let volume = &mut transport.omega_tracers;
+                cuda(implicit.split_tracers_on(s, &vals.eta, euler_dt, volume, on));
+            }
         }
         cuda(baroclinic.reference_on(s, &vals.eta, &vals.rho, on.halo()));
         // The advection with the water no transport carried, field by field
@@ -2088,7 +2141,8 @@ where
         let referenced = baroclinic.fields.is_some();
         {
             let reference = |i: usize| baroclinic.fields.as_ref().map(|f| &f.tracers[i]);
-            cuda(transport.advect(
+            cuda(transport.advect_tracers(
+                &vals.eta,
                 [
                     &Advected {
                         field: &vals.temp,
@@ -2108,7 +2162,6 @@ where
                 [&mut rate.temp, &mut rate.salt],
                 p.vertical_advection,
                 Interface::DonorBesideThin,
-                true,
                 !referenced,
                 on,
             ));
@@ -2766,6 +2819,17 @@ where
                     )
                     .map_err(Into::into),
             );
+        }
+        // ... and the rates of the water the tracers' vertical scheme
+        // carries, for the next step's bound
+        if let Some((rates, taken)) = &mut work.net_vertical {
+            let subcell_depth = self.physics.subcell_depth();
+            cuda(
+                work.forcing
+                    .layers
+                    .net_vertical_rates(&state.eta, subcell_depth, rates),
+            );
+            *taken = true;
         }
         self.host_copy().copied = Copied::Nothing;
     }

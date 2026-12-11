@@ -18,6 +18,18 @@
 //!   thread per element and level ([`kernels_limiter::bounds`]), with
 //!   dgcom's `compute_theta`.
 //!
+//!   With the columns at equal heights (`TracerLimiter3DConfig::
+//!   with_columns_at_heights`, TODO P1.3) a level that rises across the
+//!   element by more than a layer (`STEEP_LEVEL`) takes the element's own
+//!   column at each node's height from its nodes' columns there (dgcom's
+//!   `columns_at_height`, on the departures as they were before the pass:
+//!   the means' pre-pass keeps them, the element's other levels being
+//!   limited by other threads), the patches' bounds from their layers'
+//!   means of the departures and of the reference (`pair_bounds_at`), and
+//!   `kuzmin_layer_alpha_at_heights`. The CPU walks each node's place in
+//!   the other columns up from level to level; a thread finds it from the
+//!   bed, where that walk ends too.
+//!
 //! The thin columns (shallower than the model's minimum column depth) are
 //! left alone and weigh nothing, as on the CPU. The vertical column bounds
 //! are not on the device (the case runner does not set them). The limiter
@@ -36,8 +48,9 @@ use cuda_device::{DisjointSlice, kernel, thread};
 use cuda_host::cuda_module;
 use dgcom::mesh::Mesh2D;
 use dgcom::solver::limiters::tracer_3d::{
-    HeightBracket, LIMITER_EPS, MIN_INTEGRAL_WEIGHT, compute_theta, kuzmin_layer_alpha,
-    node_to_vertex, relaxed_bounds,
+    HeightBracket, LIMITER_EPS, MIN_INTEGRAL_WEIGHT, STEEP_LEVEL, columns_at_height, compute_theta,
+    kuzmin_layer_alpha, kuzmin_layer_alpha_at_heights, node_to_vertex, pair_bounds_at,
+    relaxed_bounds,
 };
 use dgcom::solver::rhs::transport_3d::layer_thickness_of;
 use dgcom::solver::{
@@ -128,11 +141,15 @@ pub mod kernels_limiter {
     /// reference (NaN for a layer without water); the bed layer's thread the
     /// range of the departures over the element's nodes in the bed layer,
     /// the surface layer's in the surface layer (`end_t`, `end_s`: `[bottom
-    /// min, bottom max, top min, top max]` per element).
+    /// min, bottom max, top min, top max]` per element). With `at_heights`
+    /// also the layer's means of the reference (`ref_avg_t`, `ref_avg_s`)
+    /// and its nodes' departures as they are before the pass (`input_t`,
+    /// `input_s`).
     #[kernel]
     pub fn kuzmin_means(
         nl: u32,
         n: u32,
+        at_heights: u32,
         eta: &[f64],
         bed: &[f64],
         mass: &[f64],
@@ -147,6 +164,10 @@ pub mod kernels_limiter {
         mut avg_s: DisjointSlice<f64>,
         mut end_t: DisjointSlice<f64>,
         mut end_s: DisjointSlice<f64>,
+        mut ref_avg_t: DisjointSlice<f64>,
+        mut ref_avg_s: DisjointSlice<f64>,
+        mut input_t: DisjointSlice<f64>,
+        mut input_s: DisjointSlice<f64>,
     ) {
         let t = thread::index_1d().get();
         if t >= n as usize {
@@ -156,7 +177,7 @@ pub mod kernels_limiter {
         let (k, level) = (t / nl, t % nl);
         let ds = d_sigma[level];
         let mut weight_sum = 0.0;
-        let mut inventory = [0.0; 3];
+        let mut inventory = [0.0; 5];
         for i in 0..NN {
             let col = k * NN + i;
             let j = col * nl + level;
@@ -165,6 +186,10 @@ pub mod kernels_limiter {
             inventory[0] += weight * centres[j];
             inventory[1] += weight * (temp[j] - ref_t[j]);
             inventory[2] += weight * (salt[j] - ref_s[j]);
+            if at_heights != 0 {
+                inventory[3] += weight * ref_t[j];
+                inventory[4] += weight * ref_s[j];
+            }
         }
         let mean = |inventory: f64| {
             if weight_sum > MIN_INTEGRAL_WEIGHT {
@@ -179,6 +204,15 @@ pub mod kernels_limiter {
             *heights.get_unchecked_mut(t) = mean(inventory[0]);
             *avg_t.get_unchecked_mut(t) = mean(inventory[1]);
             *avg_s.get_unchecked_mut(t) = mean(inventory[2]);
+            if at_heights != 0 {
+                *ref_avg_t.get_unchecked_mut(t) = mean(inventory[3]);
+                *ref_avg_s.get_unchecked_mut(t) = mean(inventory[4]);
+                for i in 0..NN {
+                    let j = (k * NN + i) * nl + level;
+                    *input_t.get_unchecked_mut(j) = temp[j] - ref_t[j];
+                    *input_s.get_unchecked_mut(j) = salt[j] - ref_s[j];
+                }
+            }
             for (end, at) in [(0, 0), (nl - 1, 2)] {
                 if level != end {
                     continue;
@@ -210,7 +244,11 @@ pub mod kernels_limiter {
     /// `union_offsets`, `union_elements`), scaled about the element's own
     /// column shifted to keep the inventory (`kuzmin_layer_alpha`). Reads the
     /// pre-passes of the patches' elements and writes the element's own
-    /// nodes of the level; the thin columns are left alone. Only the
+    /// nodes of the level; the thin columns are left alone. With
+    /// `at_heights` a level that rises across the element by more than a
+    /// layer takes the columns at equal heights (the module docs): the
+    /// reference's layer means `ref_avg_t`, `ref_avg_s` and the departures
+    /// before the pass `input_t`, `input_s` (`kuzmin_means`). Only the
     /// elements `listed` (empty: every element).
     #[kernel]
     pub fn kuzmin_limit(
@@ -219,6 +257,7 @@ pub mod kernels_limiter {
         listed: &[u32],
         relaxation: f64,
         thin_depth: f64,
+        at_heights: u32,
         eta: &[f64],
         bed: &[f64],
         mass: &[f64],
@@ -231,6 +270,10 @@ pub mod kernels_limiter {
         avg_s: &[f64],
         end_t: &[f64],
         end_s: &[f64],
+        ref_avg_t: &[f64],
+        ref_avg_s: &[f64],
+        input_t: &[f64],
+        input_s: &[f64],
         element_vertices: &[u32],
         vertex_offsets: &[u32],
         vertex_elements: &[u32],
@@ -270,6 +313,32 @@ pub mod kernels_limiter {
         let fields = [temp.as_mut_ptr(), salt.as_mut_ptr()];
         let own_column = k * nl..(k + 1) * nl;
         let ds = d_sigma[level];
+        // With the columns at equal heights: a level that rises across the
+        // element by more than a layer takes them, the others the layers'
+        // means; and the nodes' beds
+        let block = k * NN * nl..(k + 1) * NN * nl;
+        let mut steep = false;
+        let mut beds = [0.0; NN];
+        if at_heights != 0 {
+            let (mut low, mut high, mut thinnest) =
+                (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
+            for i in 0..NN {
+                let col = k * NN + i;
+                beds[i] = eta[col] - (eta[col] - bed[col]).max(0.0);
+                if thin[i] {
+                    continue;
+                }
+                let z = centres[col * nl + level];
+                low = low.min(z);
+                high = high.max(z);
+                thinnest = thinnest.min(layer_thickness_of(eta[col] - bed[col], ds));
+            }
+            steep = high - low > STEEP_LEVEL * thinnest;
+        }
+        let inputs = [input_t, input_s];
+        let reference_averages = [ref_avg_t, ref_avg_s];
+        // Each node's own element's bounds at its height (a steep level's)
+        let mut own_range = [[(0.0, 0.0); NN]; 2];
         // The element's own column at each node's height, `T̂_i`
         let mut height = [0.0; NN];
         let mut weight = [0.0; NN];
@@ -293,12 +362,38 @@ pub mod kernels_limiter {
                 mass[col] * layer_thickness_of(eta[col] - bed[col], ds)
             };
             weight[i] = node_weight;
+            // The element's own column at the node's height: its nodes'
+            // columns there (each node's place in them found from the bed
+            // up), or its layers' means
+            let mut at_height = [(0.0, 0.0, 0.0); 2];
+            if steep {
+                let mut cursors = [0usize; NN];
+                at_height = columns_at_height(
+                    &centres[block.clone()],
+                    &beds,
+                    |j| {
+                        if thin[j] {
+                            None
+                        } else {
+                            Some(mass[k * NN + j])
+                        }
+                    },
+                    [&inputs[0][block.clone()], &inputs[1][block.clone()]],
+                    [&references[0][block.clone()], &references[1][block.clone()]],
+                    &mut cursors,
+                    (i, level),
+                    nl,
+                );
+            }
             for c in 0..2 {
                 if !present[c] {
                     continue;
                 }
-                let (own, lower, upper) =
-                    bracket.column_value(&averages[c][own_column.clone()], end_range(c, k));
+                let (own, lower, upper) = if steep {
+                    at_height[c]
+                } else {
+                    bracket.column_value(&averages[c][own_column.clone()], end_range(c, k))
+                };
                 // SAFETY: thread t alone reads and writes element layer t
                 // of either tracer.
                 let field_value = unsafe { *fields[c].add(j) };
@@ -318,6 +413,9 @@ pub mod kernels_limiter {
                 value[c][i] = node_value;
                 base[c][i] = own;
                 scale[c][i] = node_scale;
+                if steep {
+                    own_range[c][i] = (own.min(lower).min(upper), own.max(lower).max(upper));
+                }
             }
         }
         let limit = [0, 1].map(|c| present[c] && !within_own[c]);
@@ -344,18 +442,40 @@ pub mod kernels_limiter {
                 ),
             };
             let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 2];
+            if steep {
+                // The element's own bounds are its columns' at the node's
+                // height
+                for c in 0..2 {
+                    if limit[c] {
+                        range[c] = own_range[c][i];
+                    }
+                }
+            }
             for p in start..end {
                 let e = patch[p] as usize;
+                if steep && e == k {
+                    continue;
+                }
                 let column = e * nl..(e + 1) * nl;
                 let bracket = HeightBracket::find(&heights[column.clone()], height[i], level);
                 for c in 0..2 {
                     if !limit[c] || !averages[c][e * nl + level].is_finite() {
                         continue;
                     }
-                    let (value, a, b) =
-                        bracket.column_value(&averages[c][column.clone()], end_range(c, e));
+                    let (lower, upper) = if steep {
+                        pair_bounds_at(
+                            &bracket,
+                            &averages[c][column.clone()],
+                            &reference_averages[c][column.clone()],
+                            reference[c][i],
+                        )
+                    } else {
+                        let (value, a, b) =
+                            bracket.column_value(&averages[c][column.clone()], end_range(c, e));
+                        (value.min(a).min(b), value.max(a).max(b))
+                    };
                     let (lo, hi) = range[c];
-                    range[c] = (lo.min(value.min(a).min(b)), hi.max(value.max(a).max(b)));
+                    range[c] = (lo.min(lower), hi.max(upper));
                 }
             }
             for c in 0..2 {
@@ -369,15 +489,27 @@ pub mod kernels_limiter {
             if !limit[c] {
                 continue;
             }
-            let alpha = kuzmin_layer_alpha(
-                departure[c],
-                weight_sum[c],
-                &mut base[c],
-                &value[c],
-                &weight,
-                &bounds[c],
-                |i| thin[i],
-            );
+            let alpha = if steep {
+                kuzmin_layer_alpha_at_heights(
+                    departure[c],
+                    &mut base[c],
+                    &value[c],
+                    &weight,
+                    &bounds[c],
+                    &own_range[c],
+                    |i| thin[i],
+                )
+            } else {
+                kuzmin_layer_alpha(
+                    departure[c],
+                    weight_sum[c],
+                    &mut base[c],
+                    &value[c],
+                    &weight,
+                    &bounds[c],
+                    |i| thin[i],
+                )
+            };
             if alpha >= 1.0 - LIMITER_EPS {
                 continue;
             }
@@ -565,6 +697,16 @@ struct Kuzmin3D {
     /// Every element's end layers' ranges of T's and S's departures
     end_t: DeviceBuffer<f64>,
     end_s: DeviceBuffer<f64>,
+    /// The columns at equal heights on the levels that rise across an
+    /// element by more than a layer
+    /// (`TracerLimiter3DConfig::with_columns_at_heights`), and for them
+    /// every element layer's means of T's and S's reference and every
+    /// value's departure before the pass (empty without)
+    at_heights: bool,
+    ref_avg_t: DeviceBuffer<f64>,
+    ref_avg_s: DeviceBuffer<f64>,
+    input_t: DeviceBuffer<f64>,
+    input_s: DeviceBuffer<f64>,
     none: DeviceBuffer<f64>,
 }
 
@@ -612,6 +754,8 @@ impl Limiter3D {
                 let up = |v: &[u32]| DeviceBuffer::from_host(st, v);
                 let (ne, nl) = (statics.n_elements, statics.n_levels);
                 let zeros = |n: usize| DeviceBuffer::<f64>::zeroed(st, n);
+                let at_heights = config.columns_at_heights;
+                let at_heights_only = |n: usize| zeros(if at_heights { n } else { 0 });
                 Some(Kuzmin3D {
                     relaxation,
                     profile: match &config.reference {
@@ -633,6 +777,11 @@ impl Limiter3D {
                     avg_s: zeros(ne * nl)?,
                     end_t: zeros(ne * 4)?,
                     end_s: zeros(ne * 4)?,
+                    at_heights,
+                    ref_avg_t: at_heights_only(ne * nl)?,
+                    ref_avg_s: at_heights_only(ne * nl)?,
+                    input_t: at_heights_only(ne * NN * nl)?,
+                    input_s: at_heights_only(ne * NN * nl)?,
                     none: zeros(0)?,
                 })
             }
@@ -712,6 +861,7 @@ impl Limiter3D {
                     launch(n_layers, LEVEL_BLOCK),
                     nl,
                     n_layers as u32,
+                    u32::from(kz.at_heights),
                     eta,
                     &s.bed,
                     &s.mass,
@@ -726,6 +876,10 @@ impl Limiter3D {
                     &mut kz.avg_s,
                     &mut kz.end_t,
                     &mut kz.end_s,
+                    &mut kz.ref_avg_t,
+                    &mut kz.ref_avg_s,
+                    &mut kz.input_t,
+                    &mut kz.input_s,
                 )?;
                 let p = &kz.patches;
                 m.kuzmin_limit(
@@ -736,6 +890,7 @@ impl Limiter3D {
                     listed,
                     kz.relaxation,
                     self.thin_depth,
+                    u32::from(kz.at_heights),
                     eta,
                     &s.bed,
                     &s.mass,
@@ -748,6 +903,10 @@ impl Limiter3D {
                     &kz.avg_s,
                     &kz.end_t,
                     &kz.end_s,
+                    &kz.ref_avg_t,
+                    &kz.ref_avg_s,
+                    &kz.input_t,
+                    &kz.input_s,
                     &p.element_vertices,
                     &p.vertex_offsets,
                     &p.vertex_elements,

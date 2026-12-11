@@ -1286,15 +1286,7 @@ impl KuzminTracer {
             .reference_averages
             .as_ref()
             .expect("the columns at equal heights")[column];
-        let (lo, hi) = if bracket.single {
-            (0, 0)
-        } else {
-            (bracket.lo, bracket.lo + 1)
-        };
-        Some(bounds_of_pair(
-            (means[lo], means[hi]),
-            (references[lo] - at_node, references[hi] - at_node),
-        ))
+        Some(pair_bounds_at(bracket, means, references, at_node))
     }
 
     /// Element `e`'s column at the height `bracket` was found for (its
@@ -1750,9 +1742,13 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
 /// reference's shape through the cell), brought between the cell's own
 /// value and the node's (no new value: uniform water is itself, the
 /// reference at rest is the reference), and that value is both its bounds.
+///
+/// The slices are the element's; the GPU's limiter calls it on its own
+/// arrays, with cursors from zero at every level (they rise with the
+/// level, so they end where these do).
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn columns_at_height(
+pub fn columns_at_height(
     centres: &[f64],
     beds: &[f64],
     mass: impl Fn(usize) -> Option<f64>,
@@ -1825,6 +1821,31 @@ fn columns_at_height(
         });
     }
     sums.map(|[value, lower, upper]| (value / total, lower / total, upper / total))
+}
+
+/// The bounds `(lower, upper)` that a column's two layers around a height
+/// give a node whose reference is `at_node`, as departures from it
+/// ([`TracerLimiter3DConfig::with_columns_at_heights`]): `means` are the
+/// column's layer means of the departures, `references` its layer means of
+/// the reference, `bracket` where its layers' heights bracket the node's
+/// ([`bounds_of_pair`] of that pair). The slices are the column's; the
+/// GPU's limiter calls it on its own arrays.
+#[inline]
+pub fn pair_bounds_at(
+    bracket: &HeightBracket,
+    means: &[f64],
+    references: &[f64],
+    at_node: f64,
+) -> (f64, f64) {
+    let (lo, hi) = if bracket.single {
+        (0, 0)
+    } else {
+        (bracket.lo, bracket.lo + 1)
+    };
+    bounds_of_pair(
+        (means[lo], means[hi]),
+        (references[lo] - at_node, references[hi] - at_node),
+    )
 }
 
 /// The bounds `(lower, upper)` that two cells of a column, one above the
