@@ -18,7 +18,7 @@ use crate::boundary::{DeviceBoundary2D, SWEBoundaryCondition2D};
 use crate::equations::ShallowWater2D;
 use crate::mesh::{Bathymetry2D, BoundaryTag, Mesh2D};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
-use crate::solver::{SWEFormulation2D, StandardLimiter2D, WetDryConfig};
+use crate::solver::{SWEFormulation2D, StandardLimiter2D, SubcellReconstruction, WetDryConfig};
 use crate::source::{DeviceFriction2D, DeviceSource2D};
 
 /// [`SWEPhysics2D`] as a device runs it: the mesh and operators, the bed, the
@@ -40,6 +40,10 @@ pub struct SWEDeviceForm2D<'a> {
     /// `WetDry`'s subcell depth and dry-node depth
     /// (`SWE2DRhsConfig::subcells`)
     pub subcells: Option<(f64, f64)>,
+    /// What `WetDry`'s subcells reconstruct between the nodes
+    /// (`SWE2DRhsConfig::subcell_reconstruction`): the state, or the bed
+    /// alone (a 3D model's first-order shore flux)
+    pub subcell_reconstruction: SubcellReconstruction,
     /// The wet/dry correction after every stage, the thin-layer relaxation
     /// and the positivity-bounded step (the positivity limiter of a wet/dry
     /// run is the redundant one, at or below its `h_dry`)
@@ -59,6 +63,11 @@ pub struct SWEDeviceForm2D<'a> {
     /// coarse step (`LocalTimeStepping::coarse_step_bound`), `None` without
     /// wetting and drying
     pub positivity_h_dry: Option<f64>,
+    /// The interface flux's mass part dissipates the jump of the depths
+    /// plus a head that a 3D model writes at every step's slow state
+    /// ([`crate::solver::rhs::MassFluxHead`]; a 3D model's
+    /// `with_mass_flux_head`): the device keeps its own
+    pub mass_flux_head: bool,
 }
 
 impl<'a> SWEDeviceForm2D<'a> {
@@ -74,9 +83,8 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     /// This module as a device runs it, or what it has that a device does
     /// not run: a formulation other than the split forms `EntropyStable`
     /// and `WetDry`, a limiter beyond the wet/dry run's redundant
-    /// positivity pass, horizontal viscosity, subcells that reconstruct the
-    /// bed alone, net cages, and any friction law, source term or boundary
-    /// condition without a device form.
+    /// positivity pass, horizontal viscosity, net cages, and any friction
+    /// law, source term or boundary condition without a device form.
     pub fn device_form(&self) -> Result<SWEDeviceForm2D<'_>, String> {
         let config = self.rhs_config();
         if !matches!(
@@ -94,14 +102,6 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
         }
         if self.viscosity.is_some() {
             return Err("horizontal viscosity".into());
-        }
-        if self.subcell_reconstruction != crate::solver::SubcellReconstruction::State {
-            return Err("the subcells' reconstruction of the bed alone \
-                        (the first-order shore flux)"
-                .into());
-        }
-        if self.mass_flux_head.is_some() {
-            return Err("the mass flux's head (a 3D model's `with_mass_flux_head`)".into());
         }
         if self.cages.is_some() {
             return Err("net-cage drag".into());
@@ -141,12 +141,14 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
             equation: &self.equation,
             formulation: self.formulation,
             subcells: config.subcells(),
+            subcell_reconstruction: self.subcell_reconstruction,
             wet_dry: self.wet_dry.clone(),
             friction,
             sources,
             boundaries,
             line_local_depth: self.line_local_depth(),
             positivity_h_dry: self.positivity_bound(None).map(|bound| bound.h_dry),
+            mass_flux_head: self.mass_flux_head.is_some(),
         })
     }
 }

@@ -5864,10 +5864,11 @@ fn write_mode_geometry(
 }
 
 /// Write a patch of the domain (`debug_3d=around=K:R,export=PATH`) as a text
-/// fixture: the vertices (m, relative to the first), the quadrilaterals, and
-/// per element node its bed elevation and the bed's gradient (all faces
-/// walls). `smoothed`: whether the bed is the one smoothed for 3D
-/// (`slopes3d`). Read by the 3D tests (`tests/data/`).
+/// fixture (`dgcom::mesh::patch_fixture_text`: the vertices, the
+/// quadrilaterals, and per element node its bed elevation and the bed's
+/// gradient, all faces walls). `smoothed`: whether the bed is the one
+/// smoothed for 3D (`slopes3d`). Read by the 3D tests and the device's
+/// long gates (`tests/data/`).
 fn write_patch_fixture(
     path: &str,
     mesh: &dgcom::mesh::Mesh2D,
@@ -5876,34 +5877,19 @@ fn write_patch_fixture(
     radius: f64,
     smoothed: bool,
 ) {
-    use std::fmt::Write as _;
-    let [x0, y0] = mesh.vertices[0];
     let bed = if smoothed {
         "bed smoothed for 3D (slopes3d)"
     } else {
         "unsmoothed bed (slopes3d=off)"
     };
-    let mut text = format!(
-        "# dgcom patch fixture: the elements of froya_coast.msh within {radius} m of element \
-         {element}, {bed}, walls around\n"
+    let text = dgcom::mesh::patch_fixture_text(
+        &format!(
+            "the elements of froya_coast.msh within {radius} m of element {element}, {bed}, \
+             walls around"
+        ),
+        mesh,
+        bathymetry,
     );
-    writeln!(text, "vertices {}", mesh.vertices.len()).unwrap();
-    for &[x, y] in &mesh.vertices {
-        writeln!(text, "{} {}", x - x0, y - y0).unwrap();
-    }
-    writeln!(text, "quads {}", mesh.elements.len()).unwrap();
-    for quad in &mesh.elements {
-        writeln!(text, "{} {} {} {}", quad[0], quad[1], quad[2], quad[3]).unwrap();
-    }
-    writeln!(text, "bed {}", bathymetry.n_nodes).unwrap();
-    for idx in 0..bathymetry.data.len() {
-        writeln!(
-            text,
-            "{} {} {}",
-            bathymetry.data[idx], bathymetry.gradient_x[idx], bathymetry.gradient_y[idx]
-        )
-        .unwrap();
-    }
     fs::write(path, text).expect("write the patch fixture");
 }
 

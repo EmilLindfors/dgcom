@@ -30,9 +30,11 @@ use dgcom::boundary::{
 use dgcom::equations::ShallowWater2D;
 use dgcom::mesh::Bathymetry2D;
 use dgcom::physics::{PhysicsBuilder, PhysicsModule, SWEPhysics2D};
-use dgcom::solver::rhs::{MergedCells, StepWater, face_mass_len, subcell_mass_len};
+use dgcom::solver::rhs::{MassFluxHead, MergedCells, StepWater, face_mass_len, subcell_mass_len};
 use dgcom::solver::state::Solution3D;
-use dgcom::solver::{DGSolution2D, SWESolution2D, StandardLimiter2D, WetDryConfig};
+use dgcom::solver::{
+    DGSolution2D, SWESolution2D, StandardLimiter2D, SubcellReconstruction, WetDryConfig,
+};
 use dgcom::source::{CoriolisSource2D, River, RiverInflow, RiverSeries, RiverSources};
 use dgcom::time::{
     BarotropicFilter, BarotropicPhysics, BarotropicTransport, LocalPass, MIN_BAROTROPIC_SUBSTEPS,
@@ -48,7 +50,7 @@ use crate::nest::{Domain, Nest};
 use crate::pass::{BarotropicPass3D, DevicePass, LocalPass3D};
 use crate::phase0::DX;
 use crate::stage3d::{Snapshots, report, report_mutant, start_state};
-use crate::swe2d::{DeviceState, Gpu, GpuSWE2D, N1, NN, ORDER};
+use crate::swe2d::{DeviceState, Gpu, GpuSWE2D, Heads, N1, NN, ORDER};
 use crate::three_d::SLOTS;
 use crate::transport3d::{Fixture, G, LEVELS, Shape};
 
@@ -382,10 +384,20 @@ fn on_cpu<BC: SWEBoundaryCondition2D + Sync>(
 /// The step's merged cells as snapshots of fixed lengths (so that a
 /// mutant's other lists compare too): every node's group and whether it is
 /// joined; every element's group (whether it has one), whether it is
-/// flushed, its place in the flushed list (from 1; 0: not flushed), the
-/// water entering and leaving it, and its inflows in order (from `k·SLOTS`:
-/// the node the water comes from plus 1, the rate); the cells merged and
-/// flushed.
+/// flushed, the element flushed before it (its index plus 2; 1: the first;
+/// 0: not flushed), the water entering and leaving it, and its inflows in
+/// order (from `k·SLOTS`: the node the water comes from plus 1, the rate);
+/// the counters `counts` of the cells merged and flushed less the lists'
+/// own sums (zero).
+///
+/// The last two are in forms a threshold's one element does not undo,
+/// where the gate judges within a tolerance (a build that contracts
+/// multiply–adds flushes an element more or fewer). An element's place in
+/// the flushed list would move every later element's place, where the one
+/// before it moves two values. And the two counters against the CPU's would
+/// be a field of two values, with no share of outliers: they are sums of the
+/// lists the gate holds value by value, so each backend's are held to its
+/// own lists.
 fn merged_snapshots(lists: &MergedLists, counts: [usize; 2], ne: usize) -> Snapshots {
     let as_f64 = |v: &[u32]| v.iter().map(|&x| f64::from(x)).collect::<Vec<f64>>();
     let mut grouped = vec![0.0; ne];
@@ -393,12 +405,16 @@ fn merged_snapshots(lists: &MergedLists, counts: [usize; 2], ne: usize) -> Snaps
         grouped[k as usize] = 1.0;
     }
     let (mut order, mut entering, mut leaving) = (vec![0.0; ne], vec![0.0; ne], vec![0.0; ne]);
-    for (j, &(k, i, o)) in lists.flushed_elements.iter().enumerate() {
+    let mut before = 1.0;
+    for &(k, i, o) in &lists.flushed_elements {
         let k = k as usize;
-        order[k] = (j + 1) as f64;
+        order[k] = before;
+        before = (k + 2) as f64;
         entering[k] = i;
         leaving[k] = o;
     }
+    let summed = lists_counts(&lists.joined, &lists.flushed);
+    let counters = [0, 1].map(|c| counts[c] as f64 - summed[c] as f64);
     let (mut from, mut rate) = (vec![0.0; ne * SLOTS], vec![0.0; ne * SLOTS]);
     let mut seen = vec![0; ne];
     for &(k, node, r) in &lists.inflows {
@@ -418,8 +434,32 @@ fn merged_snapshots(lists: &MergedLists, counts: [usize; 2], ne: usize) -> Snaps
         ("merged leaving".into(), leaving),
         ("merged inflow-from".into(), from),
         ("merged inflow-rate".into(), rate),
-        ("merged cells".into(), counts.map(|c| c as f64).to_vec()),
+        ("merged counters".into(), counters.to_vec()),
     ]
+}
+
+/// `MergedCells::counts` of one search from its lists: the cells joined to
+/// others in the elements that are not flushed and in the flushed ones
+/// (`joined` per node, `flushed` per element; zero: not).
+fn lists_counts<T: Copy + PartialEq + Default>(joined: &[T], flushed: &[T]) -> [usize; 2] {
+    let mut counts = [0; 2];
+    for (k, cells) in joined.chunks(NN).enumerate() {
+        let is_flushed = flushed[k] != T::default();
+        counts[usize::from(is_flushed)] += cells.iter().filter(|&&j| j != T::default()).count();
+    }
+    counts
+}
+
+/// The cells merged and flushed in `snapshots`' lists ([`lists_counts`]).
+fn merged_counts(snapshots: &Snapshots) -> [usize; 2] {
+    let field = |name: &str| {
+        &snapshots
+            .iter()
+            .find(|(field, _)| field == name)
+            .expect("a snapshot of that name")
+            .1
+    };
+    lists_counts(field("merged joined"), field("merged flushed"))
 }
 
 /// The device's pass of `case` with the GPU's twin of `physics`.
@@ -431,6 +471,11 @@ fn on_device<BC: SWEBoundaryCondition2D + Sync>(
 ) -> Result<Snapshots, Box<dyn std::error::Error>> {
     let form = physics.device_form()?;
     let module = GpuSWE2D::from_form(gpu, &form)?;
+    // A made-up head of the mass flux (a 3D model writes the device's own
+    // at every step's slow state)
+    if let (Some(head), Some(mut heads)) = (&physics.mass_flux_head, module.heads()) {
+        *heads = Heads::upload(gpu, head, case.state.n_elements)?;
+    }
     let mut device = Device::new(gpu, &module, physics.metric_form(), case)?;
     device.snapshots(&module, case, run)
 }
@@ -702,7 +747,7 @@ fn gate<BC: SWEBoundaryCondition2D + Sync>(
         counts[1],
     );
     let count = |name: &str| field(name).iter().filter(|&&x| x != 0.0).count();
-    let cells = field("merged cells");
+    let cells = merged_counts(&cpu);
     println!(
         "  merged cells at forward-Euler steps of {}–{} s, thin below {} m: {} elements with a \
          group ({} cells), {} flushed ({} cells, {} inflows)",
@@ -799,6 +844,31 @@ pub(crate) fn beach_physics(fx: &Fixture) -> SWEPhysics2D<Reflective2D> {
     .build()
 }
 
+/// A made-up head of the mass flux on `fx` (dgcom's `MassFluxHead`, which a
+/// 3D model writes from its pressures: `momentum3d` gates those): up to
+/// `faces` m at every face node between two elements, other values on the
+/// face's two sides (the kernel reads its left element's), and up to
+/// `subcells` m at every subcell interface.
+fn made_up_head(fx: &Fixture, faces: f64, subcells: f64) -> MassFluxHead {
+    let head = MassFluxHead::new(&fx.mesh, &fx.ops);
+    for k in 0..fx.n_elements() {
+        for f in 0..4 {
+            if fx.mesh.neighbor(ElementIndex::new(k), f).is_none() {
+                continue;
+            }
+            for fi in 0..N1 {
+                let at = ((k * 4 + f) * N1 + fi) as f64;
+                head.set_face(k, f, fi, faces * (0.7 * at).sin());
+            }
+        }
+        for slot in 0..NSUB_OF_P2 {
+            let at = (k * NSUB_OF_P2 + slot) as f64;
+            head.set_subcell(k, slot, subcells * (1.3 * at).cos());
+        }
+    }
+    head
+}
+
 /// Three rivers on `fx`'s wet side, two of them in one element, the third's
 /// discharge rising through the pass.
 pub(crate) fn beach_rivers(fx: &Fixture) -> RiverSources {
@@ -864,7 +934,7 @@ fn time(
     let ne = fx.n_elements();
     let mut n_bt = 0.0;
     let mut levels = Vec::new();
-    let mut merged = Vec::new();
+    let mut merged = [0; 2];
     let (mut cpu_time, mut cpu_find) = (0.0, 0.0);
     for it in 0..iterations + 1 {
         let t0 = Instant::now();
@@ -876,12 +946,7 @@ fn time(
         }
         n_bt = snapshots[0].1[0];
         levels = snapshots[1].1.clone();
-        merged = snapshots
-            .iter()
-            .find(|(name, _)| name == "merged cells")
-            .expect("the merged cells")
-            .1
-            .clone();
+        merged = merged_counts(&snapshots);
     }
     let form = physics.device_form()?;
     let module = GpuSWE2D::from_form(gpu, &form)?;
@@ -1004,6 +1069,78 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             &[],
             &FIND_MUTANTS,
         )? {
+            failed.push(label);
+        }
+    }
+
+    // The mass flux with a head (TODO P1.3): made-up heads of up to 3 cm
+    // (a stratified column's depth-mean pressure difference over ρ₀) on the
+    // faces between elements and on the subcell interfaces
+    let headed = |faces: f64, subcells: f64| {
+        let mut physics = beach_physics(&fx);
+        physics.mass_flux_head = Some(Arc::new(made_up_head(&fx, faces, subcells)));
+        physics
+    };
+    let (physics, no_faces, no_subcells) =
+        (headed(0.03, 0.03), headed(0.0, 0.03), headed(0.03, 0.0));
+    let others = [
+        ("no head on the faces", &no_faces),
+        ("no head on the subcell interfaces", &no_subcells),
+    ];
+    for (label, run) in [
+        (
+            "beach, rivers, the mass flux with a head, SSP-RK3",
+            Run::global(SspScheme::Rk3),
+        ),
+        (
+            "beach, rivers, the mass flux with a head, the case runner's pass on local time steps",
+            Run::CASE_RUNNER,
+        ),
+    ] {
+        println!("{label}: {} P{ORDER} elements", fx.n_elements());
+        let case = beach_case(&fx, true);
+        if !gate(gpu, label, &physics, &case, run, true, &others, &[])? {
+            failed.push(label);
+        }
+    }
+
+    // The first-order shore flux's subcells (TODO P1.3): the bed alone
+    // reconstructed, on global substeps and on the pass's local steps, and
+    // under a head, as a bed that is not smoothed takes the two
+    let bed_alone = |physics: &mut SWEPhysics2D<_>| {
+        physics.subcell_reconstruction = SubcellReconstruction::Bed;
+    };
+    let mut physics = beach_physics(&fx);
+    bed_alone(&mut physics);
+    let state_slopes = beach_physics(&fx);
+    let mut headed_physics = headed(0.03, 0.03);
+    bed_alone(&mut headed_physics);
+    let headed_state_slopes = headed(0.03, 0.03);
+    let what = "the subcells reconstruct the state, not the bed alone";
+    for (label, physics, other, run) in [
+        (
+            "beach, rivers, the subcells' bed alone, SSP-RK3",
+            &physics,
+            &state_slopes,
+            Run::global(SspScheme::Rk3),
+        ),
+        (
+            "beach, rivers, the subcells' bed alone, the case runner's pass on local time steps",
+            &physics,
+            &state_slopes,
+            Run::CASE_RUNNER,
+        ),
+        (
+            "beach, rivers, the mass flux with a head over the subcells' bed alone, the case \
+             runner's pass on local time steps",
+            &headed_physics,
+            &headed_state_slopes,
+            Run::CASE_RUNNER,
+        ),
+    ] {
+        println!("{label}: {} P{ORDER} elements", fx.n_elements());
+        let case = beach_case(&fx, true);
+        if !gate(gpu, label, physics, &case, run, true, &[(what, other)], &[])? {
             failed.push(label);
         }
     }

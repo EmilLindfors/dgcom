@@ -37,22 +37,25 @@ use cuda_host::cuda_module;
 use dgcom::mesh::Mesh2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::physics::{EquationOfState, LinearEOS};
+use dgcom::solver::rhs::PressureGradientForm;
 use dgcom::solver::rhs::baroclinic::{
     BalancedReference, CHORD_FLOOR, ColumnPressure, ColumnReference, ElementReference, PairEnd,
-    ReferenceColumn, column_pressure, element_displacement, inverse_layer_thicknesses,
-    pair_coefficients, reference_column, reference_edge, sigma_pair_difference, taken_back_weight,
+    ReferenceColumn, ShorePairing, column_pressure, element_displacement,
+    inverse_layer_thicknesses, pair_coefficients, reference_column, reference_edge,
+    sigma_pair_difference, taken_back_weight,
 };
-use dgcom::solver::rhs::subcells::{line_node, subcell_slot};
+use dgcom::solver::rhs::routes::add_climb;
+use dgcom::solver::rhs::subcells::{line_interface_depths, line_node, side_at_rest, subcell_slot};
 use dgcom::solver::{ReferenceProfileView, TracerReferenceProfile};
 use dgcom::source::CoriolisSource2D;
 use dgcom::types::ElementIndex;
 use dgcom::vertical::SigmaGrid;
 
 use crate::listed::{On, listed_index};
-use crate::swe2d::{Gpu, N1, NN, face_node, on_r_line, on_s_line};
+use crate::swe2d::{Gpu, Heads, N1, NN, face_node, on_r_line, on_s_line};
 use crate::three_d::{
-    COLUMN_BLOCK, LEVEL_BLOCK, MAX_LEVELS, NSUB, OPEN, POOLING, SUBCELL, Statics3D, Transport3D,
-    WALL, launch,
+    COLUMN_BLOCK, LEVEL_BLOCK, MAX_LEVELS, NO_OUTER, NSUB, OPEN, POOLING, SUBCELL, Statics3D,
+    Transport3D, WALL, launch, pair_with, route_hops,
 };
 
 /// The end of a pair at level `l` of column `c` (flat): its pressure, its
@@ -120,6 +123,44 @@ pub(crate) fn pair_at(
         ],
         averaged,
     )
+}
+
+/// Half the volume flux of the pair `(i, j)` of element `k` from `i` to `j`
+/// on level `l`, with the pressure gradient's own coefficients
+/// (`add_reference_advection`): `½ (m_i Dx_ij·Q_i − m_j Dx_ji·Q_j)`.
+#[device]
+#[allow(unused_attributes)]
+#[inline(always)]
+fn pair_half_flux(
+    k: usize,
+    i: usize,
+    j: usize,
+    l: usize,
+    nl: usize,
+    averaged: bool,
+    contra: &[[f64; 4]],
+    jinv: &[f64],
+    dr: &[f64],
+    ds: &[f64],
+    mass: &[f64],
+    hu: &[f64],
+    hv: &[f64],
+) -> f64 {
+    let [(dx_ij, dy_ij), (dx_ji, dy_ji)] = pair_at(k, i, j, averaged, contra, jinv, dr, ds);
+    let (m_i, m_j) = (mass[k * NN + i], mass[k * NN + j]);
+    let (ax, ay) = (m_i * dx_ij, m_i * dy_ij);
+    let (bx, by) = (m_j * dx_ji, m_j * dy_ji);
+    let (ci, cj) = ((k * NN + i) * nl + l, (k * NN + j) * nl + l);
+    0.5 * ((ax * hu[ci] + ay * hv[ci]) - (bx * hu[cj] + by * hv[cj]))
+}
+
+/// The height of the centre of layer `m` of column `c`, `η + σ_m D`.
+#[device]
+#[allow(unused_attributes)]
+#[inline(always)]
+fn level_height(c: usize, m: usize, sigma_rho: &[f64], eta: &[f64], bed: &[f64]) -> f64 {
+    let e = eta[c];
+    e + sigma_rho[m] * (e - bed[c])
 }
 
 /// The nodes `(i, j)` (of the element) of subcell interface `slot`.
@@ -356,11 +397,15 @@ pub mod kernels_baroclinic {
     /// `subcell_mean_term`'s; about the
     /// reference, with the element's displacement), one thread per
     /// interface (`k·NSUB + slot`); the others' are left as they are
-    /// (nothing reads them).
+    /// (nothing reads them). The σ-pairs' differences, or with `routed`
+    /// (`ReferenceFields::shore_routes`) each level's along its route, as
+    /// the layers' shares of the flux cross the interface: the σ-pairs
+    /// differences of its hops (`pressure_differences` at equal heights).
     #[kernel]
     pub fn subcell_means(
         nl: u32,
         n: u32,
+        routed: u32,
         min_column_depth: f64,
         subcell_depth: f64,
         eta: &[f64],
@@ -407,12 +452,213 @@ pub mod kernels_baroclinic {
                 at_level,
             )
         };
-        let mean = (0..nl)
-            .map(|l| sigma_pair_difference(end(i, l), end(j, l), kappa) * d_sigma[l])
-            .sum::<f64>();
+        let mean = if routed == 0 {
+            (0..nl)
+                .map(|l| sigma_pair_difference(end(i, l), end(j, l), kappa) * d_sigma[l])
+                .sum::<f64>()
+        } else {
+            (0..nl)
+                .map(|l| {
+                    let hops = route_hops(i, j, l, nl, sigma_rho, eta, bed, &mut [l, l]);
+                    let mut dp = 0.0;
+                    for h in 0..4 {
+                        let (ta, tb, flux) = hops[h];
+                        if flux != 0.0 {
+                            dp += flux * sigma_pair_difference(end(i, ta), end(j, tb), kappa);
+                        }
+                    }
+                    dp * d_sigma[l]
+                })
+                .sum::<f64>()
+        };
         // SAFETY: thread t alone writes interface t.
         unsafe {
             *sub_mean.get_unchecked_mut(t) = mean;
+        }
+    }
+
+    /// With the first-order shore flux (`ShorePairing::InterfaceDepths`):
+    /// each side's share `h*/D` of its own column's depth in the water its
+    /// velocity carries through a subcell interface, `h*` the depth the 2D
+    /// kernel's hydrostatic reconstruction leaves there at the free surface
+    /// `eta` (dgcom's `interface_depths`, a line at a time:
+    /// `line_interface_depths` over the bed-alone subcells, `h_min` the 2D
+    /// equation's), for every interface between two columns that are not
+    /// thin of an element on the subcells or with a thin column
+    /// (`subcell_mean_term` and the bound's `sloping_level_rate` read no
+    /// other). One thread per element and GLL line (`k·2N1 + dir·N1 + line`);
+    /// the others' shares are left as they are.
+    #[kernel]
+    pub fn interface_shares(
+        n: u32,
+        h_min: f64,
+        min_column_depth: f64,
+        subcell_depth: f64,
+        eta: &[f64],
+        bed: &[f64],
+        w: &[f64],
+        xi: &[f64],
+        outer: &[u32],
+        outer_distance: &[f64],
+        mut shares: DisjointSlice<[f64; 2]>,
+    ) {
+        let t = thread::index_1d().get();
+        if t >= n as usize {
+            return;
+        }
+        let (k, j) = (t / (2 * N1), t % (2 * N1));
+        let (dir, line) = (j / N1, j % N1);
+        let depth = |c: usize| eta[c] - bed[c];
+        let wet = |c: usize| depth(c) >= min_column_depth;
+        // `subcells::on_subcells`
+        let shallow = |c: usize| depth(c) < subcell_depth;
+        if (k * NN..(k + 1) * NN).all(wet) && !(k * NN..(k + 1) * NN).any(shallow) {
+            return;
+        }
+        // The GLL weights and nodes as arrays: `line_interface_depths`
+        // reads the line's length of them
+        let (mut w_a, mut xi_a) = ([0.0; N1], [0.0; N1]);
+        let mut nodes = [side_at_rest(eta, bed, k * NN); N1];
+        #[unroll]
+        for a in 0..N1 {
+            w_a[a] = w[a];
+            xi_a[a] = xi[a];
+            nodes[a] = side_at_rest(eta, bed, k * NN + line_node(N1, dir, line, a));
+        }
+        // Line ends on faces 3/1 (r-lines) and 0/2 (s-lines); faces 2 and 3
+        // list their nodes in reverse
+        let (rev, fwd) = (N1 - 1 - line, line);
+        let end = |face: usize, fi: usize| {
+            let s = (k * 4 + face) * N1 + fi;
+            if outer[s] == NO_OUTER {
+                None
+            } else {
+                Some((side_at_rest(eta, bed, outer[s] as usize), outer_distance[s]))
+            }
+        };
+        let ends = if dir == 0 {
+            [end(3, rev), end(1, fwd)]
+        } else {
+            [end(0, fwd), end(2, rev)]
+        };
+        let mut carried = [[0.0; 2]; N1 - 1];
+        line_interface_depths(&w_a, &xi_a, &nodes, ends, h_min, &mut carried);
+        #[unroll]
+        for a in 0..N1 - 1 {
+            let i = k * NN + line_node(N1, dir, line, a);
+            let b = k * NN + line_node(N1, dir, line, a + 1);
+            if wet(i) && wet(b) {
+                // SAFETY: thread (k, dir, line) alone writes its line's
+                // interfaces.
+                unsafe {
+                    *shares.get_unchecked_mut(k * NSUB + subcell_slot(N1, dir, line, a)) =
+                        [carried[a][0] / depth(i), carried[a][1] / depth(b)];
+                }
+            }
+        }
+    }
+
+    /// The head of the barotropic pass's mass flux across every face node
+    /// to another element (`MassFluxHead::set_face` in
+    /// `pressure_gradient_element`): the depth mean `Σ_l Δσ_l Δp_l / ρ₀` of
+    /// the σ-pairs pressure differences of the two sides' columns (no
+    /// displacement term across a face; zero where one of them is thin),
+    /// one thread per face node (`(k·4 + f)·N1 + fi`). A boundary face's
+    /// are left as they are (zero: nothing writes them).
+    #[kernel]
+    pub fn face_heads(
+        nl: u32,
+        n: u32,
+        min_column_depth: f64,
+        rho0: f64,
+        rho_ref: f64,
+        eta: &[f64],
+        bed: &[f64],
+        rho: &[f64],
+        density: &[f64],
+        stratification: &[f64],
+        at_level: &[f64],
+        sigma_rho: &[f64],
+        d_sigma: &[f64],
+        across: &[u32],
+        mut heads: DisjointSlice<f64>,
+    ) {
+        let s = thread::index_1d().get();
+        if s >= n as usize {
+            return;
+        }
+        let nb = across[s];
+        if nb == WALL || nb == OPEN {
+            return;
+        }
+        let nl = nl as usize;
+        let (k, f, fi) = (s / (4 * N1), (s / N1) % 4, s % N1);
+        let (own, other) = (k * NN + face_node(f, fi), nb as usize);
+        let wet = |c: usize| eta[c] - bed[c] >= min_column_depth;
+        let end = |c: usize, l: usize| {
+            pair_end(
+                c,
+                nl,
+                l,
+                eta,
+                bed,
+                sigma_rho,
+                rho,
+                rho_ref,
+                density,
+                stratification,
+                at_level,
+            )
+        };
+        // (`pressure_differences`: none beside a thin column)
+        let mean = if wet(own) && wet(other) {
+            (0..nl)
+                .map(|l| sigma_pair_difference(end(own, l), end(other, l), 0.0) * d_sigma[l])
+                .sum::<f64>()
+        } else {
+            0.0
+        };
+        // SAFETY: thread s alone writes face node s.
+        unsafe {
+            *heads.get_unchecked_mut(s) = mean / rho0;
+        }
+    }
+
+    /// The head of the barotropic pass's mass flux across every subcell
+    /// interface (`MassFluxHead::set_subcell` in `subcell_mean_term`, after
+    /// `clear_subcells`): about a reference (`referenced`), the column sum
+    /// `sub_mean` of `subcell_means` over `ρ₀` between two columns that are
+    /// not thin of an element on the subcells; zero at every other
+    /// interface. One thread per interface (`k·NSUB + slot`).
+    #[kernel]
+    pub fn subcell_heads(
+        n: u32,
+        referenced: u32,
+        min_column_depth: f64,
+        subcell_depth: f64,
+        rho0: f64,
+        eta: &[f64],
+        bed: &[f64],
+        sub_mean: &[f64],
+        mut heads: DisjointSlice<f64>,
+    ) {
+        let t = thread::index_1d().get();
+        if t >= n as usize {
+            return;
+        }
+        let (k, slot) = (t / NSUB, t % NSUB);
+        let wet = |c: usize| eta[c] - bed[c] >= min_column_depth;
+        let shallow = |c: usize| eta[c] - bed[c] < subcell_depth;
+        let shore = !(k * NN..(k + 1) * NN).all(wet) || (k * NN..(k + 1) * NN).any(shallow);
+        let (i, j, _) = interface_nodes(slot);
+        let head = if referenced != 0 && shore && wet(k * NN + i) && wet(k * NN + j) {
+            sub_mean[t] / rho0
+        } else {
+            0.0
+        };
+        // SAFETY: thread t alone writes interface t.
+        unsafe {
+            *heads.get_unchecked_mut(t) = head;
         }
     }
 
@@ -426,6 +672,17 @@ pub mod kernels_baroclinic {
     /// correction (empty: none), and Coriolis (`f` per node), overwriting
     /// `rhs_u`, `rhs_v`. Without a reference (`density` empty) the anomaly
     /// is about `rho_ref`.
+    ///
+    /// With `sub_share` (`interface_shares`; empty: none) the depth-mean
+    /// term at each node is times its side's share `h*/D` of the interface
+    /// (`ShorePairing::InterfaceDepths`).
+    ///
+    /// `routed` (`PressureGradientForm::EqualHeights`): the volume term's
+    /// pairs at equal heights, each pair's difference the sum over its
+    /// route's hops of the σ-pairs differences between the hops' levels
+    /// (`pressure_differences`; dgcom's `route_of` in the two columns'
+    /// heights, found from the level itself). The faces and the subcell
+    /// interfaces keep the σ-pairs.
     #[kernel]
     pub fn pressure_gradient(
         nl: u32,
@@ -433,6 +690,7 @@ pub mod kernels_baroclinic {
         listed: &[u32],
         min_column_depth: f64,
         subcell_depth: f64,
+        routed: u32,
         scale: f64,
         rho_ref: f64,
         eta: &[f64],
@@ -455,6 +713,7 @@ pub mod kernels_baroclinic {
         across: &[u32],
         lift: &[f64],
         sub_mean: &[f64],
+        sub_share: &[[f64; 2]],
         balanced_x: &[f64],
         balanced_y: &[f64],
         coriolis: &[f64],
@@ -471,11 +730,11 @@ pub mod kernels_baroclinic {
         let t = listed_index(t, listed, nl);
         let (k, l) = (t / nl, t % nl);
         let reference = !density.is_empty();
-        let end = |c: usize| {
+        let end_at = |c: usize, level: usize| {
             pair_end(
                 c,
                 nl,
-                l,
+                level,
                 eta,
                 bed,
                 sigma_rho,
@@ -486,6 +745,7 @@ pub mod kernels_baroclinic {
                 at_level,
             )
         };
+        let end = |c: usize| end_at(c, l);
         let wet_at = |c: usize| eta[c] - bed[c] >= min_column_depth;
         let mut wet = [false; NN];
         let mut all_wet = true;
@@ -510,16 +770,48 @@ pub mod kernels_baroclinic {
             for i in 1..NN {
                 ends[i] = end(k * NN + i);
             }
-            // j over all nodes, so that the trip count is constant and the
-            // loops unroll
-            #[unroll]
-            for i in 0..NN {
+            if routed == 0 {
+                // j over all nodes, so that the trip count is constant and
+                // the loops unroll
                 #[unroll]
-                for j in 0..NN {
-                    if j > i && (on_r_line(i, j) || on_s_line(i, j)) {
+                for i in 0..NN {
+                    #[unroll]
+                    for j in 0..NN {
+                        if j > i && (on_r_line(i, j) || on_s_line(i, j)) {
+                            let [(dx_ij, dy_ij), (dx_ji, dy_ji)] =
+                                pair_at(k, i, j, avg, contra, jinv, dr, ds);
+                            let dp = sigma_pair_difference(ends[i], ends[j], kappa);
+                            px[i] += dx_ij * dp;
+                            py[i] += dy_ij * dp;
+                            px[j] -= dx_ji * dp;
+                            py[j] -= dy_ji * dp;
+                        }
+                    }
+                }
+            } else {
+                // The same pairs in the same order, each along its route
+                // (loops left as loops: a route's four hops are too much
+                // code to unroll eighteen times)
+                for i in 0..NN {
+                    for j in i + 1..NN {
+                        if !(on_r_line(i, j) || on_s_line(i, j)) {
+                            continue;
+                        }
                         let [(dx_ij, dy_ij), (dx_ji, dy_ji)] =
                             pair_at(k, i, j, avg, contra, jinv, dr, ds);
-                        let dp = sigma_pair_difference(ends[i], ends[j], kappa);
+                        // The route's hops, in `Route::for_each_hop`'s
+                        // order: the climbs telescope through each column's
+                        // pressures
+                        let (ci, cj) = (k * NN + i, k * NN + j);
+                        let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut [l, l]);
+                        let mut dp = 0.0;
+                        for h in 0..4 {
+                            let (ta, tb, flux) = hops[h];
+                            if flux != 0.0 {
+                                dp += flux
+                                    * sigma_pair_difference(end_at(ci, ta), end_at(cj, tb), kappa);
+                            }
+                        }
                         px[i] += dx_ij * dp;
                         py[i] += dy_ij * dp;
                         px[j] -= dx_ji * dp;
@@ -541,10 +833,17 @@ pub mod kernels_baroclinic {
                             let slot = k * NSUB + subcell_slot(N1, dir, line, a);
                             let m = sub_metric[slot];
                             let half = 0.5 * w[line] * sub_mean[slot];
-                            let si = half / mass[k * NN + i];
+                            let mut si = half / mass[k * NN + i];
+                            let mut sj = half / mass[k * NN + j];
+                            if !sub_share.is_empty() {
+                                // Each node's velocity moves the interface's
+                                // depth of water, not its own column's
+                                let share = sub_share[slot];
+                                si *= share[0];
+                                sj *= share[1];
+                            }
                             px[i] += si * m[0];
                             py[i] += si * m[1];
-                            let sj = half / mass[k * NN + j];
                             px[j] += sj * m[0];
                             py[j] += sj * m[1];
                         }
@@ -597,6 +896,222 @@ pub mod kernels_baroclinic {
         }
     }
 
+    /// `add_reference_advection`'s pairs at equal heights
+    /// (`LayerTransport::equal_heights`), one thread per column, T and S
+    /// together: in an element without a thin column that moves its layers
+    /// by the pairs, the hops of the routes of the column's node's pairs,
+    /// each an edge between its own two cells, their terms at this column's
+    /// cells added to `rhs_t`, `rhs_s` (the pairs in the CPU's order, their
+    /// levels in order: every cell's sum is the CPU's), and the routes'
+    /// climbs up the column's σ-surfaces, per unit area, into `climbs`
+    /// (`[column][level]`: surface `s` between the cells `s` and `s + 1`;
+    /// zero in every other element's columns). `reference_edges` then takes
+    /// the σ-surfaces with them.
+    ///
+    /// With `shore` (`LayerTransport::shore_routes`) a subcell element's
+    /// columns take the routes of its own interfaces between two columns
+    /// that are not thin the same way (the layers' fluxes `sub` through
+    /// them, times the line's weight `w`). Only the columns of the elements
+    /// `listed` (empty: every element).
+    #[kernel]
+    pub fn reference_routes(
+        nl: u32,
+        n_columns: u32,
+        listed: &[u32],
+        shore: u32,
+        min_column_depth: f64,
+        inverse_floor_t: f64,
+        inverse_floor_s: f64,
+        kinds: &[u32],
+        averaged: &[u32],
+        contra: &[[f64; 4]],
+        jinv: &[f64],
+        dr: &[f64],
+        ds: &[f64],
+        mass: &[f64],
+        w: &[f64],
+        eta: &[f64],
+        bed: &[f64],
+        sigma_rho: &[f64],
+        hu: &[f64],
+        hv: &[f64],
+        sub: &[f64],
+        reference_t: &[f64],
+        reference_s: &[f64],
+        gradient_t: &[f64],
+        gradient_s: &[f64],
+        temp: &[f64],
+        salt: &[f64],
+        mut rhs_t: DisjointSlice<f64>,
+        mut rhs_s: DisjointSlice<f64>,
+        mut climbs: DisjointSlice<f64>,
+    ) {
+        let idx = thread::index_1d().get();
+        if idx >= n_columns as usize {
+            return;
+        }
+        let idx = listed_index(idx, listed, NN);
+        let nl = nl as usize;
+        let (k, node) = (idx / NN, idx % NN);
+        // SAFETY: thread idx alone writes column idx's tendencies and
+        // climbs (idx < n_columns, nl values each).
+        let (out_t, out_s, up) = unsafe {
+            (
+                core::slice::from_raw_parts_mut(rhs_t.as_mut_ptr().add(idx * nl), nl),
+                core::slice::from_raw_parts_mut(rhs_s.as_mut_ptr().add(idx * nl), nl),
+                core::slice::from_raw_parts_mut(climbs.as_mut_ptr().add(idx * nl), nl),
+            )
+        };
+        for s in 0..nl {
+            up[s] = 0.0;
+        }
+        let wet = |c: usize| eta[c] - bed[c] >= min_column_depth;
+        if kinds[k] & SUBCELL != 0 {
+            if shore == 0 || nl < 2 {
+                return;
+            }
+            // The element's own interfaces of this node, in the CPU's
+            // order, their levels in order (the CPU multiplies by `1/m`
+            // here)
+            let inverse_mass = 1.0 / mass[idx];
+            let up = &mut up[..nl - 1];
+            for dir in 0..2 {
+                for line in 0..N1 {
+                    for a in 0..N1 - 1 {
+                        let (i, j) = (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
+                        if node != i && node != j {
+                            continue;
+                        }
+                        let (ci, cj) = (k * NN + i, k * NN + j);
+                        if !(wet(ci) && wet(cj)) {
+                            continue;
+                        }
+                        let row = (k * NSUB + subcell_slot(N1, dir, line, a)) * nl;
+                        let first = node == i;
+                        let mut cursors = [0usize; 2];
+                        for l in 0..nl {
+                            let half = 0.5 * w[line] * sub[row + l];
+                            if half == 0.0 {
+                                continue;
+                            }
+                            let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut cursors);
+                            for h in 0..4 {
+                                let (ta, tb, share) = hops[h];
+                                if share == 0.0 {
+                                    continue;
+                                }
+                                let dz = level_height(cj, tb, sigma_rho, eta, bed)
+                                    - level_height(ci, ta, sigma_rho, eta, bed);
+                                let (p, q) = (ci * nl + ta, cj * nl + tb);
+                                let [at_p, at_q] = reference_edge(
+                                    share * half,
+                                    dz,
+                                    [reference_t[p], reference_t[q]],
+                                    [gradient_t[p], gradient_t[q]],
+                                    [temp[p], temp[q]],
+                                    inverse_floor_t,
+                                );
+                                if first {
+                                    out_t[ta] += at_p * inverse_mass;
+                                } else {
+                                    out_t[tb] += at_q * inverse_mass;
+                                }
+                                let [at_p, at_q] = reference_edge(
+                                    share * half,
+                                    dz,
+                                    [reference_s[p], reference_s[q]],
+                                    [gradient_s[p], gradient_s[q]],
+                                    [salt[p], salt[q]],
+                                    inverse_floor_s,
+                                );
+                                if first {
+                                    out_s[ta] += at_p * inverse_mass;
+                                } else {
+                                    out_s[tb] += at_q * inverse_mass;
+                                }
+                                if ta != tb {
+                                    if first && h < 2 {
+                                        add_climb(up, l, ta, 2.0 * share * half * inverse_mass);
+                                    } else if !first && h >= 2 {
+                                        add_climb(up, tb, l, 2.0 * share * half * inverse_mass);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        let mut all_wet = true;
+        for i in 0..NN {
+            all_wet &= wet(k * NN + i);
+        }
+        if !all_wet {
+            return;
+        }
+        let avg = averaged[k] != 0;
+        let m = mass[idx];
+        let up = &mut up[..nl - 1];
+        for other in 0..NN {
+            let Some((i, j)) = pair_with(node, other) else {
+                continue;
+            };
+            let (ci, cj) = (k * NN + i, k * NN + j);
+            let first = node == i;
+            let mut cursors = [0usize; 2];
+            for l in 0..nl {
+                let half = pair_half_flux(k, i, j, l, nl, avg, contra, jinv, dr, ds, mass, hu, hv);
+                let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut cursors);
+                for h in 0..4 {
+                    let (ta, tb, share) = hops[h];
+                    if share == 0.0 {
+                        continue;
+                    }
+                    let dz = level_height(cj, tb, sigma_rho, eta, bed)
+                        - level_height(ci, ta, sigma_rho, eta, bed);
+                    let (p, q) = (ci * nl + ta, cj * nl + tb);
+                    let [at_p, at_q] = reference_edge(
+                        share * half,
+                        dz,
+                        [reference_t[p], reference_t[q]],
+                        [gradient_t[p], gradient_t[q]],
+                        [temp[p], temp[q]],
+                        inverse_floor_t,
+                    );
+                    if first {
+                        out_t[ta] += at_p / m;
+                    } else {
+                        out_t[tb] += at_q / m;
+                    }
+                    let [at_p, at_q] = reference_edge(
+                        share * half,
+                        dz,
+                        [reference_s[p], reference_s[q]],
+                        [gradient_s[p], gradient_s[q]],
+                        [salt[p], salt[q]],
+                        inverse_floor_s,
+                    );
+                    if first {
+                        out_s[ta] += at_p / m;
+                    } else {
+                        out_s[tb] += at_q / m;
+                    }
+                    // `Route::for_each_climb`: column i's from l to the
+                    // level its first two hops leave from, column j's from
+                    // the level the last two land on to l
+                    if ta != tb {
+                        if first && h < 2 {
+                            add_climb(up, l, ta, 2.0 * share * half / m);
+                        } else if !first && h >= 2 {
+                            add_climb(up, tb, l, 2.0 * share * half / m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// `add_reference_advection`'s edges, one thread per element and level
     /// (`k·nl + l`), T and S together: the pairs of the split form in an
     /// element without a thin column that moves its layers by them, or the
@@ -604,11 +1119,20 @@ pub mod kernels_baroclinic {
     /// element, then the σ-surfaces of every column that is not thin,
     /// added to `rhs_t`, `rhs_s` in the CPU's order; what they make of each
     /// tracer on the level into `made` (`[element][level][tracer]`).
+    ///
+    /// With `climbs` (not empty: pairs at equal heights,
+    /// `LayerTransport::equal_heights`) the pairs' terms are their routes'
+    /// hops, which `reference_routes` has added column by column: here only
+    /// what the hops of this level's routes make, and the σ-surfaces carry
+    /// Ω with the routes' climbs (`climbs`, `[column][level]`, per unit
+    /// area). With `shore` (`LayerTransport::shore_routes`) a subcell
+    /// element's interfaces are taken the same way.
     #[kernel]
     pub fn reference_edges(
         nl: u32,
         n: u32,
         listed: &[u32],
+        shore: u32,
         min_column_depth: f64,
         inverse_floor_t: f64,
         inverse_floor_s: f64,
@@ -627,6 +1151,7 @@ pub mod kernels_baroclinic {
         hv: &[f64],
         sub: &[f64],
         omega: &[f64],
+        climbs: &[f64],
         reference_t: &[f64],
         reference_s: &[f64],
         gradient_t: &[f64],
@@ -644,6 +1169,7 @@ pub mod kernels_baroclinic {
         let nl = nl as usize;
         let t = listed_index(t, listed, nl);
         let (k, l) = (t / nl, t % nl);
+        let routed = !climbs.is_empty();
         let mut e = [0.0; NN];
         let mut depth = [0.0; NN];
         let mut wet = [false; NN];
@@ -692,7 +1218,54 @@ pub mod kernels_baroclinic {
         for i in 0..NN {
             inverse_mass[i] = 1.0 / mass[k * NN + i];
         }
-        if !subcell && all_wet {
+        if !subcell && all_wet && routed {
+            // What the hops of this level's routes make of each tracer
+            // (their terms at the cells they join are `reference_routes`'):
+            // the pairs in the CPU's order, each route's hops in order
+            let avg = averaged[k] != 0;
+            for i in 0..NN {
+                for j in i + 1..NN {
+                    if !(on_r_line(i, j) || on_s_line(i, j)) {
+                        continue;
+                    }
+                    let (ci, cj) = (k * NN + i, k * NN + j);
+                    let half =
+                        pair_half_flux(k, i, j, l, nl, avg, contra, jinv, dr, ds, mass, hu, hv);
+                    let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut [l, l]);
+                    for h in 0..4 {
+                        let (ta, tb, share) = hops[h];
+                        if share == 0.0 {
+                            continue;
+                        }
+                        let dz = level_height(cj, tb, sigma_rho, eta, bed)
+                            - level_height(ci, ta, sigma_rho, eta, bed);
+                        let (p, q) = (ci * nl + ta, cj * nl + tb);
+                        let [a, b] = edge(
+                            share * half,
+                            dz,
+                            p,
+                            q,
+                            reference_t,
+                            gradient_t,
+                            temp,
+                            inverse_floor_t,
+                        );
+                        made_t += a + b;
+                        let [a, b] = edge(
+                            share * half,
+                            dz,
+                            p,
+                            q,
+                            reference_s,
+                            gradient_s,
+                            salt,
+                            inverse_floor_s,
+                        );
+                        made_s += a + b;
+                    }
+                }
+            }
+        } else if !subcell && all_wet {
             let avg = averaged[k] != 0;
             #[unroll]
             for i in 0..NN {
@@ -738,6 +1311,59 @@ pub mod kernels_baroclinic {
                         out_s[i] += a * inv_i;
                         out_s[j] += b * inv_j;
                         made_s += a + b;
+                    }
+                }
+            }
+        } else if subcell && shore != 0 && routed && nl >= 2 {
+            // What the hops of this level's routes through the element's
+            // own interfaces make of each tracer (their terms at the cells
+            // they join are `reference_routes`'): the interfaces in the
+            // CPU's order, each route's hops in order
+            for dir in 0..2 {
+                for line in 0..N1 {
+                    for a in 0..N1 - 1 {
+                        let (i, j) = (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
+                        if !(wet[i] && wet[j]) {
+                            continue;
+                        }
+                        let slot = k * NSUB + subcell_slot(N1, dir, line, a);
+                        let half = 0.5 * w[line] * sub[slot * nl + l];
+                        if half == 0.0 {
+                            continue;
+                        }
+                        let (ci, cj) = (k * NN + i, k * NN + j);
+                        let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut [l, l]);
+                        for h in 0..4 {
+                            let (ta, tb, share) = hops[h];
+                            if share == 0.0 {
+                                continue;
+                            }
+                            let dz = level_height(cj, tb, sigma_rho, eta, bed)
+                                - level_height(ci, ta, sigma_rho, eta, bed);
+                            let (p, q) = (ci * nl + ta, cj * nl + tb);
+                            let [a, b] = edge(
+                                share * half,
+                                dz,
+                                p,
+                                q,
+                                reference_t,
+                                gradient_t,
+                                temp,
+                                inverse_floor_t,
+                            );
+                            made_t += a + b;
+                            let [a, b] = edge(
+                                share * half,
+                                dz,
+                                p,
+                                q,
+                                reference_s,
+                                gradient_s,
+                                salt,
+                                inverse_floor_s,
+                            );
+                            made_s += a + b;
+                        }
                     }
                 }
             }
@@ -797,7 +1423,11 @@ pub mod kernels_baroclinic {
                 let c = k * NN + i;
                 let (base, row) = (c * (nl + 1), c * nl);
                 if l >= 1 {
-                    let half = 0.5 * omega[base + l];
+                    let half = if routed {
+                        0.5 * (omega[base + l] + climbs[row + l - 1])
+                    } else {
+                        0.5 * omega[base + l]
+                    };
                     let dz = (sigma_rho[l] - sigma_rho[l - 1]) * depth[i];
                     let (lo, hi) = (row + l - 1, row + l);
                     let [_, b] = edge(
@@ -824,7 +1454,11 @@ pub mod kernels_baroclinic {
                     out_s[i] += 0.0 + b * 1.0;
                 }
                 if l + 1 < nl {
-                    let half = 0.5 * omega[base + l + 1];
+                    let half = if routed {
+                        0.5 * (omega[base + l + 1] + climbs[row + l])
+                    } else {
+                        0.5 * omega[base + l + 1]
+                    };
                     let dz = (sigma_rho[l + 1] - sigma_rho[l]) * depth[i];
                     let (lo, hi) = (row + l, row + l + 1);
                     let m = mass[c];
@@ -1067,6 +1701,14 @@ pub struct Baroclinic3D {
     min_column_depth: f64,
     /// `Hydrostatic3D::subcell_depth`
     subcell_depth: f64,
+    /// The volume term's pairs at equal heights
+    /// (`PressureGradientForm::EqualHeights`), else along the σ-levels
+    routed: bool,
+    /// With the pairs at equal heights: a shore element's own interfaces
+    /// too (`ReferenceFields::shore_routes`: the depth-mean force and the
+    /// 2D mass flux's head there along the routes; the transport's
+    /// `Transport3D::shore_routes` is set with it)
+    pub shore_routes: bool,
     /// One over each tracer's `ReferenceFields::chord_floor` (the
     /// reference's range times `CHORD_FLOOR`; infinite for none)
     inverse_chord_floor: [f64; 2],
@@ -1084,9 +1726,19 @@ pub struct Baroclinic3D {
     at_level: DeviceBuffer<f64>,
     /// The subcell interfaces' column sums of the pressure differences
     pub(crate) sub_mean: DeviceBuffer<f64>,
+    /// The barotropic flux through a shore element's subcell interfaces
+    /// that the depth-mean force is the adjoint of (`ReferenceFields::shore`)
+    shore: ShorePairing,
+    /// With `ShorePairing::InterfaceDepths` about a reference: each side's
+    /// share `h*/D` at every subcell interface (`k·NSUB + slot`), of the
+    /// free surface of the last [`Self::interface_shares`]; else empty
+    sub_share: DeviceBuffer<[f64; 2]>,
     /// What the reference's edges make of T and S, per element and level
     made: DeviceBuffer<f64>,
     totals: DeviceBuffer<f64>,
+    /// With the pairs at equal heights: the routes' climbs up every
+    /// column's σ-surfaces, per unit area (`[column][level]`); else empty
+    climbs: DeviceBuffer<f64>,
     none: DeviceBuffer<f64>,
     /// Every element, as a list
     none_u32: DeviceBuffer<u32>,
@@ -1106,6 +1758,13 @@ pub struct BaroclinicSetup<'a> {
     /// `Hydrostatic3D::subcell_depth`: an element with a column shallower
     /// than this is on the 2D kernel's subcells
     pub subcell_depth: f64,
+    /// How the volume term differences a pair's pressures
+    /// (`Hydrostatic3D::pressure_gradient_in_use`): the σ-pairs, or the
+    /// pairs at equal heights (about a reference)
+    pub form: PressureGradientForm,
+    /// `Hydrostatic3D::shore_pairing`: the columns' transports, or with the
+    /// first-order shore flux the interfaces' depths
+    pub shore: ShorePairing,
 }
 
 impl Baroclinic3D {
@@ -1123,6 +1782,16 @@ impl Baroclinic3D {
         let n = ne * NN * nl;
         let zeros = |n: usize| DeviceBuffer::<f64>::zeroed(stream, n);
         let eos = setup.eos;
+        let routed = match setup.form {
+            PressureGradientForm::SigmaPairs => false,
+            PressureGradientForm::EqualHeights if setup.profile.is_some() => true,
+            PressureGradientForm::EqualHeights => {
+                return Err("the pairs at equal heights are about a reference".into());
+            }
+            PressureGradientForm::ConstantDepth => {
+                return Err("the constant-depth pressure gradient has no device form".into());
+            }
+        };
         let profile = match setup.profile {
             Some(profile) => Some(ProfileDevice::upload(gpu, profile)?),
             None => None,
@@ -1160,6 +1829,8 @@ impl Baroclinic3D {
             rho0: setup.rho0,
             min_column_depth: setup.min_column_depth,
             subcell_depth: setup.subcell_depth,
+            routed,
+            shore_routes: false,
             inverse_chord_floor: match setup.profile {
                 Some(profile) => profile
                     .view()
@@ -1178,8 +1849,17 @@ impl Baroclinic3D {
             balanced,
             at_level: zeros(n)?,
             sub_mean: zeros(ne * NSUB)?,
+            shore: setup.shore,
+            sub_share: DeviceBuffer::zeroed(
+                stream,
+                match setup.shore {
+                    ShorePairing::InterfaceDepths { .. } if setup.profile.is_some() => ne * NSUB,
+                    _ => 0,
+                },
+            )?,
             made: zeros(ne * nl * 2)?,
             totals: zeros(ne * 4)?,
+            climbs: zeros(if routed { n } else { 0 })?,
             none: zeros(0)?,
             none_u32: DeviceBuffer::zeroed(stream, 0)?,
         })
@@ -1303,6 +1983,64 @@ impl Baroclinic3D {
         self.gradient(statics, eta, rho, u, v, rhs_u, rhs_v, on)
     }
 
+    /// The head of the barotropic pass's mass flux (dgcom's `MassFluxHead`,
+    /// which `compute_pressure_gradient` writes at a step's slow state) of
+    /// the state `(eta, rho)`, after [`Self::pressures`] of every element
+    /// of it: the depth means of the pressure differences the force takes
+    /// across the faces between elements and, about a reference, across the
+    /// subcell interfaces of the elements on the subcells, over `ρ₀`, into
+    /// `heads` (the 2D module's, `GpuSWE2D::heads`).
+    pub fn mass_flux_heads(
+        &self,
+        statics: &Statics3D,
+        eta: &DeviceBuffer<f64>,
+        rho: &DeviceBuffer<f64>,
+        heads: &mut Heads,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = &self.gpu;
+        let (m, st) = (&gpu.module_baroclinic, &gpu.stream);
+        let s = statics;
+        let [density, stratification, _] = self.reference_buffers();
+        let (n_faces, n_sub) = (s.n_elements * 4 * N1, s.n_elements * NSUB);
+        // SAFETY: as in `reference`; `heads` holds a value per face node
+        // and per subcell interface, none of the inputs.
+        unsafe {
+            m.face_heads(
+                st,
+                launch(n_faces, COLUMN_BLOCK),
+                s.n_levels as u32,
+                n_faces as u32,
+                self.min_column_depth,
+                self.rho0,
+                self.rho0,
+                eta,
+                &s.bed,
+                rho,
+                density,
+                stratification,
+                &self.at_level,
+                &s.sigma_rho,
+                &s.d_sigma,
+                &s.across,
+                &mut heads.faces,
+            )?;
+            m.subcell_heads(
+                st,
+                launch(n_sub, COLUMN_BLOCK),
+                n_sub as u32,
+                u32::from(self.fields.is_some()),
+                self.min_column_depth,
+                self.subcell_depth,
+                self.rho0,
+                eta,
+                &s.bed,
+                &self.sub_mean,
+                &mut heads.subcells,
+            )?;
+        }
+        Ok(())
+    }
+
     /// The (element, node, level) arrays the reference's fields, or empty
     /// buffers without one.
     fn reference_buffers(&self) -> [&DeviceBuffer<f64>; 3] {
@@ -1358,6 +2096,7 @@ impl Baroclinic3D {
                     launch(n_sub, COLUMN_BLOCK),
                     nl,
                     n_sub as u32,
+                    u32::from(self.routed && self.shore_routes),
                     self.min_column_depth,
                     self.subcell_depth,
                     eta,
@@ -1373,7 +2112,55 @@ impl Baroclinic3D {
                 )?;
             }
         }
+        self.interface_shares(statics, eta)
+    }
+
+    /// With the first-order shore flux about a reference
+    /// (`ShorePairing::InterfaceDepths`): each side's share `h*/D` at the
+    /// subcell interfaces of the shore elements, at the free surface `eta`
+    /// (the `interface_shares` kernel), for [`Self::gradient`] and the
+    /// step's bound of that surface ([`Self::shares`]). Nothing otherwise.
+    pub(crate) fn interface_shares(
+        &mut self,
+        statics: &Statics3D,
+        eta: &DeviceBuffer<f64>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ShorePairing::InterfaceDepths { h_min } = self.shore else {
+            return Ok(());
+        };
+        if self.sub_share.is_empty() {
+            return Ok(());
+        }
+        let gpu = self.gpu.clone();
+        let (m, st) = (&gpu.module_baroclinic, &gpu.stream);
+        let s = statics;
+        let n = s.n_elements * 2 * N1;
+        // SAFETY: every buffer is sized for this mesh (`Statics3D::upload`,
+        // `Self::new`); the shares are none of the inputs.
+        unsafe {
+            m.interface_shares(
+                st,
+                launch(n, COLUMN_BLOCK),
+                n as u32,
+                h_min,
+                self.min_column_depth,
+                self.subcell_depth,
+                eta,
+                &s.bed,
+                &s.w,
+                &s.xi,
+                &s.outer,
+                &s.outer_distance,
+                &mut self.sub_share,
+            )?;
+        }
         Ok(())
+    }
+
+    /// The shares of the last [`Self::interface_shares`]; empty without the
+    /// first-order shore flux (a kernel then takes one for every side).
+    pub(crate) fn shares(&self) -> &DeviceBuffer<[f64; 2]> {
+        &self.sub_share
     }
 
     /// [`Self::momentum`]'s second part, after [`Self::pressures`]: the
@@ -1410,6 +2197,7 @@ impl Baroclinic3D {
                 on.listed(&self.none_u32),
                 self.min_column_depth,
                 self.subcell_depth,
+                u32::from(self.routed),
                 self.scale,
                 self.rho0,
                 eta,
@@ -1432,6 +2220,7 @@ impl Baroclinic3D {
                 &s.across,
                 &s.lift,
                 &self.sub_mean,
+                &self.sub_share,
                 balanced_x,
                 balanced_y,
                 &self.coriolis,
@@ -1475,15 +2264,60 @@ impl Baroclinic3D {
             );
             return Ok(());
         };
+        // The tracers' transport and the force take the pairs the same way
+        assert_eq!(
+            transport.routes().is_some(),
+            self.routed,
+            "the pairs at equal heights: the transport's and the pressure gradient's"
+        );
+        let shore = u32::from(self.routed && transport.shore_routes);
         // SAFETY: as in `reference`; `rhs_t`, `rhs_s` are none of the
         // inputs.
         unsafe {
+            if self.routed {
+                let n_columns = n_listed * NN;
+                m.reference_routes(
+                    st,
+                    launch(n_columns, COLUMN_BLOCK),
+                    nl,
+                    n_columns as u32,
+                    listed,
+                    shore,
+                    self.min_column_depth,
+                    self.inverse_chord_floor[0],
+                    self.inverse_chord_floor[1],
+                    &transport.kinds,
+                    &s.averaged,
+                    &s.contra,
+                    &s.jinv,
+                    &s.dr,
+                    &s.ds,
+                    &s.mass,
+                    &s.w,
+                    eta,
+                    &s.bed,
+                    &s.sigma_rho,
+                    &transport.hu,
+                    &transport.hv,
+                    &transport.subcell,
+                    &fields.tracers[0],
+                    &fields.tracers[1],
+                    &fields.gradients[0],
+                    &fields.gradients[1],
+                    temp,
+                    salt,
+                    &mut *rhs_t,
+                    &mut *rhs_s,
+                    &mut self.climbs,
+                )?;
+            }
             m.reference_edges(
                 st,
                 launch(n, LEVEL_BLOCK),
                 nl,
                 n as u32,
                 listed,
+                shore,
                 self.min_column_depth,
                 self.inverse_chord_floor[0],
                 self.inverse_chord_floor[1],
@@ -1502,6 +2336,7 @@ impl Baroclinic3D {
                 &transport.hv,
                 &transport.subcell,
                 &transport.omega,
+                &self.climbs,
                 &fields.tracers[0],
                 &fields.tracers[1],
                 &fields.gradients[0],

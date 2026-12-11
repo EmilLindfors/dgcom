@@ -45,6 +45,17 @@
 //!   value.
 //! - **Patches:** a cut-out of a case's mesh nested in its whole run's
 //!   snapshots, 2D and 3D, through the case runner (`patch`, P8.14).
+//! - **The device's own judges** (`judges`): convergence, rest,
+//!   conservation and positivity, the 3D ones with the scheme at equal
+//!   heights too.
+//! - **The scheme at equal heights over days** (`heights`, TODO P1.3; not
+//!   in `all`, it takes minutes): the routes at rest over a cliff with the
+//!   mass flux's head, 60 h on the device beside the CPU's kernels.
+//! - **The first-order shore flux on a real shore** (`shore`, TODO P1.3;
+//!   not in `all`, it takes minutes): cut-outs of a coastline mesh on its
+//!   bed, a steep shore element at rest for 8 h, two side by side at equal
+//!   heights for 48 h and a 2 m seiche, on the device beside the CPU's
+//!   kernels.
 //!
 //! Built without multiply–add contraction (`--no-fmad`), the GPU's results
 //! must be the CPU's bit for bit; that is the gate.
@@ -59,6 +70,7 @@ mod case;
 mod forcing;
 mod forcing3d;
 mod gate;
+mod heights;
 mod hooks;
 mod implicit3d;
 mod judges;
@@ -75,6 +87,7 @@ mod pass3d;
 mod patch;
 mod phase0;
 mod phase1;
+mod shore;
 mod stage3d;
 mod step3d;
 mod swe2d;
@@ -113,7 +126,7 @@ type Gate = (
 );
 
 /// The gates in `all`'s order; the device's own judges last.
-const GATES: [Gate; 17] = [
+const GATES: [Gate; 19] = [
     ("phase0", phase0::run, true),
     ("phase1", phase1::run, true),
     ("nest", nest::run_gates, true),
@@ -131,6 +144,8 @@ const GATES: [Gate; 17] = [
     ("parent3d", parent3d::run, true),
     ("patch", patch::run, true),
     ("judges", judges::run, true),
+    ("heights", heights::run, false),
+    ("shore", shore::run, false),
 ];
 
 fn gates(which: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {

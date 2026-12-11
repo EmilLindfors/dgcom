@@ -900,9 +900,10 @@ where
     /// ([`Self::with_thin_interfaces_at_heights`]) and the limiter's columns
     /// at equal heights ([`Self::with_limiter_at_heights`]: call this after
     /// [`Self::with_tracer_limiter`]). The routes need a reference
-    /// ([`Self::with_reference_profile`]) and, like the shore elements'
-    /// exchange ([`Self::with_first_order_shore_flux`], which a bed with
-    /// shores that is not smoothed needs besides), run on the CPU alone.
+    /// ([`Self::with_reference_profile`]). The six run on the GPU too
+    /// (`gpu/`, since 2026-12-10); the shore elements' exchange
+    /// ([`Self::with_first_order_shore_flux`], which a bed with shores that
+    /// is not smoothed needs besides) runs on the CPU alone.
     ///
     /// `false` takes the six back from a model whose pairs are routed and
     /// leaves any other as it is (its form and the other pieces, if they
@@ -3068,7 +3069,7 @@ where
     /// their climbs in the tracers' vertical scheme: at central values the
     /// shore routes' climbs, at Courant numbers far over one, would be in
     /// no bound and in no split).
-    fn shore_routes_in_use(&self) -> bool {
+    pub fn shore_routes_in_use(&self) -> bool {
         self.shore_routes
             && self.net_vertical_flux
             && self.pressure_gradient_in_use() == PressureGradientForm::EqualHeights

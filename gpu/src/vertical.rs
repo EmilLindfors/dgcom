@@ -176,11 +176,15 @@ pub mod kernels_vertical {
     /// inventory of u, v, T or S (or k, ψ on the w-cells, if not empty)
     /// relaxed with its implicit fluxes `implicit` over its element's `dt`,
     /// by dgcom's `relax_column`. Launched for up to six threads per column.
-    /// Only the columns of the elements `member` flags (empty: every
+    /// Only the fields whose bit `fields` has (bit 0: u, … bit 5: ψ; the
+    /// tracers have fluxes of their own where the routes' climbs pass
+    /// through their vertical scheme, `apply_implicit_vertical_fluxes`), and
+    /// only the columns of the elements `member` flags (empty: every
     /// element).
     #[kernel]
     pub fn relax_implicit(
         nl: u32,
+        fields: u32,
         counts: &[u32],
         active: &[u32],
         member: &[u32],
@@ -199,7 +203,7 @@ pub mod kernels_vertical {
     ) {
         let t = thread::index_1d().get();
         let (j, field) = (t / 6, t % 6);
-        if j >= counts[0] as usize || (field >= 4 && tke.is_empty()) {
+        if j >= counts[0] as usize || fields & (1 << field) == 0 || (field >= 4 && tke.is_empty()) {
             return;
         }
         let col = active[j] as usize;
@@ -571,9 +575,27 @@ pub struct Implicit3D {
     /// `active`, in no particular order)
     counts: DeviceBuffer<u32>,
     active: DeviceBuffer<u32>,
+    /// The tracers' own implicit fluxes, where their vertical scheme
+    /// carries another volume than Ω ([`Self::with_tracers_volume`])
+    pub tracers: Option<TracersImplicit>,
     /// Every element, as a list
     none_u32: DeviceBuffer<u32>,
 }
+
+/// The implicit part of the volume the tracers' vertical scheme carries
+/// (Ω with the routes' climbs, `Transport3D::omega_tracers`), as
+/// [`Implicit3D`] keeps Ω's.
+pub struct TracersImplicit {
+    /// `[column][σ-surface]`
+    pub implicit: DeviceBuffer<f64>,
+    counts: DeviceBuffer<u32>,
+    active: DeviceBuffer<u32>,
+}
+
+/// The fields `relax_implicit` takes: u, v, k and ψ ...
+const FLOW: u32 = 0b110011;
+/// ... and T and S.
+const TRACERS: u32 = 0b001100;
 
 impl Implicit3D {
     pub fn new(
@@ -591,14 +613,40 @@ impl Implicit3D {
             implicit: DeviceBuffer::zeroed(st, n * (statics.n_levels + 1))?,
             counts: DeviceBuffer::zeroed(st, 1)?,
             active: DeviceBuffer::zeroed(st, n)?,
+            tracers: None,
             none_u32: DeviceBuffer::zeroed(st, 0)?,
         })
     }
 
+    /// With the tracers' own implicit fluxes: every stage then splits the
+    /// volume of their vertical scheme too ([`Self::split_tracers_on`]), and
+    /// [`Self::relax`] relaxes T and S with its implicit part
+    /// (`Hydrostatic3D::split_vertical_velocity` with the routes' climbs in
+    /// the tracers' vertical scheme).
+    pub fn with_tracers_volume(
+        mut self,
+        statics: &Statics3D,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let st = &self.gpu.stream;
+        let n = statics.n_columns();
+        self.tracers = Some(TracersImplicit {
+            implicit: DeviceBuffer::zeroed(st, n * (statics.n_levels + 1))?,
+            counts: DeviceBuffer::zeroed(st, 1)?,
+            active: DeviceBuffer::zeroed(st, n)?,
+        });
+        Ok(self)
+    }
+
     /// The columns with an implicit part at the last [`Self::split`] (waits
-    /// for the device).
+    /// for the device): Ω's, or the tracers' volume's if more
+    /// (`Hydrostatic3D::split_vertical_velocity`'s count).
     pub fn columns(&self) -> Result<usize, Box<dyn std::error::Error>> {
-        Ok(self.counts.to_host_vec(&self.gpu.stream)?[0] as usize)
+        let st = &self.gpu.stream;
+        let mut count = self.counts.to_host_vec(st)?[0];
+        if let Some(tracers) = &self.tracers {
+            count = count.max(tracers.counts.to_host_vec(st)?[0]);
+        }
+        Ok(count as usize)
     }
 
     /// `Hydrostatic3D::split_vertical_velocity` of a stage's `omega` (the
@@ -625,32 +673,67 @@ impl Implicit3D {
         omega: &mut DeviceBuffer<f64>,
         on: On<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let n = on.count(s.n_elements) * NN;
-        let st = &self.gpu.stream;
-        self.counts.zero_async(st)?;
-        // SAFETY: the buffers are sized for this mesh and these levels;
-        // `counts` holds the one u32 the kernel's atomics touch.
-        unsafe {
-            self.gpu.module_vertical.split_omega(
-                st,
-                launch(n, COLUMN_BLOCK),
-                s.n_levels as u32,
-                n as u32,
-                on.listed(&self.none_u32),
-                self.split.courant_min,
-                self.split.courant_max,
-                self.min_column_depth,
-                eta,
-                &s.bed,
-                &s.d_sigma,
-                euler_dt,
-                self.counts.cu_deviceptr() as *mut u32,
-                omega,
-                &mut self.implicit,
-                &mut self.active,
-            )?;
-        }
-        Ok(())
+        let Self {
+            gpu,
+            split,
+            min_column_depth,
+            implicit,
+            counts,
+            active,
+            none_u32,
+            ..
+        } = self;
+        split_columns(
+            gpu,
+            *split,
+            *min_column_depth,
+            s,
+            eta,
+            euler_dt,
+            omega,
+            (implicit, counts, active),
+            on.listed(none_u32),
+            on.count(s.n_elements) * NN,
+        )
+    }
+
+    /// [`Self::split_on`] of the volume the tracers' vertical scheme
+    /// carries (`Transport3D::omega_tracers`, filled before Ω was split):
+    /// its explicit part left in `omega_tracers`, the implicit one kept for
+    /// T and S ([`Self::with_tracers_volume`]).
+    pub fn split_tracers_on(
+        &mut self,
+        s: &Statics3D,
+        eta: &DeviceBuffer<f64>,
+        euler_dt: &DeviceBuffer<f64>,
+        omega_tracers: &mut DeviceBuffer<f64>,
+        on: On<'_>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Self {
+            gpu,
+            split,
+            min_column_depth,
+            tracers,
+            none_u32,
+            ..
+        } = self;
+        let TracersImplicit {
+            implicit,
+            counts,
+            active,
+        } = tracers.as_mut().expect("with_tracers_volume");
+        split_columns(
+            gpu,
+            *split,
+            *min_column_depth,
+            s,
+            eta,
+            euler_dt,
+            omega_tracers,
+            (implicit, counts, active),
+            on.listed(none_u32),
+            on.count(s.n_elements) * NN,
+        )
     }
 
     /// `implicit_vertical_advection` of the inventories `stage` with the
@@ -674,32 +757,102 @@ impl Implicit3D {
             gls,
             ..
         } = stage;
-        // SAFETY: the buffers are sized for this mesh and these levels; the
-        // listed columns are the last split's.
-        unsafe {
-            self.gpu.module_vertical.relax_implicit(
-                &self.gpu.stream,
-                launch(6 * n, COLUMN_BLOCK),
-                s.n_levels as u32,
+        // Ω's implicit part relaxes every field, or with the tracers' own
+        // the momentum and the turbulence alone
+        let parts = [
+            Some((
+                if self.tracers.is_some() {
+                    FLOW
+                } else {
+                    FLOW | TRACERS
+                },
                 &self.counts,
                 &self.active,
-                on.member(&self.none_u32),
-                eta,
-                &s.bed,
-                &s.d_sigma,
-                &s.d_sigma_w,
                 &self.implicit,
-                dt,
-                u,
-                v,
-                temp,
-                salt,
-                tke,
-                gls,
-            )?;
+            )),
+            self.tracers
+                .as_ref()
+                .map(|t| (TRACERS, &t.counts, &t.active, &t.implicit)),
+        ];
+        for (fields, counts, active, implicit) in parts.into_iter().flatten() {
+            // SAFETY: the buffers are sized for this mesh and these levels;
+            // the listed columns are the last split's; the two launches
+            // write different fields.
+            unsafe {
+                self.gpu.module_vertical.relax_implicit(
+                    &self.gpu.stream,
+                    launch(6 * n, COLUMN_BLOCK),
+                    s.n_levels as u32,
+                    fields,
+                    counts,
+                    active,
+                    on.member(&self.none_u32),
+                    eta,
+                    &s.bed,
+                    &s.d_sigma,
+                    &s.d_sigma_w,
+                    implicit,
+                    dt,
+                    &mut *u,
+                    &mut *v,
+                    &mut *temp,
+                    &mut *salt,
+                    &mut *tke,
+                    &mut *gls,
+                )?;
+            }
         }
         Ok(())
     }
+}
+
+/// `split_vertical_velocity` of the `n` columns of the elements `listed`
+/// (empty: every element): the volume `omega` through the σ-surfaces split
+/// into its explicit part, left in it, and its implicit part, into
+/// `implicit`, the columns with one listed in `active` and counted in
+/// `counts`.
+#[allow(clippy::too_many_arguments)]
+fn split_columns(
+    gpu: &Gpu,
+    split: ImplicitVerticalAdvection,
+    min_column_depth: f64,
+    s: &Statics3D,
+    eta: &DeviceBuffer<f64>,
+    euler_dt: &DeviceBuffer<f64>,
+    omega: &mut DeviceBuffer<f64>,
+    (implicit, counts, active): (
+        &mut DeviceBuffer<f64>,
+        &mut DeviceBuffer<u32>,
+        &mut DeviceBuffer<u32>,
+    ),
+    listed: &DeviceBuffer<u32>,
+    n: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let st = &gpu.stream;
+    counts.zero_async(st)?;
+    // SAFETY: the buffers are sized for this mesh and these levels;
+    // `counts` holds the one u32 the kernel's atomics touch.
+    unsafe {
+        gpu.module_vertical.split_omega(
+            st,
+            launch(n, COLUMN_BLOCK),
+            s.n_levels as u32,
+            n as u32,
+            listed,
+            split.courant_min,
+            split.courant_max,
+            min_column_depth,
+            eta,
+            &s.bed,
+            &s.d_sigma,
+            euler_dt,
+            counts.cu_deviceptr() as *mut u32,
+            omega,
+            implicit,
+            active,
+        )?;
+    }
+    Ok(())
 }
 
 /// `dgcom::math`'s `[pow(x, y), exp(y), ln(x), hypot(x, y)]` of every pair

@@ -5636,45 +5636,9 @@ mod tests {
     }
 
     /// The mesh and the bed (with its gradient per element node, P2) of a
-    /// patch fixture's text.
+    /// patch fixture's text (`crate::mesh::parse_patch_fixture`).
     fn patch_fixture(text: &str) -> (Mesh2D, Bathymetry2D) {
-        let mut lines = text.lines().filter(|l| !l.starts_with('#'));
-        let count = |lines: &mut dyn Iterator<Item = &str>, name: &str| -> usize {
-            let line = lines.next().expect("fixture header");
-            let (key, n) = line.split_once(' ').expect("fixture header");
-            assert_eq!(key, name, "fixture section");
-            n.parse().expect("fixture count")
-        };
-        let numbers = |line: &str| -> Vec<f64> {
-            line.split_whitespace()
-                .map(|v| v.parse().expect("fixture number"))
-                .collect()
-        };
-        let n_vertices = count(&mut lines, "vertices");
-        let vertices: Vec<[f64; 2]> = (0..n_vertices)
-            .map(|_| {
-                let v = numbers(lines.next().expect("vertex"));
-                [v[0], v[1]]
-            })
-            .collect();
-        let n_quads = count(&mut lines, "quads");
-        let quads: Vec<[usize; 4]> = (0..n_quads)
-            .map(|_| {
-                let q = numbers(lines.next().expect("quad"));
-                [q[0] as usize, q[1] as usize, q[2] as usize, q[3] as usize]
-            })
-            .collect();
-        let n_nodes = count(&mut lines, "bed");
-        let mesh =
-            Mesh2D::from_quads(vertices, quads, &[], |_| BoundaryTag::Wall).expect("fixture mesh");
-        let mut bathymetry = Bathymetry2D::constant(n_quads, n_nodes, 0.0);
-        for idx in 0..n_quads * n_nodes {
-            let b = numbers(lines.next().expect("bed"));
-            bathymetry.data[idx] = b[0];
-            bathymetry.gradient_x[idx] = b[1];
-            bathymetry.gradient_y[idx] = b[2];
-        }
-        (mesh, bathymetry)
+        crate::mesh::parse_patch_fixture(text).expect("the patch fixture")
     }
 
     /// The summer pycnocline of `froya_real_data levels=N`: T 4 °C warmer
@@ -7090,8 +7054,10 @@ mod tests {
     /// the runs' limiter and no implicit split, each step the model's own
     /// ([`Hydrostatic3D::compute_dt_ssp`], 5 s at the most). A shore
     /// element's deep column sends its water up through the thin layers at
-    /// its top to the shallow column beside it: the bound falls to 0.27 s
-    /// (272 steps in the 5 min) where the pairs' climbs alone allow 2.4 s.
+    /// its top to the shallow column beside it: the bound falls to 0.49 s
+    /// (154 steps in the 5 min) where the pairs' climbs alone allow 2.6 s
+    /// (0.27 s, 272 steps and 2.4 s until a route was bounded by the
+    /// surface of the column it climbs, `crate::solver::rhs::routes`).
     /// Measured over every step of the first 5 min: the patch 9.4e-2 °C
     /// and 3.9e-2 in S outside its start's ranges, what it is with the
     /// implicit split. Asserted: under 0.15 °C and 7e-2, the inventories
@@ -7099,8 +7065,8 @@ mod tests {
     ///
     /// The mutant is the bound as it was, of the same model without the
     /// shore routes (an element on the subcells counting for nothing): in
-    /// its steps (65, of 2.4 s and more) T is 12 °C out after 2 min and
-    /// 2.6e4 °C within 5 (asserted: over 1 °C).
+    /// its steps (63, of 2.6 s and more) T is 2.2e3 °C out at 5 min and
+    /// 1.3e4 °C at the most within them (asserted: over 1 °C).
     #[test]
     fn a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes() {
         use std::cell::Cell;
@@ -7189,13 +7155,19 @@ mod tests {
 
     /// A resumed run's first bound with the shore routes
     /// ([`a_resumed_run_keeps_the_climbs_in_its_first_steps_bound`], which
-    /// has no shore element; the review of 2026-12-10). One minute into the
-    /// 2 m seiche of the 2926 patch with the scheme at equal heights (1 s
-    /// steps), the vertical bound is a shore element's (2.65 s, element 33,
-    /// on the subcells for a column between the thin depth and twice it):
-    /// the bound and every element's step of a model that forgot its rates
-    /// (a resume) and takes them from the state are the stopped model's to
-    /// the bit.
+    /// has no shore element; the review of 2026-12-10). 160 s into the 2 m
+    /// seiche of the 2926 patch with the scheme at equal heights (1 s
+    /// steps), the vertical bound is a shore element's (1.68 s, element 16,
+    /// a dry node beside columns of 0.9 to 14 m; 13.4 s without the shore
+    /// routes, asserted: more than twice it): the bound and every element's
+    /// step of a model that forgot its rates (a resume) and takes them from
+    /// the state are the stopped model's to the bit.
+    ///
+    /// (Until a route was bounded by the surface of the column it climbs,
+    /// `crate::solver::rhs::routes`, the gate took the state after one
+    /// minute, where element 33 bound at 2.65 s through such climbs; with
+    /// the rule that instant's bound is 3.84 s, of an element off the
+    /// subcells.)
     #[test]
     fn a_resumed_runs_first_bound_counts_the_shore_routes_climbs() {
         use crate::solver::rhs::subcells::on_subcells;
@@ -7233,7 +7205,7 @@ mod tests {
         physics.post_process(&mut state);
         let mut integrator = ModeSplitIntegrator::new();
         let dt = 1.0;
-        for n in 0..60 {
+        for n in 0..160 {
             physics.update_density(&mut state);
             integrator.step(&mut state, &physics, dt, n as f64 * dt);
             physics.post_process(&mut state);
@@ -7253,6 +7225,22 @@ mod tests {
             "test regime: the vertical bound ({:.3} s) is element {e}'s, which is not on the \
              subcells",
             kept.dt
+        );
+        // ... and it is the shore routes' climbs that set it
+        let (pairs, _) = patch_physics(shore_patch(), None, options);
+        let pairs = pairs.with_shore_routes(false);
+        pairs.forget_net_vertical_rates();
+        let without = pairs.time_step_limits(&state, 2.0, SspScheme::Rk3).vertical;
+        println!(
+            "without the shore routes: {:.6} s, element {}",
+            without.dt, without.element
+        );
+        assert!(
+            kept.dt < 0.5 * without.dt,
+            "test regime: the shore routes' climbs do not set the vertical bound ({:.3} s for \
+             {:.3} s without them)",
+            kept.dt,
+            without.dt
         );
         physics.forget_net_vertical_rates();
         let (taken, taken_steps) = bounds(&physics);

@@ -576,16 +576,28 @@ impl Device<'_> {
 pub(crate) fn report(cpu: &Snapshots, device: &Snapshots) -> bool {
     assert_eq!(cpu.len(), device.len(), "the snapshots");
     let mut same = true;
-    // A stage's name, fields, identical values, values and largest difference
-    let mut group: Option<(String, usize, usize, usize, f64)> = None;
-    let flush = |g: &Option<(String, usize, usize, usize, f64)>| {
-        if let Some((name, fields, identical, len, worst)) = g {
+    // A stage's name, fields, identical values, values, largest difference
+    // and the most values beyond the tolerance in one of its fields (with
+    // that field's length)
+    type Stage = (String, usize, usize, usize, f64, (usize, usize));
+    let mut group: Option<Stage> = None;
+    let flush = |g: &Option<Stage>| {
+        if let Some((name, fields, identical, len, worst, beyond)) = g {
             if identical == len {
                 println!("    {name:<22} {fields} fields, {identical} of {len} bit-identical");
             } else {
+                // How near its share of outliers the stage's worst field is
+                let beyond = if beyond.0 > 0 && !gate::exact() {
+                    format!(
+                        " ({:.2} % of a field beyond the tolerance at the most)",
+                        100.0 * beyond.0 as f64 / beyond.1 as f64
+                    )
+                } else {
+                    String::new()
+                };
                 println!(
                     "    {name:<22} {fields} fields, {identical} of {len} bit-identical, the \
-                     others within {worst:.1e} of their field's largest{}",
+                     others within {worst:.1e} of their field's largest{beyond}{}",
                     if gate::judges(name) {
                         ""
                     } else {
@@ -601,16 +613,25 @@ pub(crate) fn report(cpu: &Snapshots, device: &Snapshots) -> bool {
         let stage = name
             .rsplit_once(' ')
             .map_or(name.as_str(), |(stage, _)| stage);
+        // A field of counts has no share (`gate::counts_hold`)
+        let share = if c.len() <= COUNTS {
+            (0, 1)
+        } else {
+            (a.beyond, a.len)
+        };
         match &mut group {
-            Some((current, fields, identical, len, worst)) if current == stage => {
+            Some((current, fields, identical, len, worst, beyond)) if current == stage => {
                 *fields += 1;
                 *identical += a.identical;
                 *len += a.len;
                 *worst = worst.max(a.worst_rel);
+                if share.0 * beyond.1 > beyond.0 * share.1 {
+                    *beyond = share;
+                }
             }
             _ => {
                 flush(&group);
-                group = Some((stage.to_string(), 1, a.identical, a.len, a.worst_rel));
+                group = Some((stage.to_string(), 1, a.identical, a.len, a.worst_rel, share));
             }
         }
         let holds = if c.len() <= COUNTS {

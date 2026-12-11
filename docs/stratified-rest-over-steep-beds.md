@@ -1460,10 +1460,11 @@ one height instead. It has six pieces, each behind its own switch of
 the mass flux's head, a thin column's interfaces at equal heights, the
 limiter's columns at equal heights, the routes' climbs in the tracers'
 vertical scheme and the routes on a shore element's own interfaces. All
-are off by default and on the CPU alone; a bed with
+are off by default; the GPU runs the six too (since 2026-12-10, each gated
+bit for bit against the CPU: `notes/gpu.md`). A bed with
 shores that is not smoothed needs the first-order shore flux of the section
-above as well. The pieces are meant together (the review at the end of this
-section has why).
+above as well, which the GPU runs since 2026-12-11, to the CPU's bits too. The
+pieces are meant together (the review at the end of this section has why).
 
 **1. The routes** (`PressureGradientForm::EqualHeights`,
 `src/solver/rhs/routes.rs`). The split form moves a layer's volume along the
@@ -1474,9 +1475,39 @@ hops across there, from the two levels of `a` around that height (by their
 linear weights); the other half hops across at the height of `(a, l)`, to
 the two levels of `b` around it, and climbs column `b` to level `l`. A route
 is taken only where the column it climbs holds water at the other end's
-height; where one does not (the other end lies below its bed) the other
-route takes all of the flux, and one of the two always can. The faces and a
-shore element's subcell interfaces keep their direct edges.
+height, between its bed and its free surface; where one does not (the other
+end lies below its bed, or above its surface) the other route takes all of
+the flux. Where neither does, the two levels have no water at one height:
+one lies over the other column's surface, and that column's level under the
+first one's bed (a fall: a film on a beach over the next one down). The
+flux then passes the nearest water there is, the lower column's top level,
+by the route through the lower column. The faces and a shore element's
+subcell interfaces keep their direct edges.
+
+The surface bounds a route since 2026-12-10. Under level surfaces it never
+binds, so the rest states of this section are what they were, to the bit.
+Until then a height above a column's surface was taken at the column's top
+level whether or not the other column held water at this one's heights.
+Where the surface is steep (a bore, a front flooding a beach) every level
+of the higher column above the lower one's surface then sent half its flux
+through the lower column's top cell, which on a grid stretched to the
+surface is millimetres thick, and the hops are explicit: on the wet/dry
+beach of the device's judges that cell (4 mm of a 1.2 m column) passed 163
+times its volume in a stage, and a uniform tracer left its value from
+round-off within one step, by 1e-5 on one level of local 3D steps and by
+1e19 on two (on global steps the same cell passed 22 volumes and the flood
+was over before the round-off had grown; found by the device's judges,
+`notes/gpu.md`, "The scheme at equal heights on the device"). Now the
+higher column, which holds water at the lower one's heights, carries all
+of it. The steepest climbs leave the vertical bound with it: the 2 m seiche
+over the 2926 patch in explicit steps of the bound takes 154 steps for its
+five minutes where it took 272 (the shortest 0.49 s for 0.27 s), and ends
+at the same 9.4e-2 °C. A fall keeps the top level because nothing else is
+as near: on its direct edge (tried first) the films of the 0.5 m seiche's
+shore elements, each perched over the next, left their range by 5.6e-4 °C
+where they leave it by 4.0e-5. What a fall lands in that one cell has no
+bound of its own (`notes/geometry-mesh.md`, Parked: the hops' advective
+bound).
 
 The net volume of every node is the direct edge's. So the layers'
 continuity, `Ω`, the mode splitter's shares and the identity between the
@@ -1950,8 +1981,9 @@ what crosses a σ-surface there is the interface's flux over a cell one
 layer thick: the horizontal Courant number over `Δσ`. That is what the
 water does (it rises over the sill within one node's width), and the
 σ-edges hid it by carrying the water through the bed's height. In the 2 m
-seiche the largest outflow Courant number of a column is 131 in 20 s
-steps, and the step's vertical bound falls to 0.27 s. So the piece needs
+seiche the largest outflow Courant number of a column is 120 in 20 s
+steps, and the step's vertical bound falls to 0.49 s (131 and 0.27 s until
+the surface bounded a route, piece 1). So the piece needs
 what piece 5 gave the climbs, and is taken only with it
 (`Hydrostatic3D::with_shore_routes` does nothing without
 `with_net_vertical_flux`): at the central value of their two cells these
@@ -1969,7 +2001,7 @@ piece"). In explicit steps of 1 s the 2 m seiche
 went 26 °C out of range in its sixth minute; in steps of the bound it
 holds at the split's 9.4e-2 °C
 (`a_strong_seiche_in_explicit_steps_holds_at_the_steps_bound_with_the_shore_routes`;
-in the steps of the bound without those climbs, 2.6e4 °C).
+in the steps of the bound without those climbs, 1.3e4 °C).
 
 **What the argument covers.** Linearised about rest in the reference and
 continuous in time, the pseudo-energy's rate with the six pieces and the
@@ -2343,7 +2375,7 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   and are not numbers within 23 steps of 54 s with both. A measured
   frequency for the shore elements, as the pairs' elements have, is what
   would use it. And the shore elements' climbs are the strongest there
-  are (piece 6): in explicit vertical advection they set the step (0.27 s
+  are (piece 6): in explicit vertical advection they set the step (0.49 s
   in the 2 m seiche), with the implicit split they are the next item's
   mixing, and with local time stepping a shore element steps finer for
   them (an element's local step is four times its vertical bound with the
@@ -2391,7 +2423,7 @@ current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
   the 72 h nested run on the bed that is not smoothed are the checks of
   `notes/geometry-mesh.md`; `slopes_3d` stays the 3D default until they
   have passed. The first of them is what found the two shore elements, at
-  43 h: the full mesh at rest with five pieces has since passed those hours with the largest speed in the walled corners (2026-12-10: to 47.75 h, 2.1e-6 m/s in a corner, the kinetic energy at its lowest and no shore element in the lead; with six pieces it was seen to 21 h, the five pieces' run to four digits, before both runs were stopped for the laptop's memory), and the 104 and the 12 elements around the two fall to 219 h with five pieces and the 12 to 192 h with six (above). The tide and the nest are to run on the GPU once the scheme is ported there (`notes/gpu.md`).
+  43 h: the full mesh at rest with five pieces has since passed those hours with the largest speed in the walled corners (2026-12-10: to 47.75 h, 2.1e-6 m/s in a corner, the kinetic energy at its lowest and no shore element in the lead; with six pieces it was seen to 21 h, the five pieces' run to four digits, before both runs were stopped for the laptop's memory), and the 104 and the 12 elements around the two fall to 219 h with five pieces and the 12 to 192 h with six (above). The tide and the nest are to run on the GPU: the scheme is there since 2026-12-10, the first-order shore flux not yet (`notes/gpu.md`).
 
 **The independent review (2026-12-09).** A fresh agent read the diff at
 1969b6b and this section without the reasoning (its runs and temporary

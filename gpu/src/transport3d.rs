@@ -21,6 +21,10 @@
 //! - the reference stratification from a profile (evenly spaced and linear,
 //!   cubic, unevenly spaced) at the columns' levels, and its advection
 //!   (Phase 4.2);
+//! - the pairs at equal heights (TODO P1.3: `LayerTransport::equal_heights`
+//!   with the routes' climbs in the tracers' vertical scheme,
+//!   `net_vertical_flux`, or at central values), also over a steep bed,
+//!   where a route climbs many levels and one column takes all of it;
 //!
 //! then timed at Chiloé's size (96,000 P2 elements × 20 levels).
 
@@ -38,9 +42,10 @@ use dgcom::solver::rhs::subcells::{
 use dgcom::solver::rhs::{
     AdvectedTracer, BarotropicFlux, Boundaries3D, DeviceTracerBC3D, Exterior3D, ExteriorField,
     ExtrapolationTracerBC3D, FaceExterior, FixedTracerBC3D, LayerTransport, MetricForm,
-    MomentumAdvectionForm, ReferenceFields, TracerBoundaryCondition3D, UNBOUNDED, UpwindTracerBC3D,
-    VerticalAdvection, add_reference_advection, apply_momentum_transport_3d,
-    apply_tracer_transport_3d, apply_w_point_transport_3d, w_cell_thicknesses,
+    MomentumAdvectionForm, PressureGradientForm, ReferenceFields, ShorePairing,
+    TracerBoundaryCondition3D, UNBOUNDED, UpwindTracerBC3D, VerticalAdvection,
+    add_reference_advection, apply_momentum_transport_3d, apply_tracer_transport_3d,
+    apply_w_point_transport_3d, w_cell_thicknesses,
 };
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{Blocks, TracerReferenceProfile};
@@ -56,7 +61,8 @@ use crate::listed::On;
 use crate::phase0::{DX, Lcg, quad_mesh, ulps};
 use crate::swe2d::{Gpu, N1, NN, ORDER};
 use crate::three_d::{
-    Advected, BarotropicDevice, ExteriorDevice, Interface, RiversDevice, Statics3D, Transport3D,
+    Advected, BarotropicDevice, ExteriorDevice, Interface, NSUB, RiversDevice, Routes, Statics3D,
+    Transport3D,
 };
 
 /// Gravity and the Boussinesq density of the fixtures.
@@ -102,6 +108,16 @@ pub(crate) struct Shape {
     /// Every element's forward-Euler step (s): long enough, and end layers
     /// shed more than half their water in it (`in_range`'s share)
     pub(crate) euler_dt: f64,
+    /// A wet bed 4–32 m deep (else 12–28 m): neighbouring columns many
+    /// layers apart in height where it is shallow (the routes of the pairs
+    /// at equal heights)
+    pub(crate) steep: bool,
+    /// The layers' transports with a thin column's interfaces at equal
+    /// heights, on both sides (`LayerTransport::thin_at_heights`)
+    pub(crate) thin_at_heights: bool,
+    /// With the pairs' routes: a subcell element's own interfaces along
+    /// their routes too, on both sides (`LayerTransport::shore_routes`)
+    pub(crate) shore_routes: bool,
 }
 
 impl Shape {
@@ -116,6 +132,9 @@ impl Shape {
         stretched: false,
         reference: false,
         euler_dt: 0.05,
+        steep: false,
+        thin_at_heights: false,
+        shore_routes: false,
     };
     /// The walled beach of 720 elements.
     pub(crate) const BEACH: Self = Self {
@@ -237,6 +256,10 @@ pub(crate) struct Fixture {
     /// The momentum's tendencies before the advection adds to them
     rhs_u0: Vec<f64>,
     rhs_v0: Vec<f64>,
+    /// `Shape::thin_at_heights`
+    pub(crate) thin_at_heights: bool,
+    /// `Shape::shore_routes`
+    pub(crate) shore_routes: bool,
 }
 
 impl Fixture {
@@ -251,6 +274,9 @@ impl Fixture {
             stretched,
             reference: _,
             euler_dt,
+            steep,
+            thin_at_heights,
+            shore_routes,
         } = shape;
         let mut mesh = quad_mesh(nx, ny, jitter, periodic && !beach && !channel);
         if channel {
@@ -269,6 +295,8 @@ impl Fixture {
             if beach {
                 // −8 m to +2 m along x, with bumps
                 -8.0 + 10.0 * x / lx + 0.6 * (0.01 * y).sin() * (0.004 * x).cos()
+            } else if steep {
+                -18.0 - 14.0 * (kx * x).sin() * (ky * y).cos()
             } else {
                 -20.0 - 8.0 * (kx * x).sin() * (ky * y).cos()
             }
@@ -542,6 +570,8 @@ impl Fixture {
             rivers,
             rhs_u0,
             rhs_v0,
+            thin_at_heights,
+            shore_routes,
         }
     }
 
@@ -583,13 +613,36 @@ impl Fixture {
 
     /// The GPU's momentum terms of this fixture over `statics`, with
     /// `coriolis`, the linear equation of state, the fixture's reference
-    /// (if any) and, if `balanced`, the CPU's balanced reference state.
-    pub(crate) fn baroclinic(
+    /// (if any) and, if `balanced`, the CPU's balanced reference state; the
+    /// pairs' pressures differenced in `form`.
+    pub(crate) fn baroclinic_in(
         &self,
         gpu: &Arc<Gpu>,
         statics: &Statics3D,
         coriolis: &CoriolisSource2D,
         balanced: Option<&dgcom::solver::rhs::BalancedReference>,
+        form: PressureGradientForm,
+    ) -> Result<Baroclinic3D, Box<dyn std::error::Error>> {
+        self.baroclinic_with(
+            gpu,
+            statics,
+            coriolis,
+            balanced,
+            form,
+            ShorePairing::ColumnTransports,
+        )
+    }
+
+    /// [`Self::baroclinic_in`] with the shore elements' depth-mean force
+    /// the adjoint of `shore`'s flux.
+    pub(crate) fn baroclinic_with(
+        &self,
+        gpu: &Arc<Gpu>,
+        statics: &Statics3D,
+        coriolis: &CoriolisSource2D,
+        balanced: Option<&dgcom::solver::rhs::BalancedReference>,
+        form: PressureGradientForm,
+        shore: ShorePairing,
     ) -> Result<Baroclinic3D, Box<dyn std::error::Error>> {
         Baroclinic3D::new(
             gpu,
@@ -606,6 +659,8 @@ impl Fixture {
                 rho0: RHO0,
                 min_column_depth: self.min_column_depth,
                 subcell_depth: self.subcell_depth,
+                form,
+                shore,
             },
         )
     }
@@ -649,8 +704,37 @@ impl Fixture {
 /// k and ψ after the advection and after the sources.
 struct Cpu {
     layers: LayerTransport,
+    /// With the routes' climbs in the tracers' vertical scheme: the volume
+    /// that scheme carries (`LayerTransport::fill_tracers_omega`)
+    omega_tracers: Option<Vec<f64>>,
     advected: [Vec<f64>; 6],
     sourced: [Vec<f64>; 6],
+}
+
+/// The CPU's layer transports of `fx` with the tracers along the pairs'
+/// `routes` (if any), and the volume of the tracers' vertical scheme where
+/// the climbs are in it.
+pub(crate) fn cpu_routed_layers(
+    fx: &Fixture,
+    routes: Option<Routes>,
+) -> (LayerTransport, Option<Vec<f64>>) {
+    let ne = fx.n_elements();
+    let mut layers = LayerTransport::new(ne, &fx.ops, LEVELS).with_metric(MetricForm::Averaged);
+    layers.thin_at_heights = fx.thin_at_heights;
+    layers.shore_routes = fx.shore_routes;
+    if let Some(routes) = routes {
+        layers.equal_heights = true;
+        layers.net_vertical_flux = routes.net_vertical_flux;
+    }
+    cpu_layers(fx, &mut layers);
+    let omega_tracers = routes.filter(|r| r.net_vertical_flux).map(|_| {
+        layers.fill_tracers_omega(&fx.ops, &fx.geom, Blocks::All(ne));
+        layers
+            .tracers_omega_mut()
+            .expect("filled just now")
+            .to_vec()
+    });
+    (layers, omega_tracers)
 }
 
 /// The CPU's layer transports of `fx`.
@@ -781,16 +865,15 @@ fn cpu_sources(fx: &Fixture, layers: &LayerTransport, rhs: &mut [Vec<f64>; 6], p
     }
 }
 
-fn cpu(fx: &Fixture) -> Cpu {
-    let ne = fx.n_elements();
-    let mut layers = LayerTransport::new(ne, &fx.ops, LEVELS).with_metric(MetricForm::Averaged);
-    cpu_layers(fx, &mut layers);
+fn cpu(fx: &Fixture, routes: Option<Routes>) -> Cpu {
+    let (layers, omega_tracers) = cpu_routed_layers(fx, routes);
     let mut rhs = fx.rhs();
     cpu_advect(fx, &layers, &mut rhs, [T_RANGE, S_RANGE]);
     let advected = rhs.clone();
     cpu_sources(fx, &layers, &mut rhs, &fx.pooled);
     Cpu {
         layers,
+        omega_tracers,
         advected,
         sourced: rhs,
     }
@@ -836,10 +919,12 @@ enum Mutant {
 
 impl Device {
     /// The fixture's fields and its transports' statics (with the rivers),
-    /// on the device.
+    /// on the device; the tracers and the reference along the pairs'
+    /// `routes`, if any.
     fn upload(
         gpu: &Arc<Gpu>,
         fx: &Fixture,
+        routes: Option<Routes>,
     ) -> Result<(Self, Transport3D), Box<dyn std::error::Error>> {
         let up = |v: &[f64]| DeviceBuffer::from_host(&gpu.stream, v);
         let s = &fx.state;
@@ -865,7 +950,16 @@ impl Device {
         let form = |bc: &dyn TracerBoundaryCondition3D| bc.device_form().expect("a device form");
         let (eta, rho) = (up(&s.eta.data)?, up(&s.rho)?);
         // The reference at the state's levels, filled on the device
-        let mut baroclinic = fx.baroclinic(gpu, &statics, &CoriolisSource2D::f_plane(0.0), None)?;
+        let mut baroclinic = fx.baroclinic_in(
+            gpu,
+            &statics,
+            &CoriolisSource2D::f_plane(0.0),
+            None,
+            match routes {
+                Some(_) => PressureGradientForm::EqualHeights,
+                None => PressureGradientForm::SigmaPairs,
+            },
+        )?;
         baroclinic.reference(&statics, &eta, &rho)?;
         let device = Self {
             eta,
@@ -896,7 +990,12 @@ impl Device {
             },
             rhs0: fx.rhs(),
         };
-        let transport = Transport3D::new(gpu, statics, fx.min_column_depth, rivers)?;
+        let mut transport = Transport3D::new(gpu, statics, fx.min_column_depth, rivers)?;
+        transport.thin_at_heights = fx.thin_at_heights;
+        transport.shore_routes = fx.shore_routes;
+        if let Some(routes) = routes {
+            transport = transport.with_routes(routes)?;
+        }
         Ok((device, transport))
     }
 
@@ -967,7 +1066,8 @@ impl Device {
                     .filter(|_| referenced)
                     .map(|f| &f.tracers[i])
             };
-            transport.advect(
+            transport.advect_tracers(
+                &self.eta,
                 [
                     &Advected {
                         field: t,
@@ -991,7 +1091,6 @@ impl Device {
                 } else {
                     Interface::DonorBesideThin
                 },
-                true,
                 sources && !referenced,
                 On::ALL,
             )?;
@@ -1238,14 +1337,45 @@ fn report_mutant(
     Ok(caught)
 }
 
-/// One fixture on both: every output compared. Whether all are the same to
-/// the bit.
-fn gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn std::error::Error>> {
+/// How many of T's tendencies a device with the tracers along other
+/// `routes` than the CPU's changes; prints the line. Whether the gate
+/// catches it.
+fn report_routes_mutant(
+    gpu: &Arc<Gpu>,
+    fx: &Fixture,
+    cpu: &Cpu,
+    routes: Option<Routes>,
+    what: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let (device, mut transport) = Device::upload(gpu, fx, routes)?;
+    device.layers(&mut transport)?;
+    let mut rhs = device.rhs(gpu)?;
+    device.advect(&transport, &mut rhs, Mutant::None, false)?;
+    let values = rhs[0].to_host_vec(&gpu.stream)?;
+    let a = agreement(&cpu.advected[0], &values);
+    let (caught, verdict) = gate::mutant(a.caught(), a.identical < a.len);
+    println!(
+        "    mutant ({what}): T {} of {} differ, by up to {:.1e}{verdict}",
+        a.len - a.identical,
+        a.len,
+        a.worst_rel,
+    );
+    Ok(caught)
+}
+
+/// One fixture on both, the tracers along the pairs' `routes` (if any):
+/// every output compared. Whether all are the same to the bit.
+fn gate(
+    gpu: &Arc<Gpu>,
+    label: &str,
+    shape: Shape,
+    routes: Option<Routes>,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let fx = Fixture::new(shape);
     let ne = fx.n_elements();
     let affine = (0..ne).filter(|&k| fx.geom.element_is_affine(k)).count();
     println!(
-        "{label}: {ne} P{ORDER} elements ({affine} parallelograms) × {LEVELS} levels, {}{}",
+        "{label}: {ne} P{ORDER} elements ({affine} parallelograms) × {LEVELS} levels, {}{}{}{}",
         if shape.stretched {
             "stretched levels"
         } else {
@@ -1255,10 +1385,52 @@ fn gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn std::
             ", T and S about a reference"
         } else {
             ""
+        },
+        match routes {
+            Some(Routes {
+                net_vertical_flux: true,
+            }) => ", the pairs at equal heights, their climbs in the vertical scheme",
+            Some(Routes {
+                net_vertical_flux: false,
+            }) => ", the pairs at equal heights, their climbs at central values",
+            None => "",
+        },
+        if fx.shore_routes && routes.is_some() {
+            ", the subcell elements' own interfaces along their routes"
+        } else {
+            ""
         }
     );
-    let cpu = cpu(&fx);
-    let (device, mut transport) = Device::upload(gpu, &fx)?;
+    if fx.thin_at_heights {
+        // How many interfaces lie between a thin column and one that is
+        // not, and carry water
+        let thin =
+            |idx: usize| fx.state.eta.data[idx] - fx.bathymetry.data[idx] < fx.min_column_depth;
+        let (mut between, mut open) = (0, 0);
+        for k in 0..ne {
+            for slot in 0..NSUB {
+                let (a, line) = (slot % (N1 - 1), slot / (N1 - 1));
+                let (dir, line) = (line / N1, line % N1);
+                let (ia, ib) = (
+                    k * NN + line_node(N1, dir, line, a),
+                    k * NN + line_node(N1, dir, line, a + 1),
+                );
+                if thin(ia) != thin(ib) {
+                    between += 1;
+                    open += usize::from(
+                        fx.subcell[k * NSUB + slot].is_finite()
+                            && fx.subcell[k * NSUB + slot] != 0.0,
+                    );
+                }
+            }
+        }
+        println!(
+            "    a thin column's interfaces at equal heights: {between} between a thin column \
+             and one that is not, {open} of them with a flux of the pass"
+        );
+    }
+    let cpu = cpu(&fx, routes);
+    let (device, mut transport) = Device::upload(gpu, &fx, routes)?;
     device.layers(&mut transport)?;
     let layers = &cpu.layers;
     let mut same = report_kinds(gpu, &fx, layers, &transport)?;
@@ -1291,6 +1463,53 @@ fn gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn std::
         ),
     ] {
         same &= report(gpu, name, cpu, gpu_values)?;
+    }
+    if let Some(omega_tracers) = &cpu.omega_tracers {
+        same &= report(
+            gpu,
+            "omega, tracers",
+            omega_tracers,
+            &transport.omega_tracers,
+        )?;
+        // That volume's rates through the layers, for the step's bound: an
+        // element's the largest of its columns'; and counted in the
+        // elements the stages put on the subcells too (a column under the
+        // subcell depth), a mutant
+        let depth = |idx: usize| fx.state.eta.data[idx] - fx.bathymetry.data[idx];
+        let mut rates = vec![0.0; ne];
+        layers.net_vertical_rates_into(&fx.ops, &fx.geom, depth, fx.subcell_depth, &mut rates);
+        let mut columns = DeviceBuffer::<f64>::zeroed(&gpu.stream, ne * NN)?;
+        let mut of_elements = |subcell_depth: f64| -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+            transport.net_vertical_rates(&device.eta, subcell_depth, &mut columns)?;
+            let columns = columns.to_host_vec(&gpu.stream)?;
+            Ok(columns
+                .as_chunks::<NN>()
+                .0
+                .iter()
+                .map(|c| c.iter().fold(0.0_f64, |a, &b| a.max(b)))
+                .collect())
+        };
+        let a = agreement(&rates, &of_elements(fx.subcell_depth)?);
+        println!(
+            "    {:<16} {} of {} bit-identical ({} elements with one, up to {:.2e} /s)",
+            "net vertical",
+            a.identical,
+            a.len,
+            rates.iter().filter(|&&r| r > 0.0).count(),
+            rates.iter().fold(0.0_f64, |a, &b| a.max(b))
+        );
+        same &= a.holds();
+        if shape.beach {
+            let a = agreement(&rates, &of_elements(0.0)?);
+            let (caught, verdict) = gate::mutant(a.caught(), a.identical < a.len);
+            println!(
+                "    mutant (the climbs' rates of elements with a column under the subcell \
+                 depth): {} of {} differ{verdict}",
+                a.len - a.identical,
+                a.len
+            );
+            same &= caught;
+        }
     }
     let residual = transport.surface_residual()?;
     let residual_same = residual.to_bits() == layers.surface_residual.to_bits()
@@ -1350,10 +1569,102 @@ fn gate(gpu: &Arc<Gpu>, label: &str, shape: Shape) -> Result<bool, Box<dyn std::
             same &= report_mutant(gpu, &device, &transport, mutant, what, 0, &cpu)?;
         }
     }
+    // A thin column's interfaces along the σ-levels
+    if fx.thin_at_heights {
+        let (device, mut transport) = Device::upload(gpu, &fx, routes)?;
+        transport.thin_at_heights = false;
+        device.layers(&mut transport)?;
+        let mut rhs = device.rhs(gpu)?;
+        device.advect(&transport, &mut rhs, Mutant::None, false)?;
+        let mut differ = Vec::new();
+        for (name, cpu, values) in [
+            ("layer subcell", &layers.subcell, &transport.subcell),
+            ("omega", &layers.omega, &transport.omega),
+            ("T", &cpu.advected[0], &rhs[0]),
+            ("u", &cpu.advected[2], &rhs[2]),
+            ("k", &cpu.advected[4], &rhs[4]),
+        ] {
+            let a = agreement(cpu, &values.to_host_vec(&gpu.stream)?);
+            differ.push((name, a.len - a.identical, a.caught()));
+        }
+        let (caught, verdict) = gate::mutant(
+            differ.iter().all(|&(_, _, caught)| caught),
+            differ.iter().any(|&(_, n, _)| n > 0),
+        );
+        let counts: Vec<String> = differ
+            .iter()
+            .map(|(name, n, _)| format!("{name} {n}"))
+            .collect();
+        println!(
+            "    mutant (a thin column's interfaces along the σ-levels, not at equal heights): \
+             {} values differ{verdict}",
+            counts.join(", ")
+        );
+        same &= caught;
+    }
+    // A subcell element's own interfaces along the σ-levels
+    if fx.shore_routes && routes.is_some() {
+        let (device, mut transport) = Device::upload(gpu, &fx, routes)?;
+        transport.shore_routes = false;
+        device.layers(&mut transport)?;
+        let mut rhs = device.rhs(gpu)?;
+        device.advect(&transport, &mut rhs, Mutant::None, false)?;
+        let mut differ = Vec::new();
+        let mut fields = vec![
+            ("T", &cpu.advected[0], &rhs[0]),
+            ("S", &cpu.advected[1], &rhs[1]),
+        ];
+        if let Some(omega_tracers) = &cpu.omega_tracers {
+            fields.push(("omega, tracers", omega_tracers, &transport.omega_tracers));
+        }
+        for (name, cpu, values) in fields {
+            let a = agreement(cpu, &values.to_host_vec(&gpu.stream)?);
+            differ.push((name, a.len - a.identical, a.caught()));
+        }
+        let (caught, verdict) = gate::mutant(
+            differ.iter().all(|&(_, _, caught)| caught),
+            differ.iter().any(|&(_, n, _)| n > 0),
+        );
+        let counts: Vec<String> = differ
+            .iter()
+            .map(|(name, n, _)| format!("{name} {n}"))
+            .collect();
+        println!(
+            "    mutant (the subcell elements' own interfaces along the σ-levels, not along \
+             their routes): {} values differ{verdict}",
+            counts.join(", ")
+        );
+        same &= caught;
+    }
+    // The routes' mutants: the pairs along the σ-levels, and the climbs the
+    // other way
+    if let Some(routes) = routes {
+        same &= report_routes_mutant(
+            gpu,
+            &fx,
+            &cpu,
+            None,
+            "the pairs along the σ-levels, not at equal heights",
+        )?;
+        let other = Routes {
+            net_vertical_flux: !routes.net_vertical_flux,
+        };
+        same &= report_routes_mutant(
+            gpu,
+            &fx,
+            &cpu,
+            Some(other),
+            if other.net_vertical_flux {
+                "the climbs in the vertical scheme, not at central values"
+            } else {
+                "the climbs at central values, not in the vertical scheme"
+            },
+        )?;
+    }
     // And the layer transports without the parent's velocity
     if device.parent.is_some() {
         let [_, _, u, v, ..] = &device.fields;
-        let mut without = Device::upload(gpu, &fx)?.1;
+        let mut without = Device::upload(gpu, &fx, routes)?.1;
         without.compute(&device.eta, u, v, Some(&device.barotropic), None)?;
         let faces = without.face.to_host_vec(&gpu.stream)?;
         let a = agreement(&layers.face, &faces);
@@ -1406,12 +1717,19 @@ fn time(
     gpu: &Arc<Gpu>,
     label: &str,
     shape: Shape,
+    routes: Option<Routes>,
     iterations: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fx = Fixture::new(shape);
     let ne = fx.n_elements();
     let points = (ne * LEVELS) as f64;
     let mut layers = LayerTransport::new(ne, &fx.ops, LEVELS).with_metric(MetricForm::Averaged);
+    layers.thin_at_heights = fx.thin_at_heights;
+    layers.shore_routes = fx.shore_routes;
+    if let Some(routes) = routes {
+        layers.equal_heights = true;
+        layers.net_vertical_flux = routes.net_vertical_flux;
+    }
     let mut rhs = fx.rhs();
     // CPU: warm up, then each part on its own
     let mut cpu_parts = [0.0; 2];
@@ -1434,7 +1752,7 @@ fn time(
         (ne * NN * LEVELS) as f64 / 1e6,
         100.0 * subcell as f64 / ne as f64
     );
-    let (device, mut transport) = Device::upload(gpu, &fx)?;
+    let (device, mut transport) = Device::upload(gpu, &fx, routes)?;
     let mut rhs = device.rhs(gpu)?;
     let gpu_iterations = 5 * iterations;
     let mut gpu_parts = [0.0; 2];
@@ -1491,6 +1809,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         stretched: false,
         reference: false,
         euler_dt: 0.05,
+        steep: false,
+        thin_at_heights: false,
+        shore_routes: false,
     };
     let beach = Shape {
         nx: 36,
@@ -1557,7 +1878,140 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut failed = Vec::new();
     for (label, shape) in fixtures {
-        if !gate(gpu, label, shape)? {
+        if !gate(gpu, label, shape, None)? {
+            failed.push(label);
+        }
+    }
+    // The pairs at equal heights (the tracers along their routes, about a
+    // reference): the climbs in the vertical scheme, and at central values
+    let net = Some(Routes {
+        net_vertical_flux: true,
+    });
+    let central = Some(Routes {
+        net_vertical_flux: false,
+    });
+    let routed = [
+        (
+            "periodic, parallelograms, reference, at equal heights",
+            Shape {
+                reference: true,
+                ..wet
+            },
+            net,
+        ),
+        (
+            "walled, jittered, stretched, reference, long Euler step, steep, at equal heights",
+            Shape {
+                jitter: 0.15,
+                periodic: false,
+                stretched: true,
+                reference: true,
+                euler_dt: 40.0,
+                steep: true,
+                ..wet
+            },
+            net,
+        ),
+        (
+            "periodic, jittered, reference, steep, at equal heights, central climbs",
+            Shape {
+                jitter: 0.15,
+                reference: true,
+                steep: true,
+                ..wet
+            },
+            central,
+        ),
+        (
+            "beach, jittered, stretched, reference, long Euler step, at equal heights",
+            Shape {
+                jitter: 0.2,
+                stretched: true,
+                euler_dt: 40.0,
+                ..beach
+            },
+            net,
+        ),
+        (
+            "channel, open ends, a parent, rivers, at equal heights",
+            channel,
+            net,
+        ),
+    ];
+    for (label, shape, routes) in routed {
+        if !gate(gpu, label, shape, routes)? {
+            failed.push(label);
+        }
+    }
+    // A thin column's interfaces at equal heights (TODO P1.3): the beach's
+    // films beside deeper columns, along the σ-levels and with the pairs at
+    // equal heights
+    let at_heights = [
+        (
+            "beach, parallelograms, reference, thin interfaces at equal heights",
+            Shape {
+                thin_at_heights: true,
+                ..beach
+            },
+            None,
+        ),
+        (
+            "beach, jittered, stretched, reference, long Euler step, thin interfaces and pairs \
+             at equal heights",
+            Shape {
+                jitter: 0.2,
+                stretched: true,
+                euler_dt: 40.0,
+                thin_at_heights: true,
+                ..beach
+            },
+            net,
+        ),
+    ];
+    for (label, shape, routes) in at_heights {
+        if !gate(gpu, label, shape, routes)? {
+            failed.push(label);
+        }
+    }
+    // The routes on the subcell elements' own interfaces (TODO P1.3): the
+    // beach's shore elements, their climbs in the vertical scheme and at
+    // central values, and with a thin column's interfaces at equal heights
+    let shore = [
+        (
+            "beach, jittered, stretched, reference, long Euler step, at equal heights, the \
+             shore routes",
+            Shape {
+                jitter: 0.2,
+                stretched: true,
+                euler_dt: 40.0,
+                shore_routes: true,
+                ..beach
+            },
+            net,
+        ),
+        (
+            "beach, parallelograms, reference, at equal heights, the shore routes, central \
+             climbs",
+            Shape {
+                shore_routes: true,
+                ..beach
+            },
+            central,
+        ),
+        (
+            "beach, jittered, reference, thin interfaces and pairs at equal heights, the shore \
+             routes",
+            Shape {
+                jitter: 0.2,
+                thin_at_heights: true,
+                shore_routes: true,
+                ..beach
+            },
+            net,
+        ),
+    ];
+    for (label, shape, routes) in shore {
+        if !gate(gpu, label, shape, routes)? {
             failed.push(label);
         }
     }
@@ -1569,7 +2023,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         reference: true,
         ..wet
     };
-    time(gpu, "wet", large, 10)?;
+    time(gpu, "wet", large, None, 10)?;
+    time(gpu, "wet, the pairs at equal heights", large, net, 10)?;
     time(
         gpu,
         "beach",
@@ -1579,6 +2034,7 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
             jitter: 0.2,
             ..large
         },
+        None,
         10,
     )?;
     if !failed.is_empty() {

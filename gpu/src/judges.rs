@@ -29,7 +29,11 @@
 //! - **Conservation**: the inventories of T and S of the stratified water.
 //!
 //! Both 3D judges run on global 3D steps and on local ones of two levels,
-//! to the same bars.
+//! to the same bars, and again with the scheme at equal heights
+//! (`Hydrostatic3D::with_equal_heights`, TODO P1.3: the pairs' and the shore
+//! elements' routes, their climbs in the tracers' vertical scheme, the mass
+//! flux's head, a thin column's interfaces and the limiter's columns at
+//! equal heights).
 //!
 //! Each judge has a mutant it must catch: the device given another input
 //! (an operator table off by a part in a thousand, another bed, no wet/dry
@@ -45,8 +49,8 @@ use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::vertical_mixing::Forcing;
 use dgcom::physics::{GlsMixing, JerlovWater};
 use dgcom::simulation::{RunModel3D, Simulation};
-use dgcom::solver::SWESolution2D;
 use dgcom::solver::state::Solution3D;
+use dgcom::solver::{SWESolution2D, SubcellReconstruction};
 use dgcom::source::{CoriolisSource2D, River, RiverSeries, RiverSources};
 use dgcom::time::{ModeSplitPhysics, SSPRK43, SspScheme};
 use dgcom::types::ElementIndex;
@@ -97,6 +101,26 @@ impl Tally {
         );
         if !caught {
             self.failed.push(format!("mutant {name}"));
+        }
+    }
+
+    /// The count's line; an error if a judge failed or a mutant was not
+    /// caught.
+    pub(crate) fn verdict(self, what: &str) -> Result<(), Box<dyn Error>> {
+        println!(
+            "  {} judges, {} mutants: {}",
+            self.judged,
+            self.mutants,
+            if self.failed.is_empty() {
+                "all hold".to_string()
+            } else {
+                format!("FAILED: {}", self.failed.join("; "))
+            }
+        );
+        if self.failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{what} failed: {}", self.failed.join("; ")).into())
         }
     }
 }
@@ -335,6 +359,7 @@ fn convergence(gpu: &Arc<Gpu>, tally: &mut Tally) -> Result<(), Box<dyn Error>> 
     let wet_dry = Formulation::WetDry {
         subcell_depth: H_DRY,
         h_dry: H_DRY,
+        reconstruction: SubcellReconstruction::State,
     };
     let line = |errors: &[f64], orders: &[f64], steps: &[usize]| {
         format!(
@@ -654,6 +679,25 @@ const QUIET: Terms = Terms {
     ..Terms::CASE_RUNNER
 };
 
+/// [`QUIET`] with the scheme at equal heights, all six pieces
+/// (`Hydrostatic3D::with_equal_heights`).
+const EQUAL_HEIGHTS: Terms = Terms {
+    routes: Some(true),
+    head: true,
+    thin_at_heights: true,
+    limiter_at_heights: true,
+    shore_routes: true,
+    ..QUIET
+};
+
+/// [`EQUAL_HEIGHTS`] with the first-order shore flux
+/// (`Hydrostatic3D::with_first_order_shore_flux`): what a bed that is not
+/// smoothed takes (`froya_real_data debug_3d=shore1,heights`, TODO P1.3).
+const SHORE_SCHEME: Terms = Terms {
+    shore_flux: true,
+    ..EQUAL_HEIGHTS
+};
+
 const NO_STRESS: Forcing = Forcing {
     surface_stress: [0.0, 0.0],
     bottom_stress: [0.0, 0.0],
@@ -835,12 +879,16 @@ fn at_rest_linear(fx: &Fixture) -> Solution3D {
 /// of the CPU and measures 1.3e-13.
 const REST_3D_BAR: f64 = 1e-10;
 
+/// `linear`: the density linear in height without a reference too (the
+/// σ-pairs' own judge: a model without a reference takes them whatever its
+/// form).
 fn rest_3d(
     gpu: &Arc<Gpu>,
     tally: &mut Tally,
     fx: &Fixture,
     what: &str,
     quiet: Terms,
+    linear: bool,
 ) -> Result<(), Box<dyn Error>> {
     let steps = 40;
     println!(
@@ -870,7 +918,7 @@ fn rest_3d(
     };
     let (speed, t) = measure(quiet)?;
     tally.judge(
-        "at rest",
+        &format!("at rest, {what}"),
         &format!(
             "over {steps} steps ({t:.0} s) the largest layer speed {speed:.2e} m/s; it must \
              stay under {REST_3D_BAR:.0e}"
@@ -886,6 +934,9 @@ fn rest_3d(
         &format!("the largest layer speed {speed:.2e} m/s"),
         speed.is_nan() || speed > REST_3D_BAR,
     );
+    if !linear {
+        return Ok(());
+    }
     // Without a reference, a density linear in height: the pressure
     // gradient's kernels on pressures of the whole column, which must cancel
     // pair by pair (about the reference above they work on an anomaly of
@@ -982,7 +1033,15 @@ fn inventory(fx: &Fixture, state: &Solution3D, tracer: &[f64]) -> f64 {
 /// The tracers' judges on global 3D steps (`levels` 0) or on local ones of
 /// up to `levels` levels (the passes on their elements' lists, the element
 /// steps the device's own).
-fn tracers_3d(gpu: &Arc<Gpu>, tally: &mut Tally, levels: usize) -> Result<(), Box<dyn Error>> {
+/// `quiet`: the model's terms without the wind ([`QUIET`], or
+/// [`EQUAL_HEIGHTS`]: `scheme` names them in the judges' lines).
+fn tracers_3d(
+    gpu: &Arc<Gpu>,
+    tally: &mut Tally,
+    levels: usize,
+    quiet: Terms,
+    scheme: &str,
+) -> Result<(), Box<dyn Error>> {
     let fx = beach_3d();
     let steps = 40;
     let stepping = if levels == 0 {
@@ -991,8 +1050,8 @@ fn tracers_3d(gpu: &Arc<Gpu>, tally: &mut Tally, levels: usize) -> Result<(), Bo
         format!("local 3D steps on up to {levels} levels")
     };
     println!(
-        "3D tracers, {stepping}: the beach under its sheared flow, a wind and its uniform \
-         stress, films and thin columns, {steps} steps"
+        "3D tracers{scheme}, {stepping}: the beach under its sheared flow, a wind and its \
+         uniform stress, films and thin columns, {steps} steps"
     );
     let mut finest = 0;
     let forcing = Forcing {
@@ -1001,7 +1060,7 @@ fn tracers_3d(gpu: &Arc<Gpu>, tally: &mut Tally, levels: usize) -> Result<(), Bo
     };
     let moving = Terms {
         wind: true,
-        ..QUIET
+        ..quiet
     };
     // Constancy: uniform T and S, rivers of the same water, advected about
     // the stratified reference. Without the Kuzmin limiter about it: that
@@ -1059,7 +1118,7 @@ fn tracers_3d(gpu: &Arc<Gpu>, tally: &mut Tally, levels: usize) -> Result<(), Bo
     let (drift, used, on_cpu) = drift_with(Some(temp), None, true)?;
     finest = finest.max(used);
     tally.judge(
-        "uniform T and S stay uniform (rivers of the same water)",
+        &format!("uniform T and S stay uniform (rivers of the same water){scheme}"),
         &format!(
             "the largest drift {drift:.2e} (the CPU's kernels: {on_cpu:.2e}); it must stay \
              under {CONSTANCY_BAR:.0e}"
@@ -1095,7 +1154,7 @@ fn tracers_3d(gpu: &Arc<Gpu>, tally: &mut Tally, levels: usize) -> Result<(), Bo
     let (worst, _, used) = drift_of(moving)?;
     finest = finest.max(used);
     tally.judge(
-        "the inventories of T and S are kept",
+        &format!("the inventories of T and S are kept{scheme}"),
         &format!(
             "the largest drift {worst:.2e} of an inventory; it must stay under \
              {INVENTORY_BAR:.0e}"
@@ -1115,7 +1174,7 @@ fn tracers_3d(gpu: &Arc<Gpu>, tally: &mut Tally, levels: usize) -> Result<(), Bo
     // listed a part of the mesh
     if levels > 0 {
         tally.judge(
-            "the steps were local",
+            &format!("the steps were local{scheme}"),
             &format!("the finest level used was {finest} (a time-step ratio of 2^{finest})"),
             finest > 0,
         );
@@ -1130,7 +1189,14 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     convergence(gpu, &mut tally)?;
     lake_at_rest(gpu, &mut tally)?;
     mass_and_positivity(gpu, &mut tally)?;
-    rest_3d(gpu, &mut tally, &beach_3d(), "the wet/dry beach", QUIET)?;
+    rest_3d(
+        gpu,
+        &mut tally,
+        &beach_3d(),
+        "the wet/dry beach",
+        QUIET,
+        true,
+    )?;
     // The seamount test: a doubly periodic bed of bumps 12 to 28 m deep under
     // the pycnocline, every element a general quadrilateral, all of it wet
     rest_3d(
@@ -1147,22 +1213,45 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
             cages: false,
             ..QUIET
         },
+        true,
     )?;
-    tracers_3d(gpu, &mut tally, 0)?;
-    tracers_3d(gpu, &mut tally, 2)?;
-    println!(
-        "  {} judges, {} mutants: {}",
-        tally.judged,
-        tally.mutants,
-        if tally.failed.is_empty() {
-            "all hold".to_string()
-        } else {
-            format!("FAILED: {}", tally.failed.join("; "))
-        }
-    );
-    if tally.failed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("the device's judges failed: {}", tally.failed.join("; ")).into())
-    }
+    tracers_3d(gpu, &mut tally, 0, QUIET, "")?;
+    tracers_3d(gpu, &mut tally, 2, QUIET, "")?;
+    // The scheme at equal heights (TODO P1.3), to the same bars
+    rest_3d(
+        gpu,
+        &mut tally,
+        &beach_3d(),
+        "the wet/dry beach, the scheme at equal heights",
+        EQUAL_HEIGHTS,
+        false,
+    )?;
+    let at_heights = ", the scheme at equal heights";
+    tracers_3d(gpu, &mut tally, 0, EQUAL_HEIGHTS, at_heights)?;
+    tracers_3d(gpu, &mut tally, 2, EQUAL_HEIGHTS, at_heights)?;
+    // The first-order shore flux, alone and under the scheme at equal
+    // heights (a bed that is not smoothed takes the two), to the same bars
+    rest_3d(
+        gpu,
+        &mut tally,
+        &beach_3d(),
+        "the wet/dry beach, the first-order shore flux",
+        Terms {
+            shore_flux: true,
+            ..QUIET
+        },
+        false,
+    )?;
+    rest_3d(
+        gpu,
+        &mut tally,
+        &beach_3d(),
+        "the wet/dry beach, the scheme at equal heights with the first-order shore flux",
+        SHORE_SCHEME,
+        false,
+    )?;
+    let with_shore_flux = ", the scheme at equal heights with the first-order shore flux";
+    tracers_3d(gpu, &mut tally, 0, SHORE_SCHEME, with_shore_flux)?;
+    tracers_3d(gpu, &mut tally, 2, SHORE_SCHEME, with_shore_flux)?;
+    tally.verdict("the device's judges")
 }

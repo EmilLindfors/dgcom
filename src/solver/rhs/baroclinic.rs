@@ -810,8 +810,9 @@ struct ColumnView<'a> {
     /// so that their own and cross-column terms round alike (round-off at
     /// rest stays ≤ 1.5e-14 m/s², not 3e-14).
     at_level: &'a [f64],
-    /// Bed elevation.
+    /// Bed elevation, and the free surface's.
     bed: f64,
+    surface: f64,
     /// At least the minimum column depth deep.
     wet: bool,
     /// The reference stratification's density and gradient `Γ` at the
@@ -821,6 +822,15 @@ struct ColumnView<'a> {
 }
 
 impl ColumnView<'_> {
+    /// Where the column holds water (the routes').
+    #[inline]
+    fn water(&self) -> routes::Water {
+        routes::Water {
+            bed: self.bed,
+            surface: self.surface,
+        }
+    }
+
     /// `∫_z^η (ρ − ρ_ref) dz'` at depth `z`, and whether `z` is in the water
     /// column (above the bed). `cursor` is a level at or below the interval
     /// that holds `z` (`z[cursor] ≤ z`, or 0); it is moved up to that
@@ -956,7 +966,7 @@ fn pressure_differences(
         // pressures, which leaves the σ-pairs differences of its hops
         let mut cursors = [0; 2];
         for (l, dp) in out.iter_mut().enumerate() {
-            let route = routes::route_from(l, a.z, a.bed, b.z, b.bed, &mut cursors);
+            let route = routes::route_from(l, a.z, a.water(), b.z, b.water(), &mut cursors);
             let mut sum = 0.0;
             route.for_each_hop(l, |ta, tb, flux| {
                 sum += flux * sigma_pair_difference(a.end(ta), b.end(tb), displacement);
@@ -992,6 +1002,7 @@ struct Columns {
     pressure: Vec<f64>,
     at_level: Vec<f64>,
     bed: Vec<f64>,
+    surface: Vec<f64>,
     wet: Vec<bool>,
     min_column_depth: f64,
     /// Whether a column is shallower than `subcell_depth`: its element is
@@ -1034,6 +1045,7 @@ impl Columns {
             pressure: vec![0.0; n],
             at_level: vec![0.0; n],
             bed: vec![0.0; n_columns],
+            surface: vec![0.0; n_columns],
             reference: vec![0.0; n],
             stratification: vec![0.0; n],
         }
@@ -1048,6 +1060,7 @@ impl Columns {
             pressure: &self.pressure[range.clone()],
             at_level: &self.at_level[range.clone()],
             bed: self.bed[c],
+            surface: self.surface[c],
             wet: self.wet[c],
             reference: &self.reference[range.clone()],
             stratification: &self.stratification[range],
@@ -1073,6 +1086,7 @@ impl Columns {
         let bed = bathymetry.get(el, node);
         let depth = eta - bed;
         self.bed[c] = bed;
+        self.surface[c] = eta;
         self.wet[c] = depth >= self.min_column_depth;
         self.shallow[c] = on_subcells([depth], self.subcell_depth);
         let reference = reference.map(|fields| {
@@ -2696,13 +2710,17 @@ pub fn route_frequency_of<E: SlopingElement>(
                 })
         })
     };
+    let water = |i: usize| routes::Water {
+        bed: e.bed(i),
+        surface: e.eta(i),
+    };
     let route_of = |i: usize, j: usize, l: usize| {
         routes::route(
             l,
             &heights[i * nl..(i + 1) * nl],
-            e.bed(i),
+            water(i),
             &heights[j * nl..(j + 1) * nl],
-            e.bed(j),
+            water(j),
         )
     };
     // The trapezoid's error of the reference along the edge from p to q
@@ -2871,6 +2889,11 @@ pub fn add_reference_advection(
             let eta = |i: usize| state.eta.data[k * nn + i];
             let depth = |i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
             let wet = |i: usize| depth(i) >= min_column_depth;
+            // Where node i holds water (the routes')
+            let water = |i: usize| routes::Water {
+                bed: bathymetry.data[k * nn + i],
+                surface: eta(i),
+            };
             // The heights of node i's layer centres
             let heights = |i: usize| {
                 let mut z = [0.0; MAX_LEVELS];
@@ -2917,16 +2940,14 @@ pub fn add_reference_advection(
                             // Pairs at equal heights: the route's hops, each
                             // an edge; its climbs join Ω below
                             let (z_i, z_j) = (heights(i), heights(j));
-                            let (bed_i, bed_j) =
-                                (bathymetry.data[k * nn + i], bathymetry.data[k * nn + j]);
                             let mut cursors = [0; 2];
                             for l in 0..nl {
                                 let r = routes::route_from(
                                     l,
                                     &z_i[..nl],
-                                    bed_i,
+                                    water(i),
                                     &z_j[..nl],
-                                    bed_j,
+                                    water(j),
                                     &mut cursors,
                                 );
                                 for (t, field) in fields.iter().enumerate() {
@@ -3008,8 +3029,6 @@ pub fn add_reference_advection(
                                 // (`LayerTransport::shore_routes`): each
                                 // hop an edge, the climbs with Ω below
                                 let (z_i, z_j) = (heights(i), heights(j));
-                                let (bed_i, bed_j) =
-                                    (bathymetry.data[k * nn + i], bathymetry.data[k * nn + j]);
                                 let mut cursors = [0; 2];
                                 for l in 0..nl {
                                     if half[l] == 0.0 {
@@ -3018,9 +3037,9 @@ pub fn add_reference_advection(
                                     let r = routes::route_from(
                                         l,
                                         &z_i[..nl],
-                                        bed_i,
+                                        water(i),
                                         &z_j[..nl],
-                                        bed_j,
+                                        water(j),
                                         &mut cursors,
                                     );
                                     for (t, field) in fields.iter().enumerate() {
@@ -4217,7 +4236,7 @@ mod tests {
                 // The routes' heights, as `LayerTransport::compute` fills them
                 transport.equal_heights = true;
                 transport.shore_routes = shore_routes;
-                transport.beds = bathymetry.data.clone();
+                transport.water = routes::Water::of_columns(&state.eta.data, &bathymetry.data);
                 transport.heights = (0..n)
                     .map(|p| {
                         let (idx, l) = (p / nl, p % nl);
@@ -4883,7 +4902,7 @@ mod tests {
             let mut transport = LayerTransport::new(ne, &ops, nl).with_metric(metric);
             // The routes' heights, as `LayerTransport::compute` fills them
             transport.equal_heights = true;
-            transport.beds = bathymetry.data.clone();
+            transport.water = routes::Water::of_columns(&state.eta.data, &bathymetry.data);
             transport.heights = (0..n)
                 .map(|p| {
                     let (idx, l) = (p / nl, p % nl);
@@ -4957,7 +4976,7 @@ mod tests {
                         &transport.hu[element.clone()],
                         &transport.hv[element.clone()],
                         &transport.heights[element.clone()],
-                        &transport.beds[k * nn..(k + 1) * nn],
+                        &transport.water[k * nn..(k + 1) * nn],
                         [&reference_t[element]],
                         [&mut correction[..]],
                         &mut up,

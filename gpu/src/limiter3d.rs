@@ -172,6 +172,10 @@ fn gate(
             "narrow bounds alone, conserving",
             TracerLimiter3DConfig::bounds(NARROW),
         ),
+        (
+            "the case runner's, its columns at equal heights",
+            case_runner.clone().with_columns_at_heights(true),
+        ),
     ];
     let mut same = true;
     let mut cpus = Vec::new();
@@ -253,6 +257,37 @@ fn gate(
                 "the thin columns limited",
                 &cpus[0],
                 run(&case_runner, &patches, 0.0)?,
+            ));
+        }
+        // The columns at equal heights (the CPU's, `cpus[3]`)
+        let at_heights = &configs[3].1;
+        runs.push((
+            "the columns along the layers, not at equal heights",
+            &cpus[3],
+            run(&case_runner, &patches, thin)?,
+        ));
+        runs.push((
+            "at equal heights, each vertex patch without its last element",
+            &cpus[3],
+            run(at_heights, &short, thin)?,
+        ));
+        runs.push((
+            "at equal heights, no reference",
+            &cpus[3],
+            run(
+                &TracerLimiter3DConfig {
+                    reference: None,
+                    ..at_heights.clone()
+                },
+                &patches,
+                thin,
+            )?,
+        ));
+        if n_thin > 0 {
+            runs.push((
+                "at equal heights, the thin columns limited",
+                &cpus[3],
+                run(at_heights, &patches, 0.0)?,
             ));
         }
         for (what, cpu, device) in runs {
@@ -377,6 +412,18 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
                 ..Shape::WET
             },
             false,
+        ),
+        (
+            "walled, jittered, stretched, steep",
+            Shape {
+                jitter: 0.2,
+                periodic: false,
+                stretched: true,
+                reference: true,
+                steep: true,
+                ..Shape::WET
+            },
+            true,
         ),
     ];
     let mut failed = Vec::new();
