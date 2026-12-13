@@ -2408,7 +2408,7 @@ pub struct Gpu {
     /// The device's name and compute capability
     pub name: String,
     /// Its streaming multiprocessors
-    sms: u32,
+    pub(crate) sms: u32,
 }
 
 impl Gpu {

@@ -1559,7 +1559,7 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                             |j| (!thin(j)).then(|| columns.geom.node_mass(k, j)),
                             inputs,
                             references,
-                            &mut cursors[i * n_nodes..(i + 1) * n_nodes],
+                            Some(&mut cursors[i * n_nodes..(i + 1) * n_nodes]),
                             (i, level),
                             n_levels,
                         )
@@ -1743,9 +1743,8 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
 /// value and the node's (no new value: uniform water is itself, the
 /// reference at rest is the reference), and that value is both its bounds.
 ///
-/// The slices are the element's; the GPU's limiter calls it on its own
-/// arrays, with cursors from zero at every level (they rise with the
-/// level, so they end where these do).
+/// The slices are the element's. Without cursors (the GPU processes
+/// levels independently), find the same pair by binary search.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn columns_at_height(
@@ -1754,7 +1753,7 @@ pub fn columns_at_height(
     mass: impl Fn(usize) -> Option<f64>,
     inputs: [&[f64]; 2],
     references: [&[f64]; 2],
-    cursors: &mut [usize],
+    mut cursors: Option<&mut [usize]>,
     (i, level): (usize, usize),
     n_levels: usize,
 ) -> [(f64, f64, f64); 2] {
@@ -1762,19 +1761,26 @@ pub fn columns_at_height(
     let top = n_levels - 1;
     let mut sums = [[0.0; 3]; 2];
     let mut total = 0.0;
-    for (j, cursor) in cursors.iter_mut().enumerate() {
+    for (j, &bed) in beds.iter().enumerate() {
         let Some(mass) = mass(j) else {
             continue;
         };
         // (the node's own column is at its own height by definition)
-        if j != i && z < beds[j] {
+        if j != i && z < bed {
             continue;
         }
         let column = &centres[j * n_levels..][..n_levels];
-        while *cursor + 2 < n_levels && z >= column[*cursor + 1] {
-            *cursor += 1;
-        }
-        let m = *cursor;
+        let m = if let Some(cursors) = &mut cursors {
+            let cursor = &mut cursors[j];
+            while *cursor + 2 < n_levels && z >= column[*cursor + 1] {
+                *cursor += 1;
+            }
+            *cursor
+        } else {
+            // Count interior centres at or below z. Equal heights advance
+            // the cursor too, and one or two layers have no interior.
+            column[1..top.max(1)].partition_point(|&height| z >= height)
+        };
         total += mass;
         for c in 0..2 {
             let (departure, reference) =
@@ -2567,6 +2573,46 @@ mod tests {
 
     /// [`bounds_of_pair`]: the two cells' departures and their own values
     /// both bound; where the two do not meet, the values do.
+    #[test]
+    fn independent_height_search_matches_the_rising_cursors() {
+        // The middle column meets the others both at and between their
+        // centres, and extends beyond the shallow column's end centres.
+        // With a constant reference the two bounds expose which pair
+        // the search chose even at an exact tie.
+        for nl in [1, 2, 3, 5, 20, 64] {
+            let beds = [-2.0, -1.0, -0.5];
+            let centres: Vec<_> = beds
+                .iter()
+                .flat_map(|&bed| (0..nl).map(move |l| bed * (nl - l) as f64 / nl as f64))
+                .collect();
+            let temp: Vec<_> = (0..centres.len()).map(|i| (i * i) as f64).collect();
+            let salt: Vec<_> = temp.iter().rev().copied().collect();
+            let reference = vec![0.0; centres.len()];
+            for i in 0..beds.len() {
+                let mut cursors = [0; 3];
+                for level in 0..nl {
+                    let sample = |from| {
+                        columns_at_height(
+                            &centres,
+                            &beds,
+                            |j| Some((j + 1) as f64),
+                            [&temp, &salt],
+                            [&reference; 2],
+                            from,
+                            (i, level),
+                            nl,
+                        )
+                    };
+                    assert_eq!(
+                        sample(None),
+                        sample(Some(&mut cursors)),
+                        "node {i}, level {level} of {nl}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_bounds_of_a_pair_are_where_departures_and_values_meet() {
         let check = |bounds: (f64, f64), expected: (f64, f64)| {
