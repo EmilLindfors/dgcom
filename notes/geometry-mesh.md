@@ -1271,6 +1271,44 @@ The six pieces went onto the device that evening, every kernel the CPU's to the 
 - **Gates** (`src/solver/rhs/routes.rs`): `a_route_does_not_climb_a_column_above_its_surface` (a bore of 1.3 m between two columns of 20 stretched levels: every hop joins heights within the widest layer, and a top cell passes at most 1.5 levels' fluxes where the lower one's passed 9), `a_fall_lands_on_the_lower_columns_top_level` (both orders of the pair), `level_surfaces_bound_no_route` (the routes of level surfaces, and of surfaces 1e-9 apart, are those without the bound). `holds` without the surface fails the first two and the hops' own test; a fall through the upper column fails the second; a bound a twentieth of the depth under the surface fails the third. On the device the judge that found it is the gate (`dgcom-gpu judges`).
 - **What is left** is Parked below: the hops have no bound of their own, and a fall still lands in one cell.
 
+### The 24 h tide on the river mesh (P1.3, 2026-12-13)
+
+The GPU completed 15 June 2025 on the unsmoothed bed with equal heights and first-order shore flux. See `notes/gpu.md`, "A full day on the Frøya river mesh", for the command. This extends the preceding three-minute performance run. It uses the river-refined coastline, a one-hour ramp, local 3D steps and no atmospheric file. Check (b) above specified the older coastline mesh and a three-hour ramp. Keep the two setups distinct when comparing runs.
+
+**Temperature.** In the 97 quarter-hour frames, columns at least 1 m deep ranged from 7.091 to 15.343 °C. The hourly NorKyst fields at the 3,314 wet points inside this mesh ranged from 7.469 to 15.269 °C. The basin at (−1.6, −8.1) km reached 8.40 °C at hour 5 and its minimum of 8.35 °C at hour 6 in the bed layer. Its mean depth over hours 3–24 was 76.6 m here and 42.8 m in NorKyst. The 15 nodes within 300 m at bed depths of 41–56 m stayed at or above 8.65 °C all day.
+
+**A different site cooled on the ebb.** At 07:00 UTC the only layer value below 7.4 °C was the bottom cell of element 8528, node 2 (zero-based), at (18.135, 13.762) km, depth 49.85 m. It fell from 8.60 °C initially to 7.091 °C. The layer above was at 8.907 °C. The four other elements at that same vertex had bottom temperatures of 8.086–8.318 °C. The parent minimum inside the mesh was 7.507 °C then, and 7.626 °C within 2 km. At 08:00 this node was back at 7.79 °C. The daily minimum in a different element, 15108, was 7.180 °C at 16:30. The 15-minute fields can miss shorter excursions.
+
+**Restart test.** Repeated 06:00–06:15 from `froya_rivers_coast_3d_006.00h.restart` in two separate directories, using the same executable, output intervals and switches. Both started with the same saved fields and 7.318 °C at the bottom of 8528, node 2. With `three_d.levels_lts=3`, 15 coarse steps of 60 s gave 7.191 °C. Both snapshot frames and the station records through 06:15 matched the day run byte for byte. With `three_d.levels_lts=0`, 101 steps of 8.68–9.04 s gave 7.145 °C at the same node. The cooling continued under both schemes. Both inherited the first six hours, including the onset.
+
+**Water level and currents.** At Mausund after the ramp, 24 hourly gauge observations gave RMSE 4.19 cm, centred RMSE 3.93 cm, bias +1.45 cm and correlation 0.9995. The peak depth-mean speed on the mesh was 1.96 m/s and the peak layer speed 3.63 m/s in the sampled columns at least 1 m deep. At Kattholmen the RMS depth-mean speed over hours 3–24 was only 0.007 m/s against 0.194 m/s in NorKyst (`norkyst_profiles_3d`, mean depths 27.8 and 50.2 m). NorKyst supplies the open boundary and is a comparison model. An independent current record is needed to judge this discrepancy.
+
+#### Weak coastal currents at Kattholmen
+
+**First priority for a dedicated session (F.5 / P1.6 / P3.1, 2026-12-13).** Explain where the depth-mean flow weakens and whether the discrepancy survives a comparison at matching depths and locations. The tide gauge checks sea level. It cannot establish the accuracy of farm currents.
+
+Start from the 97 saved frames of the river-refined case above. Reproduce the comparison from the repository root with the NetCDF feature enabled.
+
+```sh
+cargo run --release --example norkyst_profiles_3d -- \
+    output/froya_gpu_day_20261212/froya_rivers_coast_3d.dgsnap \
+    data/froya_norkyst_3d.nc spinup_hours=3 \
+    'points=basin:xy:-1.6,-8.1;NorKyst point:8.6752,63.8726;Kattholmen:8.67895,63.87098;Frohavet:8.95,63.95' \
+    out=output/froya_gpu_day_20261212/profiles
+```
+
+The 85 frames from hours 3–24 give these RMS speeds of the depth-mean vector over each model's own water column.
+
+| Probe | Element | DGCOM (m/s) | NorKyst (m/s) | DGCOM depth (m) | NorKyst depth (m) |
+|---|---:|---:|---:|---:|---:|
+| Kattholmen | 7412 | 0.007 | 0.194 | 27.8 | 50.2 |
+| NorKyst point near Mausund | 7413 | 0.003 | 0.207 | 34.2 | 48.5 |
+| Frohavet | 8392 | 0.153 | 0.267 | 119.7 | 55.4 |
+
+1. Compare the saved depth-mean velocity with a thickness-weighted sum of the layers at the same nodes. Check the probe interpolation, wet nodes, coordinate axes and timing. Compare the two models at common depths as well.
+2. Map the ebb and flood on both sides of the island. Measure volume transport across the nearby channels. Inspect their wet connectivity and depths, including the survey corrections and the lidar headland in the finer Mausund case (`notes/farm.md`, "The headland in the finer model").
+3. If the gap persists, use the same forcing and sampling window to vary one setting at a time, starting with a CPU/GPU comparison from one saved state. Keep the absolute current error open until checked against an independent record. NorKyst is the parent model.
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -1288,6 +1326,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.3** Rerun the full coastline mesh at rest with today's defaults for 24–48 h, seeded (`debug_3d=…,perturb=1e-6`): the 12 h round-off runs cannot see a 2 h mode. *(Folded 2026-11-15 into `TODO.md`'s P1.3 the 3D bed layers over steep beds.)*
 
 ### Parked
+- **P1.3** (2026-12-13) Trace the bottom cell of element 8528, node 2 on the ebb in "The 24 h tide on the river mesh". Start from the 05:00 restart, before the sharp drop at 05:15–06:00. Record the horizontal, vertical and reference tracer tendencies, then the limiter and implicit changes separately. Compare the other four values at the shared vertex. At 07:00 the difference from the warmest of them exceeded 1.2 °C.
 
 - **P1.3** The routes' hops have no advective bound of their own (2026-12-10, "The surface bounds a route"; `routes::route_of`, `transport_3d::route_correction_levels`, `shore_routes_of`). A hop is explicit and central and lands in a cell that is not the pair's own level, so what a cell passes in a stage is the sum of the hops that land in it; the step's bounds count the direct edges (advection) and the climbs (the vertical bound, the implicit split), not that sum. Two shapes concentrate hops. (a) *A fall*: every level of the upper column over the lower one's surface lands in the lower column's top cell. That is the shape that took the beach's bore from round-off to 1e19 (163 volumes a stage through 4 mm), and it is still the rule where the upper column has no water at the lower one's heights. In the 0.5 m seiche's shore elements the falls are films draining through a subcell interface, whose flux is the film's own water. A column of some depth perched over a stretched column's top cell, in an element off the subcells where a pair's flux carries half of each column's layer transport (an ebb off a flat into a channel), would pass that cell many volumes: not seen in a run, and not looked for. (b) *Columns of unequal depth*: a pair's flux carries both columns' layer transports, so a hop between the pair's level (layers `H_z` thick) and a landing cell `h_z` thick has about `√(H_z/h_z)` times the σ-pair's frequency (the two-cell skew problem; an estimate, not measured). The 2 m seiche over the 2926 patch (columns of 6 to 63 m) holds at 5 s steps. What would close it: the hops' rate per cell from the stage's transports beside `net_vertical_rates_into` in the step's bound (and in an element's level on local steps), or the hops' share beyond a Courant number taken implicitly with the climbs'. A judge of seconds for it: the device's beach at a steeper stretching and a stronger wind with a uniform tracer, which showed the first defect within one step.
 - **P1.3** The long rest probes default to SSP-RK3 and the runs take SSP-RK(4,3) (2026-12-10; `probe_pseudo_energy`, `probe_terrace_run`, `pseudo_energy_history`). The head at the faces alone grew between two shore elements with SSP-RK(4,3) in 18 s steps and at 9 s with either scheme, and SSP-RK3 at 18 s damped it for 192 h, so every rest run of the fixtures before that day had passed it. Make the runs' scheme and half the step part of each long rest check (`DGRS_RK=43`, `DGRS_DT`), or the probes' default.
