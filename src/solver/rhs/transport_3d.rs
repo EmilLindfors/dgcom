@@ -2688,10 +2688,11 @@ pub enum VerticalAdvection {
     /// horizontal flow vanishes (at a wall), and a mode-1 internal seiche
     /// with a thick bed layer drifted by a third of its amplitude per period.
     /// Its increment is bounded by the end layer's own gradient, extrapolated
-    /// from the gradients between the three end layers: kept for linear and
-    /// smoothly curved profiles, first order where the end layer sits on a
-    /// plateau over a front below it. Unbounded, the water leaving such a
-    /// layer was cooler than its mean (a warm one), and the warm water
+    /// from the gradients between the three end layers, and by the
+    /// remaining contrast from the second layer to the opposite end
+    /// ([`end_layer_limited`]). It is first order on a plateau and where
+    /// the first jump runs against that contrast. Unbounded, the water
+    /// leaving a warm layer was cooler than its mean, and the warm water
     /// flowing in along it carried its mean past the column's range: a light
     /// gravity current's head in a P2 lock exchange 2.4e-2 °C above it.
     ///
@@ -2968,12 +2969,15 @@ fn in_range(increment: f64, mean: f64, (min, max): (f64, f64), courant: f64) -> 
 /// where there is no layer beyond to bound it. The difference behind is the
 /// end layer's own gradient times its thickness, the gradient at its centre
 /// extrapolated linearly from those between the three end layers' centres.
-/// A linear profile keeps its linear surface value, as does a curved one
-/// unless it flattens sharply towards the end (on uniform levels, the
-/// difference next to the end layer less than half the one beyond); where
-/// the end layer sits on a plateau over a front below it, its water leaves
-/// at its own mean. With two layers there is no curvature to see, and the
-/// increment is only kept between the two layers' means.
+/// This limits a plateau over a front. A front running above the bed
+/// under drag can instead leave a warm layer *under* cold water. The
+/// local extrapolation then steepens the gradient, and a cold outflow
+/// warms the layer further. Bound the same ghost difference by the
+/// contrast still available past the second layer. If the profile turns
+/// back to the end layer's value, the water leaves at its mean.
+///
+/// With two layers there is no curvature to see, and the increment is
+/// only kept between the two layers' means.
 fn end_layer_limited(
     increment: f64,
     column: &[f64],
@@ -2991,7 +2995,16 @@ fn end_layer_limited(
     let (h1, h2) = (0.5 * (a + b), 0.5 * (b + c));
     let (g1, g2) = (ahead / h1, (column[next] - column[down]) / h2);
     let gradient = g1 - (g2 - g1) * h1 / (h1 + h2);
-    tvd_limited(increment, gradient * a, ahead)
+    let limited = tvd_limited(increment, gradient * a, ahead);
+
+    // The local gradient can point into a front even when it spans
+    // several layers. Require the slope implied by the ghost difference
+    // to continue one more spacing h2 from the downwind mean without
+    // passing the opposite end's mean. A linear profile has at least h2
+    // left, even on stretched levels.
+    let opposite = column.len() - 1 - up;
+    let continuation = (column[opposite] - column[down]) * a / h2;
+    tvd_limited(limited, continuation, ahead)
 }
 
 /// [`VerticalAdvection::Akima`]'s values at the interior σ-surfaces of
@@ -5973,6 +5986,58 @@ mod tests {
                     let want = 3.0 + 2.0 * faces[l];
                     assert!((surface[l] - want).abs() < 1e-13, "{scheme:?}: {surface:?}");
                 }
+            }
+        }
+    }
+
+    /// A front between two warm reservoirs. Even the first three means
+    /// can be linear where the profile turns farther into the column.
+    /// Check both directions of flow and both signs of the tracer jump.
+    #[test]
+    fn an_end_layer_shedding_into_a_returning_front_keeps_its_mean() {
+        for scheme in [VerticalAdvection::LimitedAkima, VerticalAdvection::Tvd] {
+            for sign in [1.0, -1.0] {
+                let mut column = [12.5, 11.5, 10.5, 9.5, 11.0, 12.5].map(|t| sign * t);
+                let rising = surfaces(scheme, &column, &[1.0; 6], 1.0);
+                assert_eq!(rising[1], column[0], "{scheme:?}: {rising:?}");
+                column.reverse();
+                let sinking = surfaces(scheme, &column, &[1.0; 6], -1.0);
+                assert_eq!(sinking[5], column[5], "{scheme:?}: {sinking:?}");
+            }
+        }
+    }
+
+    /// The remaining contrast is a slope bound. A thick end layer can
+    /// have a larger increment than the entire jump across two thin ones.
+    #[test]
+    fn a_thick_end_layer_keeps_a_linear_outflow() {
+        // C(z) = 2z, with faces at 0, 0.75, 0.875 and 1.
+        for scheme in [VerticalAdvection::LimitedAkima, VerticalAdvection::Tvd] {
+            let rising = surfaces(scheme, &[0.75, 1.625, 1.875], &[0.75, 0.125, 0.125], 1.0);
+            assert!((rising[1] - 1.5).abs() < 1e-14, "{scheme:?}: {rising:?}");
+        }
+    }
+
+    /// The one-sided surface values converge at second order on a smooth
+    /// monotone profile. Use exact cell means of C(z) = z + z² on [0, 1].
+    #[test]
+    fn end_layer_outflow_converges_on_a_smooth_profile() {
+        for scheme in [VerticalAdvection::LimitedAkima, VerticalAdvection::Tvd] {
+            for w in [1.0, -1.0] {
+                let error = |n: usize| {
+                    let h = 1.0 / n as f64;
+                    let column: Vec<_> = (0..n)
+                        .map(|l| {
+                            let z = (l as f64 + 0.5) * h;
+                            z + z * z + h * h / 12.0
+                        })
+                        .collect();
+                    let face = if w > 0.0 { 1 } else { n - 1 };
+                    let z = face as f64 * h;
+                    (surfaces(scheme, &column, &vec![h; n], w)[face] - (z + z * z)).abs()
+                };
+                let ratio = error(32) / error(64);
+                assert!(ratio > 3.8, "{scheme:?}, Ω = {w}: error ratio {ratio}");
             }
         }
     }

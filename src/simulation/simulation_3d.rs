@@ -10814,7 +10814,7 @@ mod tests {
         /// The Froude numbers `U/√(g′H)` of the dense and the light front
         /// over the window (after the collapse of the lock).
         froude: [f64; 2],
-        /// How far T left its initial range at the end (°C).
+        /// How far T left its initial range over the run (°C).
         t_excess: f64,
         /// The spurious mixing: the growth of the reference potential energy
         /// per area over the window (W/m²; there is no diffusivity of T).
@@ -10828,8 +10828,8 @@ mod tests {
     /// 20 m deep, 5 °C colder left of the middle, at rest (`g′ = gαΔT` =
     /// 8.3e-3 m/s², `√(g′H)` = 0.41 m/s), with the horizontal Kuzmin tracer
     /// limiter, vertical viscosity 1e-4 m²/s and `f = 0`. At `order` on `n_x`
-    /// elements along the channel and `levels` levels, with the horizontal
-    /// `viscosity` of the shear, the tracers' `vertical_advection` and steps
+    /// elements along the channel and `levels` levels, with bottom `drag`,
+    /// horizontal `viscosity` of the shear, the tracers' `vertical_advection` and steps
     /// of `dt` (s), measured over the times `window` (s; see
     /// [`LockExchange`]).
     ///
@@ -10840,6 +10840,7 @@ mod tests {
         order: usize,
         n_x: usize,
         levels: usize,
+        drag: Option<BottomDrag3D>,
         viscosity: crate::solver::rhs::HorizontalViscosity3D,
         vertical_advection: crate::solver::rhs::VerticalAdvection,
         dt: f64,
@@ -10884,6 +10885,11 @@ mod tests {
             ..TracerLimiter3DConfig::default()
         });
         let eos = LinearEOS::default();
+        let physics = if let Some(drag) = drag {
+            physics.with_bottom_drag(drag)
+        } else {
+            physics
+        };
         let physics = probed_routes!(physics, |_| (eos.t0, eos.s0));
         let speed_scale = (G * eos.alpha * delta_t * depth).sqrt();
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
@@ -10921,23 +10927,29 @@ mod tests {
             crate::solver::PotentialEnergy3D::new(&ops, &geom, &physics.bathymetry, G, RHO0);
         let mut integrator = ModeSplitIntegrator::new();
         let (mut positions, mut references) = (Vec::new(), Vec::new());
+        let initial_heat = beach_inventory(&physics, &state, &state.temp);
+        let mut t_excess = 0.0;
         let [first, last] = window.map(|t| (t / dt).round() as usize);
         for n in 0..last {
             physics.update_density(&mut state);
             integrator.step(&mut state, &physics, dt, n as f64 * dt);
             physics.post_process(&mut state);
+            let excess = max_or_nan(
+                state
+                    .temp
+                    .iter()
+                    .map(|&t| (t - eos.t0).abs() - 0.5 * delta_t),
+            );
+            t_excess = max_or_nan([t_excess, excess]);
             if n + 1 == first || n + 1 == last {
                 positions.push(fronts(&state));
                 physics.update_density(&mut state);
                 references.push(energy.compute(&state, &sigma).reference);
             }
         }
-        let t_excess = max_or_nan(
-            state
-                .temp
-                .iter()
-                .map(|&t| (t - cold).max(warm - t) - delta_t),
-        );
+        let heat = beach_inventory(&physics, &state, &state.temp);
+        let drift = heat / initial_heat - 1.0;
+        assert!(drift.abs() < 1e-10, "relative heat drift {drift:.3e}");
         // The largest horizontal viscosity of each element at the end
         let mut largest_viscosity = vec![0.0; mesh.n_elements];
         largest_horizontal_viscosity_3d(
@@ -10990,6 +11002,7 @@ mod tests {
             1,
             32,
             10,
+            None,
             Default::default(),
             Akima,
             30.0,
@@ -11014,6 +11027,31 @@ mod tests {
             (dense - light).abs() < 0.01,
             "the fronts run at Fr = {dense:.4} and {light:.4}"
         );
+    }
+
+    /// With drag the cold nose runs above warmer water at the bed. The
+    /// rising water took too little heat out of the bed layer, leaving it
+    /// 0.47 °C above the warm reservoir. On twenty levels the nose extends
+    /// beyond the three layers used to extrapolate the bed gradient.
+    #[test]
+    fn a_lock_exchange_with_bottom_drag_stays_in_range() {
+        for levels in [10, 20] {
+            let result = lock_exchange(
+                1,
+                32,
+                levels,
+                Some(BottomDrag3D::log_layer(0.003)),
+                Default::default(),
+                Default::default(),
+                30.0,
+                [3600.0, 10800.0],
+            );
+            assert!(
+                result.t_excess < 1e-9,
+                "{levels} levels: T left its range by {:.3e} °C",
+                result.t_excess
+            );
+        }
     }
 
     /// TODO P4.5 gate: the lock exchange ([`lock_exchange`]) at P2 with
@@ -11056,6 +11094,7 @@ mod tests {
             2,
             32,
             10,
+            None,
             HorizontalViscosity3D::constant(10.0),
             Tvd,
             40.0,
@@ -11107,6 +11146,7 @@ mod tests {
             2,
             32,
             10,
+            None,
             HorizontalViscosity3D::smagorinsky(0.7),
             VerticalAdvection::default(),
             40.0,
@@ -11166,6 +11206,7 @@ mod tests {
             2,
             64,
             10,
+            None,
             HorizontalViscosity3D::constant(10.0),
             VerticalAdvection::default(),
             40.0,
@@ -11222,6 +11263,7 @@ mod tests {
             2,
             32,
             10,
+            None,
             Default::default(),
             VerticalAdvection::default(),
             40.0,
@@ -11288,6 +11330,7 @@ mod tests {
                 2,
                 n_x,
                 10,
+                None,
                 HorizontalViscosity3D::constant(nu),
                 VerticalAdvection::default(),
                 40.0,
