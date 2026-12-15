@@ -1,0 +1,18 @@
+# Current moorings inside the Frøya box, one row per mooring and depth: speeds
+# over the whole record (cm/s), as the survey report prints them.
+# Olausskjæret (site 33737): Åkerblå AS's current report for the site,
+# 20.06.2019-14.08.2019, Aanderaa point meters at 10 min, 55.2 days
+# (Frøya kommune's hearing file `stromrapport.pdf`; positions WGS84 from
+# Table 3.1, degrees and decimal minutes converted; speeds from Table 4.1.1;
+# tidal share from Table 4.23.1, residual from Table 4.1.1's
+# "Effektiv transport"). The moorings are ~500 m (west-middle) and ~375 m
+# (middle-east) apart. notes/validation.md, P3.1, "Olausskjæret's current survey".
+site,mooring,lat,lon,bed_m,depth_m,mean_cm_s,max_cm_s,tidal_share_pct,residual_cm_s,residual_deg
+olausskjaeret,west,63.790183,8.500983,61,5,16.3,52.8,87.8,1.6,7
+olausskjaeret,west,63.790183,8.500983,61,15,14.8,44.0,91.6,2.7,62
+olausskjaeret,middle,63.791433,8.510550,66,5,15.4,47.1,88.6,4.4,43
+olausskjaeret,middle,63.791433,8.510550,66,15,13.0,45.6,91.6,4.5,31
+olausskjaeret,east,63.792850,8.517483,64,5,11.5,36.2,77.6,2.3,63
+olausskjaeret,east,63.792850,8.517483,64,15,8.7,29.5,79.8,2.1,61
+olausskjaeret,east,63.792850,8.517483,64,42,5.7,24.8,41.3,0.7,62
+olausskjaeret,east,63.792850,8.517483,64,62,5.2,29.6,29.4,0.9,101
