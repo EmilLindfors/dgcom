@@ -54,8 +54,8 @@ use dgcom::vertical::SigmaGrid;
 use crate::listed::{On, listed_index};
 use crate::swe2d::{Gpu, Heads, N1, NN, face_node, on_r_line, on_s_line};
 use crate::three_d::{
-    COLUMN_BLOCK, LEVEL_BLOCK, MAX_LEVELS, NO_OUTER, NSUB, OPEN, POOLING, SUBCELL, Statics3D,
-    Transport3D, WALL, launch, pair_with, route_hops,
+    COLUMN_BLOCK, LEVEL_BLOCK, MAX_LEVELS, NO_OUTER, NSUB, OPEN, PAIRS_PER_NODE, POOLING, SUBCELL,
+    Statics3D, Transport3D, WALL, column_interfaces, column_pair, launch, route_hops,
 };
 
 /// The end of a pair at level `l` of column `c` (flat): its pressure, its
@@ -896,27 +896,19 @@ pub mod kernels_baroclinic {
         }
     }
 
-    /// `add_reference_advection`'s pairs at equal heights
-    /// (`LayerTransport::equal_heights`), one thread per column, T and S
-    /// together: in an element without a thin column that moves its layers
-    /// by the pairs, the hops of the routes of the column's node's pairs,
-    /// each an edge between its own two cells, their terms at this column's
-    /// cells added to `rhs_t`, `rhs_s` (the pairs in the CPU's order, their
-    /// levels in order: every cell's sum is the CPU's), and the routes'
-    /// climbs up the column's σ-surfaces, per unit area, into `climbs`
-    /// (`[column][level]`: surface `s` between the cells `s` and `s + 1`;
-    /// zero in every other element's columns). `reference_edges` then takes
-    /// the σ-surfaces with them.
-    ///
-    /// With `shore` (`LayerTransport::shore_routes`) a subcell element's
-    /// columns take the routes of its own interfaces between two columns
-    /// that are not thin the same way (the layers' fluxes `sub` through
-    /// them, times the line's weight `w`). Only the columns of the elements
-    /// `listed` (empty: every element).
+    /// The reference's advection along the routes of an element's wet
+    /// pairs or shore interfaces. A thread owning the entire element
+    /// computes each route and each tracer's edge once for both ends.
+    /// On short lists, one thread per column computes just its end to
+    /// expose more parallelism. Both follow the CPU's order at every
+    /// cell (pairs, levels, then hops).
+    /// The vertical part passes to `reference_edges` in `climbs`, the flux
+    /// per unit area between successive levels of each column.
     #[kernel]
     pub fn reference_routes(
         nl: u32,
-        n_columns: u32,
+        n_threads: u32,
+        whole_element: u32,
         listed: &[u32],
         shore: u32,
         min_column_depth: f64,
@@ -946,122 +938,96 @@ pub mod kernels_baroclinic {
         mut rhs_s: DisjointSlice<f64>,
         mut climbs: DisjointSlice<f64>,
     ) {
-        let idx = thread::index_1d().get();
-        if idx >= n_columns as usize {
+        let t = thread::index_1d().get();
+        if t >= n_threads as usize {
             return;
         }
-        let idx = listed_index(idx, listed, NN);
-        let nl = nl as usize;
+        let whole = whole_element != 0;
+        let width = if whole { NN } else { 1 };
+        let idx = listed_index(t, listed, NN / width) * width;
         let (k, node) = (idx / NN, idx % NN);
-        // SAFETY: thread idx alone writes column idx's tendencies and
-        // climbs (idx < n_columns, nl values each).
+        let nl = nl as usize;
+        let size = width * nl;
+        let start = idx * nl;
+        // SAFETY: Every listed element occurs once. Each thread owns a
+        // disjoint range of width columns of both tendencies and climbs.
         let (out_t, out_s, up) = unsafe {
             (
-                core::slice::from_raw_parts_mut(rhs_t.as_mut_ptr().add(idx * nl), nl),
-                core::slice::from_raw_parts_mut(rhs_s.as_mut_ptr().add(idx * nl), nl),
-                core::slice::from_raw_parts_mut(climbs.as_mut_ptr().add(idx * nl), nl),
+                core::slice::from_raw_parts_mut(rhs_t.as_mut_ptr().add(start), size),
+                core::slice::from_raw_parts_mut(rhs_s.as_mut_ptr().add(start), size),
+                core::slice::from_raw_parts_mut(climbs.as_mut_ptr().add(start), size),
             )
         };
-        for s in 0..nl {
+        for s in 0..size {
             up[s] = 0.0;
         }
         let wet = |c: usize| eta[c] - bed[c] >= min_column_depth;
-        if kinds[k] & SUBCELL != 0 {
+        let subcell = kinds[k] & SUBCELL != 0;
+        if subcell {
             if shore == 0 || nl < 2 {
                 return;
             }
-            // The element's own interfaces of this node, in the CPU's
-            // order, their levels in order (the CPU multiplies by `1/m`
-            // here)
-            let inverse_mass = 1.0 / mass[idx];
-            let up = &mut up[..nl - 1];
-            for dir in 0..2 {
-                for line in 0..N1 {
-                    for a in 0..N1 - 1 {
-                        let (i, j) = (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
-                        if node != i && node != j {
-                            continue;
-                        }
-                        let (ci, cj) = (k * NN + i, k * NN + j);
-                        if !(wet(ci) && wet(cj)) {
-                            continue;
-                        }
-                        let row = (k * NSUB + subcell_slot(N1, dir, line, a)) * nl;
-                        let first = node == i;
-                        let mut cursors = [0usize; 2];
-                        for l in 0..nl {
-                            let half = 0.5 * w[line] * sub[row + l];
-                            if half == 0.0 {
-                                continue;
-                            }
-                            let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut cursors);
-                            for h in 0..4 {
-                                let (ta, tb, share) = hops[h];
-                                if share == 0.0 {
-                                    continue;
-                                }
-                                let dz = level_height(cj, tb, sigma_rho, eta, bed)
-                                    - level_height(ci, ta, sigma_rho, eta, bed);
-                                let (p, q) = (ci * nl + ta, cj * nl + tb);
-                                let [at_p, at_q] = reference_edge(
-                                    share * half,
-                                    dz,
-                                    [reference_t[p], reference_t[q]],
-                                    [gradient_t[p], gradient_t[q]],
-                                    [temp[p], temp[q]],
-                                    inverse_floor_t,
-                                );
-                                if first {
-                                    out_t[ta] += at_p * inverse_mass;
-                                } else {
-                                    out_t[tb] += at_q * inverse_mass;
-                                }
-                                let [at_p, at_q] = reference_edge(
-                                    share * half,
-                                    dz,
-                                    [reference_s[p], reference_s[q]],
-                                    [gradient_s[p], gradient_s[q]],
-                                    [salt[p], salt[q]],
-                                    inverse_floor_s,
-                                );
-                                if first {
-                                    out_s[ta] += at_p * inverse_mass;
-                                } else {
-                                    out_s[tb] += at_q * inverse_mass;
-                                }
-                                if ta != tb {
-                                    if first && h < 2 {
-                                        add_climb(up, l, ta, 2.0 * share * half * inverse_mass);
-                                    } else if !first && h >= 2 {
-                                        add_climb(up, tb, l, 2.0 * share * half * inverse_mass);
-                                    }
-                                }
-                            }
-                        }
-                    }
+        } else {
+            for i in 0..NN {
+                if !wet(k * NN + i) {
+                    return;
                 }
             }
-            return;
-        }
-        let mut all_wet = true;
-        for i in 0..NN {
-            all_wet &= wet(k * NN + i);
-        }
-        if !all_wet {
-            return;
         }
         let avg = averaged[k] != 0;
-        let m = mass[idx];
-        let up = &mut up[..nl - 1];
-        for other in 0..NN {
-            let Some((i, j)) = pair_with(node, other) else {
-                continue;
+        let count = if subcell {
+            if whole { NSUB } else { 4 }
+        } else {
+            width * PAIRS_PER_NODE
+        };
+        for pair in 0..count {
+            let (i, j, line, slot) = if subcell {
+                let slot = if whole {
+                    pair
+                } else {
+                    // Up to two adjacent interfaces along each line.
+                    let dir = pair / 2;
+                    let (line, interfaces) = column_interfaces(node, dir);
+                    let a = interfaces.start + pair % 2;
+                    if a >= interfaces.end {
+                        continue;
+                    }
+                    subcell_slot(N1, dir, line, a)
+                };
+                let (i, j, line) = interface_nodes(slot);
+                (i, j, line, slot)
+            } else {
+                let owner = node + pair / PAIRS_PER_NODE;
+                let (i, j) = column_pair(owner, pair % PAIRS_PER_NODE);
+                if whole && i != owner {
+                    continue;
+                }
+                (i, j, 0, 0)
             };
             let (ci, cj) = (k * NN + i, k * NN + j);
-            let first = node == i;
+            if subcell && !(wet(ci) && wet(cj)) {
+                continue;
+            }
+            // The CPU multiplies by the inverse mass on shore interfaces
+            // and divides by the mass on the split form's pairs.
+            let (mi, mj) = (mass[ci], mass[cj]);
+            let (ai, aj) = (1.0 / mi, 1.0 / mj);
+            let scale_i = |x: f64| if subcell { x * ai } else { x / mi };
+            let scale_j = |x: f64| if subcell { x * aj } else { x / mj };
+            let (left, right) = (whole || node == i, whole || node == j);
+            let row_i = if whole { i * nl } else { 0 };
+            let row_j = if whole { j * nl } else { 0 };
             let mut cursors = [0usize; 2];
             for l in 0..nl {
-                let half = pair_half_flux(k, i, j, l, nl, avg, contra, jinv, dr, ds, mass, hu, hv);
+                let half = if subcell {
+                    let flux = 0.5 * w[line] * sub[(k * NSUB + slot) * nl + l];
+                    if flux == 0.0 {
+                        continue;
+                    }
+                    flux
+                } else {
+                    pair_half_flux(k, i, j, l, nl, avg, contra, jinv, dr, ds, mass, hu, hv)
+                };
                 let hops = route_hops(ci, cj, l, nl, sigma_rho, eta, bed, &mut cursors);
                 for h in 0..4 {
                     let (ta, tb, share) = hops[h];
@@ -1071,7 +1037,7 @@ pub mod kernels_baroclinic {
                     let dz = level_height(cj, tb, sigma_rho, eta, bed)
                         - level_height(ci, ta, sigma_rho, eta, bed);
                     let (p, q) = (ci * nl + ta, cj * nl + tb);
-                    let [at_p, at_q] = reference_edge(
+                    let [ti, tj] = reference_edge(
                         share * half,
                         dz,
                         [reference_t[p], reference_t[q]],
@@ -1079,12 +1045,7 @@ pub mod kernels_baroclinic {
                         [temp[p], temp[q]],
                         inverse_floor_t,
                     );
-                    if first {
-                        out_t[ta] += at_p / m;
-                    } else {
-                        out_t[tb] += at_q / m;
-                    }
-                    let [at_p, at_q] = reference_edge(
+                    let [si, sj] = reference_edge(
                         share * half,
                         dz,
                         [reference_s[p], reference_s[q]],
@@ -1092,19 +1053,28 @@ pub mod kernels_baroclinic {
                         [salt[p], salt[q]],
                         inverse_floor_s,
                     );
-                    if first {
-                        out_s[ta] += at_p / m;
-                    } else {
-                        out_s[tb] += at_q / m;
+                    if left {
+                        out_t[row_i + ta] += scale_i(ti);
+                        out_s[row_i + ta] += scale_i(si);
+                        if ta != tb && h < 2 {
+                            add_climb(
+                                &mut up[row_i..row_i + nl - 1],
+                                l,
+                                ta,
+                                scale_i(2.0 * share * half),
+                            );
+                        }
                     }
-                    // `Route::for_each_climb`: column i's from l to the
-                    // level its first two hops leave from, column j's from
-                    // the level the last two land on to l
-                    if ta != tb {
-                        if first && h < 2 {
-                            add_climb(up, l, ta, 2.0 * share * half / m);
-                        } else if !first && h >= 2 {
-                            add_climb(up, tb, l, 2.0 * share * half / m);
+                    if right {
+                        out_t[row_j + tb] += scale_j(tj);
+                        out_s[row_j + tb] += scale_j(sj);
+                        if ta != tb && h >= 2 {
+                            add_climb(
+                                &mut up[row_j..row_j + nl - 1],
+                                tb,
+                                l,
+                                scale_j(2.0 * share * half),
+                            );
                         }
                     }
                 }
@@ -1122,7 +1092,7 @@ pub mod kernels_baroclinic {
     ///
     /// With `climbs` (not empty: pairs at equal heights,
     /// `LayerTransport::equal_heights`) the pairs' terms are their routes'
-    /// hops, which `reference_routes` has added column by column: here only
+    /// hops, which `reference_routes` has added to the cells they join: here only
     /// what the hops of this level's routes make, and the σ-surfaces carry
     /// Ω with the routes' climbs (`climbs`, `[column][level]`, per unit
     /// area). With `shore` (`LayerTransport::shore_routes`) a subcell
@@ -1704,6 +1674,9 @@ pub struct Baroclinic3D {
     /// The volume term's pairs at equal heights
     /// (`PressureGradientForm::EqualHeights`), else along the σ-levels
     routed: bool,
+    /// Minimum active elements for one thread per element in
+    /// `reference_routes`. The transport gate exercises both layouts.
+    pub(crate) route_element_min: usize,
     /// With the pairs at equal heights: a shore element's own interfaces
     /// too (`ReferenceFields::shore_routes`: the depth-mean force and the
     /// 2D mass flux's head there along the routes; the transport's
@@ -1830,6 +1803,9 @@ impl Baroclinic3D {
             min_column_depth: setup.min_column_depth,
             subcell_depth: setup.subcell_depth,
             routed,
+            // Two blocks per SM, as in Gpu::spread. Smaller launches use
+            // the column layout, including short lists of local steps.
+            route_element_min: (2 * COLUMN_BLOCK * gpu.sms) as usize,
             shore_routes: false,
             inverse_chord_floor: match setup.profile {
                 Some(profile) => profile
@@ -2275,12 +2251,14 @@ impl Baroclinic3D {
         // inputs.
         unsafe {
             if self.routed {
-                let n_columns = n_listed * NN;
+                let whole = n_listed >= self.route_element_min;
+                let threads = if whole { n_listed } else { n_listed * NN };
                 m.reference_routes(
                     st,
-                    launch(n_columns, COLUMN_BLOCK),
+                    launch(threads, COLUMN_BLOCK),
                     nl,
-                    n_columns as u32,
+                    threads as u32,
+                    u32::from(whole),
                     listed,
                     shore,
                     self.min_column_depth,

@@ -2090,8 +2090,7 @@ where
         cuda(hooks.to_inventory(s, 0, input_eta, &mut rate.u));
         cuda(hooks.to_inventory(s, 1, input_eta, &mut rate.v));
         // The layer transports of the stage's values (their thin columns at
-        // rest: masked), the implicit part of Ω split off, the reference at
-        // their levels
+        // rest: masked) and the reference at their levels
         let vals = &values[rhs.values].values;
         // The nesting parent's columns of the values: its values outside the
         // open faces it covers, its relaxation of the tracers below
@@ -2105,16 +2104,56 @@ where
             .map_or(([None; 2], [None; 2]), Nest3D::exterior);
         let parent = ext_velocity[0].zip(ext_velocity[1]).map(|(u, v)| [u, v]);
         cuda(transport.compute_on(&vals.eta, &vals.u, &vals.v, Some(&pass.flux), parent, on));
-        if let Some(implicit) = implicit {
-            let euler_dt = &pass.flux.euler_dt;
-            cuda(implicit.split_on(s, &vals.eta, euler_dt, &mut transport.omega, on));
-            if transport.tracers_volume() {
-                let volume = &mut transport.omega_tracers;
-                cuda(implicit.split_tracers_on(s, &vals.eta, euler_dt, volume, on));
-            }
-        }
         cuda(baroclinic.reference_on(s, &vals.eta, &vals.rho, on.halo()));
         // The advection with the water no transport carried, field by field
+        let ranges = p.tracer_limiter.advection_ranges();
+        let form = |bc: &dyn dgcom::solver::rhs::TracerBoundaryCondition3D| {
+            bc.device_form().expect("checked in Model3D::new")
+        };
+        let referenced = baroclinic.fields.is_some();
+        {
+            let reference = |i: usize| baroclinic.fields.as_ref().map(|f| &f.tracers[i]);
+            let fields = [
+                &Advected {
+                    field: &vals.temp,
+                    reference: reference(0),
+                    range: ranges[0],
+                    exterior: ext_tracers[0],
+                    bc: form(&*p.temp_bc),
+                },
+                &Advected {
+                    field: &vals.salt,
+                    reference: reference(1),
+                    range: ranges[1],
+                    exterior: ext_tracers[1],
+                    bc: form(&*p.salt_bc),
+                },
+            ];
+            // Form the tracer volume from the unsplit Ω. Only then can
+            // each scheme split off its own implicit part.
+            cuda(transport.advect_tracers_horizontal(
+                &vals.eta,
+                fields,
+                [&mut rate.temp, &mut rate.salt],
+                Interface::DonorBesideThin,
+                on,
+            ));
+            if let Some(implicit) = implicit {
+                let euler_dt = &pass.flux.euler_dt;
+                cuda(implicit.split_on(s, &vals.eta, euler_dt, &mut transport.omega, on));
+                if transport.tracers_volume() {
+                    let volume = &mut transport.omega_tracers;
+                    cuda(implicit.split_tracers_on(s, &vals.eta, euler_dt, volume, on));
+                }
+            }
+            cuda(transport.advect_tracers_vertical(
+                fields,
+                [&mut rate.temp, &mut rate.salt],
+                p.vertical_advection,
+                !referenced,
+                on,
+            ));
+        }
         let velocity = |field, exterior| Advected {
             field,
             reference: None,
@@ -2134,38 +2173,6 @@ where
             true,
             on,
         ));
-        let ranges = p.tracer_limiter.advection_ranges();
-        let form = |bc: &dyn dgcom::solver::rhs::TracerBoundaryCondition3D| {
-            bc.device_form().expect("checked in Model3D::new")
-        };
-        let referenced = baroclinic.fields.is_some();
-        {
-            let reference = |i: usize| baroclinic.fields.as_ref().map(|f| &f.tracers[i]);
-            cuda(transport.advect_tracers(
-                &vals.eta,
-                [
-                    &Advected {
-                        field: &vals.temp,
-                        reference: reference(0),
-                        range: ranges[0],
-                        exterior: ext_tracers[0],
-                        bc: form(&*p.temp_bc),
-                    },
-                    &Advected {
-                        field: &vals.salt,
-                        reference: reference(1),
-                        range: ranges[1],
-                        exterior: ext_tracers[1],
-                        bc: form(&*p.salt_bc),
-                    },
-                ],
-                [&mut rate.temp, &mut rate.salt],
-                p.vertical_advection,
-                Interface::DonorBesideThin,
-                !referenced,
-                on,
-            ));
-        }
         if referenced {
             cuda(baroclinic.advect_reference(
                 transport,

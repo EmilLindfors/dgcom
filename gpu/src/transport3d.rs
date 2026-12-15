@@ -1025,7 +1025,7 @@ impl Device {
     /// or a `mutant` of it.
     fn advect(
         &self,
-        transport: &Transport3D,
+        transport: &mut Transport3D,
         rhs: &mut [DeviceBuffer<f64>; 6],
         mutant: Mutant,
         sources: bool,
@@ -1066,31 +1066,37 @@ impl Device {
                     .filter(|_| referenced)
                     .map(|f| &f.tracers[i])
             };
-            transport.advect_tracers(
+            let fields = [
+                &Advected {
+                    field: t,
+                    reference: reference(0),
+                    range: T_RANGE,
+                    exterior: parent(2).filter(|_| mutant != Mutant::NoParentT),
+                    bc: t_bc,
+                },
+                &Advected {
+                    field: s,
+                    reference: reference(1),
+                    range: S_RANGE,
+                    exterior: parent(3),
+                    bc: self.bcs[1],
+                },
+            ];
+            transport.advect_tracers_horizontal(
                 &self.eta,
-                [
-                    &Advected {
-                        field: t,
-                        reference: reference(0),
-                        range: T_RANGE,
-                        exterior: parent(2).filter(|_| mutant != Mutant::NoParentT),
-                        bc: t_bc,
-                    },
-                    &Advected {
-                        field: s,
-                        reference: reference(1),
-                        range: S_RANGE,
-                        exterior: parent(3),
-                        bc: self.bcs[1],
-                    },
-                ],
+                fields,
                 [&mut *rhs_t, &mut *rhs_s],
-                VerticalAdvection::LimitedAkima,
                 if mutant == Mutant::CentralTracers {
                     Interface::Central
                 } else {
                     Interface::DonorBesideThin
                 },
+                On::ALL,
+            )?;
+            transport.advect_tracers_vertical(
+                fields,
+                [&mut *rhs_t, &mut *rhs_s],
+                VerticalAdvection::LimitedAkima,
                 sources && !referenced,
                 On::ALL,
             )?;
@@ -1310,7 +1316,7 @@ fn report_kinds(
 fn report_mutant(
     gpu: &Gpu,
     device: &Device,
-    transport: &Transport3D,
+    transport: &mut Transport3D,
     mutant: Mutant,
     what: &str,
     field: usize,
@@ -1350,7 +1356,7 @@ fn report_routes_mutant(
     let (device, mut transport) = Device::upload(gpu, fx, routes)?;
     device.layers(&mut transport)?;
     let mut rhs = device.rhs(gpu)?;
-    device.advect(&transport, &mut rhs, Mutant::None, false)?;
+    device.advect(&mut transport, &mut rhs, Mutant::None, false)?;
     let values = rhs[0].to_host_vec(&gpu.stream)?;
     let a = agreement(&cpu.advected[0], &values);
     let (caught, verdict) = gate::mutant(a.caught(), a.identical < a.len);
@@ -1464,13 +1470,11 @@ fn gate(
     ] {
         same &= report(gpu, name, cpu, gpu_values)?;
     }
-    if let Some(omega_tracers) = &cpu.omega_tracers {
-        same &= report(
-            gpu,
-            "omega, tracers",
-            omega_tracers,
-            &transport.omega_tracers,
-        )?;
+    if let Some(expected) = &cpu.omega_tracers {
+        // Even a column with no climbs must overwrite every surface.
+        transport
+            .omega_tracers
+            .copy_from_host(&gpu.stream, &vec![f64::NAN; expected.len()])?;
         // That volume's rates through the layers, for the step's bound: an
         // element's the largest of its columns'; and counted in the
         // elements the stages put on the subcells too (a column under the
@@ -1529,9 +1533,42 @@ fn gate(
         (true, &cpu.sourced, "+ sources"),
     ] {
         let mut rhs = device.rhs(gpu)?;
-        device.advect(&transport, &mut rhs, Mutant::None, sources)?;
+        device.advect(&mut transport, &mut rhs, Mutant::None, sources)?;
+        // Repeated advection of the same state must rebuild the volume
+        // from Ω, without accumulating the previous pass's climbs.
+        if let Some(omega_tracers) = &cpu.omega_tracers {
+            same &= report(
+                gpu,
+                "omega, tracers",
+                omega_tracers,
+                &transport.omega_tracers,
+            )?;
+        }
         for ((name, cpu), gpu_values) in NAMES.iter().zip(results).zip(&rhs) {
             same &= report(gpu, &format!("{prefix} {name}"), cpu, gpu_values)?;
+        }
+    }
+
+    // The small fixtures normally take one thread per column. Check
+    // both layouts against the CPU even on a card with very few SMs.
+    if routes.is_some() && shape.reference {
+        let threshold = device.baroclinic.borrow().route_element_min;
+        let (other, layout) = if ne < threshold {
+            (0, "element")
+        } else {
+            (usize::MAX, "column")
+        };
+        device.baroclinic.borrow_mut().route_element_min = other;
+        let mut rhs = device.rhs(gpu)?;
+        device.advect(&mut transport, &mut rhs, Mutant::None, false)?;
+        device.baroclinic.borrow_mut().route_element_min = threshold;
+        for c in 0..2 {
+            same &= report(
+                gpu,
+                &format!("by {layout} {}", NAMES[c]),
+                &cpu.advected[c],
+                &rhs[c],
+            )?;
         }
     }
 
@@ -1566,7 +1603,7 @@ fn gate(
     ];
     for (applies, mutant, what) in mutants {
         if applies {
-            same &= report_mutant(gpu, &device, &transport, mutant, what, 0, &cpu)?;
+            same &= report_mutant(gpu, &device, &mut transport, mutant, what, 0, &cpu)?;
         }
     }
     // A thin column's interfaces along the σ-levels
@@ -1575,7 +1612,7 @@ fn gate(
         transport.thin_at_heights = false;
         device.layers(&mut transport)?;
         let mut rhs = device.rhs(gpu)?;
-        device.advect(&transport, &mut rhs, Mutant::None, false)?;
+        device.advect(&mut transport, &mut rhs, Mutant::None, false)?;
         let mut differ = Vec::new();
         for (name, cpu, values) in [
             ("layer subcell", &layers.subcell, &transport.subcell),
@@ -1608,7 +1645,7 @@ fn gate(
         transport.shore_routes = false;
         device.layers(&mut transport)?;
         let mut rhs = device.rhs(gpu)?;
-        device.advect(&transport, &mut rhs, Mutant::None, false)?;
+        device.advect(&mut transport, &mut rhs, Mutant::None, false)?;
         let mut differ = Vec::new();
         let mut fields = vec![
             ("T", &cpu.advected[0], &rhs[0]),
@@ -1762,7 +1799,7 @@ fn time(
         device.layers(&mut transport)?;
         gpu.stream.synchronize()?;
         let t1 = Instant::now();
-        device.advect(&transport, &mut rhs, Mutant::None, true)?;
+        device.advect(&mut transport, &mut rhs, Mutant::None, true)?;
         gpu.stream.synchronize()?;
         let t2 = Instant::now();
         if it >= 2 {

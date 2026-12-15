@@ -27,8 +27,8 @@
 //!   limited by other threads), the patches' bounds from their layers'
 //!   means of the departures and of the reference (`pair_bounds_at`), and
 //!   `kuzmin_layer_alpha_at_heights`. The CPU walks each node's place in
-//!   the other columns up from level to level; a thread finds it from the
-//!   bed, where that walk ends too.
+//!   the other columns up from level to level. Independent GPU threads
+//!   find the same brackets by binary search.
 //!
 //! The thin columns (shallower than the model's minimum column depth) are
 //! left alone and weigh nothing, as on the CPU. The vertical column bounds
@@ -363,11 +363,9 @@ pub mod kernels_limiter {
             };
             weight[i] = node_weight;
             // The element's own column at the node's height: its nodes'
-            // columns there (each node's place in them found from the bed
-            // up), or its layers' means
+            // columns there, or its layers' means
             let mut at_height = [(0.0, 0.0, 0.0); 2];
             if steep {
-                let mut cursors = [0usize; NN];
                 at_height = columns_at_height(
                     &centres[block.clone()],
                     &beds,
@@ -380,7 +378,7 @@ pub mod kernels_limiter {
                     },
                     [&inputs[0][block.clone()], &inputs[1][block.clone()]],
                     [&references[0][block.clone()], &references[1][block.clone()]],
-                    &mut cursors,
+                    None,
                     (i, level),
                     nl,
                 );
