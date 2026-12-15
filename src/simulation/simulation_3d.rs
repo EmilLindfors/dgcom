@@ -11031,11 +11031,12 @@ mod tests {
 
     /// With drag the cold nose runs above warmer water at the bed. The
     /// rising water took too little heat out of the bed layer, leaving it
-    /// 0.47 °C above the warm reservoir. On twenty levels the nose extends
-    /// beyond the three layers used to extrapolate the bed gradient.
+    /// 0.47 °C above the warm reservoir. The nose reaches past the three
+    /// layers used to extrapolate the bed gradient on twenty levels and
+    /// past eight pairs on the finer grids.
     #[test]
     fn a_lock_exchange_with_bottom_drag_stays_in_range() {
-        for levels in [10, 20] {
+        for levels in [10, 20, 48] {
             let result = lock_exchange(
                 1,
                 32,

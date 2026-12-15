@@ -2689,9 +2689,9 @@ pub enum VerticalAdvection {
     /// with a thick bed layer drifted by a third of its amplitude per period.
     /// Its increment is bounded by the end layer's own gradient, extrapolated
     /// from the gradients between the three end layers, and by the
-    /// remaining contrast from the second layer to the opposite end
+    /// continuation of that slope into the neighbouring layers
     /// ([`end_layer_limited`]). It is first order on a plateau and where
-    /// the first jump runs against that contrast. Unbounded, the water
+    /// the slope reverses within this stencil. Unbounded, the water
     /// leaving a warm layer was cooler than its mean, and the warm water
     /// flowing in along it carried its mean past the column's range: a light
     /// gravity current's head in a P2 lock exchange 2.4e-2 °C above it.
@@ -2793,7 +2793,7 @@ impl VerticalAdvection {
                         // Out of an end layer: bounded by a ghost layer, and
                         // by the range
                         let increment =
-                            end_layer_limited(surface[l] - column[up], column, d_sigma, up, down);
+                            end_layer_limited(surface[l] - column[up], column, cells, up, down);
                         surface[l] =
                             column[up] + shed.limit(increment, column[up], omega[l], d_sigma[up]);
                         continue;
@@ -2816,7 +2816,7 @@ impl VerticalAdvection {
                         // ghost layer
                         let (a, b) = (d_sigma[up], d_sigma[down]);
                         let increment = a / (a + b) * (column[down] - column[up]);
-                        let increment = end_layer_limited(increment, column, d_sigma, up, down);
+                        let increment = end_layer_limited(increment, column, cells, up, down);
                         surface[l] =
                             column[up] + shed.limit(increment, column[up], omega[l], d_sigma[up]);
                         continue;
@@ -2972,19 +2972,26 @@ fn in_range(increment: f64, mean: f64, (min, max): (f64, f64), courant: f64) -> 
 /// This limits a plateau over a front. A front running above the bed
 /// under drag can instead leave a warm layer *under* cold water. The
 /// local extrapolation then steepens the gradient, and a cold outflow
-/// warms the layer further. Bound the same ghost difference by the
-/// contrast still available past the second layer. If the profile turns
-/// back to the end layer's value, the water leaves at its mean.
+/// warms the layer further.
+///
+/// Require each nearby slope to support the ghost gradient over one
+/// spacing `h2` past the second layer. A slope `g` at distance `s` (from
+/// the second centre to the farther centre of the pair) allows a signed
+/// contrast `s g`. Take the smallest in the direction of the first jump.
+/// A flat or reversed pair gives zero. For a linear profile the tightest
+/// bound is `h2 g` even on stretched levels. An inversion farther inside
+/// the column has no bearing on the end layer.
 ///
 /// With two layers there is no curvature to see, and the increment is
 /// only kept between the two layers' means.
 fn end_layer_limited(
     increment: f64,
     column: &[f64],
-    d_sigma: &[f64],
+    cells: ColumnCells,
     up: usize,
     down: usize,
 ) -> f64 {
+    let d_sigma = cells.d_sigma;
     let ahead = column[down] - column[up];
     let next = (2 * down).checked_sub(up).filter(|&n| n < column.len());
     let Some(next) = next else {
@@ -2997,14 +3004,22 @@ fn end_layer_limited(
     let gradient = g1 - (g2 - g1) * h1 / (h1 + h2);
     let limited = tvd_limited(increment, gradient * a, ahead);
 
-    // The local gradient can point into a front even when it spans
-    // several layers. Require the slope implied by the ghost difference
-    // to continue one more spacing h2 from the downwind mean without
-    // passing the opposite end's mean. A linear profile has at least h2
-    // left, even on stretched levels.
-    let opposite = column.len() - 1 - up;
-    let continuation = (column[opposite] - column[down]) * a / h2;
-    tvd_limited(limited, continuation, ahead)
+    // The nose can span several layers. Check the nearest quarter of
+    // the column, with four gaps to see a turn after three linear jumps
+    // and at most sixteen so the stencil shrinks under refinement.
+    let reach = (column.len() / 4).clamp(4, 16);
+    let mut limited = tvd_limited(limited, g2 * a, ahead);
+    let scale = a / h2;
+    let mut span = h2;
+    let mut i = next;
+    for offset in 3..column.len().min(reach + 1) {
+        let j = if up == 0 { offset } else { up - offset };
+        span += 0.5 * (d_sigma[i] + d_sigma[j]);
+        let slope = 2.0 * (column[j] - column[i]) * cells.inverse_pairs[i.max(j)];
+        limited = tvd_limited(limited, slope * span * scale, ahead);
+        i = j;
+    }
+    limited
 }
 
 /// [`VerticalAdvection::Akima`]'s values at the interior σ-surfaces of
@@ -6007,14 +6022,22 @@ mod tests {
         }
     }
 
-    /// The remaining contrast is a slope bound. A thick end layer can
-    /// have a larger increment than the entire jump across two thin ones.
+    /// A thick end layer can have a larger increment than the entire jump
+    /// across two thin ones. A thin one can face much wider gaps beyond it.
     #[test]
-    fn a_thick_end_layer_keeps_a_linear_outflow() {
-        // C(z) = 2z, with faces at 0, 0.75, 0.875 and 1.
+    fn a_stretched_end_layer_keeps_a_linear_outflow() {
         for scheme in [VerticalAdvection::LimitedAkima, VerticalAdvection::Tvd] {
+            // C(z) = 2z, with faces at 0, 0.75, 0.875 and 1.
             let rising = surfaces(scheme, &[0.75, 1.625, 1.875], &[0.75, 0.125, 0.125], 1.0);
             assert!((rising[1] - 1.5).abs() < 1e-14, "{scheme:?}: {rising:?}");
+            // Faces at 0, 1/16, 1/8, 1/2 and 1.
+            let thin = surfaces(
+                scheme,
+                &[0.0625, 0.1875, 0.625, 1.5],
+                &[0.0625, 0.0625, 0.375, 0.5],
+                1.0,
+            );
+            assert!((thin[1] - 0.125).abs() < 1e-14, "{scheme:?}: {thin:?}");
         }
     }
 
@@ -6038,6 +6061,38 @@ mod tests {
                 };
                 let ratio = error(32) / error(64);
                 assert!(ratio > 3.8, "{scheme:?}, Ω = {w}: error ratio {ratio}");
+            }
+        }
+    }
+
+    /// The opposite end comes back to the starting value or passes it.
+    /// Take exact means of sin(kz) with z measured from the outflow end.
+    /// A distant reversal used to halve the error with each refinement.
+    #[test]
+    fn end_layer_outflow_converges_through_a_distant_reversal() {
+        for scheme in [VerticalAdvection::LimitedAkima, VerticalAdvection::Tvd] {
+            for w in [1.0, -1.0] {
+                for k in [PI, 1.2 * PI] {
+                    let error = |n: usize| {
+                        let h = 1.0 / n as f64;
+                        let x = k * h;
+                        let mut column: Vec<_> = (0..n)
+                            .map(|l| ((l as f64 * x).cos() - ((l + 1) as f64 * x).cos()) / x)
+                            .collect();
+                        let face = if w > 0.0 {
+                            1
+                        } else {
+                            column.reverse();
+                            n - 1
+                        };
+                        (surfaces(scheme, &column, &vec![h; n], w)[face] - x.sin()).abs()
+                    };
+                    let ratio = error(32) / error(64);
+                    assert!(
+                        ratio > 3.8,
+                        "{scheme:?}, Ω = {w}, k = {k}: error ratio {ratio}"
+                    );
+                }
             }
         }
     }

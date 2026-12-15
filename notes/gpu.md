@@ -1281,6 +1281,8 @@ The horizontal correction for temperature and salinity and the vertical volume t
 
 ## A full day on the Frøya river mesh (P1.3 / P2.7, 2026-12-13)
 
+This run and its replay used the original end-layer tracer bound. The local bound of 2026-12-15 changes the flux on columns with a distant inversion. Use `eb6a0cb` to reproduce the earlier scheme (see [the lock exchange](3d-numerics.md#p45-remaining-3d-physics-and-numerics)).
+
 The production build on the RTX 4060 Laptop GPU (modified `d70b8bd`, including the shared tracer routes above) completed 15 June 2025 UTC in 9,366.6 s of solver time, 390 s per model hour. The 23,821 P2 elements and 20 layers took 1,584 coarse steps of 30–60 s with a local step ratio up to 8. The run reported zero negative-depth clips. All 97 snapshots had finite values in every field. All 24 hourly restarts passed the domain, dimension, time and checksum checks.
 
 ```sh
