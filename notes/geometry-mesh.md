@@ -1315,18 +1315,26 @@ The 85 frames from hours 3–24 give these RMS speeds of the depth-mean vector o
 - **The probe's point is quiet in other runs too.** RMS depth-mean speed at Kattholmen over hours 3–24: 0.007 m/s in the day run, 0.008 in `output/p45_gpu/lts3_240` (the 500 m grid, bed smoothed), 0.059 in `output/froya_3day/3d_thin` (the older coastline mesh, bed smoothed), 0.194 in NorKyst. Over the 2 km around it (x 1.9–5.9, y 5.9–9.9 km, nodes deeper than 10 m): 2.1, 4.0 and 5.7 cm/s against NorKyst's 16.2. Every DGCOM mesh has the islands that shelter the farm, and NorKyst's 800 m grid has none of them, so NorKyst cannot judge the model here (P3.1).
 - **The stream north-east of Mausund is less than half the other runs'.** Mean depth-mean speed over x 4–14, y 6–14 km, nodes deeper than 30 m, hours 3–24: 8.1 cm/s in the day run against 18.4 (`3d_thin`), 18.5 (`p45`) and 19.4 (NorKyst). Its phase is right and it is short from the first flood on: it is never built, not lost. The strait south of Frøya (x 0–12, y −17 to −12 km) is the same as `3d_thin`'s (10.9 against 11.0 cm/s). At NorKyst's 3,314 wet points inside the mesh (the nearest element's mean), the day run has a median 0.65 of NorKyst's RMS speed; `3d_thin` 0.83, `p45` 0.81.
 - **The day run's bed there is a skerry field.** In that box 14 % of its nodes are shallower than 5 m (5 % quantile 0.9 m, 2.6 % dry), where the raster has 11 % of its 50 m pixels (1.3 % land), the smoothed beds of `3d_thin` and `p45` 2 % (5 % quantile 20 m) and NorKyst's bed none (5 % quantile 38 m). The cross-sections are as wide and as large in all three runs (0.61–0.65 km² along x = 8 km, 0.76–0.78 km² along y = 10 km): no passage is walled off. On elements of a median 752 m, a reef of one or two pixels becomes a shoal half an element wide: the 24 of the box's 108 elements with a node shallower than 1 m carry 0.035 m/s RMS, the others 0.10–0.16.
-- **The same mesh in 2D** (`output/froya_bed_2d`, the day run's mesh, forcing and window, Manning 0.025, local steps on 8 levels; 19 minutes for 24 h on the CPU). Mean depth-mean speed, hours 3–17.5, cm/s:
+- **The same mesh in 2D and in 3D, one setting at a time** (2026-12-15). 2D: `output/froya_bed_2d`, the day run's mesh, forcing and window, Manning 0.025, local steps on 8 levels, 19–34 minutes for 24 h on the CPU. 3D default: `output/froya_gpu_default_day`, the day run's own case and executable with the bed smoothed again (`[bathymetry.slopes_3d]`'s defaults: 46,334 nodes changed by up to 240 m) and both switches off; stopped at 9 h (below). Mean depth-mean speed, cm/s:
 
-  | | NE stream | strait S | Kattholmen 2 km |
+  | hours 3–24 | NE stream | strait S | Kattholmen 2 km |
   |---|---:|---:|---:|
-  | 2D, bed smoothed (`slopes_3d`, thin depth 1 m) | 18.3 | 15.1 | 5.5 |
-  | 2D, bed as it is | 14.2 | 17.8 | 6.3 |
-  | 3D day run, bed as it is | 8.4 | 10.8 | 2.2 |
-  | `3d_thin` (3D, smoothed, the older mesh) | 18.8 | 10.7 | 5.8 |
-  | NorKyst | 20.0 | 21.8 | 17.2 |
+  | 2D, bed smoothed (`slopes_3d`, thin depth 1 m) | 17.7 | 15.6 | 5.7 |
+  | 2D, bed as it is | 13.8 | 17.8 | 6.2 |
+  | 3D day run, bed as it is, both switches | 8.1 | 10.9 | 2.1 |
+  | `3d_thin` (3D, smoothed, the older mesh) | 18.4 | 11.0 | 5.7 |
+  | NorKyst | 19.4 | 21.9 | 16.2 |
 
-  The bed's skerries cost the stream 22 % in 2D. On that same bed the 3D run carries 0.59 of the 2D run's speed in the stream and 0.61 in the strait: the rest of the loss is the 3D model's on this bed everywhere, not the skerries'. On the smoothed beds 3D and 2D agree in the stream (18.8 and 18.3, on two meshes) and not in the strait (10.7 and 15.1). The 2D smoothed run stopped at 17.75 h, and its two variants on the measured bed (`sea_datum_m = 1.434` with the farm soundings) did not run: the laptop ran short of memory (WSL's VM held 13–16 GB) and the queue was stopped. `output/froya_bed_2d/queue.ps1` reruns what is missing.
-- **Next:** the 3D default scheme (bed smoothed, the two switches off) on the river mesh over the same hours, against the day run: it separates what the bed costs in 3D from what the switches cost. Then whether the 3D bottom drag (the log law with z₀ = 3 mm in the bottom layer) against Manning 0.025 explains the 0.6 in the strait (`notes/validation.md` has 3D at 0.78 of 2D in 3–20 m). The scores: `uv run scripts/mooring_speeds.py scripts/froya_current_moorings.csv <runs> parent=data/froya_norkyst_3d.nc window=3,24 "box=NE stream:4,14,6,14,30" "box=Kattholmen 2 km:1.9,5.9,5.9,9.9,10" "box=strait S:0,12,-17,-12,10"`.
+  | hours 3–9 | NE stream | strait S | Kattholmen 2 km |
+  |---|---:|---:|---:|
+  | 2D, bed smoothed | 17.6 | 13.9 | 5.4 |
+  | 2D, bed as it is | 13.5 | 16.7 | 5.6 |
+  | 3D default, bed smoothed, switches off | 15.2 | 9.1 | 4.2 |
+  | 3D day run, bed as it is, both switches | 6.9 | 9.3 | 1.6 |
+  | NorKyst | 17.5 | 17.8 | 12.8 |
+
+  In the stream, the bed as it is costs 2D 0.77 of its smoothed speed and 3D 0.45: on the smoothed bed 3D carries 0.86 of 2D (and `3d_thin` on the older mesh 1.04), on the bed as it is 0.51. The stream's loss is the 3D model's on the bed that is not smoothed, with the switches that bed needs, and not the skerries alone. In the strait 3D carries 0.55–0.65 of 2D on both beds and the bed changes 3D's speed there by 2 % (9.3 against 9.1): a gap between 3D and 2D there of another kind (the bottom drag, the stratification), the same in every 3D run. Both 2D bed variants ran to 24 h. The 3D default run stopped at 9 h and the 2D runs on the measured bed (`sea_datum_m = 1.434` with the farm soundings) at 2 h or before: Claude Code stopped them twice on 2026-12-15 when the laptop ran short of memory (WSL's VM, under Docker Desktop, held 11–16 GB). `output/froya_bed_2d/queue.ps1` reruns the missing 2D variants (it starts a stopped one over), `output/froya_gpu_default_day/run.ps1` the 3D run.
+- **Next:** the two switches on the smoothed bed (`[three_d] equal_heights` and `first_order_shore_flux` with `slopes_3d` left in) over hours 0–9 on the GPU (35 minutes at the default's 220 s per model hour), against the 3D default: if the stream holds, it is what the 3D model does with the bed's skerries (the thin columns and their drag, the shore elements in open water), not the switches. The bed as it is without the switches is no control (its tracers leave their range in minutes, `notes/gpu.md`). Then whether the 3D bottom drag (the log law with z₀ = 3 mm in the bottom layer) against Manning 0.025 explains the strait's 0.6 (`notes/validation.md` has 3D at 0.78 of 2D in 3–20 m). The scores: `uv run scripts/mooring_speeds.py scripts/froya_current_moorings.csv <runs> parent=data/froya_norkyst_3d.nc window=3,24 "box=NE stream:4,14,6,14,30" "box=Kattholmen 2 km:1.9,5.9,5.9,9.9,10" "box=strait S:0,12,-17,-12,10"`.
 
 ## Out of TODO.md (2026-11-15)
 
