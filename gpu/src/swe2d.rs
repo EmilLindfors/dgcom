@@ -3637,6 +3637,14 @@ impl<'a> GpuSWE2D<'a> {
                 ops.order
             ));
         }
+        // (the lines of a subcell element that keep the flux differencing
+        // are the CPU's scalar kernel's alone, and so are the force and the
+        // step's bound of a 3D model with them)
+        if form.subcell_reconstruction == SubcellReconstruction::BedOnShallowLines {
+            return Err("the subcells on the lines with a shallow node alone \
+                 (`SubcellReconstruction::BedOnShallowLines`) are not on the device yet"
+                .into());
+        }
         let formulation = match (form.formulation, form.subcells) {
             (SWEFormulation2D::EntropyStable, _) => Formulation::EntropyStable,
             (SWEFormulation2D::WetDry, Some((subcell_depth, h_dry))) => Formulation::WetDry {

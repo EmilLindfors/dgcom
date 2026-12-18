@@ -1124,14 +1124,129 @@ mod tests {
         );
     }
 
+    use crate::solver::SubcellReconstruction;
+
+    /// Power per unit density in the fully submerged, unstratified channel.
+    /// At each subcell interface subtract the entropy-conserving flux on the
+    /// two hydrostatically reconstructed depths. Its pressure exchanges
+    /// g Δη {hu}·m between potential and kinetic energy. Its mass carries
+    /// the average velocity. Only the two residuals change the total energy.
+    /// DG inside every element leaves just the face and wall losses.
+    fn shoal_power(
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        bed: &Bathymetry2D,
+        state: &Solution3D,
+        acceleration: f64,
+        scheme: SubcellReconstruction,
+    ) -> [f64; 6] {
+        use crate::solver::rhs::{
+            SWE2DRhsConfig, SWESide2D, compute_rhs_swe_2d, hydrostatic_hll_with, subcells::*,
+        };
+        let eq = ShallowWater2D::new(G);
+        let wall = Reflective2D::default();
+        let h_min = eq.h_min.meters();
+        let (nn, n1) = (ops.n_nodes, ops.n_1d);
+        let (eta, u, v) = (&state.eta.data, &state.ubar.data, &state.vbar.data);
+        let mut q = SWESolution2D::new(mesh.n_elements, nn);
+        let mut forcing = 0.0;
+        let mut energy = 0.0;
+        for i in 0..eta.len() {
+            let h = eta[i] - bed.data[i];
+            let area = geom.node_mass(i / nn, i % nn);
+            energy += 0.5 * area * (G * eta[i].powi(2) + h * (u[i].powi(2) + v[i].powi(2)));
+            forcing += area * acceleration * h * u[i];
+            q.data[0][i] = h;
+            q.data[1][i] = h * u[i];
+            q.data[2][i] = h * v[i];
+        }
+        let power = |depth| {
+            let config = SWE2DRhsConfig::new(&eq, &wall)
+                .with_formulation(SWEFormulation2D::WetDry)
+                .with_bathymetry(bed)
+                .with_coriolis(false)
+                .with_subcell_depth(depth)
+                .with_subcell_reconstruction(scheme);
+            let r = compute_rhs_swe_2d(&q, mesh, ops, geom, &config, 0.0);
+            (0..eta.len())
+                .map(|i| {
+                    geom.node_mass(i / nn, i % nn)
+                        * ((G * eta[i] - 0.5 * (u[i] * u[i] + v[i] * v[i])) * r.data[0][i]
+                            + u[i] * r.data[1][i]
+                            + v[i] * r.data[2][i])
+                })
+                .sum::<f64>()
+        };
+        let faces = power(0.0);
+        let mut depths = vec![[0.0; 2]; subcell_interfaces(n1)];
+        let (mut exchange, mut mass, mut momentum) = (0.0, 0.0, 0.0);
+        for k in 0..mesh.n_elements {
+            if !on_subcells(q.data[0][k * nn..(k + 1) * nn].iter().copied(), 2.0) {
+                continue;
+            }
+            interface_depths(mesh, ops, geom, k, eta, &bed.data, h_min, &mut depths);
+            // The fixture is an affine rectangle.
+            let (r, s) = geom.element_geometry(k).metric.contravariant();
+            for (dir, m) in [r, s].into_iter().enumerate() {
+                for (line, &w) in ops.weights_1d.iter().enumerate() {
+                    if scheme == SubcellReconstruction::BedOnShallowLines
+                        && (0..n1).all(|a| q.data[0][k * nn + line_node(n1, dir, line, a)] >= 2.0)
+                    {
+                        continue;
+                    }
+                    for a in 0..n1 - 1 {
+                        let [ha, hb] = depths[subcell_slot(n1, dir, line, a)];
+                        let [i, j] = [a, a + 1].map(|b| k * nn + line_node(n1, dir, line, b));
+                        let side = |i: usize, h| SWESide2D {
+                            h,
+                            u: u[i],
+                            v: v[i],
+                            b: 0.0,
+                        };
+                        let (f, _) = hydrostatic_hll_with(
+                            &side(i, ha),
+                            &side(j, hb),
+                            None,
+                            true,
+                            m,
+                            G,
+                            h_min,
+                        );
+                        let central =
+                            0.5 * ((ha * u[i] + hb * u[j]) * m.0 + (ha * v[i] + hb * v[j]) * m.1);
+                        let p = 0.5 * G * ha * hb;
+                        exchange += w * G * (hb - ha) * central;
+                        mass += w * G * (hb - ha) * (f.h - central);
+                        momentum += w
+                            * ((u[j] - u[i]) * (f.hu - 0.5 * (u[i] + u[j]) * f.h - p * m.0)
+                                + (v[j] - v[i]) * (f.hv - 0.5 * (v[i] + v[j]) * f.h - p * m.1));
+                    }
+                }
+            }
+        }
+        let check = power(2.0) - faces - mass - momentum;
+        assert!(check.abs() < 1e-6, "unaccounted power {check}");
+        [energy, forcing, faces, exchange, mass, momentum]
+    }
+
+    /// The channel of [`shoal_tide`]: its mesh, operators, geometry and
+    /// bed, and the 2D module with the tide's forcing.
+    struct ShoalChannel {
+        mesh: Arc<Mesh2D>,
+        ops: Arc<DGOperators2D>,
+        geom: Arc<GeometricFactors2D>,
+        bed: Arc<Bathymetry2D>,
+        swe: SWEPhysics2D<Reflective2D>,
+        /// The western trace of x = 0, through the crest: its nodes, each
+        /// with its weight of the face's GLL rule
+        section: Vec<(usize, f64)>,
+    }
+
     /// A reversing uniform pressure gradient in a periodic channel. On a
-    /// flat bed it would drive 0.25 sin(ωt) m/s. No stratification, drag
-    /// or shear, so both models should carry the same tide. A Gaussian
-    /// shoal puts four of the twelve P2 elements on the 3D subcells.
-    /// Sample ∫hu dy on the western (x < 0) trace of x = 0, through the
-    /// crest, using the face GLL rule. Return RMS transport relative to
-    /// 2D and RMS error of the signed series relative to 2D's RMS.
-    fn shoal_transport(crest_depth: f64, period: f64) -> (f64, f64) {
+    /// flat bed it would drive 0.25 sin(ωt) m/s. A Gaussian shoal puts four
+    /// of the twelve P2 elements on the 3D subcells.
+    fn shoal_channel(crest_depth: f64, period: f64, refinement: usize) -> ShoalChannel {
         struct Tide(f64);
         impl SourceTerm2D for Tide {
             fn evaluate(&self, ctx: &SourceContext2D) -> SWEState2D {
@@ -1150,75 +1265,321 @@ mod tests {
             3.0 * dx,
             -dx,
             dx,
-            6,
-            2,
+            6 * refinement,
+            2 * refinement,
         ));
         let ops = Arc::new(DGOperators2D::new(2));
         let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
         let bed = Arc::new(Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
             -40.0 + (40.0 - crest_depth) * (-(x * x + y * y) / (0.55 * dx).powi(2)).exp()
         }));
-        let swe = || {
-            PhysicsBuilder::swe_2d(
-                mesh.clone(),
-                ops.clone(),
-                geom.clone(),
-                ShallowWater2D::new(G),
-                Reflective2D::default(),
-            )
-            .with_bathymetry(bed.clone())
-            .with_formulation(SWEFormulation2D::WetDry)
-            .with_wet_dry_correction(true)
-            .with_source(Tide(std::f64::consts::TAU / period))
-            .build()
-        };
-        let physics = hydrostatic(&mesh, &ops, &geom, &bed, swe(), no_stress(), 0.0, 0.0)
-            .with_min_column_depth(1.0)
-            .with_first_order_shore_flux(true)
-            .with_equal_heights(true);
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        let mut state = Solution3D::new(mesh.n_elements, ops.n_nodes, 3);
-        for (i, &b) in bed.data.iter().enumerate() {
-            q.data[SWE_VAR_H][i] = (-b).max(0.0);
-            state.eta.data[i] = b.max(0.0);
-        }
-        state.temp.fill(LinearEOS::default().t0);
-        state.salt.fill(LinearEOS::default().s0);
-        physics.update_density(&mut state);
-        let sim = Simulation::new(swe(), SSPRK3).with_cfl(0.5);
-        let mut sim3 = Simulation3D::new(physics, ModeSplitIntegrator::new()).with_dt_max(10.0);
+        let omega = std::f64::consts::TAU / period;
+        let swe = PhysicsBuilder::swe_2d(
+            mesh.clone(),
+            ops.clone(),
+            geom.clone(),
+            ShallowWater2D::new(G),
+            Reflective2D::default(),
+        )
+        .with_bathymetry(bed.clone())
+        .with_formulation(SWEFormulation2D::WetDry)
+        .with_wet_dry_correction(true)
+        .with_source(Tide(omega))
+        .build();
         let mut section = Vec::new();
         for k in 0..mesh.n_elements {
             let el = ElementIndex::new(k);
             if mesh.reference_to_physical(el, 1.0, 0.0)[0].abs() < 1e-8 {
                 for (&w, &i) in ops.weights_1d.iter().zip(&ops.face_nodes[1]) {
-                    section.push((k * ops.n_nodes + i, 0.5 * dx * w));
+                    section.push((k * ops.n_nodes + i, 0.5 * dx * w / refinement as f64));
                 }
             }
         }
-        assert_eq!(section.len(), 2 * ops.n_1d);
-        let mut reference = [0.0; 8];
-        let mut model = [0.0; 8];
-        let interval = period / reference.len() as f64;
-        for j in 0..reference.len() {
-            let t0 = j as f64 * interval;
-            let t = t0 + interval;
-            let result = sim.run(&mut q, t0, t);
-            assert!(result.success, "2D: {:?}", result.error);
-            let result = sim3.run(&mut state, t0, t);
-            assert!(result.success, "3D: {:?}", result.error);
-            for &(i, w) in &section {
-                reference[j] += w * q.data[SWE_VAR_HU][i];
-                model[j] += w * (state.eta.data[i] - bed.data[i]) * state.ubar.data[i];
-            }
+        assert_eq!(section.len(), 2 * ops.n_1d * refinement);
+        ShoalChannel {
+            mesh,
+            ops,
+            geom,
+            bed,
+            swe,
+            section,
         }
+    }
+
+    /// [`shoal_channel`]'s tide. No stratification, drag or shear, so both
+    /// models should carry the same tide. Sample ∫hu dy on the western
+    /// (x < 0) trace of x = 0, through the crest, using the face GLL rule.
+    /// None runs the 2D reference.
+    fn shoal_tide(
+        crest_depth: f64,
+        period: f64,
+        refinement: usize,
+        scheme: Option<SubcellReconstruction>,
+    ) -> [f64; 8] {
+        let ShoalChannel {
+            mesh,
+            ops,
+            geom,
+            bed,
+            swe,
+            section,
+        } = shoal_channel(crest_depth, period, refinement);
+        let omega = std::f64::consts::TAU / period;
+        let mut series = [0.0; 8];
+        let interval = period / series.len() as f64;
+        let Some(scheme) = scheme else {
+            let sim = Simulation::new(swe, SSPRK3).with_cfl(0.5);
+            let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+            for (h, &b) in q.data[SWE_VAR_H].iter_mut().zip(&bed.data) {
+                *h = (-b).max(0.0);
+            }
+            for (j, sample) in series.iter_mut().enumerate() {
+                let t0 = j as f64 * interval;
+                let result = sim.run(&mut q, t0, t0 + interval);
+                assert!(result.success, "2D: {:?}", result.error);
+                *sample = section
+                    .iter()
+                    .map(|&(i, w)| w * q.data[SWE_VAR_HU][i])
+                    .sum();
+            }
+            return series;
+        };
+        let mut physics = hydrostatic(&mesh, &ops, &geom, &bed, swe, no_stress(), 0.0, 0.0)
+            .with_min_column_depth(1.0)
+            .with_first_order_shore_flux(true)
+            .with_equal_heights(true);
+        physics.swe_physics.subcell_reconstruction = scheme;
+        let mut state = Solution3D::new(mesh.n_elements, ops.n_nodes, 3);
+        for (eta, &b) in state.eta.data.iter_mut().zip(&bed.data) {
+            *eta = b.max(0.0);
+        }
+        state.temp.fill(LinearEOS::default().t0);
+        state.salt.fill(LinearEOS::default().s0);
+        physics.update_density(&mut state);
+        let mut sim = Simulation3D::new(physics, ModeSplitIntegrator::new()).with_dt_max(10.0);
+        // Trapezoidal integral of the first quarter's semi-discrete
+        // power, at the actual 3D step times. A repeated endpoint at a
+        // sample time has zero weight.
+        let audit = period > 3600.0 && crest_depth > 0.0;
+        let mut work = [0.0; 6];
+        let mut last = [0.0; 6];
+        let mut previous = 0.0;
+        for (j, sample) in series.iter_mut().enumerate() {
+            let t0 = j as f64 * interval;
+            let result = sim.run_with_callback(&mut state, t0, t0 + interval, |state, time| {
+                if audit && j < 2 {
+                    let p = shoal_power(
+                        &mesh,
+                        &ops,
+                        &geom,
+                        &bed,
+                        state,
+                        0.25 * omega * (omega * time).cos(),
+                        scheme,
+                    );
+                    for i in 1..6 {
+                        work[i] += 0.5 * (p[i] + last[i]) * (time - previous);
+                    }
+                    work[0] = p[0];
+                    previous = time;
+                    last = p;
+                }
+            });
+            assert!(result.success, "3D: {:?}", result.error);
+            *sample = section
+                .iter()
+                .map(|&(i, w)| w * (state.eta.data[i] - bed.data[i]) * state.ubar.data[i])
+                .sum();
+        }
+        if audit {
+            let [energy, input, faces, exchange, mass, momentum] = work;
+            println!(
+                "{scheme:?}, crest {crest_depth} m at ¼ cycle: E={energy:.1}, input={input:.1}, faces={faces:.1}, pressure exchange={exchange:.1}, mass jump={mass:.1}, momentum jump={momentum:.1}"
+            );
+            assert!((energy - input - faces - mass - momentum).abs() < 1e-4 * input);
+        }
+        series
+    }
+
+    fn shoal_error(model: [f64; 8], reference: [f64; 8]) -> (f64, f64) {
         let rms = |series: [f64; 8]| (series.iter().map(|q| q * q).sum::<f64>() / 8.0).sqrt();
         let ratio = rms(model) / rms(reference);
         let error = rms(std::array::from_fn(|i| model[i] - reference[i])) / rms(reference);
         println!(
-            "crest {crest_depth} m, {period} s: 2D {reference:.1?}, 3D {model:.1?} m³/s, RMS ratio {ratio:.4}, relative error {error:.4}"
+            "reference {reference:.1?}, model {model:.1?} m³/s, RMS ratio {ratio:.4}, relative error {error:.4}"
         );
         (ratio, error)
+    }
+
+    /// What [`stratified_shoal_tide`] measures.
+    #[derive(Clone, Copy, Debug)]
+    struct StratifiedTide {
+        /// ∫hu dy through the crest at the eighths of the period (m³/s)
+        transport: [f64; 8],
+        /// The furthest T went outside the start's range in a column that
+        /// is not thin, over the samples (°C)
+        out_of_range: f64,
+        /// The largest layer speed over the samples (m/s)
+        speed: f64,
+        /// The smallest and the mean step taken (s)
+        steps: (f64, f64),
+    }
+
+    /// [`shoal_tide`]'s 3D run under the summer pycnocline
+    /// ([`summer_pycnocline`]: 4 °C and 1.5 psu across 15 m of depth, the
+    /// channel 40 m deep), as the runs take a bed that is not smoothed: 20
+    /// stretched levels, the pycnocline as the reference, the first-order
+    /// shore flux with every piece at equal heights, the runs' tracer
+    /// limiter and SSP-RK(4,3) stages, a thin depth of 1 m. With `lines`
+    /// the shore flux is on the lines with a shallow node alone
+    /// (`Hydrostatic3D::with_shallow_lines`). The four elements round the
+    /// crest have one corner of `crest_depth` and their other nodes from 23
+    /// to 40 m: σ-levels across the pycnocline inside one element (from 5 m
+    /// on the mesh refined three times, `refinement`).
+    fn stratified_shoal_tide(
+        crest_depth: f64,
+        period: f64,
+        refinement: usize,
+        lines: bool,
+    ) -> StratifiedTide {
+        use crate::vertical::SongHaidvogelStretching;
+        let ShoalChannel {
+            mesh,
+            ops,
+            geom,
+            bed,
+            swe,
+            section,
+        } = shoal_channel(crest_depth, period, refinement);
+        let sigma = SigmaGrid::new(20, SongHaidvogelStretching::new(5.0, 0.4, 10.0));
+        let eos = LinearEOS::default();
+        let reference = Arc::new(sampled_reference(&bed, |z| summer_pycnocline(&eos, z)));
+        let physics: Physics = Hydrostatic3D::new(
+            mesh.clone(),
+            ops.clone(),
+            geom.clone(),
+            Arc::new(sigma.clone()),
+            bed.clone(),
+            Arc::new(CoriolisSource2D::f_plane(0.0)),
+            eos,
+            ConstantMixing::new(1e-3, 0.0),
+            swe,
+            no_stress(),
+            G,
+            RHO0,
+        )
+        .with_min_column_depth(1.0)
+        .with_first_order_shore_flux(true)
+        .with_shallow_lines(lines)
+        .with_tracer_limiter(production_limiter(reference.clone()))
+        .with_equal_heights(true)
+        .with_reference_profile(reference.clone());
+        assert_eq!(physics.shallow_lines(), lines);
+        let (nn, nl) = (ops.n_nodes, sigma.n_levels());
+        let mut state = Solution3D::new(mesh.n_elements, nn, nl);
+        for idx in 0..mesh.n_elements * nn {
+            let b = bed.data[idx];
+            let eta = b.max(0.0);
+            state.eta.data[idx] = eta;
+            for (l, &s) in sigma.sigma_rho().iter().enumerate() {
+                (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
+                    reference.at(eta + s * (eta - b));
+            }
+        }
+        physics.update_density(&mut state);
+        if lines {
+            let (elements, on_pairs) = lines_on_pairs(&physics, &state);
+            assert_eq!(
+                (elements, on_pairs),
+                (4, 16),
+                "test regime: the lines of the elements round the crest that keep the flux \
+                 differencing"
+            );
+        }
+        let thin = physics.min_column_depth;
+        let wet = |state: &Solution3D, idx: usize| state.eta.data[idx] - bed.data[idx] >= thin;
+        let (mut coldest, mut warmest) = (f64::INFINITY, f64::NEG_INFINITY);
+        for idx in (0..mesh.n_elements * nn).filter(|&idx| wet(&state, idx)) {
+            for &t in &state.temp[idx * nl..(idx + 1) * nl] {
+                (coldest, warmest) = (coldest.min(t), warmest.max(t));
+            }
+        }
+        let integrator = ModeSplitIntegrator::new().with_baroclinic_scheme(SspScheme::Rk43);
+        let mut sim = Simulation3D::new(physics, integrator).with_dt_max(10.0);
+        let mut measured = StratifiedTide {
+            transport: [0.0; 8],
+            out_of_range: 0.0,
+            speed: 0.0,
+            steps: (f64::INFINITY, 0.0),
+        };
+        let interval = period / 8.0;
+        let (mut n_steps, mut last) = (0_usize, 0.0);
+        for j in 0..8 {
+            let t0 = j as f64 * interval;
+            let result = sim.run_with_callback(&mut state, t0, t0 + interval, |_, time| {
+                if time > last {
+                    measured.steps.0 = measured.steps.0.min(time - last);
+                    n_steps += 1;
+                }
+                last = time;
+            });
+            assert!(result.success, "3D, lines {lines}: {:?}", result.error);
+            measured.transport[j] = section
+                .iter()
+                .map(|&(i, w)| w * (state.eta.data[i] - bed.data[i]) * state.ubar.data[i])
+                .sum();
+            // (worst cell of the sample, the cells more than 0.01 °C out)
+            let (mut worst, mut out) = ((0.0_f64, 0, 0), 0_usize);
+            for idx in (0..mesh.n_elements * nn).filter(|&idx| wet(&state, idx)) {
+                for p in idx * nl..(idx + 1) * nl {
+                    let t = state.temp[p];
+                    assert!(t.is_finite(), "T at {idx} after {:.0} s", t0 + interval);
+                    let beyond = (t - warmest).max(coldest - t);
+                    measured.out_of_range = measured.out_of_range.max(beyond);
+                    measured.speed = measured.speed.max(state.u[p].hypot(state.v[p]));
+                    out += usize::from(beyond > 0.01);
+                    if beyond > worst.0 {
+                        worst = (beyond, idx, p - idx * nl);
+                    }
+                }
+            }
+            if env_or("DGRS_WHERE", 0.0) != 0.0 {
+                let (beyond, idx, l) = worst;
+                let (k, i) = (idx / nn, idx % nn);
+                let [x, y] = mesh.reference_to_physical(
+                    ElementIndex::new(k),
+                    ops.nodes_r[i],
+                    ops.nodes_s[i],
+                );
+                let depths: Vec<f64> = (k * nn..(k + 1) * nn)
+                    .map(|n| state.eta.data[n] - bed.data[n])
+                    .collect();
+                println!(
+                    "    {:.3} of the period: {out} cells more than 0.01 °C out; the worst by \
+                     {beyond:.3} °C: T {:.3} (start {coldest:.3} to {warmest:.3}; its start \
+                     {:.3}) at element {k} node {i} level {l} of {nl}, ({x:.0}, {y:.0}) m, \
+                     {:.2} m deep; its element's depths {depths:.1?}",
+                    (j + 1) as f64 / 8.0,
+                    state.temp[idx * nl + l],
+                    reference
+                        .at(state.eta.data[idx] + sigma.sigma_rho()[l] * depths[i])
+                        .0,
+                    depths[i],
+                );
+            }
+        }
+        measured.steps.1 = period / n_steps as f64;
+        println!(
+            "stratified, crest {crest_depth} m, refined {refinement}, lines {lines}: T outside \
+             its range by {:.2e} °C, largest layer speed {:.3} m/s, steps of {:.2} s at least \
+             and {:.2} s in the mean; transport {:.1?} m³/s",
+            measured.out_of_range,
+            measured.speed,
+            measured.steps.0,
+            measured.steps.1,
+            measured.transport
+        );
+        measured
     }
 
     /// At 1.5 m the crest is between the thin depth and twice it, at
@@ -1227,27 +1588,153 @@ mod tests {
     #[test]
     fn tidal_transport_across_a_shoal() {
         for depth in [0.5, 1.5] {
-            let (ratio, error) = shoal_transport(depth, 3600.0);
-            assert!(
-                (ratio - 1.0).abs() < 0.05,
-                "crest {depth} m: RMS ratio {ratio}"
-            );
-            assert!(error < 0.25, "crest {depth} m: relative error {error}");
+            let reference = shoal_tide(depth, 3600.0, 1, None);
+            for scheme in [
+                SubcellReconstruction::Bed,
+                SubcellReconstruction::BedOnShallowLines,
+            ] {
+                let (ratio, error) =
+                    shoal_error(shoal_tide(depth, 3600.0, 1, Some(scheme)), reference);
+                assert!(
+                    (ratio - 1.0).abs() < 0.05,
+                    "crest {depth} m: RMS ratio {ratio}"
+                );
+                let limit = if scheme == SubcellReconstruction::BedOnShallowLines {
+                    0.03
+                } else {
+                    0.25
+                };
+                assert!(
+                    error < limit,
+                    "{scheme:?}, crest {depth} m: relative error {error}"
+                );
+            }
         }
     }
 
     #[test]
     #[ignore = "P1.3 diagnostic: slow tide and an exposed crest"]
     fn probe_shoal_transport() {
+        use SubcellReconstruction::{Bed, BedOnShallowLines};
+        let period = 44712.0;
         for depth in [-1.0, 0.5, 1.5] {
-            let (ratio, error) = shoal_transport(depth, 44712.0);
-            // Full damping gave 0.11 at submerged crests. Reducing it
-            // everywhere gave 2.68 at the exposed crest. Catch both
-            // failures while the timing of the slow tide remains open.
+            let reference = shoal_tide(depth, period, 1, None);
+            let whole = shoal_tide(depth, period, 1, Some(Bed));
+            let (ratio, error) = shoal_error(whole, reference);
             assert!(
                 (0.4..1.2).contains(&ratio) && error < 1.0,
                 "crest {depth} m"
             );
+            let lines = shoal_tide(depth, period, 1, Some(BedOnShallowLines));
+            // The coarse 2D solution itself reverses early at 0.5 m, and
+            // carries a fifth of the tide past the exposed crest (every
+            // line of its four elements there is on its own subcells).
+            // Compare against an independently refined 2D grid.
+            let fine = shoal_tide(depth, period, 3, None);
+            let (_, old) = shoal_error(whole, fine);
+            let (_, new) = shoal_error(lines, fine);
+            let limit = if depth < 0.0 { 0.2 } else { 0.15 };
+            assert!(new < limit && new < 0.25 * old, "crest {depth} m");
+        }
+    }
+
+    /// The tide past a crest a metre above the water: its four elements
+    /// have a dry corner, and every line of theirs was on the subcells (the
+    /// 2D model's too, which carries the hour's tide 45 % off the answer of
+    /// the mesh refined three times, and a fifth of the 12.42 h tide). With
+    /// the lines with a shallow node alone, the four lines of each element
+    /// that do not pass through the corner keep the flux differencing
+    /// beside it. Measured against the refined 2D model over the hour: 74 %
+    /// off with the whole elements on the subcells, 2.3 % with the lines
+    /// (98 % and 17 % over 12.42 h, `probe_shoal_transport`).
+    #[test]
+    fn tidal_transport_past_an_exposed_crest() {
+        use SubcellReconstruction::{Bed, BedOnShallowLines};
+        let fine = shoal_tide(-1.0, 3600.0, 3, None);
+        let (_, same_mesh) = shoal_error(shoal_tide(-1.0, 3600.0, 1, None), fine);
+        let (_, whole) = shoal_error(shoal_tide(-1.0, 3600.0, 1, Some(Bed)), fine);
+        let (ratio, lines) =
+            shoal_error(shoal_tide(-1.0, 3600.0, 1, Some(BedOnShallowLines)), fine);
+        assert!(
+            same_mesh > 0.3 && whole > 0.5,
+            "test regime: the subcells no longer choke the tide past the crest \
+             ({same_mesh}, {whole})"
+        );
+        assert!(
+            lines < 0.05 && (ratio - 1.0).abs() < 0.05,
+            "relative error {lines}, RMS ratio {ratio}"
+        );
+    }
+
+    /// The stratified tide across a shoal ([`stratified_shoal_tide`]: a
+    /// summer pycnocline, the scheme at equal heights, a crest between the
+    /// thin depth and twice it) carries what the 2D model carries on the
+    /// same mesh over the hour, with the lines with a shallow node alone
+    /// (`Hydrostatic3D::with_shallow_lines`): the force's adjoint of the
+    /// pairs' water through the cuts, and the step's bound with their
+    /// couplings, in a run. Measured: 1.9 % off (20 % with the whole
+    /// elements on the subcells, `probe_stratified_shoal`); T leaves its
+    /// start's range by 8e-4 °C.
+    #[test]
+    fn a_stratified_tide_across_a_shoal_keeps_its_transport_on_the_shallow_lines() {
+        let reference = shoal_tide(1.5, 3600.0, 1, None);
+        let lines = stratified_shoal_tide(1.5, 3600.0, 1, true);
+        let (ratio, error) = shoal_error(lines.transport, reference);
+        assert!(
+            error < 0.04 && (ratio - 1.0).abs() < 0.04,
+            "relative error {error}, RMS ratio {ratio}"
+        );
+        assert!(
+            lines.out_of_range < 2e-3,
+            "T left its range by {:.2e} °C",
+            lines.out_of_range
+        );
+        assert!(lines.steps.0 > 5.0, "steps of {:.2} s", lines.steps.0);
+    }
+
+    /// Probe (P1.3): [`stratified_shoal_tide`] over `DGRS_PERIOD` (3600 s)
+    /// with the whole shore elements on the subcells and with the lines
+    /// with a shallow node alone, against the 2D model on the same mesh and
+    /// on one refined three times, and against the unstratified 3D run.
+    /// `DGRS_REFINE` (1) refines the 3D runs' mesh, `DGRS_CREST` takes one
+    /// crest depth (else 0.5 and 1.5 m; −1: a metre above the water),
+    /// `DGRS_WHERE=1` prints where T is furthest outside its start's range
+    /// at each eighth of the period, `DGRS_EVERY_HOP=1` limits the shore
+    /// routes' hops into another level out of every cell
+    /// (`transport_3d::PROBE_EVERY_HOP_LIMITED`).
+    #[test]
+    #[ignore = "P1.3 probe: the stratified tide across a shoal"]
+    fn probe_stratified_shoal() {
+        use crate::solver::rhs::transport_3d::PROBE_EVERY_HOP_LIMITED;
+        if env_or("DGRS_EVERY_HOP", 0.0) != 0.0 {
+            PROBE_EVERY_HOP_LIMITED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let period = env_or("DGRS_PERIOD", 3600.0);
+        let refinement = env_or("DGRS_REFINE", 1.0) as usize;
+        let crest = env_or("DGRS_CREST", f64::NAN);
+        let depths = if crest.is_nan() {
+            vec![0.5, 1.5]
+        } else {
+            vec![crest]
+        };
+        for depth in depths {
+            let coarse = shoal_tide(depth, period, 1, None);
+            let fine = shoal_tide(depth, period, 3, None);
+            for lines in [false, true] {
+                let scheme = if lines {
+                    SubcellReconstruction::BedOnShallowLines
+                } else {
+                    SubcellReconstruction::Bed
+                };
+                let mixed = shoal_tide(depth, period, refinement, Some(scheme));
+                let tide = stratified_shoal_tide(depth, period, refinement, lines);
+                println!("crest {depth} m, lines {lines}, stratified against the same mesh's 2D:");
+                shoal_error(tide.transport, coarse);
+                println!("  ... against the refined 2D:");
+                shoal_error(tide.transport, fine);
+                println!("  ... against the unstratified 3D run:");
+                shoal_error(tide.transport, mixed);
+            }
         }
     }
 
@@ -5349,6 +5836,27 @@ mod tests {
         counts
     }
 
+    /// The lines of `rest`'s shore elements that keep the 2D kernel's flux
+    /// differencing under `Hydrostatic3D::with_shallow_lines`
+    /// (`subcells::deep_lines`), and how many elements have one.
+    fn lines_on_pairs(physics: &Physics, rest: &Solution3D) -> (usize, u32) {
+        use crate::solver::rhs::subcells::{deep_lines, on_subcells};
+        let (nn, bed) = (rest.n_nodes, &physics.bathymetry.data);
+        let subcell_depth = physics.subcell_depth();
+        assert!(physics.shallow_lines(), "the model keeps shallow lines");
+        let mut counts = (0, 0);
+        for k in 0..rest.n_elements {
+            let depth = |i: usize| rest.eta.data[k * nn + i] - bed[k * nn + i];
+            if !on_subcells((0..nn).map(depth), subcell_depth) {
+                continue;
+            }
+            let lines = deep_lines(physics.ops.n_1d, depth, subcell_depth).count_ones();
+            counts.0 += usize::from(lines > 0);
+            counts.1 += lines;
+        }
+        counts
+    }
+
     /// [`pseudo_energy_history`] with the 3D stages of `scheme`, and with
     /// it the largest departure of T in the thin columns after each of
     /// `hours` (°C; the pseudo-energy does not weigh them).
@@ -5366,6 +5874,10 @@ mod tests {
             "{} elements: {thin} with a thin column, {between} on the subcells without one",
             rest.n_elements
         );
+        if physics.shallow_lines() {
+            let (elements, lines) = lines_on_pairs(physics, rest);
+            println!("  {lines} lines of {elements} shore elements keep the flux differencing");
+        }
         let reference = physics
             .reference_profile()
             .expect("the fixture's reference");
@@ -5824,11 +6336,15 @@ mod tests {
     /// - `DGRS_SHORE_ROUTES=1`: the routes on a shore element's own
     ///   interfaces (`Hydrostatic3D::with_shore_routes`);
     /// - `DGRS_IMPLICIT=1`: the adaptive implicit vertical advection of the
-    ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`).
+    ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`);
+    /// - `DGRS_LINES=1`: the first-order shore flux on the lines with a
+    ///   shallow node alone (`Hydrostatic3D::with_shallow_lines`);
+    /// - `DGRS_EVERY_HOP=1`: a shore route's hop into another level limited
+    ///   out of every cell (`transport_3d::PROBE_EVERY_HOP_LIMITED`).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
-        use crate::solver::rhs::transport_3d::PROBE_CENTRAL_SHARES;
+        use crate::solver::rhs::transport_3d::{PROBE_CENTRAL_SHARES, PROBE_EVERY_HOP_LIMITED};
         use std::sync::atomic::Ordering::Relaxed;
         // (the kernels' statics are the process's: written only for a
         // variable that is set, so the gates that share this fixture, run
@@ -5852,6 +6368,7 @@ mod tests {
             ("DGRS_MOMENTUM_SLOPES", &probe_2d::MOMENTUM_VELOCITY_SLOPES),
             ("DGRS_SURFACE_SLOPES", &probe_2d::SURFACE_SLOPES),
             ("DGRS_CENTRAL_SHARES", &PROBE_CENTRAL_SHARES),
+            ("DGRS_EVERY_HOP", &PROBE_EVERY_HOP_LIMITED),
         ] {
             if let Some(value) = asked(key) {
                 switch.store(value != 0.0, Relaxed);
@@ -5906,6 +6423,13 @@ mod tests {
         } else {
             physics
         };
+        // DGRS_LINES=1: the lines without a shallow node keep the 2D
+        // kernel's flux differencing
+        let physics = if asked("DGRS_LINES").is_some_and(|h| h != 0.0) {
+            physics.with_shallow_lines(true)
+        } else {
+            physics
+        };
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
             .ok()
@@ -5932,6 +6456,11 @@ mod tests {
         thin: f64,
         /// `Hydrostatic3D::with_first_order_shore_flux`
         first_order_shore_flux: bool,
+        /// `Hydrostatic3D::with_shallow_lines`
+        shallow_lines: bool,
+        /// The level of the water at rest (m): above 0, land nodes under it
+        /// are shallow columns
+        lift: f64,
         /// `Hydrostatic3D::with_equal_heights`: the routes with their
         /// climbs in the vertical scheme, the mass flux's head, a thin
         /// column's interfaces and the limiter's columns at equal heights
@@ -5950,6 +6479,8 @@ mod tests {
                 order: 2,
                 thin: Physics::DEFAULT_MIN_COLUMN_DEPTH,
                 first_order_shore_flux: false,
+                shallow_lines: false,
+                lift: 0.0,
                 equal_heights: false,
                 limiter: false,
                 smoothed_for: None,
@@ -6043,7 +6574,8 @@ mod tests {
         .with_bottom_drag(BottomDrag3D::log_layer(0.003))
         .with_smagorinsky_viscosity(env_or("DGRS_SMAG", 0.1))
         .with_min_column_depth(options.thin)
-        .with_first_order_shore_flux(options.first_order_shore_flux);
+        .with_first_order_shore_flux(options.first_order_shore_flux)
+        .with_shallow_lines(options.shallow_lines);
         let physics = probed_shore_flux(physics);
         let reference = Arc::new(sampled_reference(&bathymetry, |z| {
             summer_pycnocline(&eos, z)
@@ -6053,7 +6585,7 @@ mod tests {
         for idx in 0..mesh.n_elements * nn {
             let b = bathymetry.data[idx];
             // Probes (P1.3): DGRS_LIFT is the level of the water at rest (m)
-            let eta = b.max(env_or("DGRS_LIFT", 0.0));
+            let eta = b.max(env_or("DGRS_LIFT", options.lift));
             state.eta.data[idx] = eta;
             for (l, &s) in sigma.sigma_rho().iter().enumerate() {
                 (state.temp[idx * nl + l], state.salt[idx * nl + l]) =
@@ -6765,6 +7297,50 @@ mod tests {
             "the pseudo-energy went {history:?} of its start, rising by {rise:.2e} over a step \
              (with the head at the faces alone it was 0.234 and 1.48)"
         );
+    }
+
+    /// The two steep shore fixtures hold at rest with the first-order
+    /// shore flux on the lines with a shallow node alone
+    /// (`Hydrostatic3D::with_shallow_lines`) and the scheme at equal heights:
+    /// their shore elements have land nodes, and the lines beside those
+    /// keep the 2D kernel's flux differencing (48 lines of 17 elements round
+    /// 2926 at a thin depth of 1 m, 24 lines of 7 round 9092), with the
+    /// force's adjoint of the pairs' water and the bound's couplings. The
+    /// pseudo-energy of a random departure falls at every step with the 3D
+    /// stages of SSP-RK(4,3). Measured round 2926: 0.3435 of its start at
+    /// 2 h and 0.2739 at 8 h (0.2240 at 96 h, at half the step 0.2242);
+    /// round 9092: 0.1967 at 24 h and 0.1774 at 48 h (0.1536 at 192 h, at
+    /// half the step 0.1538). Without the lines 0.3437, 0.2742 and 0.1968,
+    /// 0.1776: they change the decay by a part in a thousand.
+    #[test]
+    fn the_steep_shore_fixtures_hold_at_rest_on_the_shallow_lines() {
+        for (fixture, thin, dt, hours, lines) in [
+            (shore_patch(), 1.0, 30.0, [2.0, 6.0], (17, 48)),
+            (
+                shore_patch_9092(),
+                PatchOptions::default().thin,
+                18.0,
+                [24.0, 48.0],
+                (7, 24),
+            ),
+        ] {
+            let options = PatchOptions {
+                thin,
+                first_order_shore_flux: true,
+                equal_heights: true,
+                shallow_lines: true,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(fixture, None, options);
+            assert_eq!(lines_on_pairs(&physics, &rest), lines, "test regime");
+            let (history, rise, _) =
+                pseudo_energy_history_with(&physics, &rest, dt, &hours, SspScheme::Rk43);
+            assert!(
+                history[1] < history[0] && rise <= 1e-9,
+                "thin depth {thin} m: the pseudo-energy went {history:?} of its start, rising \
+                 by {rise:.2e} over a step"
+            );
+        }
     }
 
     /// Where the mass flux's head is on a shore element's own interfaces

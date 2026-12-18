@@ -343,8 +343,17 @@ impl CaseFile {
         // implicitly: the columns just deeper than the thin depth set the
         // step otherwise
         physics = physics.with_implicit_vertical_advection(ImplicitVerticalAdvection::default());
-        physics = physics.with_first_order_shore_flux(d.first_order_shore_flux);
-        if d.first_order_shore_flux {
+        physics = physics
+            .with_first_order_shore_flux(d.first_order_shore_flux)
+            .with_shallow_lines(d.shallow_lines);
+        if d.shallow_lines {
+            notes.push(
+                "3D shore elements use the first-order shore flux on the lines with a \
+                 shallow node alone ([three_d] shallow_lines: an experiment, the scalar CPU \
+                 kernel)"
+                    .to_string(),
+            );
+        } else if d.first_order_shore_flux {
             notes.push(
                 "3D shore elements use the first-order shore flux with Froude-scaled \
                  momentum damping ([three_d] first_order_shore_flux)"
