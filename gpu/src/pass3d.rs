@@ -1145,6 +1145,41 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Every cut of a deep line must carry the pairs' water into DU_avg2,
+    // also when the pass has heads and when it takes local steps.
+    let mut lines = headed(0.03, 0.03);
+    lines.subcell_depth = Some(fx.subcell_depth);
+    lines.subcell_reconstruction = SubcellReconstruction::BedOnShallowLines;
+    headed_physics.subcell_depth = lines.subcell_depth;
+    let others = [(
+        "subcells on every line of the shore elements",
+        &headed_physics,
+    )];
+    for (label, run) in [
+        (
+            "beach, rivers, head, shallow lines, SSP-RK3",
+            Run::global(SspScheme::Rk3),
+        ),
+        (
+            "beach, rivers, head, shallow lines, local steps",
+            Run::CASE_RUNNER,
+        ),
+    ] {
+        println!("{label}: {} P{ORDER} elements", fx.n_elements());
+        if !gate(
+            gpu,
+            label,
+            &lines,
+            &beach_case(&fx, true),
+            run,
+            true,
+            &others,
+            &[],
+        )? {
+            failed.push(label);
+        }
+    }
+
     // The nested channel: its open boundary and the band's volume sources
     let nest = Nest::cubic();
     let domain = Domain::new(&nest)?;

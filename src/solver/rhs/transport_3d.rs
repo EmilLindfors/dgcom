@@ -872,6 +872,21 @@ fn subtract_face_lift_levels(
     }
 }
 
+/// Probe (P1.3): a shore route's hop into another level keeps only the part
+/// of its jump that the reference supports out of every cell
+/// ([`shore_hop_value`]), not out of the end cells alone.
+#[cfg(test)]
+pub(crate) static PROBE_EVERY_HOP_LIMITED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+fn every_hop_limited() -> bool {
+    #[cfg(test)]
+    return PROBE_EVERY_HOP_LIMITED.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
 /// Probe (P1.3): the layers of a subcell element take their shares of the
 /// central flux of the column transports, not of the pass's interface flux.
 #[cfg(test)]
@@ -3485,7 +3500,7 @@ pub fn shore_hop_value(
     let (p, q) = (a * nl + ta, b * nl + tb);
     let centred = 0.5 * (tracer[p] + tracer[q]);
     let (donor, receiver, level) = if flux >= 0.0 { (p, q, ta) } else { (q, p, tb) };
-    if ta == tb || (level != 0 && level + 1 != nl) {
+    if ta == tb || (level != 0 && level + 1 != nl && !every_hop_limited()) {
         return centred;
     }
     let own = tracer[donor];

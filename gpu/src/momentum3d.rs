@@ -302,12 +302,17 @@ fn report_mutant(
 
 /// One case on both: every output compared, and the mutants. Whether all
 /// are the same to the bit (and every mutant caught).
-fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> {
+fn gate(
+    gpu: &Arc<Gpu>,
+    case: Case,
+    shallow_lines: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let mut fx = Fixture::new(case.shape);
     let pairing = case.pairing();
     if let Some(fields) = &mut fx.fields {
         fields.shore_routes = case.shore;
         fields.shore = pairing;
+        fields.shallow_lines = shallow_lines;
     }
     let ne = fx.n_elements();
     let coriolis = case.coriolis();
@@ -372,6 +377,7 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
     };
     let mut baroclinic = module(&statics, &coriolis, balanced.as_ref(), case.form())?;
     baroclinic.shore_routes = case.shore;
+    baroclinic.shallow_lines = shallow_lines;
     let mut device = Device::upload(gpu, &fx.state)?;
     device.momentum(&mut baroclinic, &statics)?;
     let mut same = true;
@@ -420,6 +426,13 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
     }
 
     // The mutants: the gate must catch each
+    if shallow_lines {
+        baroclinic.shallow_lines = false;
+        device.momentum(&mut baroclinic, &statics)?;
+        same &= report_mutant(gpu, "interface force on the deep lines", &rhs.u, &device)?;
+        baroclinic.shallow_lines = true;
+        device.momentum(&mut baroclinic, &statics)?;
+    }
     if case.shore {
         // A shore element's own interfaces along the σ-levels: the force
         // and the heads there
@@ -453,6 +466,7 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
             balanced.as_ref(),
             PressureGradientForm::SigmaPairs,
         )?;
+        sigma_pairs.shallow_lines = shallow_lines;
         device.momentum(&mut sigma_pairs, &statics)?;
         same &= report_mutant(
             gpu,
@@ -517,6 +531,7 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
             ShorePairing::ColumnTransports,
         )?;
         columns.shore_routes = case.shore;
+        columns.shallow_lines = shallow_lines;
         device.momentum(&mut columns, &statics)?;
         same &= report_mutant(
             gpu,
@@ -589,6 +604,7 @@ fn gate(gpu: &Arc<Gpu>, case: Case) -> Result<bool, Box<dyn std::error::Error>> 
             balanced.as_ref(),
             case.form(),
         )?;
+        f_plane.shallow_lines = shallow_lines;
         device.momentum(&mut f_plane, &statics)?;
         same &= report_mutant(gpu, "an f-plane, not the β-plane", &rhs.u, &device)?;
     }
@@ -1158,8 +1174,14 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut failed = Vec::new();
     for case in cases {
-        if !gate(gpu, case)? {
+        if !gate(gpu, case, false)? {
             failed.push(case.label);
+        }
+        if case.depths {
+            println!("  with shallow lines:");
+            if !gate(gpu, case, true)? {
+                failed.push(case.label);
+            }
         }
     }
     let chiloe = Shape {

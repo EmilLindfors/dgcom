@@ -399,8 +399,8 @@ use crate::solver::core::blocks::{Blocks, Pooled, for_each_block};
 use crate::solver::rhs::MassFluxHead;
 use crate::solver::rhs::routes;
 use crate::solver::rhs::subcells::{
-    interface_depths, line_metric, line_node, on_subcells, subcell_interfaces, subcell_slot,
-    telescoped_interfaces,
+    deep_lines, interface_depths, is_deep_line, line_metric, line_node, node_metric, on_subcells,
+    subcell_interfaces, subcell_slot, telescoped_interfaces,
 };
 use crate::solver::rhs::transport_3d::{LayerTransport, MAX_N_1D, MetricForm};
 use crate::solver::state::Solution3D;
@@ -1475,6 +1475,7 @@ fn pressure_gradient_element(
             if fields.shore_routes { form } else { direct },
             fields.displacement[k],
             fields.shore,
+            fields.shallow_lines,
             &state.eta.data,
             &bathymetry.data,
             head.filter(|_| probe_force() & 128 == 0),
@@ -1672,8 +1673,29 @@ fn dg_volume_term(
 /// height ([`pressure_differences`]), where the σ-pair of a level joins
 /// cells as far apart as the two beds.
 ///
+/// **Lines that keep the flux differencing** (`shallow_lines`;
+/// [`ReferenceFields::shallow_lines`]). On a line of
+/// [`deep_lines`] the 2D kernel moves the water by its pairs, and the layers
+/// take their shares of what passes each cut ([`add_pair_fluxes`]): pair
+/// `(a, b)` sends `2 w_a D_ab ½ m_ab·(Q̄_a + Q̄_b)` through the cuts from `a`
+/// to `b − 1`, `m_ab` the mean of the two nodes' metrics. Each cut advects
+/// the reference along its own tangent, so the pair's flux works against the
+/// sum of its cuts' mean pressure differences, and the adjoint is, with
+/// `𝒫_c = Σ_l Δσ_l Δp_l` of cut `c` and `S_a = Σ_{c<a} 𝒫_c`:
+///
+/// ```text
+///     ∂p/∂x at a, every level:  w Σ_{b≠a} w_a D_ab m_ab (S_b − S_a) / m_node
+/// ```
+///
+/// the split form's derivative of the line's cumulative mean pressure, with
+/// the columns' own depths (the pairs' flux is central in the transports).
+/// At P1 it is the central flux's term above. The lines with a shallow node
+/// keep the interfaces' form.
+///
 /// `head`: where the interfaces' heads of the 2D mass flux go, the same
-/// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`.
+/// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`. A line that keeps the flux
+/// differencing reads none, and has them for the step of the pass in which a
+/// node of it turns shallow.
 #[allow(clippy::too_many_arguments)]
 fn subcell_mean_term(
     k: usize,
@@ -1684,6 +1706,7 @@ fn subcell_mean_term(
     form: PressureGradientForm,
     displacement: f64,
     shore: ShorePairing,
+    shallow_lines: bool,
     eta: &[f64],
     bed: &[f64],
     head: Option<(&MassFluxHead, f64)>,
@@ -1693,8 +1716,17 @@ fn subcell_mean_term(
     dp: &mut [f64],
 ) {
     let (n1, nn, nl) = (ops.n_1d, ops.n_nodes, own.n_levels);
+    let (w, d1) = (&ops.weights_1d, &ops.dr_1d_row_major);
     let mut metric = [(0.0, 0.0); MAX_N_1D];
     let mut interfaces = [(0.0, 0.0); MAX_N_1D + 1];
+    // The lines the 2D kernel keeps on its pairs, and the mean pressure
+    // differences of such a line's cuts, summed from its first node
+    let deep = if shallow_lines {
+        deep_lines(n1, |i| eta[k * nn + i] - bed[k * nn + i], own.subcell_depth)
+    } else {
+        0
+    };
+    let mut summed = [0.0; MAX_N_1D];
     // The depths each side's velocity carries through the interfaces
     let depths = match shore {
         ShorePairing::ColumnTransports => None,
@@ -1707,16 +1739,12 @@ fn subcell_mean_term(
     for dir in 0..2 {
         for line in 0..n1 {
             let affine = line_metric(ops, geom, k, dir, line, &mut metric[..n1]);
-            telescoped_interfaces(
-                &ops.weights_1d,
-                &ops.dr_1d_row_major,
-                &metric[..n1],
-                affine,
-                &mut interfaces,
-            );
+            telescoped_interfaces(w, d1, &metric[..n1], affine, &mut interfaces);
+            let pairs = is_deep_line(deep, n1, dir, line);
             for a in 0..n1 - 1 {
                 let (i, j) = (line_node(n1, dir, line, a), line_node(n1, dir, line, a + 1));
                 if !(own.wet[i] && own.wet[j]) {
+                    debug_assert!(!pairs, "a thin column on a line without a shallow node");
                     continue;
                 }
                 pressure_differences(&own.view(i), &own.view(j), form, displacement, dp);
@@ -1724,8 +1752,12 @@ fn subcell_mean_term(
                 if let Some((head, rho_0)) = head {
                     head.set_subcell(k, subcell_slot(n1, dir, line, a), mean / rho_0);
                 }
+                if pairs {
+                    summed[a + 1] = summed[a] + mean;
+                    continue;
+                }
                 let (mx, my) = interfaces[a + 1];
-                let half = 0.5 * ops.weights_1d[line] * mean;
+                let half = 0.5 * w[line] * mean;
                 let carried = depths.map(|depths| depths[subcell_slot(n1, dir, line, a)]);
                 for (end, node) in [i, j].into_iter().enumerate() {
                     let mut scale = half / geom.node_mass(k, node);
@@ -1738,6 +1770,24 @@ fn subcell_mean_term(
                     for l in 0..nl {
                         px[node * nl + l] += scale * mx;
                         py[node * nl + l] += scale * my;
+                    }
+                }
+            }
+            if !pairs {
+                continue;
+            }
+            // The adjoint of the pairs' water through the cuts between them
+            for a in 0..n1 {
+                for b in a + 1..n1 {
+                    let through = w[line] * w[a] * d1[a * n1 + b] * (summed[b] - summed[a]);
+                    let mx = 0.5 * (metric[a].0 + metric[b].0);
+                    let my = 0.5 * (metric[a].1 + metric[b].1);
+                    for node in [line_node(n1, dir, line, a), line_node(n1, dir, line, b)] {
+                        let scale = through / geom.node_mass(k, node);
+                        for l in 0..nl {
+                            px[node * nl + l] += scale * mx;
+                            py[node * nl + l] += scale * my;
+                        }
                     }
                 }
             }
@@ -1784,6 +1834,15 @@ pub struct ReferenceFields {
     /// ([`LayerTransport::shore_routes`]; the two are set together,
     /// `Hydrostatic3D::with_shore_routes`). Off: the σ-pairs'.
     pub shore_routes: bool,
+    /// Whether the 2D kernel keeps the flux differencing on a shore
+    /// element's lines without a shallow node
+    /// ([`crate::solver::rhs::SubcellReconstruction::BedOnShallowLines`],
+    /// [`deep_lines`]; `Hydrostatic3D::with_shallow_lines`): the depth-mean
+    /// force along such a line is then the adjoint of the pairs' water
+    /// through its cuts ([`subcell_mean_term`]), and the step's bound counts
+    /// their couplings. Off: every line of a shore element is on the
+    /// subcells.
+    pub shallow_lines: bool,
     /// The reference's jump along an edge under which the edge takes no
     /// share of it, per tracer: [`CHORD_FLOOR`] times the profile's range
     /// ([`Self::fill`]; none before).
@@ -2032,7 +2091,15 @@ impl ReferenceFields {
         let (eta, bed) = (&state.eta.data, &bathymetry.data);
         let depth = |i: usize| eta[k * nn + i] - bed[k * nn + i];
         let shore = on_subcells((0..nn).map(depth), subcell_depth.max(min_column_depth));
-        let element = CpuElement::new(ops, geom, eta, bed, metric, k).with_subcells(shore);
+        // Its lines on the 2D kernel's pairs, if that keeps any
+        let deep = if self.shallow_lines && shore {
+            deep_lines(ops.n_1d, depth, subcell_depth)
+        } else {
+            0
+        };
+        let element = CpuElement::new(ops, geom, eta, bed, metric, k)
+            .with_subcells(shore)
+            .with_deep_lines(deep);
         let mut rate = |element: &CpuElement| {
             sloping_level_rate_of(
                 element,
@@ -2209,6 +2276,21 @@ pub trait SlopingElement {
     fn on_subcells(&self) -> bool {
         false
     }
+    /// The lines of an element on the subcells that keep the flux
+    /// differencing ([`deep_lines`]; [`ReferenceFields::shallow_lines`]):
+    /// none unless the 2D kernel has them.
+    fn deep_lines(&self) -> u32 {
+        0
+    }
+    /// `w_a D_ab ½(Ja_a + Ja_b)` of the nodes `a < b` of line `at` (along
+    /// `dir`), with the 1D weights and derivative and the line's
+    /// contravariant vectors: the water the pair sends through each cut
+    /// between its nodes per unit of the sum of their transports
+    /// ([`add_pair_fluxes`], halved). Read on the lines of
+    /// [`Self::deep_lines`] alone.
+    fn pair_through(&self, _dir: usize, _at: usize, _a: usize, _b: usize) -> (f64, f64) {
+        (0.0, 0.0)
+    }
 }
 
 /// Element `k` of `ops` and `geom`, with the free surface `eta` and the bed
@@ -2225,6 +2307,9 @@ pub struct CpuElement<'a> {
     /// The depths its subcell interfaces carry
     /// ([`Self::with_interface_depths`])
     depths: Option<&'a [[f64; 2]]>,
+    /// Its lines that keep the flux differencing
+    /// ([`Self::with_deep_lines`])
+    deep: u32,
 }
 
 impl<'a> CpuElement<'a> {
@@ -2245,6 +2330,7 @@ impl<'a> CpuElement<'a> {
             averaged: metric.averaged_on(geom, k),
             subcells: false,
             depths: None,
+            deep: 0,
         }
     }
 
@@ -2260,6 +2346,13 @@ impl<'a> CpuElement<'a> {
     /// of the flux of [`ShorePairing::InterfaceDepths`].
     pub fn with_interface_depths(mut self, depths: &'a [[f64; 2]]) -> Self {
         self.depths = Some(depths);
+        self
+    }
+
+    /// With the lines `lines` ([`deep_lines`]) on the 2D kernel's pairs
+    /// ([`SlopingElement::deep_lines`]).
+    pub fn with_deep_lines(mut self, lines: u32) -> Self {
+        self.deep = lines;
         self
     }
 }
@@ -2326,6 +2419,20 @@ impl SlopingElement for CpuElement<'_> {
         };
         [carried[0] / depth(a), carried[1] / depth(a + 1)]
     }
+
+    fn deep_lines(&self) -> u32 {
+        self.deep
+    }
+
+    fn pair_through(&self, dir: usize, at: usize, a: usize, b: usize) -> (f64, f64) {
+        let n1 = self.ops.n_1d;
+        let (l, r) = (
+            node_metric(self.geom, self.k, dir, line_node(n1, dir, at, a)),
+            node_metric(self.geom, self.k, dir, line_node(n1, dir, at, b)),
+        );
+        let through = self.ops.weights_1d[a] * self.ops.dr_1d_row_major[a * n1 + b];
+        (through * 0.5 * (l.0 + r.0), through * 0.5 * (l.1 + r.1))
+    }
 }
 
 /// [`ReferenceFields::sloping_level_rate`] of the element `e` with its
@@ -2378,19 +2485,51 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
             *x = 0.0;
         }
         let mut interfaces = [(0.0, 0.0); MAX_N_1D + 1];
+        let deep = e.deep_lines();
         for dir in 0..2 {
             for at in 0..n1 {
-                e.line_interfaces(dir, at, &mut interfaces);
+                let pairs = is_deep_line(deep, n1, dir, at);
+                if !pairs {
+                    e.line_interfaces(dir, at, &mut interfaces);
+                }
                 for a in 0..n1 - 1 {
                     let (i, j) = (line_node(n1, dir, at, a), line_node(n1, dir, at, a + 1));
                     if !(wet(i) && wet(j)) {
                         continue;
                     }
-                    let (mx, my) = interfaces[a + 1];
-                    let (mx, my) = (e.weight_1d(at) * mx.abs(), e.weight_1d(at) * my.abs());
                     let (d_eta, d_bed) = ((e.eta(j) - e.eta(i)).abs(), (e.bed(j) - e.bed(i)).abs());
                     // N |z_b − z_a| at most, in each end's stratification
                     let rise = |a: usize| largest[a] * d_eta + deepest[a] * d_bed;
+                    if pairs {
+                        // The cut's flux is Σ_c Φ_c·Q̄_c over the line's
+                        // nodes, Φ_c the sum of c's pairs across the cut:
+                        // the interface's `½ w m` for each of its two nodes
+                        // becomes `w Φ_c` for every node of the line
+                        for c in 0..n1 {
+                            let (mut x, mut y) = (0.0, 0.0);
+                            let across = if c <= a { a + 1..n1 } else { 0..a + 1 };
+                            for b in across {
+                                let through = e.pair_through(dir, at, c.min(b), c.max(b));
+                                (x, y) = (x + through.0, y + through.1);
+                            }
+                            let scale = 2.0 * e.weight_1d(at);
+                            let (mx, my) = (scale * x.abs(), scale * y.abs());
+                            let node = line_node(n1, dir, at, c);
+                            // √(D_c / (m_i m_c D_i)), and for the cut's
+                            // other end
+                            let m_c = e.node_mass(node);
+                            let cross_i = (weight(node) / weight(i)).sqrt() / m_c;
+                            let cross_j = (weight(node) / weight(j)).sqrt() / m_c;
+                            row[i] += rise(i) * (mx + my) * cross_i;
+                            row[j] += rise(j) * (mx + my) * cross_j;
+                            let to_c = rise(i) * cross_i + rise(j) * cross_j;
+                            column_x[node] += to_c * mx;
+                            column_y[node] += to_c * my;
+                        }
+                        continue;
+                    }
+                    let (mx, my) = interfaces[a + 1];
+                    let (mx, my) = (e.weight_1d(at) * mx.abs(), e.weight_1d(at) * my.abs());
                     let (m_i, m_j) = (e.node_mass(i), e.node_mass(j));
                     let ratio = (weight(j) / weight(i)).sqrt();
                     // √(D_b / (m_a m_b D_a)), and with a and b exchanged
@@ -3848,6 +3987,11 @@ mod tests {
     /// The pass's nodal transports and face fluxes are [`own_transports`]'
     /// column sums, and its free surface follows their divergence, so the
     /// layers sum to it node by node.
+    ///
+    /// With `shallow_lines` the lines of
+    /// [`deep_lines`] carry what the 2D kernel's flux differencing passes
+    /// through their cuts instead ([`add_pair_fluxes`] of its two-point
+    /// flux's mass part): `SubcellReconstruction::BedOnShallowLines`.
     #[allow(clippy::too_many_arguments)]
     fn pass_transports(
         state: &Solution3D,
@@ -3859,7 +4003,11 @@ mod tests {
         metric: MetricForm,
         pairing: ShorePairing,
         subcell_depth: f64,
+        shallow_lines: bool,
     ) -> LayerTransport {
+        use crate::flux::{SWENodeState2D, wintermeyer_flux_2d};
+        use crate::solver::SWEState2D;
+        use crate::solver::rhs::subcells::add_pair_fluxes;
         use crate::solver::rhs::{
             BarotropicFlux, Boundaries3D, Exterior3D, subcell_divergence_element,
             transport_divergence_element,
@@ -3886,9 +4034,31 @@ mod tests {
             if let ShorePairing::InterfaceDepths { h_min } = pairing {
                 interface_depths(mesh, ops, geom, k, eta, bed, h_min, &mut depths);
             }
+            let deep = if shallow_lines {
+                deep_lines(n1, |i| depth(k * nn + i), subcell_depth)
+            } else {
+                0
+            };
             for dir in 0..2 {
                 for at in 0..n1 {
                     let affine = line_metric(ops, geom, k, dir, at, &mut line);
+                    if is_deep_line(deep, n1, dir, at) {
+                        // The 2D kernel's pairs, passed on through the cuts
+                        let node = |a: usize| {
+                            let flat = k * nn + line_node(n1, dir, at, a);
+                            let q = SWEState2D::new(depth(flat), hu[flat], hv[flat]);
+                            SWENodeState2D::new(&q, bathymetry.data[flat], 1e-3)
+                        };
+                        let pair = |a: usize, b: usize| {
+                            let m = (0.5 * (line[a].0 + line[b].0), 0.5 * (line[a].1 + line[b].1));
+                            wintermeyer_flux_2d(&node(a), &node(b), m, G).h
+                        };
+                        let first = k * n_sub + subcell_slot(n1, dir, at, 0);
+                        let cuts = &mut subcell[first..first + n1 - 1];
+                        cuts.fill(0.0);
+                        add_pair_fluxes(&ops.weights_1d, &ops.dr_1d_row_major, pair, cuts);
+                        continue;
+                    }
                     telescoped_interfaces(
                         &ops.weights_1d,
                         &ops.dr_1d_row_major,
@@ -3972,6 +4142,44 @@ mod tests {
     /// The depth below which a column puts its element on the subcells in
     /// the gates' basins: twice their thin depth of 0.1 m.
     const SUBCELL_DEPTH: f64 = 0.2;
+
+    /// The basins' land under 0.15 m of water, moving: their shore element
+    /// then has a shallow corner and no dry node, and its lines that reach
+    /// [`SUBCELL_DEPTH`] at every node ([`deep_lines`]) lie beside a wet
+    /// node that is not on them.
+    fn flood_the_land(state: &mut Solution3D, bathymetry: &Bathymetry2D, nl: usize) {
+        for idx in 0..state.eta.data.len() {
+            if state.eta.data[idx] - bathymetry.data[idx] >= 0.1 {
+                continue;
+            }
+            state.eta.data[idx] = bathymetry.data[idx] + 0.15;
+            for (c, field) in [&mut state.u, &mut state.v].into_iter().enumerate() {
+                for (l, u) in field[idx * nl..(idx + 1) * nl].iter_mut().enumerate() {
+                    *u = 0.4 * ((idx * nl + l + 7 * c) as f64).sin();
+                }
+            }
+        }
+    }
+
+    /// The lines on the 2D kernel's pairs over the basin's elements on the
+    /// subcells.
+    fn count_deep_lines(
+        state: &Solution3D,
+        bathymetry: &Bathymetry2D,
+        ops: &DGOperators2D,
+        subcell_depth: f64,
+    ) -> u32 {
+        let nn = ops.n_nodes;
+        (0..state.n_elements)
+            .map(|k| {
+                let depth = |i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
+                if !on_subcells((0..nn).map(depth), subcell_depth) {
+                    return 0;
+                }
+                deep_lines(ops.n_1d, depth, subcell_depth).count_ones()
+            })
+            .sum()
+    }
 
     fn own_transports(
         state: &Solution3D,
@@ -4112,43 +4320,116 @@ mod tests {
                 MetricForm::Conservative,
                 true,
                 6,
-                Some((interfaces, SUBCELL_DEPTH)),
+                Some((interfaces, SUBCELL_DEPTH, None)),
             ),
             (
                 0.12,
                 MetricForm::Conservative,
                 true,
                 6,
-                Some((interfaces, SUBCELL_DEPTH)),
+                Some((interfaces, SUBCELL_DEPTH, None)),
             ),
             (
                 0.12,
                 MetricForm::Averaged,
                 true,
                 6,
-                Some((interfaces, SUBCELL_DEPTH)),
+                Some((interfaces, SUBCELL_DEPTH, None)),
             ),
             (
                 0.0,
                 MetricForm::Conservative,
                 true,
                 6,
-                Some((columns, SUBCELL_DEPTH)),
+                Some((columns, SUBCELL_DEPTH, None)),
             ),
             (
                 0.0,
                 MetricForm::Conservative,
                 true,
                 6,
-                Some((columns, 30.0)),
+                Some((columns, 30.0, None)),
             ),
-            (0.12, MetricForm::Averaged, true, 6, Some((columns, 30.0))),
             (
                 0.12,
                 MetricForm::Averaged,
                 true,
                 6,
-                Some((interfaces, 30.0)),
+                Some((columns, 30.0, None)),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                true,
+                6,
+                Some((interfaces, 30.0, None)),
+            ),
+            // The lines without a shallow node on the 2D kernel's pairs
+            // (`ReferenceFields::shallow_lines`; `Some(flooded)`): across
+            // the cliff at 30 m, and beside the shore's shallow and dry
+            // nodes, with the land dry and with it flooded
+            (
+                0.0,
+                MetricForm::Conservative,
+                true,
+                6,
+                Some((interfaces, 30.0, Some(false))),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                true,
+                6,
+                Some((interfaces, 30.0, Some(false))),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                true,
+                6,
+                Some((columns, 30.0, Some(false))),
+            ),
+            (
+                0.0,
+                MetricForm::Conservative,
+                true,
+                6,
+                Some((interfaces, SUBCELL_DEPTH, Some(true))),
+            ),
+            (
+                0.12,
+                MetricForm::Conservative,
+                true,
+                6,
+                Some((interfaces, SUBCELL_DEPTH, Some(true))),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                true,
+                6,
+                Some((interfaces, SUBCELL_DEPTH, Some(true))),
+            ),
+            (
+                0.0,
+                MetricForm::Conservative,
+                true,
+                6,
+                Some((interfaces, SUBCELL_DEPTH, Some(false))),
+            ),
+            (
+                0.12,
+                MetricForm::Conservative,
+                true,
+                6,
+                Some((interfaces, SUBCELL_DEPTH, Some(false))),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                true,
+                6,
+                Some((interfaces, SUBCELL_DEPTH, Some(false))),
             ),
         ]
         .into_iter()
@@ -4169,12 +4450,19 @@ mod tests {
             let paired = pass.is_some();
             // The force's subcell depth: the pass's, or (no pass: the layers
             // on the subcells where a column is thin) the thin depth
-            let subcell_depth = pass.map_or(0.1, |(_, depth)| depth);
+            let subcell_depth = pass.map_or(0.1, |(_, depth, _)| depth);
+            // Whether the 2D kernel keeps its pairs on the lines without a
+            // shallow node, and whether the land is flooded then
+            let lines = pass.and_then(|(_, _, lines)| lines);
+            let shallow_lines = lines.is_some();
             let (mesh, ops, geom, bathymetry, sigma, mut state) =
                 cliff_basin_with(distort, 1.0, depth_mean, levels);
             let (nn, nl) = (ops.n_nodes, sigma.n_levels());
             let n = mesh.n_elements * nn * nl;
             let all = Blocks::All(mesh.n_elements);
+            if lines == Some(true) {
+                flood_the_land(&mut state, &bathymetry, nl);
+            }
             if paired {
                 // A free surface that is not level (continuous across the
                 // faces; the shallows are left alone), so that the two
@@ -4215,8 +4503,9 @@ mod tests {
             }
             fields.set_displacements(&state, &geom, &bathymetry, &sigma, 0.1, all);
             fields.shore_routes = shore_routes;
+            fields.shallow_lines = shallow_lines;
             let mut transport = match pass {
-                Some((pairing, depth)) => {
+                Some((pairing, depth, _)) => {
                     fields.shore = pairing;
                     pass_transports(
                         &state,
@@ -4228,6 +4517,7 @@ mod tests {
                         metric,
                         pairing,
                         depth,
+                        shallow_lines,
                     )
                 }
                 None => own_transports(&state, &mesh, &ops, &geom, &sigma, &bathymetry, metric),
@@ -4300,6 +4590,17 @@ mod tests {
                     ..fields.clone()
                 };
                 work_of(&force(subcell_depth, &direct))
+            });
+            // The control of the lines on the pairs: the force with every
+            // line's interfaces, against the pairs' water through the cuts
+            let on_interfaces = shallow_lines.then(|| {
+                let lines = count_deep_lines(&state, &bathymetry, &ops, subcell_depth);
+                assert!(lines >= 4, "test regime: {lines} lines on the pairs");
+                let interfaces = ReferenceFields {
+                    shallow_lines: false,
+                    ..fields.clone()
+                };
+                (lines, work_of(&force(subcell_depth, &interfaces)))
             });
 
             // The tracers at rest in the reference: their whole advection,
@@ -4461,7 +4762,7 @@ mod tests {
                 "distortion {distort}, {metric:?}, pass {pass:?}: the potential energy's rate \
                  {potential:.12e} against the force's work {work:.12e} (scale {scale:.2e})"
             );
-            if pass.is_some_and(|(_, depth)| depth > 1.0) {
+            if pass.is_some_and(|(_, depth, _)| depth > 1.0) {
                 assert!(
                     between > 0,
                     "test regime: no element on the subcells without a thin one"
@@ -4472,12 +4773,25 @@ mod tests {
                 println!("  with a thin column alone making a shore element: misses by {miss:.2e}");
                 assert!(miss > 1e-3, "the control holds the identity: {miss:.2e}");
             }
+            if let Some((lines, on_interfaces)) = on_interfaces {
+                let miss = (potential + on_interfaces).abs() / scale;
+                println!(
+                    "  {lines} lines on the pairs; with the interfaces' force along them: \
+                     misses by {miss:.2e}"
+                );
+                assert!(
+                    miss > 1e-4,
+                    "the lines' control holds the identity: {miss:.2e}"
+                );
+            }
             if let Some(direct) = direct {
                 let miss = (potential + direct).abs() / scale;
                 println!("  with the force's σ-pairs along the shore routes: misses by {miss:.2e}");
-                // (the interfaces carry the depth mean's flux alone)
+                // (the interfaces carry the depth mean's flux alone; with
+                // eight of the basin's lines on the pairs the sum's parts
+                // cancel to 3.4e-5 on the distorted elements)
                 assert!(
-                    !depth_mean || miss > 1e-4,
+                    !depth_mean || miss > 1e-5,
                     "the routes' control holds the identity: {miss:.2e}"
                 );
             }
@@ -4534,26 +4848,94 @@ mod tests {
         });
         // `paired`: the shore element's layers on their shares of the flux
         // of the 2D kernel's first-order subcells, and the bound with the
-        // interfaces' depths (`ShorePairing::InterfaceDepths`)
-        for (distort, metric, profile, sharp, paired) in [
-            (0.0, MetricForm::Conservative, thermocline(), true, false),
-            (0.12, MetricForm::Conservative, thermocline(), true, false),
-            (0.12, MetricForm::Averaged, thermocline(), true, false),
-            (0.12, MetricForm::Averaged, smooth, false, false),
-            (0.0, MetricForm::Conservative, thermocline(), true, true),
-            (0.12, MetricForm::Averaged, thermocline(), true, true),
+        // interfaces' depths (`ShorePairing::InterfaceDepths`). `lines`: its
+        // lines without a shallow node on that kernel's pairs besides
+        // (`ReferenceFields::shallow_lines`; `Some(flooded)`: beside the
+        // dry land, and with the land flooded, a shallow corner and no dry
+        // node)
+        for (distort, metric, profile, sharp, paired, lines) in [
+            (
+                0.0,
+                MetricForm::Conservative,
+                thermocline(),
+                true,
+                false,
+                None,
+            ),
+            (
+                0.12,
+                MetricForm::Conservative,
+                thermocline(),
+                true,
+                false,
+                None,
+            ),
+            (0.12, MetricForm::Averaged, thermocline(), true, false, None),
+            (0.12, MetricForm::Averaged, smooth, false, false, None),
+            (
+                0.0,
+                MetricForm::Conservative,
+                thermocline(),
+                true,
+                true,
+                None,
+            ),
+            (0.12, MetricForm::Averaged, thermocline(), true, true, None),
+            (
+                0.0,
+                MetricForm::Conservative,
+                thermocline(),
+                true,
+                true,
+                Some(true),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                thermocline(),
+                true,
+                true,
+                Some(true),
+            ),
+            (
+                0.0,
+                MetricForm::Conservative,
+                thermocline(),
+                true,
+                true,
+                Some(false),
+            ),
+            (
+                0.12,
+                MetricForm::Averaged,
+                thermocline(),
+                true,
+                true,
+                Some(false),
+            ),
         ] {
-            let (mesh, ops, geom, bathymetry, sigma, state) = cliff_basin(distort, 0.0);
+            let (mesh, ops, geom, bathymetry, sigma, mut state) = cliff_basin(distort, 0.0);
             let (nn, nl) = (ops.n_nodes, sigma.n_levels());
             let (ne, per_element) = (mesh.n_elements, nn * nl);
             let n = ne * per_element;
             let h_min = 1e-3;
+            let shallow_lines = lines.is_some();
+            if lines == Some(true) {
+                flood_the_land(&mut state, &bathymetry, nl);
+                state.u.fill(0.0);
+                state.v.fill(0.0);
+            }
+            if shallow_lines {
+                let on_pairs = count_deep_lines(&state, &bathymetry, &ops, SUBCELL_DEPTH);
+                assert!(on_pairs >= 4, "test regime: {on_pairs} lines on the pairs");
+            }
             let mut fields = ReferenceFields {
                 shore: if paired {
                     ShorePairing::InterfaceDepths { h_min }
                 } else {
                     ShorePairing::ColumnTransports
                 },
+                shallow_lines,
                 ..ReferenceFields::default()
             };
             fields.fill(
@@ -4567,7 +4949,8 @@ mod tests {
             );
             let depth =
                 |k: usize, i: usize| state.eta.data[k * nn + i] - bathymetry.data[k * nn + i];
-            let wet = |k: usize| (0..nn).all(|i| depth(k, i) >= 0.1);
+            // Off the subcells: the pairs move the layers
+            let wet = |k: usize| !on_subcells((0..nn).map(|i| depth(k, i)), SUBCELL_DEPTH);
             // m H_z of a layer
             let volume = |k: usize, i: usize, l: usize| {
                 geom.node_mass(k, i) * depth(k, i) * sigma.d_sigma()[l]
@@ -4674,6 +5057,7 @@ mod tests {
                         metric,
                         pairing,
                         SUBCELL_DEPTH,
+                        shallow_lines,
                     )
                 } else {
                     own_transports(&flow, &mesh, &ops, &geom, &sigma, &bathymetry, metric)
@@ -4795,8 +5179,8 @@ mod tests {
                         k * per_element * shore_columns..(k + 1) * per_element * shore_columns;
                     let frequency = largest(&shore[rows], shore_columns);
                     println!(
-                        "distortion {distort}, {metric:?}, paired {paired}, shore element {k}: \
-                         frequency {frequency:.4e} 1/s, bound {bound:.4e} ({:.2})",
+                        "distortion {distort}, {metric:?}, paired {paired}, lines {lines:?}, shore \
+                         element {k}: frequency {frequency:.4e} 1/s, bound {bound:.4e} ({:.2})",
                         bound / frequency
                     );
                     assert!(

@@ -2074,6 +2074,9 @@ pub struct Statics3D {
     /// Whether element `k`'s volume terms take the averaged metric
     /// (`MetricForm::Averaged` on an element that is not a parallelogram)
     pub(crate) averaged: DeviceBuffer<u32>,
+    /// The 2D kernel uses node zero's metric throughout a parallelogram,
+    /// independently of the 3D volume terms' metric form.
+    pub(crate) affine: DeviceBuffer<u32>,
     /// `J∇r`, `J∇s` of every node (`GeometricFactors2D::contravariant`)
     pub(crate) contra: DeviceBuffer<[f64; 4]>,
     pub(crate) jinv: DeviceBuffer<f64>,
@@ -2167,6 +2170,7 @@ impl Statics3D {
         // The pair kernels take the GLL lines' pairs alone
         check_tensor_product(ops);
         let mut averaged = Vec::with_capacity(n_el);
+        let mut affine = Vec::with_capacity(n_el);
         let mut contra = Vec::with_capacity(n_el * NN);
         let mut jinv = Vec::with_capacity(n_el * NN);
         let mut mass = Vec::with_capacity(n_el * NN);
@@ -2180,6 +2184,7 @@ impl Statics3D {
         let mut metric_line = [(0.0, 0.0); N1];
         let mut interfaces = [(0.0, 0.0); N1 + 1];
         for k in 0..n_el {
+            affine.push(u32::from(geom.element_is_affine(k)));
             averaged.push(u32::from(
                 metric == MetricForm::Averaged && !geom.element_is_affine(k),
             ));
@@ -2246,6 +2251,7 @@ impl Statics3D {
             n_levels: nl,
             bed: DeviceBuffer::from_host(stream, &bathymetry.data)?,
             averaged: DeviceBuffer::from_host(stream, &averaged)?,
+            affine: DeviceBuffer::from_host(stream, &affine)?,
             contra: DeviceBuffer::from_host(stream, &contra)?,
             jinv: DeviceBuffer::from_host(stream, &jinv)?,
             mass: DeviceBuffer::from_host(stream, &mass)?,

@@ -383,6 +383,33 @@ fn thacker_planar_oscillation_with_fully_wet_shore_elements() {
     assert!(speed < 1.0, "max |u| {speed:.2} m/s");
 }
 
+/// The same bowl and subcell depth with the bed-only subcells on the lines
+/// with a shallow node alone (`SubcellReconstruction::BedOnShallowLines`):
+/// in an element the shoreline crosses, the lines whose nodes all hold the
+/// subcell depth of water keep the flux differencing beside its dry nodes,
+/// and a line turns to the subcells as a node of it falls under that depth.
+/// No depth is negative or clipped and the mass holds (asserted in
+/// `thacker_one_period_with`).
+#[test]
+fn thacker_planar_oscillation_with_shallow_lines() {
+    let run = |n| {
+        thacker_one_period_with(
+            SWEFormulation2D::WetDry,
+            n,
+            SubcellReconstruction::BedOnShallowLines,
+            Some(0.02),
+        )
+    };
+    let (coarse, _) = run(32);
+    let (fine, speed) = run(64);
+    let rate = (coarse / fine).log2();
+    println!("shallow lines: L1 depth error {coarse:.3e} → {fine:.3e}, rate {rate:.2}");
+    assert!(coarse < 0.06, "32² L1 depth error {coarse:.3e}");
+    assert!(fine < 0.023, "64² L1 depth error {fine:.3e}");
+    assert!(rate > 1.3, "rate {rate:.2}");
+    assert!(speed < 1.0, "max |u| {speed:.2} m/s");
+}
+
 // ---------------------------------------------------------------------------
 // Lake at rest with a shoreline
 // ---------------------------------------------------------------------------

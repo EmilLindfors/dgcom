@@ -518,8 +518,7 @@ const REST_SPEED_BAR: f64 = 1e-12;
 /// steps).
 const VOLUME_BAR: f64 = 1e-12;
 
-fn lake_at_rest(gpu: &Arc<Gpu>, tally: &mut Tally) -> Result<(), Box<dyn Error>> {
-    let case = lake(36, 20);
+fn lake_at_rest(gpu: &Arc<Gpu>, tally: &mut Tally, case: Case) -> Result<(), Box<dyn Error>> {
     let t_end = 600.0;
     let shore = (0..case.mesh.n_elements)
         .filter(|&k| {
@@ -582,8 +581,18 @@ fn mass_and_positivity(gpu: &Arc<Gpu>, tally: &mut Tally) -> Result<(), Box<dyn 
          the shore), to 300 s"
     );
     let t_end = 300.0;
-    for (name, films) in [("shoreline", false), ("films and dry nodes", true)] {
+    for (name, films, lines) in [
+        ("shoreline", false, false),
+        ("films and dry nodes", true, false),
+        ("shallow lines", false, true),
+        ("shallow lines, films and dry nodes", true, true),
+    ] {
         let case = Case::beach(36, 20, 0.2, films);
+        let case = if lines {
+            case.with_shallow_lines(2.0)
+        } else {
+            case
+        };
         let before = volume(&case, &case.q);
         let run = run_2d(gpu, &case, &Device2D::default(), t_end)?;
         let change = (volume(&case, &run.state) - before) / before;
@@ -1187,7 +1196,10 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     println!("== The device's own judges (convergence, rest, conservation, positivity) ==");
     let mut tally = Tally::default();
     convergence(gpu, &mut tally)?;
-    lake_at_rest(gpu, &mut tally)?;
+    lake_at_rest(gpu, &mut tally, lake(36, 20))?;
+    // A threshold near the waterline puts deep lines beside dry nodes.
+    println!("  with shallow lines, subcell depth 0.1 m:");
+    lake_at_rest(gpu, &mut tally, lake(36, 20).with_shallow_lines(0.1))?;
     mass_and_positivity(gpu, &mut tally)?;
     rest_3d(
         gpu,
@@ -1253,5 +1265,26 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     let with_shore_flux = ", the scheme at equal heights with the first-order shore flux";
     tracers_3d(gpu, &mut tally, 0, SHORE_SCHEME, with_shore_flux)?;
     tracers_3d(gpu, &mut tally, 2, SHORE_SCHEME, with_shore_flux)?;
+    let lines = Terms {
+        shallow_lines: true,
+        ..EQUAL_HEIGHTS
+    };
+    rest_3d(
+        gpu,
+        &mut tally,
+        &beach_3d(),
+        "the wet/dry beach, shallow lines at equal heights",
+        lines,
+        false,
+    )?;
+    for levels in [0, 2] {
+        tracers_3d(
+            gpu,
+            &mut tally,
+            levels,
+            lines,
+            ", shallow lines at equal heights",
+        )?;
+    }
     tally.verdict("the device's judges")
 }
