@@ -346,9 +346,8 @@ impl CaseFile {
         physics = physics.with_first_order_shore_flux(d.first_order_shore_flux);
         if d.first_order_shore_flux {
             notes.push(
-                "3D shore elements: the first-order shore flux is on \
-                 ([three_d] first_order_shore_flux; the depth-mean flow of the subcell \
-                 elements is first order)"
+                "3D shore elements use the first-order shore flux with Froude-scaled \
+                 momentum damping ([three_d] first_order_shore_flux)"
                     .to_string(),
             );
         }

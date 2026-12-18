@@ -741,8 +741,11 @@ where
     /// A 2D model run on its own is not touched (its subcells reconstruct
     /// the state unless it is told otherwise). The price is the accuracy of
     /// the depth-mean flow in the subcell elements of a 3D run: first order
-    /// there, with the Riemann flux's dissipation on the nodes' own
-    /// differences.
+    /// there. The HLL mass flux damps the nodes' surface differences.
+    /// In fully wet elements the velocity jump over the common water
+    /// depth is damped at the current speed up to the gravity wave speed
+    /// ([`crate::solver::rhs::hydrostatic_hll_with`]). Element faces and
+    /// elements with dry nodes keep full HLL.
     ///
     /// Not covered by this switch alone: an interface to a thin column that
     /// holds water beside deep ones, which the scheme leaves without
@@ -902,8 +905,8 @@ where
     /// [`Self::with_tracer_limiter`]). The routes need a reference
     /// ([`Self::with_reference_profile`]). The six run on the GPU too
     /// (`gpu/`, since 2026-12-10); the shore elements' exchange
-    /// ([`Self::with_first_order_shore_flux`], which a bed with shores that
-    /// is not smoothed needs besides) runs on the CPU alone.
+    /// ([`Self::with_first_order_shore_flux`], also needed on an unsmoothed
+    /// bed with shores) runs on both backends.
     ///
     /// `false` takes the six back from a model whose pairs are routed and
     /// leaves any other as it is (its form and the other pieces, if they

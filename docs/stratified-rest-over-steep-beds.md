@@ -1070,10 +1070,12 @@ jump term switched off, so that nothing new damps the flow (0.9992), and
 comes back when step 5 is taken out as well (1.0886). In the kernel alone:
 about lake at rest with shorelines, the energy `½ Σ m (h|u|² + g δη²)` of a
 small departure changes by minus the Riemann fluxes' jump terms to seven
-digits with subcells that reconstruct the bed alone, and by 0.2 to 2.7 %
-less than that with the limited slopes (gate
-`test_bed_subcells_exchange_is_skew_about_rest`, P1 to P3, smooth and rough
-beds).
+digits with subcells that reconstruct the bed alone. The original control
+with limited slopes lost 0.2 to 2.7 % less energy. The test now includes
+fully wet subcell elements and uses the jump terms derived below. The
+limited slopes give a rate 0.13 to 3.0 % away from that sum
+(`test_bed_subcells_exchange_is_skew_about_rest`, P1 to P3, smooth and
+rough beds).
 
 **The cure** has three parts. The first two are behind
 `Hydrostatic3D::with_first_order_shore_flux` (off by default; the case
@@ -1091,15 +1093,16 @@ the third is the default's too.
    as before (gate
    `test_bed_subcells_keep_lake_at_rest_mass_and_flood_dry_nodes`), and the
    mass flux is an HLL flux of one pair of states, so its positivity is
-   that scheme's. About rest, with `Δ` the difference from `a` to `b`,
+   that scheme's. About rest, let `Δ` be the difference from `a` to `b`
+   and `χ = 1` if any node in the element is below `h_dry`, otherwise zero.
 
    ```text
        F̂ = ½ h* m·(u_a + u_b) − ½ |m| c Δη,                c = √(g h*),
-       w J ∂(D u)_a/∂t = Σ over the two interfaces of a:  −½ g h* Δη m  ±  ½ |m| c h* Δu,
+       w J ∂(D u)_a/∂t = Σ over the two interfaces of a:  −½ g h* Δη m ± χ ½ |m| c h* Δu,
    ```
 
-   each interface with its own `h*`, `m` and differences (`+` for the
-   interface towards `b`, `−` for the one before `a`). The first term is
+   Each interface has its own `h*`, `m` and differences (`+` towards
+   `b`, `−` on the interface before `a`). The pressure term is
    what the fluxes' pressure parts, the hydrostatic corrections
    `½g(h² − h*²)` and the subcell's bed term add up to. Within a subcell
    the free surface is the node's, so the bed term is `½g(h_R² − h_L²)` of
@@ -1113,11 +1116,35 @@ the third is the default's too.
    So the force on `D u` is the adjoint of the first part of the flux, and
 
    ```text
-       d/dt ½ Σ m (D |u|² + g δη²) = −Σ_interfaces w |m| ½ c (g Δη² + h* |Δu|²),
+       d/dt ½ Σ m (D |u|² + g δη²) = −Σ_interfaces w |m| ½ c (g Δη² + χ h* |Δu|²),
    ```
 
-   with the faces' and the walls' jump terms besides. A 2D model run on its
-   own keeps the limited slopes (`SubcellReconstruction::State`, the
+   with the faces' and the walls' jump terms besides.
+
+   **Momentum damping on a submerged shoal (2026-12-16).** Full HLL
+   diffused momentum at the gravity wave speed even on submerged
+   shoals where a standalone 2D run uses the DG volume term.
+   On a bed-only subcell interface in a fully wet element (`χ = 0`),
+   let `h_c` be the smaller of the two
+   hydrostatically reconstructed depths. The HLL jump now takes
+
+   ```text
+       Δ(hu) − (1 − θ) h_c Δu,     θ = min(1, max(|u_a|, |u_b|) / √(g h_c)).
+   ```
+
+   Both velocity components use the same factor. Where either side is
+   dry (`h_c ≤ h_min`) or the element has a dry node anywhere (`χ = 1`),
+   take `θ = 1`. The jump in depth keeps its full
+   momentum contribution at constant velocity. The HLL mass flux, its
+   pressure head and the one-sided fluxes all stay as before. On the
+   submerged shoal both `θ h_c Δu` and the momentum of the excess depth
+   are second order in a disturbance from rest. Their work drops out of the
+   quadratic energy balance above. Element faces keep their full jump
+   terms. The earlier measurements in this section used full HLL. The
+   [channel comparison](../notes/geometry-mesh.md#tidal-transport-across-a-shoal)
+   gives the results with the reduced damping and its limits.
+
+   A 2D model run on its own keeps the limited slopes (`SubcellReconstruction::State`, the
    default of `SWEPhysics2D`).
 2. **Step 5's force as that flux's adjoint.** The layers carry their shares
    `Δσ_l F̂` and the reference is advected by the tangent along the
@@ -1164,23 +1191,25 @@ displacement term in it), the pseudo-energy's rate from the subcell
 interfaces between two columns that are not thin is
 
 ```text
-    −Σ_interfaces w |m| ½ c [ ρ₀ g Δη (Δη + 𝒫/ρ₀)  +  ρ₀ h* |Δū|² ].
+    −Σ_interfaces w |m| ½ c ρ₀ [g Δη (Δη + 𝒫/ρ₀) + χ h* |Δū|²].
 ```
 
 *Proof.* The free surface's energy changes at `ρ₀ g Σ F̂ Δη` (each interface
 moves `w F̂` from `a` to `b`); the barotropic pressure's work on the flow is
-`−ρ₀ g Σ F̂_c Δη` with `F̂_c = ½ h* m·(ū_a + ū_b)`, by part 1, and the
-momentum's jump term takes `ρ₀ ½ c h* |Δū|²`. The layers' shares advect the
-reference by the tangent, so the available potential energy changes at
+`−ρ₀ g Σ F̂_c Δη` with `F̂_c = ½ h* m·(ū_a + ū_b)`, by part 1. The
+velocity jump removes `ρ₀ χ ½ c h* |Δū|²` per unit of `w |m|`.
+The layers' shares advect the reference by the tangent, so the
+available potential energy changes at
 `g Σ F̂ 𝒫` (part (vi) of the proof above, with the flux the layers carry),
-and the depth-mean force's work is `−g Σ F̂_c 𝒫` by part 2. What is left is
+and the depth-mean force's work is `−g Σ F̂_c 𝒫` by part 2. Besides the
+velocity term this leaves
 `(F̂ − F̂_c)(ρ₀ g Δη + g 𝒫)` per interface, with `F̂ − F̂_c = −½ |m| c Δη`. ∎
 
 So the central exchange cancels exactly (gate
 `the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly`,
 its `paired` cases: the potential energy's rate and the force's work agree
-to 1e-11 of their terms with the layers on shares of that flux). The
-velocity's jump term only removes energy. The free surface's does where
+to 1e-11 of their terms with the layers on shares of that flux).
+The surface jump removes energy where
 `Δη` and `Δη + 𝒫/ρ₀` have one sign. Where the anomaly's pressure difference
 opposes the free surface's and is the larger of the two, the dissipative
 mass flux moves the stratification against it and the term has the other
@@ -1235,7 +1264,7 @@ about rest is only piecewise linear where a limiter sits at its kink, so
 a Ritz pair can belong to one branch; whether that is the reason was not
 looked into.
 
-**The price.** In the subcell elements of a 3D run the depth-mean flow is
+**The price with full HLL (before 2026-12-16).** In the subcell elements of a 3D run the depth-mean flow is
 first order, and the Riemann flux's dissipation acts on the nodes' own
 differences of `η` and `ū` (a numerical viscosity of `½ c Δx` between two
 subcells). Those are the elements with a column thinner than twice the thin
@@ -1934,14 +1963,16 @@ within the two columns that give every cell its direct edge's volume. On
 that graph the three kernels are the pairs':
 
 ```text
-    tracers     q_l C̄(direct edge)  →  q_l Σ_h s_h C̄(hop h),   the climbs in the column's vertical volume
+    tracers     q_l C̄(direct edge)  →  q_l Σ_h s_h C*(hop h),   the climbs in the column's vertical volume
     force       𝒫 = Σ_l Δσ_l Σ_h s_h Δp(hop h)                  (its depth mean; the interface's head is 𝒫/ρ₀)
     reference   the tangent on each hop, over the height between its two cells; the climbs on Ω's edges
 ```
 
 (`transport_3d::shore_route_correction` after the level kernel,
 `baroclinic::subcell_mean_term` with the pairs' form, and the subcell
-branch of `add_reference_advection`.) The momentum and the turbulence's
+branch of `add_reference_advection`.) C* is the centred value with the
+end-cell exception below ("A shore route leaving the bed or surface").
+The momentum and the turbulence's
 w-cells keep the direct edges, as with the pairs; an interface with a thin
 column is piece 3's.
 
@@ -2358,6 +2389,44 @@ exchange's fronts at Fr 0.4811 and 0.4803 with both, T out of range by
 both, its loss per period 0.1317 % and 0.1334 %; the estuary's surface
 current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
 36 h 2.0e-11 and 1.2e-11 m/s.
+
+**A shore route leaving the bed or surface (2026-12-17).** For a hop
+carrying volume per time `Q > 0` from D to R, let `C*` be its tracer value.
+Subtract `C_D` times the water equation from the inventory equation. The
+hop's contribution to `V_D dC_D/dt` is `−Q (C* − C_D)`. With the centred
+value a cold donor cools faster as the receiver gets warmer, even when
+the inflows are all warmer than the donor. A smaller step retains this
+term. If the hop crosses levels it also changes the inventory of the
+donor's entire σ-layer, which its horizontal limiter must keep. At an end
+of the column there is no further layer on that side to reconstruct from.
+
+On a subcell interface **only for a hop out of an end cell into a
+different level**, `transport_3d::shore_hop_value` on both backends uses
+
+```text
+δ = C_R − C_D                       r = Cref_R − Cref_D
+m = minmod(δ, r)                    C* = C_D + m/2
+```
+
+Here `minmod` keeps the smaller magnitude with the common sign, or zero
+for opposite signs. Without a reference set `r = 0`. Use the actual hop
+ends, including the bracket indices. The reference part stays centred
+as in the vertical scheme and the rest travels at the donor value. The
+same flux leaves D and enters R. At fixed water flux the change from
+centred contributes `−Q δ (δ − m)/2 ≤ 0` to the rate of the sum of
+`V C²/2`. It vanishes for `C = a + b Cref`, `0 ≤ b ≤ 1`, preserving both
+uniform water and the reference exchange with the pressure force. No
+volume, climb, momentum flux or limiter bound changes.
+
+This limits one contribution. Other fluxes can still introduce extrema,
+and the step still needs a bound on the sum of outgoing hops. On a smooth
+slope at fixed vertical resolution a neighbouring level takes an
+`O(Δx)` share of a route. For a vertically uniform, horizontally linear
+tracer the difference in the route's flux is then `O(Δx²)`, checked by
+`a_shore_routes_flux_converges_quadratically_on_a_smooth_slope`. This
+test does not establish a global order on an unresolved cliff. The
+[Frøya replay and alternatives](../notes/geometry-mesh.md#tidal-transport-across-a-shoal)
+measure the effect under flow.
 
 **Where this stops.**
 

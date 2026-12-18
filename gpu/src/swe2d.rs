@@ -61,7 +61,8 @@ use dgcom::physics::builder::LINE_LOCAL_HEADROOM;
 use dgcom::physics::{PhysicsModule, PhysicsModuleInfo, SWEDeviceForm2D};
 use dgcom::solver::rhs::subcells::{subcell_slot, telescoped_interfaces};
 use dgcom::solver::rhs::{
-    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, reconstruct_subcell_bed,
+    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, hydrostatic_hll_with,
+    reconstruct_subcell_bed,
 };
 use dgcom::solver::{
     PositivityBound, SUBCELL_CAP_DEPTH_FACTOR, SWEFormulation2D, SWESide2D, SWESolution2D,
@@ -591,6 +592,7 @@ fn line_terms(
     h_min: f64,
     h_dry: f64,
     bed_only: bool,
+    low_froude: bool,
     (heads, headed): ([f64; N1 - 1], bool),
 ) -> ([[SWEState2D; LINE_TERMS]; N1], [f64; N1 - 1]) {
     let mut terms = [[SWEState2D::zero(); LINE_TERMS]; N1];
@@ -643,11 +645,15 @@ fn line_terms(
     #[unroll]
     for a in 0..N1 - 1 {
         let m = interfaces[a + 1];
-        let (f_a, f_b) = if headed {
-            hydrostatic_hll_headed(&faces[a].1, &faces[a + 1].0, heads[a], m, g, h_min)
-        } else {
-            hydrostatic_hll(&faces[a].1, &faces[a + 1].0, m, g, h_min)
-        };
+        let (f_a, f_b) = hydrostatic_hll_with(
+            &faces[a].1,
+            &faces[a + 1].0,
+            if headed { Some(heads[a]) } else { None },
+            low_froude,
+            m,
+            g,
+            h_min,
+        );
         mass[a] = f_a.h;
         terms[a][1] = -((1.0 / w[a]) * f_a);
         terms[a + 1][if a + 1 == N1 - 1 { 1 } else { 0 }] = (1.0 / w[a + 1]) * f_b;
@@ -1694,6 +1700,15 @@ pub mod kernels {
                 heads[a] = head[k * NSUB + subcell_slot(N1, direction, line, a)];
             }
         }
+        // Match the CPU's whole-element test, including dry nodes on
+        // other lines of this element.
+        let mut low_froude = bed_only != 0;
+        if low_froude {
+            #[unroll]
+            for a in 0..NN {
+                low_froude &= h[k * NN + a] >= h_dry;
+            }
+        }
         let (line_t, line_mass) = line_terms(
             &q,
             &metric,
@@ -1706,6 +1721,7 @@ pub mod kernels {
             h_min,
             h_dry,
             bed_only != 0,
+            low_froude,
             (heads, headed),
         );
         if !mass.is_empty() {

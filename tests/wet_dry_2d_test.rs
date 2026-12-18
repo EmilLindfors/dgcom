@@ -265,14 +265,15 @@ impl Thacker {
 /// field-scale default is 1 % of this laboratory case and dominates its
 /// error (7.4 % instead of 4.5 % for Standard at 20²).
 fn thacker_one_period(formulation: SWEFormulation2D, n: usize) -> (f64, f64) {
-    thacker_one_period_with(formulation, n, SubcellReconstruction::State)
+    thacker_one_period_with(formulation, n, SubcellReconstruction::State, None)
 }
 
-/// [`thacker_one_period`] with the wet/dry subcells' `reconstruction`.
+/// [`thacker_one_period`] with a choice of reconstruction and subcell depth.
 fn thacker_one_period_with(
     formulation: SWEFormulation2D,
     n: usize,
     reconstruction: SubcellReconstruction,
+    subcell_depth: Option<f64>,
 ) -> (f64, f64) {
     let case = Thacker::SWASHES;
     let period = 2.0 * PI / case.omega();
@@ -281,6 +282,7 @@ fn thacker_one_period_with(
         .wet_dry_over(formulation, 1e-5, |x, y| case.bed(x, y))
         .build();
     physics.subcell_reconstruction = reconstruction;
+    physics.subcell_depth = subcell_depth;
 
     let mut q = setup.fill(|x, y| case.exact(x, y, 0.0));
     let mass0 = setup.mass(&q);
@@ -348,12 +350,36 @@ fn thacker_planar_oscillation_converges_wet_dry() {
 #[test]
 fn thacker_planar_oscillation_with_bed_only_subcells() {
     let bed = SubcellReconstruction::Bed;
-    let (coarse, _) = thacker_one_period_with(SWEFormulation2D::WetDry, 16, bed);
-    let (fine, speed) = thacker_one_period_with(SWEFormulation2D::WetDry, 32, bed);
+    let (coarse, _) = thacker_one_period_with(SWEFormulation2D::WetDry, 16, bed, None);
+    let (fine, speed) = thacker_one_period_with(SWEFormulation2D::WetDry, 32, bed, None);
     let rate = (coarse / fine).log2();
     println!("bed-only subcells: L1 depth error {coarse:.3e} → {fine:.3e}, rate {rate:.2}");
     assert!(fine < 0.035, "L1 depth error {fine:.3e}");
     assert!(rate > 1.5, "rate {rate:.2}");
+    assert!(speed < 1.0, "max |u| {speed:.2} m/s");
+}
+
+/// Extend the subcells to a fifth of the bowl depth. As the shore moves,
+/// fully wet elements with reduced momentum damping become partially dry
+/// and switch back to full HLL, then flood again. With full HLL throughout
+/// (fd62207) the errors were 5.87% and 2.14% at 32² and 64², rate 1.46.
+#[test]
+fn thacker_planar_oscillation_with_fully_wet_shore_elements() {
+    let run = |n| {
+        thacker_one_period_with(
+            SWEFormulation2D::WetDry,
+            n,
+            SubcellReconstruction::Bed,
+            Some(0.02),
+        )
+    };
+    let (coarse, _) = run(32);
+    let (fine, speed) = run(64);
+    let rate = (coarse / fine).log2();
+    println!("wet shore elements: L1 depth error {coarse:.3e} → {fine:.3e}, rate {rate:.2}");
+    assert!(coarse < 0.06, "32² L1 depth error {coarse:.3e}");
+    assert!(fine < 0.023, "64² L1 depth error {fine:.3e}");
+    assert!(rate > 1.3, "rate {rate:.2}");
     assert!(speed < 1.0, "max |u| {speed:.2} m/s");
 }
 
