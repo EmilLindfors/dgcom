@@ -1716,7 +1716,7 @@ dgcom run output/froya_shoal_patch_final/case.toml --set "output.directory='../s
     --set three_d.shallow_lines=true --set "restart.changes=['compute.device','three_d.shallow_lines']"
 ```
 
-**Next.** (1) Give every cross-level hop of the shore routes the end cells' limit (`shore_hop_value`; the measurements above), with its gates: the device's `transport3d` fixtures and judges, the 8462 patch (it changes the runs without the lines too) and the channel's 2× mesh. (2) Port the lines to the SIMD batch and the device (the 2D kernel's line dispatch, the force's sums along a line, the bound's rows), then run the Frøya day against `output/froya_shoal_damping`. (3) Give the skerries a reference: the 2D model with the lines (Parked below) or a refined patch. Keep `slopes_3d` until these are done.
+**Next.** (1) Give every cross-level hop of the shore routes the end cells' limit (`shore_hop_value`; the measurements above), with its gates: the device's `transport3d` fixtures and judges, the 8462 patch (it changes the runs without the lines too) and the channel's 2× mesh. (2) Port the lines to the SIMD batch and the device (the 2D kernel's line dispatch, the force's sums along a line, the bound's rows), then run the Frøya day against `output/froya_shoal_damping`. (3) Give the skerries a reference: the 2D model with the lines (Parked below) or a refined patch. Keep `slopes_3d` until these are done. GitHub issue #323 has the whole list to the change of default (rest on the device, the Frøya day, the default itself); the switch's pull request is #324.
 
 ## Out of TODO.md (2026-11-15)
 
