@@ -362,8 +362,8 @@ pub enum SubcellReconstruction {
     /// The pairs' water is passed on as fluxes through the cuts between
     /// adjacent nodes, so a 3D model's layers move as on any subcell element
     /// ([`crate::physics::Hydrostatic3D::with_shallow_lines`], which gives
-    /// the stratification's force the adjoint of those fluxes). The scalar
-    /// kernel only.
+    /// the stratification's force the adjoint of those fluxes). Available
+    /// in the scalar CPU kernel and on the GPU.
     BedOnShallowLines,
 }
 

@@ -43,12 +43,12 @@ use dgcom::solver::rhs::PressureGradientForm;
 use dgcom::solver::rhs::baroclinic::{
     ElementReference, SlopingElement, has_residual, route_frequency_of, sloping_level_rate_of,
 };
-use dgcom::solver::rhs::subcells::subcell_slot;
+use dgcom::solver::rhs::subcells::{deep_lines, line_node, subcell_slot};
 use dgcom::solver::rhs::{viscous_dt, viscous_metric};
 use dgcom::time::SspScheme;
 use dgcom::types::ElementIndex;
 
-use crate::baroclinic::{Baroclinic3D, ReferenceFieldsDevice, pair_at};
+use crate::baroclinic::{Baroclinic3D, ReferenceFieldsDevice, line_metric_sum, pair_at};
 use crate::hooks::State3D;
 use crate::swe2d::{Gpu, N1, NN};
 use crate::three_d::{COLUMN_BLOCK, NSUB, Statics3D, launch};
@@ -90,6 +90,9 @@ pub struct DeviceElement<'a> {
     pub sub_metric: &'a [[f64; 2]],
     /// On the 2D kernel's subcells (`SlopingElement::on_subcells`)
     pub subcells: bool,
+    /// Lines of a shore element on the 2D pairs, and their metric form.
+    pub deep: u32,
+    pub affine: bool,
     /// Each side's share `h*/D` of its column's depth at every subcell
     /// interface (`k·NSUB + slot`; `Baroclinic3D::interface_shares` of this
     /// free surface: the first-order shore flux), or empty: one
@@ -101,6 +104,21 @@ impl SlopingElement for DeviceElement<'_> {
     #[inline(always)]
     fn on_subcells(&self) -> bool {
         self.subcells
+    }
+
+    #[inline(always)]
+    fn deep_lines(&self) -> u32 {
+        self.deep
+    }
+
+    #[inline(always)]
+    fn pair_through(&self, dir: usize, at: usize, a: usize, b: usize) -> (f64, f64) {
+        let i = line_node(N1, dir, at, a);
+        let j = line_node(N1, dir, at, b);
+        let (x, y) = line_metric_sum(self.k, dir, i, j, self.affine, self.contra);
+        // D_1d is the first r-line's D_r.
+        let through = self.weights[a] * self.dr[a * NN + b];
+        (through * 0.5 * x, through * 0.5 * y)
     }
 
     #[inline(always)]
@@ -212,6 +230,7 @@ pub mod kernels_bound {
         bed: &[f64],
         mass: &[f64],
         averaged: &[u32],
+        line_affine: &[u32],
         contra: &[[f64; 4]],
         jinv: &[f64],
         dr: &[f64],
@@ -259,6 +278,11 @@ pub mod kernels_bound {
             for i in 0..NN {
                 subcells |= eta[k * NN + i] - bed[k * NN + i] < shore;
             }
+            let deep = if subcells && !line_affine.is_empty() {
+                deep_lines(N1, |i| eta[k * NN + i] - bed[k * NN + i], subcell_depth)
+            } else {
+                0
+            };
             let element = DeviceElement {
                 k,
                 averaged: averaged[k] != 0,
@@ -272,6 +296,8 @@ pub mod kernels_bound {
                 weights,
                 sub_metric,
                 subcells,
+                deep,
+                affine: deep != 0 && line_affine[k] != 0,
                 // (`ReferenceFields::sloping_level_rate` takes them for a
                 // shore element alone; the others' are never read)
                 shares: sub_share,
@@ -729,6 +755,8 @@ pub mod kernels_bound {
                 weights,
                 sub_metric,
                 subcells: false,
+                deep: 0,
+                affine: false,
                 // (no subcell interface is read: none)
                 shares: &sub_metric[..0],
             };
@@ -823,6 +851,8 @@ pub mod kernels_bound {
                 weights,
                 sub_metric,
                 subcells: false,
+                deep: 0,
+                affine: false,
                 // (no subcell interface is read: none)
                 shares: &sub_metric[..0],
             };
@@ -1169,6 +1199,7 @@ impl Bound3D {
                 &t.bed,
                 &t.mass,
                 &t.averaged,
+                baroclinic.line_affine(t),
                 &t.contra,
                 &t.jinv,
                 &t.dr,

@@ -802,8 +802,8 @@ where
     /// The lines through a shallow node are as with the first-order shore
     /// flux alone.
     ///
-    /// The CPU's scalar kernel only: the SIMD batch hands the 2D elements
-    /// back to it under this switch, and a device refuses the model.
+    /// Runs on the GPU and on the CPU. The CPU's SIMD batch hands the
+    /// 2D elements back to the scalar kernel under this switch.
     ///
     /// `false` takes back what `true` set and keeps the first-order shore
     /// flux.

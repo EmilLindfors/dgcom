@@ -348,9 +348,8 @@ impl CaseFile {
             .with_shallow_lines(d.shallow_lines);
         if d.shallow_lines {
             notes.push(
-                "3D shore elements use the first-order shore flux on the lines with a \
-                 shallow node alone ([three_d] shallow_lines: an experiment, the scalar CPU \
-                 kernel)"
+                "3D shore elements use the first-order shore flux only on lines with a \
+                 shallow node ([three_d] shallow_lines, experimental)"
                     .to_string(),
             );
         } else if d.first_order_shore_flux {

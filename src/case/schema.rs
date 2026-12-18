@@ -1108,8 +1108,8 @@ pub struct ThreeDSection {
     /// the thin depth keep the barotropic pass's second-order volume term
     /// (beside a dry node too), and the stratification's force along them
     /// is the adjoint of the water they pass. Turns
-    /// `first_order_shore_flux` on. The CPU only: the 2D elements leave the
-    /// SIMD batch, and the GPU refuses the case.
+    /// `first_order_shore_flux` on. Runs on the GPU and on the CPU, where
+    /// the 2D elements leave the SIMD batch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shallow_lines: bool,
     /// The scheme at equal heights, for a bed that is not smoothed
