@@ -280,10 +280,10 @@ pub(crate) fn hll_flux_face_aligned<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> SWEState2D<T> {
-    hll_flux_face_aligned_headed(l, r, l.h.constant(0.0), false, g, h_min)
+    hll_flux_face_aligned_headed(l, r, None, l.h.none(), g, h_min)
 }
 
-/// [`hll_flux_face_aligned`] whose star region's mass flux, if `headed`,
+/// [`hll_flux_face_aligned`] whose star region's mass flux, given a head,
 /// dissipates the jump of the depths plus `head` (m, from left to right):
 /// the jump of a pressure the depths do not hold, as a head of water
 /// ([`crate::solver::rhs::MassFluxHead`]),
@@ -299,16 +299,22 @@ pub(crate) fn hll_flux_face_aligned<T: Lane>(
 /// are all the positivity of the depths asks of the flux (Einfeldt et al.
 /// 1991: no more leaves a side than its own depth times its outward wave
 /// speed), so the same step keeps the depths positive with a head, and a
-/// dry side gives none of what it does not have. The momentum fluxes and
-/// the one-sided fluxes of a supercritical face are unchanged. Not `headed`,
-/// `head` is not read and the flux is [`hll_flux_face_aligned`]'s to the
-/// bit.
+/// dry side gives none of what it does not have. The head leaves momentum
+/// and the one-sided fluxes of a supercritical face unchanged.
+///
+/// On fully wet bed-only elements (`low_froude`), split each momentum jump into
+/// `h_c Δu` over the depth common to both sides `h_c = min(h_l, h_r)`
+/// and the excess water's momentum. Scale only the former by
+/// `min(1, max(|u_l|, |u_r|) / √(g h_c))`. For equal depths this changes
+/// the leading viscosity on velocity from ½ c Δx to ½ |u| Δx. The depth
+/// jump still carries its momentum at the HLL rate, so a uniform velocity
+/// sees the original flux. Keep full HLL at a dry front.
 #[inline(always)]
 pub(crate) fn hll_flux_face_aligned_headed<T: Lane>(
     l: HllSide<T>,
     r: HllSide<T>,
-    head: T,
-    headed: bool,
+    head: Option<T>,
+    low_froude: T::Mask,
     g: f64,
     h_min: f64,
 ) -> SWEState2D<T> {
@@ -343,7 +349,7 @@ pub(crate) fn hll_flux_face_aligned_headed<T: Lane>(
     let inv_ds = h_l.constant(1.0) / (s_r - s_l);
     let s_lr = s_l * s_r;
     let star_h = inv_ds * (s_r * f_l.h - s_l * f_r.h + s_lr * (h_r - h_l));
-    let star_h = if headed {
+    let star_h = if let Some(head) = head {
         let from_left = inv_ds * (s_r * f_l.h - s_lr * h_l);
         let from_right = inv_ds * (s_lr * h_r - s_l * f_r.h);
         (star_h + inv_ds * (s_lr * head))
@@ -352,10 +358,23 @@ pub(crate) fn hll_flux_face_aligned_headed<T: Lane>(
     } else {
         star_h
     };
+    let (mut dhun, mut dhut) = (r.hun - l.hun, r.hut - l.hut);
+    if T::any(low_froude) {
+        let speed = (l.un * l.un + l.ut * l.ut)
+            .max(r.un * r.un + r.ut * r.ut)
+            .sqrt();
+        let common = h_l.min(h_r);
+        let wet = low_froude & common.greater_than(h_min_v);
+        let one = h_l.constant(1.0);
+        let c = T::select(wet, c_l.min(c_r), one);
+        let reduction = T::select(wet, (one - speed / c).max(zero) * common, zero);
+        dhun = dhun - reduction * (r.un - l.un);
+        dhut = dhut - reduction * (r.ut - l.ut);
+    }
     let star = SWEState2D {
         h: star_h,
-        hu: inv_ds * (s_r * f_l.hu - s_l * f_r.hu + s_lr * (r.hun - l.hun)),
-        hv: inv_ds * (s_r * f_l.hv - s_l * f_r.hv + s_lr * (r.hut - l.hut)),
+        hu: inv_ds * (s_r * f_l.hu - s_l * f_r.hu + s_lr * dhun),
+        hv: inv_ds * (s_r * f_l.hv - s_l * f_r.hv + s_lr * dhut),
     };
     let (from_l, from_r) = (s_l.at_least(zero), s_r.at_most(zero));
     let pick = |f_l: T, f_r: T, star: T| {
@@ -596,6 +615,46 @@ mod tests {
         assert!((flux.h - 6.0).abs() < TOL);
         assert!((flux.hu - 38.0).abs() < TOL);
         assert!((flux.hv - 6.0).abs() < TOL);
+    }
+
+    #[test]
+    fn low_froude_hll_only_reduces_the_common_velocity_jump() {
+        let side = |h, un, ut| HllSide {
+            h,
+            hun: h * un,
+            hut: h * ut,
+            un,
+            ut,
+        };
+        let flux = |a, b, head, low| hll_flux_face_aligned_headed(a, b, head, low, G, H_MIN);
+        // c = 10 m/s, speed = 1 m/s. A transverse shear and two
+        // approaching streams both keep a tenth of the HLL jump.
+        let l = side(10.0, 0.0, 1.0);
+        let r = side(10.0, 0.0, -1.0);
+        for head in [None, Some(0.25), Some(-20.0)] {
+            let full = flux(l, r, head, false);
+            let low = flux(l, r, head, true);
+            assert_eq!(low.h, full.h);
+            assert_eq!(low.hu, full.hu);
+            assert!((full.hv - 100.0).abs() < TOL);
+            assert!((low.hv - 10.0).abs() < TOL);
+        }
+        let normal = flux(side(10.0, 1.0, 0.0), side(10.0, -1.0, 0.0), None, true);
+        assert!((normal.hu - (500.0 + 10.0 + 10.0)).abs() < TOL);
+
+        // No change across a depth step at constant velocity, at a dry
+        // front, or when the speed exceeds the smaller wave speed.
+        for r in [
+            side(2.0, 0.0, 1.0),
+            side(0.0, 0.0, 0.0),
+            side(2.0, 0.0, 5.0),
+        ] {
+            for (a, b) in [(l, r), (r, l)] {
+                let full = flux(a, b, None, false);
+                let low = flux(a, b, None, true);
+                assert_eq!([low.h, low.hu, low.hv], [full.h, full.hu, full.hv]);
+            }
+        }
     }
 
     #[test]

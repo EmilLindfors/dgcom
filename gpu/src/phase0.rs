@@ -280,7 +280,13 @@ impl Case {
             builder = builder.with_implicit_friction(ManningFriction2D::new(G, n));
         }
         let mut physics = builder.build();
-        if let Formulation::WetDry { reconstruction, .. } = self.formulation {
+        if let Formulation::WetDry {
+            subcell_depth,
+            reconstruction,
+            ..
+        } = self.formulation
+        {
+            physics.subcell_depth = Some(subcell_depth);
             physics.subcell_reconstruction = reconstruction;
         }
         physics
@@ -460,6 +466,13 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     let bed = Case::beach(36, 20, 0.2, true).with_bed_subcells();
     run_case("films, jittered, the subcells' bed alone", &bed, gpu, 0)?;
     bed_mutant(&bed, &Case::beach(36, 20, 0.2, true), gpu)?;
+    // The 3D pass at a thin depth of 1 m also puts fully wet elements on
+    // subcells. Only those get the low-Froude momentum correction.
+    let mut shoal = bed;
+    if let Formulation::WetDry { subcell_depth, .. } = &mut shoal.formulation {
+        *subcell_depth = 2.0;
+    }
+    run_case("wet shoal and dry nodes, bed alone", &shoal, gpu, 0)?;
     run_case(
         "films, jittered, timing",
         &Case::beach(320, 300, 0.2, true),

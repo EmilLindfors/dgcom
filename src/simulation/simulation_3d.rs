@@ -1124,6 +1124,133 @@ mod tests {
         );
     }
 
+    /// A reversing uniform pressure gradient in a periodic channel. On a
+    /// flat bed it would drive 0.25 sin(ωt) m/s. No stratification, drag
+    /// or shear, so both models should carry the same tide. A Gaussian
+    /// shoal puts four of the twelve P2 elements on the 3D subcells.
+    /// Sample ∫hu dy on the western (x < 0) trace of x = 0, through the
+    /// crest, using the face GLL rule. Return RMS transport relative to
+    /// 2D and RMS error of the signed series relative to 2D's RMS.
+    fn shoal_transport(crest_depth: f64, period: f64) -> (f64, f64) {
+        struct Tide(f64);
+        impl SourceTerm2D for Tide {
+            fn evaluate(&self, ctx: &SourceContext2D) -> SWEState2D {
+                let acceleration = 0.25 * self.0 * (self.0 * ctx.time).cos();
+                SWEState2D::new(0.0, ctx.state.h * acceleration, 0.0)
+            }
+
+            fn name(&self) -> &'static str {
+                "tide"
+            }
+        }
+
+        let dx = 750.0;
+        let mesh = Arc::new(Mesh2D::channel_periodic_x(
+            -3.0 * dx,
+            3.0 * dx,
+            -dx,
+            dx,
+            6,
+            2,
+        ));
+        let ops = Arc::new(DGOperators2D::new(2));
+        let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
+        let bed = Arc::new(Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
+            -40.0 + (40.0 - crest_depth) * (-(x * x + y * y) / (0.55 * dx).powi(2)).exp()
+        }));
+        let swe = || {
+            PhysicsBuilder::swe_2d(
+                mesh.clone(),
+                ops.clone(),
+                geom.clone(),
+                ShallowWater2D::new(G),
+                Reflective2D::default(),
+            )
+            .with_bathymetry(bed.clone())
+            .with_formulation(SWEFormulation2D::WetDry)
+            .with_wet_dry_correction(true)
+            .with_source(Tide(std::f64::consts::TAU / period))
+            .build()
+        };
+        let physics = hydrostatic(&mesh, &ops, &geom, &bed, swe(), no_stress(), 0.0, 0.0)
+            .with_min_column_depth(1.0)
+            .with_first_order_shore_flux(true)
+            .with_equal_heights(true);
+        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+        let mut state = Solution3D::new(mesh.n_elements, ops.n_nodes, 3);
+        for (i, &b) in bed.data.iter().enumerate() {
+            q.data[SWE_VAR_H][i] = (-b).max(0.0);
+            state.eta.data[i] = b.max(0.0);
+        }
+        state.temp.fill(LinearEOS::default().t0);
+        state.salt.fill(LinearEOS::default().s0);
+        physics.update_density(&mut state);
+        let sim = Simulation::new(swe(), SSPRK3).with_cfl(0.5);
+        let mut sim3 = Simulation3D::new(physics, ModeSplitIntegrator::new()).with_dt_max(10.0);
+        let mut section = Vec::new();
+        for k in 0..mesh.n_elements {
+            let el = ElementIndex::new(k);
+            if mesh.reference_to_physical(el, 1.0, 0.0)[0].abs() < 1e-8 {
+                for (&w, &i) in ops.weights_1d.iter().zip(&ops.face_nodes[1]) {
+                    section.push((k * ops.n_nodes + i, 0.5 * dx * w));
+                }
+            }
+        }
+        assert_eq!(section.len(), 2 * ops.n_1d);
+        let mut reference = [0.0; 8];
+        let mut model = [0.0; 8];
+        let interval = period / reference.len() as f64;
+        for j in 0..reference.len() {
+            let t0 = j as f64 * interval;
+            let t = t0 + interval;
+            let result = sim.run(&mut q, t0, t);
+            assert!(result.success, "2D: {:?}", result.error);
+            let result = sim3.run(&mut state, t0, t);
+            assert!(result.success, "3D: {:?}", result.error);
+            for &(i, w) in &section {
+                reference[j] += w * q.data[SWE_VAR_HU][i];
+                model[j] += w * (state.eta.data[i] - bed.data[i]) * state.ubar.data[i];
+            }
+        }
+        let rms = |series: [f64; 8]| (series.iter().map(|q| q * q).sum::<f64>() / 8.0).sqrt();
+        let ratio = rms(model) / rms(reference);
+        let error = rms(std::array::from_fn(|i| model[i] - reference[i])) / rms(reference);
+        println!(
+            "crest {crest_depth} m, {period} s: 2D {reference:.1?}, 3D {model:.1?} m³/s, RMS ratio {ratio:.4}, relative error {error:.4}"
+        );
+        (ratio, error)
+    }
+
+    /// At 1.5 m the crest is between the thin depth and twice it, at
+    /// 0.5 m it is thin. With full HLL momentum damping the 1.5 m case
+    /// carried 71% of the 2D RMS and missed the signed series by 68%.
+    #[test]
+    fn tidal_transport_across_a_shoal() {
+        for depth in [0.5, 1.5] {
+            let (ratio, error) = shoal_transport(depth, 3600.0);
+            assert!(
+                (ratio - 1.0).abs() < 0.05,
+                "crest {depth} m: RMS ratio {ratio}"
+            );
+            assert!(error < 0.25, "crest {depth} m: relative error {error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "P1.3 diagnostic: slow tide and an exposed crest"]
+    fn probe_shoal_transport() {
+        for depth in [-1.0, 0.5, 1.5] {
+            let (ratio, error) = shoal_transport(depth, 44712.0);
+            // Full damping gave 0.11 at submerged crests. Reducing it
+            // everywhere gave 2.68 at the exposed crest. Catch both
+            // failures while the timing of the slow tide remains open.
+            assert!(
+                (0.4..1.2).contains(&ratio) && error < 1.0,
+                "crest {depth} m"
+            );
+        }
+    }
+
     /// TODO P4.1 gate: the wind stress reaches the depth mean. In a closed
     /// basin the steady surface slope is `∂η/∂x = τ/(ρ₀ g D)`. Starting from
     /// rest, the basin seiches about the setup, so η is averaged over whole

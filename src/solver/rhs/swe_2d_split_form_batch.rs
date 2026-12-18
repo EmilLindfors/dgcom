@@ -62,8 +62,8 @@ use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
     ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SubcellReconstruction,
-    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, hydrostatic_hll_headed, reconstruct_subcell,
-    reconstruct_subcell_bed,
+    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, hydrostatic_hll_headed, hydrostatic_hll_with,
+    reconstruct_subcell, reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -763,6 +763,14 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         let half = f64x8::<S>::splat(simd, 0.5);
         let nodes = data.nodes(g);
         let outer = self.gather_outer::<S, N1, NN>(simd, data, lanes);
+        let low_froude = if self.subcell_reconstruction == SubcellReconstruction::Bed {
+            let dry = f64x8::<S>::splat(simd, h_dry);
+            data.h
+                .iter()
+                .fold(zero.simd_ge(zero), |wet, h| wet & h.simd_ge(dry))
+        } else {
+            zero.simd_lt(zero)
+        };
         let [rh, rhu, rhv] = rhs;
 
         for line in 0..N1 {
@@ -864,17 +872,21 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                 for a in 0..N1 - 1 {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
+                    let head = self.config.mass_flux_head.map(|heads| {
+                        let slot = (direction * N1 + line) * (N1 - 1) + a;
+                        let head = lanes.map(|k| heads.subcell(k, slot));
+                        f64x8::<S>::from_slice(simd, &head)
+                    });
                     #[allow(unused_mut)]
-                    let (mut f_a, mut f_b) = match self.config.mass_flux_head {
-                        None => hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min),
-                        Some(heads) => {
-                            let slot = (direction * N1 + line) * (N1 - 1) + a;
-                            let head = lanes.map(|k| heads.subcell(k, slot));
-                            let head = f64x8::<S>::from_slice(simd, &head);
-                            let (q_a, q_b) = (&faces[a].1, &faces[a + 1].0);
-                            hydrostatic_hll_headed(q_a, q_b, head, (m.0, m.1), g, h_min)
-                        }
-                    };
+                    let (mut f_a, mut f_b) = hydrostatic_hll_with(
+                        &faces[a].1,
+                        &faces[a + 1].0,
+                        head,
+                        low_froude,
+                        (m.0, m.1),
+                        g,
+                        h_min,
+                    );
                     #[cfg(test)]
                     {
                         use super::probe;
@@ -882,11 +894,19 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         let (n_a, n_b) = (data.side(ia), data.side(ib));
                         let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
                         let m = (m.0, m.1);
-                        (f_a, f_b) =
-                            probe::node_velocities((f_a, f_b), (q_a, q_b), velocities, m, g, h_min);
+                        if self.subcell_reconstruction == SubcellReconstruction::State {
+                            (f_a, f_b) = probe::node_velocities(
+                                (f_a, f_b),
+                                (q_a, q_b),
+                                velocities,
+                                m,
+                                g,
+                                h_min,
+                            );
+                        }
                         let share = probe::share(&probe::SUBCELL_MOMENTUM_DISSIPATION);
                         probe::momentum_dissipation(
-                            share, q_a, q_b, m, g, h_min, &mut f_a, &mut f_b,
+                            share, low_froude, q_a, q_b, m, g, h_min, &mut f_a, &mut f_b,
                         );
                         let share = probe::share(&probe::SUBCELL_DISSIPATION);
                         f_a.h = probe::mass_flux(share, q_a, q_b, (m.0, m.1), h_min, f_a.h);

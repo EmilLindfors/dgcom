@@ -1098,7 +1098,8 @@ pub struct ThreeDSection {
     /// barotropic pass moves the water of its subcell elements (a column
     /// shallower than twice the thin depth) on subcells that are first
     /// order in the departure from rest, and the stratification's force
-    /// there is that flux's adjoint. The GPU runs it too.
+    /// there is that flux's adjoint. Where all nodes are wet, the local
+    /// Froude number limits velocity damping. The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_order_shore_flux: bool,
     /// The scheme at equal heights, for a bed that is not smoothed
