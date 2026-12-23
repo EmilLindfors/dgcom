@@ -86,6 +86,14 @@ $env:PATH = "$env:CUDA_PATH\bin\x64;$env:CUDA_PATH\bin;$env:LIBCLANG_PATH;$env:P
 
 ## Running
 
+On P2 meshes, `[three_d] shallow_lines = true` keeps flux differencing on
+each GLL line that reaches twice the thin depth at every node. It enables
+`first_order_shore_flux` on the other lines of shore elements. This is
+experimental and off by default. The [GPU checks](../notes/gpu.md#shallow-lines-on-the-device)
+cover the 2D update, transport through the cuts, stratified force and step
+bound. The [stratified channel tests](../notes/geometry-mesh.md#under-stratification-and-beside-dry-nodes)
+still show temperature excursions.
+
 In `gpu/` (on Windows the binary is `target\release\dgcom-gpu.exe`):
 
 ```bash

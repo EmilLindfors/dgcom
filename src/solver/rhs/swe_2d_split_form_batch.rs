@@ -83,13 +83,17 @@ thread_local! {
 }
 
 impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
-    /// Whether [`Self::chunk_rhs`] evaluates the elements: P1–P4.
+    /// Whether [`Self::chunk_rhs`] evaluates the elements: P1–P4, with every
+    /// line of a subcell element on the subcells (the lines that keep the
+    /// flux differencing, [`SubcellReconstruction::BedOnShallowLines`], are
+    /// the scalar kernel's).
     pub(in crate::solver::rhs) fn batches(&self) -> bool {
         #[cfg(test)]
         if UNBATCHED.with(std::cell::Cell::get) {
             return false;
         }
         (2..=5).contains(&self.ops.n_1d)
+            && self.subcell_reconstruction != SubcellReconstruction::BedOnShallowLines
     }
 
     /// Whether [`Self::chunk_rhs`] also evaluates the interior-face fluxes
@@ -859,6 +863,9 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                             reconstruct_subcell(stencil, at, ends, h_dry)
                         }
                         SubcellReconstruction::Bed => reconstruct_subcell_bed(stencil, at, ends),
+                        SubcellReconstruction::BedOnShallowLines => {
+                            unreachable!("the scalar kernel's (`Self::batches`)")
+                        }
                     };
                     let complete = left_present & right_present;
                     faces[a] = (

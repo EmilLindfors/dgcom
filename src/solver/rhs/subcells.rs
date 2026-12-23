@@ -103,24 +103,85 @@ pub fn line_metric(
     metric: &mut [(f64, f64)],
 ) -> bool {
     let n1 = ops.n_1d;
-    let element = geom.element_geometry(k);
-    if element.affine {
-        let (r, s) = element.metric.contravariant();
-        metric[..n1].fill(if dir == 0 { r } else { s });
-        return true;
-    }
     for (a, m) in metric[..n1].iter_mut().enumerate() {
-        let (r, s) = geom.contravariant(k, line_node(n1, dir, line, a));
-        *m = if dir == 0 { r } else { s };
+        *m = node_metric(geom, k, dir, line_node(n1, dir, line, a));
     }
-    false
+    geom.element_geometry(k).affine
 }
 
-/// The first interior node of the neighbour across `face` of element `k` on
-/// the GLL line through its face node `fi`, as `(element · n_nodes + node)`,
-/// and its distance from the face in `k`'s reference coordinate: the outer
-/// neighbour of the end subcell's reconstruction in the 2D wet/dry kernel.
-/// `None` at a boundary.
+/// The contravariant vector of direction `dir` at node `node` of element
+/// `k` ([`line_metric`]'s): the element's one on an affine element.
+#[inline]
+pub fn node_metric(geom: &GeometricFactors2D, k: usize, dir: usize, node: usize) -> (f64, f64) {
+    let element = geom.element_geometry(k);
+    let (r, s) = if element.affine {
+        element.metric.contravariant()
+    } else {
+        geom.contravariant(k, node)
+    };
+    if dir == 0 { r } else { s }
+}
+
+/// The lines of an element on the subcells that keep the flux differencing
+/// (`SubcellReconstruction::BedOnShallowLines`): bit `dir · n₁ + line` is set
+/// where every node of that line is at least `subcell_depth` deep. `depth(i)`
+/// is node `i`'s.
+///
+/// A shallow node puts its element on the subcells, but only the two lines
+/// through it need them, a dry node's as well: every node of the other
+/// lines holds the subcell depth of water, which the flux differencing does
+/// not empty. On those the 2D kernel keeps its volume term, and passes the
+/// pairs' water on through the cuts between them ([`add_pair_fluxes`]), so
+/// the layers of a 3D model still move through adjacent interfaces. The
+/// force and the step's bound of that model read the same lines here
+/// ([`crate::solver::rhs::baroclinic`]).
+pub fn deep_lines(n_1d: usize, depth: impl Fn(usize) -> f64, subcell_depth: f64) -> u32 {
+    debug_assert!(2 * n_1d <= u32::BITS as usize);
+    let mut lines = 0;
+    for dir in 0..2 {
+        for line in 0..n_1d {
+            if (0..n_1d).all(|a| depth(line_node(n_1d, dir, line, a)) >= subcell_depth) {
+                lines |= 1 << (dir * n_1d + line);
+            }
+        }
+    }
+    lines
+}
+
+/// Whether [`deep_lines`]' `lines` hold `line` along `dir`.
+#[inline]
+pub fn is_deep_line(lines: u32, n_1d: usize, dir: usize, line: usize) -> bool {
+    lines >> (dir * n_1d + line) & 1 == 1
+}
+
+/// The flux differencing of one GLL line as fluxes through its cuts: pair
+/// `(a, b)`, `a < b`, moves `2 w_a D_ab F#_ab` from `a` to `b`, and that
+/// water passes every cut from `a` through `b − 1`. Adds each pair's to the
+/// `n₁ − 1` cuts in `out`, with `pair(a, b)` the two-point flux `F#_ab` along
+/// the pair's mean metric.
+///
+/// By summation by parts (`w_a D_ab = −w_b D_ba` off the diagonal) the cuts'
+/// divergence `(out[a] − out[a − 1]) / w_a` is the flux differencing's
+/// `Σ_b 2 D_ab F#_ab` at every node, less the end nodes' own flux, which the
+/// surface term replaces.
+#[inline]
+pub fn add_pair_fluxes(
+    w: &[f64],
+    d1: &[f64],
+    mut pair: impl FnMut(usize, usize) -> f64,
+    out: &mut [f64],
+) {
+    let n1 = w.len();
+    for a in 0..n1 {
+        for b in a + 1..n1 {
+            let through = 2.0 * w[a] * d1[a * n1 + b] * pair(a, b);
+            for cut in &mut out[a..b] {
+                *cut += through;
+            }
+        }
+    }
+}
+
 /// Whether the 2D wet/dry kernel moves an element whose columns are
 /// `depths` deep on its GLL subcells: one of them shallower than its
 /// `subcell_depth` (`SWE2DRhsConfig::subcells`; `f64::NEG_INFINITY` for a
@@ -133,6 +194,11 @@ pub fn on_subcells(depths: impl IntoIterator<Item = f64>, subcell_depth: f64) ->
     depths.into_iter().any(|depth| depth < subcell_depth)
 }
 
+/// The first interior node of the neighbour across `face` of element `k` on
+/// the GLL line through its face node `fi`, as `(element · n_nodes + node)`,
+/// and its distance from the face in `k`'s reference coordinate: the outer
+/// neighbour of the end subcell's reconstruction in the 2D wet/dry kernel.
+/// `None` at a boundary.
 pub fn outer_neighbour(
     mesh: &Mesh2D,
     ops: &DGOperators2D,

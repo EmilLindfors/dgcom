@@ -1395,6 +1395,49 @@ this work does not cure:
   the measurement. The tangent's advection of the reference is what does
   it, in elements this work does not touch.
 
+#### The lines that keep the flux differencing (2026-12-18)
+
+One shallow node puts every GLL line of its element on the first-order
+subcells, though only the two lines through it need them. With
+`Hydrostatic3D::with_shallow_lines` (an experiment, off by default;
+`notes/geometry-mesh.md`, "Subcells on shallow lines") the 2D kernel keeps
+its flux differencing on the lines whose nodes all reach the subcell
+depth. Along such a line the pair of nodes `a < b` moves
+
+```text
+    2 w_a D_ab F#_ab,    F#_ab = ½ m_ab·(Q̄_a + Q̄_b),    m_ab = ½ (Ja_a + Ja_b)
+```
+
+from `a` to `b`, the mass part of the entropy-conserving two-point flux
+(Wintermeyer et al. 2017) with each column's own depth. By summation by
+parts that water passes every cut between adjacent nodes from `a` to
+`b − 1`, and the cuts' divergence is the flux differencing's at every node
+(Fisher & Carpenter 2013: the telescoped high-order flux). The layers take
+their shares `Δσ_l` of each cut's flux, as on any subcell element, and
+each cut advects the reference along its own tangent. So the reference's
+advection needs no new term, and the pair's water works against the sum
+of its cuts' mean pressure differences. With `𝒫_c = Σ_l Δσ_l Δp_l` of cut
+`c` and `S_a = Σ_{c<a} 𝒫_c`, the adjoint is, at node `a` and every level,
+
+```text
+    ∂p/∂x:   w Σ_{b≠a} w_a D_ab m_ab (S_b − S_a) / m_node
+```
+
+with `w` the line's quadrature weight: the split form's derivative of the
+line's cumulative mean pressure. There is no `h*/D` in it, because the pair
+flux is central in the columns' transports. At P1 it is step 5's central
+term. The lines through the shallow node keep the interfaces' form above.
+
+In the step's bound a cut's flux is `Σ_a Φ_c[a] Q̄_a`, with `Φ_c[a]` the
+signed sum of node `a`'s pairs across the cut, so each node of the line is
+a column of the cut's row where an interface has its two sides
+(`sloping_level_rate_of`). The gates are the exchange's identity (27 cases
+with such lines, to 1e-11 of the terms; with the interfaces' force along
+them it misses by 1.5e-2 to 2.8e-2) and the bound's (the shore element's
+frequency is a third of it). The lines are kept beside a dry node too:
+their nodes hold the subcell depth of water, and the 2D balance at rest is
+the subcells' own (`shallow_lines_balance_beside_a_dry_vertex`).
+
 ### The tangent's share (2026-11-29)
 
 Step 2 replaces the share `θ` of the reference's chord along an edge that
