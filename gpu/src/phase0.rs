@@ -14,8 +14,8 @@ use dgcom::mesh::{Bathymetry2D, BoundaryTag, ElementFace, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{PhysicsBuilder, PhysicsModule, SWEPhysics2D};
 use dgcom::solver::{
-    SWE2DRhsConfig, SWEFormulation2D, SWESolution2D, StandardLimiter2D, SubcellReconstruction,
-    WetDryConfig,
+    SHALLOW_LINE_DEPTH_FACTOR, SWE2DRhsConfig, SWEFormulation2D, SWESolution2D, StandardLimiter2D,
+    SubcellReconstruction, WetDryConfig,
 };
 use dgcom::source::{CoriolisSource2D, ManningFriction2D};
 use dgcom::time::Integrable;
@@ -225,7 +225,23 @@ impl Case {
         self
     }
 
-    /// Keep flux differencing on lines reaching `depth` at every node.
+    /// This case with the subcells of a 2D run by default: the state's, on
+    /// the lines with a shallow node (`StateOnShallowLines`).
+    pub fn with_default_subcells(mut self) -> Self {
+        if let Formulation::WetDry {
+            subcell_depth,
+            h_dry,
+            reconstruction,
+        } = &mut self.formulation
+        {
+            *subcell_depth = SHALLOW_LINE_DEPTH_FACTOR * *h_dry;
+            *reconstruction = SubcellReconstruction::default();
+        }
+        self
+    }
+
+    /// Bed-only subcells, and flux differencing on the lines that reach
+    /// `depth` at every node.
     pub fn with_shallow_lines(mut self, depth: f64) -> Self {
         if let Formulation::WetDry {
             subcell_depth,
@@ -391,17 +407,7 @@ fn run_case(
          field's largest: {}",
         case.affine_elements(),
         n_el * NN,
-        if matches!(
-            case.formulation,
-            Formulation::WetDry {
-                reconstruction: SubcellReconstruction::BedOnShallowLines,
-                ..
-            }
-        ) {
-            "scalar"
-        } else {
-            cpu_kernel()
-        },
+        cpu_kernel(),
         gate::verdict(label, holds(identical, n_el * NN, worst_rel))
     );
 
@@ -484,6 +490,19 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         0,
     )?;
     run_case("films, jittered", &Case::beach(36, 20, 0.2, true), gpu, 0)?;
+    let default = Case::beach(36, 20, 0.2, true).with_default_subcells();
+    run_case(
+        "films, jittered, a 2D run's shallow lines",
+        &default,
+        gpu,
+        0,
+    )?;
+    bed_mutant(
+        "a 2D run's subcells on every line of the shore elements",
+        &default,
+        &Case::beach(36, 20, 0.2, true),
+        gpu,
+    )?;
     // The subcells that reconstruct the bed alone (a 3D model's first-order
     // shore flux), and as a mutant the state's reconstruction against them
     let bed = Case::beach(36, 20, 0.2, true).with_bed_subcells();

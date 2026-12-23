@@ -136,17 +136,20 @@ pub struct SWE2DRhsConfig<'a, BC: SWEBoundaryCondition2D> {
     /// as tracer diffusion.
     pub viscosity: Option<&'a HorizontalViscosity2D>,
     /// Depth (m) below which a node counts as dry for
-    /// [`SWEFormulation2D::WetDry`]: elements with such a node use the subcell
-    /// finite-volume update, and the subcells do not reconstruct the surface
-    /// through it. Default 1 mm (`WetDryConfig::DEFAULT_H_DRY`).
+    /// [`SWEFormulation2D::WetDry`]: the subcells do not reconstruct the
+    /// surface through it. Default 1 mm (`WetDryConfig::DEFAULT_H_DRY`).
     pub h_dry: f64,
-    /// Depth (m) below which a node puts its element on the subcell update
-    /// (default: `h_dry`). A larger depth runs the subcells in wet elements
+    /// Depth (m) below which a node is shallow: it puts its element on the
+    /// subcell update, on every line or on the lines through shallow nodes
+    /// ([`Self::subcell_reconstruction`]). Default ([`Self::subcells`]):
+    /// `h_dry` in the first case,
+    /// [`SHALLOW_LINE_DEPTH_FACTOR`](super::SHALLOW_LINE_DEPTH_FACTOR) times
+    /// it in the second. A larger depth runs the subcells in wet elements
     /// too, e.g. to measure their accuracy on wet flow; which nodes are dry
     /// is still decided by `h_dry` alone.
     pub subcell_depth: Option<f64>,
-    /// `WetDry`: what the subcells reconstruct between the nodes (the state,
-    /// by default).
+    /// `WetDry`: what the subcells reconstruct between the nodes, and on
+    /// which lines (the state on the lines with a shallow node, by default).
     pub subcell_reconstruction: super::SubcellReconstruction,
     /// `WetDry`: the head of the mass flux at the interior faces and on the
     /// subcell interfaces, if any: a pressure the depths do not hold, whose
@@ -170,7 +173,7 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
             viscosity: None,
             h_dry: crate::solver::WetDryConfig::DEFAULT_H_DRY,
             subcell_depth: None,
-            subcell_reconstruction: super::SubcellReconstruction::State,
+            subcell_reconstruction: super::SubcellReconstruction::default(),
             mass_flux_head: None,
         }
     }
@@ -291,7 +294,7 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     }
 
     /// Run the `WetDry` subcell update in every element with a node shallower
-    /// than `depth` (default: `h_dry`; see [`Self::subcell_depth`]).
+    /// than `depth` (see [`Self::subcell_depth`] for the default).
     pub fn with_subcell_depth(mut self, depth: f64) -> Self {
         assert!(depth >= 0.0, "subcell depth must be non-negative");
         self.subcell_depth = Some(depth);
@@ -319,8 +322,14 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     /// on them, and the dry-node depth of their reconstruction; `None` for
     /// the other formulations.
     pub fn subcells(&self) -> Option<(f64, f64)> {
-        (self.formulation == SWEFormulation2D::WetDry)
-            .then(|| (self.subcell_depth.unwrap_or(self.h_dry), self.h_dry))
+        (self.formulation == SWEFormulation2D::WetDry).then(|| {
+            let default = if self.subcell_reconstruction.on_shallow_lines() {
+                super::SHALLOW_LINE_DEPTH_FACTOR * self.h_dry
+            } else {
+                self.h_dry
+            };
+            (self.subcell_depth.unwrap_or(default), self.h_dry)
+        })
     }
 }
 
@@ -2166,14 +2175,15 @@ fn element_dt(
 /// element's volume term: [`linear_cfl_swe_2d`], 1.5–2.5× the bound, for
 /// the flux-differencing term of fully wet elements, and
 /// [`linear_cfl_subcells_swe_2d`], 1.0–1.7× the bound, for the `WetDry`
-/// subcells of elements with a node shallower than `h_dry`. The positivity
+/// subcells of elements with a shallow node ([`SWE2DRhsConfig::subcells`]:
+/// 50 `h_dry` in a 2D run), on some of their lines or all. The positivity
 /// bound had kept every wet/dry run inside both, whatever CFL was asked for.
 ///
 /// An element switches to the subcells within a step once a stage takes a
-/// node below `h_dry`, and then runs them at the step chosen at its start.
+/// node below that depth, and then runs them at the step chosen at its start.
 /// So every element with a node at or below [`SUBCELL_CAP_DEPTH_FACTOR`]
-/// times `h_dry` (10 cm for the 1 mm default) takes the subcell cap: far more
-/// than a node falls in one step as the tide drains a shore (a fraction of a
+/// times `h_dry` (10 cm for the 1 mm default) takes the subcell cap: 5 cm
+/// more than the subcell depth, far more than a node falls in one step as the tide drains a shore (a fraction of a
 /// mm), and free, since such elements hardly ever set the step (on the
 /// Mausund coastline mesh the global step is unchanged, and the ideal local
 /// time stepping work rises by 0.1 %).
@@ -2201,8 +2211,8 @@ pub struct PositivityBound {
     /// [`SUBCELL_CAP_DEPTH_FACTOR`] times `h_dry`, from the subcells' limit in
     /// the same way.
     pub max_cfl_subcells: f64,
-    /// The `WetDry` subcell threshold: elements with a node shallower than
-    /// this run the subcells.
+    /// The dry depth. Elements with a node at or below
+    /// [`SUBCELL_CAP_DEPTH_FACTOR`] times it take the subcells' limit.
     pub h_dry: f64,
 }
 
@@ -2409,10 +2419,7 @@ mod tests {
         use super::super::swe_2d_viscosity::in_viscous_domain;
 
         let visc = config.viscosity.expect("viscosity");
-        let subcell_depth = match config.formulation {
-            SWEFormulation2D::WetDry => config.subcell_depth.unwrap_or(config.h_dry),
-            _ => 0.0,
-        };
+        let subcell_depth = config.subcells().map_or(0.0, |(depth, _)| depth);
         let in_water = |k: ElementIndex| in_viscous_domain(q, visc, subcell_depth, k);
         let n_nodes = ops.n_nodes;
         let total_nodes = mesh.n_elements * n_nodes;

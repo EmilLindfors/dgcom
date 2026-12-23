@@ -14,10 +14,6 @@ Direction (from the 2026-09-25 review, `notes/review-2026-09-25.md`): the salmon
 
 The nested gauge tracks the parent closely (P3.4). The farm current still needs an independent measurement. None of the three runs compared (the day run, `3d_thin`, `p45`) used the chart datum's offset or the farm soundings (2026-12-15): their beds are the raster's, tens of metres too shallow under Kattholmen and Olausskjæret.
 
-## The 2D model at islands (P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
-
-- [ ] **P1.2** Keep the DG volume term on the lines without a dry node in 2D runs too. Today one dry node puts a whole element on subcells, and past an unresolved island the 2D model carries 0.17 of the resolved tide; with the line rule of `SubcellReconstruction::BedOnShallowLines` (#324) it carries 0.90 (error 93 % → 27 %, a probe of 2026-12-23). It beats the lines below: every 2D run among skerries has the defect, and 2D on the same mesh is the yardstick of the 3D shore work. The rule with the state's limited slopes, the SIMD batch, Thacker and the subcell convergence gates (`notes/2d-numerics.md`, "The shear at the element faces").
-
 ## Pen scale (F.5) — [notes/farm.md](notes/farm.md)
 
 - [ ] **F.5** A measured current at the farm. The pen box nested in the Mausund box's 3D run (`cases/froya/kattholmen_pen_3d.toml` in `kattholmen_parent_3d.toml`, `docs/nesting-in-a-run.md`) follows its parent, and since 2026-12-02 both take the island's coast from Kartverket's lidar (`[bathymetry.raster.fine_land]`): the 50 m model's headland 120 m south-west of the frame was not the coast's, and without it the ebb splits around the farm, up to 1 m/s along the island's shore past the north-west pen and the main stream east of the farm (`notes/farm.md`, "The headland in the finer model"). The parent now puts 0.11 m/s at the farm's centre on the ebb (mean vector 0.04 towards 324°) and 0.33 at the pen (0.32 towards 20°), NorKyst's cell 0.3–0.49 towards 300°: a measured current (P3.1) says which, and the pen's figures stand on the shore branch until then.

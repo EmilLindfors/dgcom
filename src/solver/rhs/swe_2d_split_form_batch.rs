@@ -61,9 +61,8 @@
 use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
-    ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SubcellReconstruction,
-    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell,
-    reconstruct_subcell_bed,
+    ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SurfaceFlux, VOLUME_BATCH,
+    hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell, reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -83,17 +82,13 @@ thread_local! {
 }
 
 impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
-    /// Whether [`Self::chunk_rhs`] evaluates the elements: P1–P4, with every
-    /// line of a subcell element on the subcells (the lines that keep the
-    /// flux differencing, [`SubcellReconstruction::BedOnShallowLines`], are
-    /// the scalar kernel's).
+    /// Whether [`Self::chunk_rhs`] evaluates the elements: P1–P4.
     pub(in crate::solver::rhs) fn batches(&self) -> bool {
         #[cfg(test)]
         if UNBATCHED.with(std::cell::Cell::get) {
             return false;
         }
         (2..=5).contains(&self.ops.n_1d)
-            && self.subcell_reconstruction != SubcellReconstruction::BedOnShallowLines
     }
 
     /// Whether [`Self::chunk_rhs`] also evaluates the interior-face fluxes
@@ -559,6 +554,25 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         rhs: &mut [[f64x8<S>; NN]; 3],
     ) {
         debug_assert_eq!(N1 * N1, NN);
+        for line in 0..N1 {
+            for direction in 0..2 {
+                self.line::<S, N1, NN>(simd, data, direction, line, rhs, |_, _, _| {});
+            }
+        }
+    }
+
+    /// [`Self::line_volume`] on one line of a batch. `water(a, c, F#_h)`
+    /// takes the mass part of each pair's two-point flux, `a < c`.
+    #[inline(always)]
+    fn line<S: Simd, const N1: usize, const NN: usize>(
+        &self,
+        simd: S,
+        data: &Batch<S, NN>,
+        direction: usize,
+        line: usize,
+        rhs: &mut [[f64x8<S>; NN]; 3],
+        mut water: impl FnMut(usize, usize, f64x8<S>),
+    ) {
         let g = self.config.equation.g;
         let d1 = &self.ops.dr_1d_row_major;
         let zero = f64x8::<S>::splat(simd, 0.0);
@@ -566,54 +580,87 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         let g_v = f64x8::<S>::splat(simd, g);
         let nodes = data.nodes(g);
         let [rh, rhu, rhv] = rhs;
-
-        for line in 0..N1 {
-            for direction in 0..2 {
-                let idx = |a: usize| line_node(N1, direction, line, a);
-                let [mx, my] = &data.metric[direction];
-                for a in 0..N1 {
-                    let ia = idx(a);
-                    let (mxa, mya) = (mx[ia], my[ia]);
-                    let (fh, fu, fv) = nodes.flux(ia, ia, mxa, mya);
-                    let s = f64x8::<S>::splat(simd, 2.0 * d1[a * N1 + a]);
-                    let (mut ah, mut au, mut av) = (s * fh, s * fu, s * fv);
-                    for c in (a + 1)..N1 {
-                        let ic = idx(c);
-                        let m = (half * (mxa + mx[ic]), half * (mya + my[ic]));
-                        let (fh, fu, fv) = nodes.flux(ia, ic, m.0, m.1);
-                        let s = f64x8::<S>::splat(simd, 2.0 * d1[a * N1 + c]);
-                        ah += s * fh;
-                        au += s * fu;
-                        av += s * fv;
-                        let s = f64x8::<S>::splat(simd, 2.0 * d1[c * N1 + a]);
-                        rh[ic] -= s * fh;
-                        rhu[ic] -= s * fu;
-                        rhv[ic] -= s * fv;
-                    }
-
-                    if self.config.bathymetry.is_some() {
-                        let (mut db, mut db_x, mut db_y) = (zero, zero, zero);
-                        for c in 0..N1 {
-                            let ic = idx(c);
-                            let d_b = f64x8::<S>::splat(simd, d1[a * N1 + c]) * data.b[ic];
-                            db += d_b;
-                            db_x += d_b * mx[ic];
-                            db_y += d_b * my[ic];
-                        }
-                        let db_x = data.affine.select(db * mxa, half * (db * mxa + db_x));
-                        let db_y = data.affine.select(db * mya, half * (db * mya + db_y));
-                        let force = g_v * data.h[ia];
-                        // The scalar kernel adds SWEState2D::new(0.0, ..): −0 + 0 = +0
-                        ah += zero;
-                        au += force * db_x;
-                        av += force * db_y;
-                    }
-
-                    rh[ia] -= ah;
-                    rhu[ia] -= au;
-                    rhv[ia] -= av;
-                }
+        let idx = |a: usize| line_node(N1, direction, line, a);
+        let [mx, my] = &data.metric[direction];
+        for a in 0..N1 {
+            let ia = idx(a);
+            let (mxa, mya) = (mx[ia], my[ia]);
+            let (fh, fu, fv) = nodes.flux(ia, ia, mxa, mya);
+            let s = f64x8::<S>::splat(simd, 2.0 * d1[a * N1 + a]);
+            let (mut ah, mut au, mut av) = (s * fh, s * fu, s * fv);
+            for c in (a + 1)..N1 {
+                let ic = idx(c);
+                let m = (half * (mxa + mx[ic]), half * (mya + my[ic]));
+                let (fh, fu, fv) = nodes.flux(ia, ic, m.0, m.1);
+                water(a, c, fh);
+                let s = f64x8::<S>::splat(simd, 2.0 * d1[a * N1 + c]);
+                ah += s * fh;
+                au += s * fu;
+                av += s * fv;
+                let s = f64x8::<S>::splat(simd, 2.0 * d1[c * N1 + a]);
+                rh[ic] -= s * fh;
+                rhu[ic] -= s * fu;
+                rhv[ic] -= s * fv;
             }
+
+            if self.config.bathymetry.is_some() {
+                let (mut db, mut db_x, mut db_y) = (zero, zero, zero);
+                for c in 0..N1 {
+                    let ic = idx(c);
+                    let d_b = f64x8::<S>::splat(simd, d1[a * N1 + c]) * data.b[ic];
+                    db += d_b;
+                    db_x += d_b * mx[ic];
+                    db_y += d_b * my[ic];
+                }
+                let db_x = data.affine.select(db * mxa, half * (db * mxa + db_x));
+                let db_y = data.affine.select(db * mya, half * (db * mya + db_y));
+                let force = g_v * data.h[ia];
+                // The scalar kernel adds SWEState2D::new(0.0, ..): −0 + 0 = +0
+                ah += zero;
+                au += force * db_x;
+                av += force * db_y;
+            }
+
+            rh[ia] -= ah;
+            rhu[ia] -= au;
+            rhv[ia] -= av;
+        }
+    }
+
+    /// [`Self::deep_line`] on one line of a batch, with the line's interface
+    /// metrics `interfaces`, into `rhs` and the water through the line's
+    /// cuts into `mass`.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn deep_line_of_batch<S: Simd, const N1: usize, const NN: usize>(
+        &self,
+        simd: S,
+        data: &Batch<S, NN>,
+        direction: usize,
+        line: usize,
+        interfaces: &[(f64x8<S>, f64x8<S>); MAX_FACE_NODES + 1],
+        rhs: &mut [[f64x8<S>; NN]; 3],
+        mass: &mut [f64x8<S>],
+    ) {
+        let g = self.config.equation.g;
+        let w = &self.ops.weights_1d;
+        let d1 = &self.ops.dr_1d_row_major;
+        mass.fill(f64x8::<S>::splat(simd, 0.0));
+        self.line::<S, N1, NN>(simd, data, direction, line, rhs, |a, c, flux| {
+            // add_pair_fluxes
+            let through = f64x8::<S>::splat(simd, 2.0 * w[a] * d1[a * N1 + c]) * flux;
+            for cut in &mut mass[a..c] {
+                *cut += through;
+            }
+        });
+        let half_g = f64x8::<S>::splat(simd, 0.5 * g);
+        for (a, &w_a) in w.iter().enumerate().take(N1) {
+            let i = line_node(N1, direction, line, a);
+            let (l, r) = (interfaces[a], interfaces[a + 1]);
+            let c = half_g * data.h[i] * data.b[i] / f64x8::<S>::splat(simd, w_a);
+            let (u, v) = (rhs[1][i], rhs[2][i]);
+            rhs[1][i] = data.affine.select(u, u + c * (r.0 - l.0));
+            rhs[2][i] = data.affine.select(v, v + c * (r.1 - l.1));
         }
     }
 
@@ -744,7 +791,10 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
     /// [`Self::line_subcells`] over every line of a batch of subcell
     /// elements (`N1` nodes per line), lane by lane in the scalar order, into
     /// `rhs` (zero on entry) and the interface mass fluxes into `mass`
-    /// (`subcell_slot` order).
+    /// (`subcell_slot` order). On the shallow lines alone
+    /// ([`SubcellReconstruction::on_shallow_lines`]) a lane whose line has no
+    /// shallow node takes [`Self::deep_line`]'s update instead; a line is
+    /// evaluated in both ways only where the lanes differ.
     #[inline(always)]
     fn subcell_lines<S: Simd, const N1: usize, const NN: usize>(
         &self,
@@ -764,7 +814,7 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         let half = f64x8::<S>::splat(simd, 0.5);
         let nodes = data.nodes(g);
         let outer = self.gather_outer::<S, N1, NN>(simd, data, lanes);
-        let low_froude = if self.subcell_reconstruction == SubcellReconstruction::Bed {
+        let low_froude = if self.subcell_reconstruction.bed_alone() {
             let dry = f64x8::<S>::splat(simd, h_dry);
             data.h
                 .iter()
@@ -772,7 +822,11 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         } else {
             zero.simd_lt(zero)
         };
-        let [rh, rhu, rhv] = rhs;
+        // The depth from which every node of a line keeps it off the subcells
+        let line_depth = self
+            .subcells
+            .filter(|_| self.subcell_reconstruction.on_shallow_lines())
+            .map(|(depth, _)| f64x8::<S>::splat(simd, depth));
 
         for line in 0..N1 {
             // Line ends on faces 3/1 (r-lines) and 0/2 (s-lines); faces 2
@@ -811,6 +865,35 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     data.affine.select(metric[0].0, metric[N1 - 1].0),
                     data.affine.select(metric[0].1, metric[N1 - 1].1),
                 );
+
+                // The lanes whose line keeps the flux differencing
+                let first_slot = (direction * N1 + line) * (N1 - 1);
+                let mut on_pairs = None;
+                if let Some(depth) = line_depth {
+                    let deep = (0..N1).fold(zero.simd_ge(zero), |deep, a| {
+                        deep & data.h[idx(a)].simd_ge(depth)
+                    });
+                    if deep.any_true() {
+                        let mut pairs = *rhs;
+                        let mut cuts = [zero; MAX_FACE_NODES];
+                        self.deep_line_of_batch::<S, N1, NN>(
+                            simd,
+                            data,
+                            direction,
+                            line,
+                            &interfaces,
+                            &mut pairs,
+                            &mut cuts[..N1 - 1],
+                        );
+                        if deep.all_true() {
+                            *rhs = pairs;
+                            mass[first_slot..first_slot + N1 - 1].copy_from_slice(&cuts[..N1 - 1]);
+                            continue;
+                        }
+                        on_pairs = Some((deep, pairs, cuts));
+                    }
+                }
+                let [rh, rhu, rhv] = &mut *rhs;
 
                 // The end nodes' physical fluxes
                 let (first, last) = (idx(0), idx(N1 - 1));
@@ -855,14 +938,10 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         f64x8::<S>::splat(simd, x_right),
                     );
                     let (stencil, at) = ([left, q, right], [x_l, x_c, x_r]);
-                    let (face_l, face_r) = match self.subcell_reconstruction {
-                        SubcellReconstruction::State => {
-                            reconstruct_subcell(stencil, at, ends, h_dry)
-                        }
-                        SubcellReconstruction::Bed => reconstruct_subcell_bed(stencil, at, ends),
-                        SubcellReconstruction::BedOnShallowLines => {
-                            unreachable!("the scalar kernel's (`Self::batches`)")
-                        }
+                    let (face_l, face_r) = if self.subcell_reconstruction.bed_alone() {
+                        reconstruct_subcell_bed(stencil, at, ends)
+                    } else {
+                        reconstruct_subcell(stencil, at, ends, h_dry)
                     };
                     let complete = left_present & right_present;
                     faces[a] = (
@@ -877,7 +956,7 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
                     let head = self.config.mass_flux_head.map(|heads| {
-                        let slot = (direction * N1 + line) * (N1 - 1) + a;
+                        let slot = first_slot + a;
                         let head = lanes.map(|k| heads.subcell(k, slot));
                         f64x8::<S>::from_slice(simd, &head)
                     });
@@ -898,7 +977,7 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         let (n_a, n_b) = (data.side(ia), data.side(ib));
                         let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
                         let m = (m.0, m.1);
-                        if self.subcell_reconstruction == SubcellReconstruction::State {
+                        if !self.subcell_reconstruction.bed_alone() {
                             (f_a, f_b) = probe::node_velocities(
                                 (f_a, f_b),
                                 (q_a, q_b),
@@ -916,7 +995,7 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         f_a.h = probe::mass_flux(share, q_a, q_b, (m.0, m.1), h_min, f_a.h);
                         f_b.h = f_a.h;
                     }
-                    mass[(direction * N1 + line) * (N1 - 1) + a] = f_a.h;
+                    mass[first_slot + a] = f_a.h;
                     let s = f64x8::<S>::splat(simd, 1.0 / w[a]);
                     rh[ia] -= s * f_a.h;
                     rhu[ia] -= s * f_a.hu;
@@ -953,6 +1032,18 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     rh[ia] += zero;
                     rhu[ia] += force_x;
                     rhv[ia] += force_y;
+                }
+
+                if let Some((deep, pairs, cuts)) = on_pairs {
+                    for (rhs, pairs) in rhs.iter_mut().zip(&pairs) {
+                        for a in 0..N1 {
+                            let i = idx(a);
+                            rhs[i] = deep.select(pairs[i], rhs[i]);
+                        }
+                    }
+                    for (mass, cut) in mass[first_slot..].iter_mut().zip(&cuts[..N1 - 1]) {
+                        *mass = deep.select(*cut, *mass);
+                    }
                 }
             }
         }

@@ -149,7 +149,54 @@ The transport gains everywhere; the speed over the shoals themselves hardly does
 
   On #324's lines the subcells' flux no longer matters, so it was taken out again. #322's rule for elements with a dry node was set against 2D on the same mesh, which is itself 93 % off at the island (next).
 
-**The 2D model past an island (open, `TODO.md` P1.2).** In the same channel the plain 2D model carries 0.17 of the resolved tide past the island: one dry node puts all six GLL lines of a P2 element on subcells. With #324's rule in 2D (only the lines with a dry node, `SubcellReconstruction::BedOnShallowLines` at the default subcell depth) it carries 0.90, its error 93 % → 27 %. In the sea of islands over 12.42 h the RMS transport goes from 0.068 to 0.094 m/s, 0.102 with HLLC at the faces, for 0.103 at half the mesh size.
+**The 2D model past an island.** In the same channel the plain 2D model carried 0.17 of the resolved tide past the island: one dry node put all six GLL lines of a P2 element on subcells. Done the same day, next section.
+
+### Flux differencing beside dry nodes (done 2026-12-23; P1.2)
+
+#324's rule in 2D, and the default there: `SubcellReconstruction::StateOnShallowLines`. In an element with a shallow node, the GLL lines through a shallow node take the subcell finite volumes (with the state's limited slopes, as before) and every other line keeps the split form's flux differencing. Every 2D run with wetting and drying changes. The 3D model keeps its own default (`State` on every line, or `with_shallow_lines`): its layer forces are matched to those.
+
+**How deep is shallow.** One threshold decides both which elements have subcells and which of their lines: `SHALLOW_LINE_DEPTH_FACTOR` = 50 dry depths, 5 cm by default (`SWE2DRhsConfig::subcells`; `subcell_depth` overrides it). At the dry depth itself, films of millimetres sit on lines with deep water and run away. A rough coast that floods and dries (12 × 6 km closed basin, a random bed of 15 m mean depth, 40–50 % of the elements with a shore, rocked ±1.5 m every 3 h for 6 h, Manning 0.025, P2 at 750 m, dry depth 1 mm; `a_drying_coast_keeps_its_films_slow`):
+
+| lines on subcells | largest speed, > 0.5 m of water | in films |
+|---|---:|---:|
+| all (before) | 1.83 m/s | – |
+| with a node under 5 cm (now) | 1.86 | 0.59 |
+| with a node under 1 mm | 9.8 | 20 (the cap) |
+
+5, 10 and 50 cm give the same speeds over six coasts. Per coast, before → now: 1.83 → 1.86, 1.75 → 2.16, 1.17 → 1.99, 2.64 → 2.95, 0.93 → 0.90, 3.62 → 3.46: no spikes, but on three of the six the largest speed rises. On a seventh, 1.60 → 1.53 at 750 m where 188 m elements give 2.0–2.5. No negative depth and no clip anywhere, mass to 1e-14. The factor is half `SUBCELL_CAP_DEPTH_FACTOR`, so the step already allows for subcells before a node gets there; elements with both kinds of line are stable at the tabulated subcell limits (P1–P4, squares to 10:1, `lines_of_both_kinds_are_stable_at_the_subcell_limit`).
+
+**What it gains.**
+
+| | subcells on every line | on the shallow lines |
+|---|---:|---:|
+| channel past a 1 m island, 1 h tide, error against the mesh refined 3× | 45 % | **2.1 %** |
+| ... 12.42 h tide, against 8× | 92 % | **33 %** |
+| sea of islands with friction, 750 m, transport / speed over the islands, m/s (resolved 0.123 / 0.170) | 0.096 / 0.091 | **0.112 / 0.136** |
+| ... 375 m | 0.114 / 0.136 | **0.123 / 0.173** |
+| ... 750 m, tops under the surface | 0.120 / 0.149 | the same |
+| transport of a rough coast, error against 188 m elements: 750 m | 26–28 % | **14–17 %** |
+| ... 375 m | 16–19 % | **5–9 %** |
+| Thacker P2, L1 of the depth, 16² / 32² | 5.7 / 1.7 % | 5.2 / 1.8 % |
+
+At 750 m the sea of islands does as well as 375 m elements did before, and at 375 m it is resolved. (The rough coast's two figures are against the 188 m run of either scheme, which differ by 3.5 %; dry depth 1 cm.)
+
+**Where it does not gain.** The channel's 12.42 h tide has no friction, and refined 2× and 3× the lines are further off than the whole elements were. Error against 8× (the lines' run):
+
+| refined | every line | shallow lines |
+|---|---:|---:|
+| 1× | 92 % | 33 % |
+| 2× | 23 % | 27 % |
+| 3× | 12 % | 27 % |
+| 4× | 6.0 % | 6.3 % |
+| 6× | 4.8 % | 6.1 % |
+
+Both go to the same answer. At 2× and 3× the error comes late in the tide (RMS transport 1.01 and 1.08 of the answer's, 0.80 and 0.90 before); over the first half the two are alike (7.7 and 5.7 % at 3×). With friction (the sea of islands, the rough coasts) nothing like it shows, but no real coast has been run: the first scored 2D run of Frøya says whether it matters.
+
+**In the code.** The SIMD batch evaluates both kinds of line and selects per lane, bit for bit the scalar kernel (`test_batched_kernels_are_bit_for_bit`), so #324's 3D switch no longer drops to the scalar kernel. Rest with a dry vertex on distorted quads, P1–P4: `shallow_lines_balance_beside_a_dry_vertex`. The GPU's kernels took the rule already (`subcell_terms`' `line_depth`); its wiring and gates are edited and not compiled (`notes/gpu.md`).
+
+**What comes with it.** Horizontal viscosity stops at the subcell depth, so a 2D run with `ν > 0` now leaves out the elements with a node under 5 cm, where it left out those under 1 mm. That should cover the 1.2 cm film node of Kattholmen that ran at the 20 m/s cap at ν = 10 (`TODO.md` P1.2, films on land); not rerun.
+
+**What it costs.** The batched RHS on 9,216 elements of which 46 % have a shallow node (one thread, release, two runs): P2 683 → 759 and 632 → 662 ns an element, P3 1,081 → 1,223 and 1,001 → 1,131; four threads P2 212 → 231, P3 290 → 309. A batch whose lanes differ on a line evaluates that line both ways.
 
 ### Mixed polynomial order (#231): the measurement says no (2026-11-12)
 
@@ -215,7 +262,8 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.1** Specialise hot paths through the kernel split: a `const N` kernel for fixed-size products; skip `reference_to_physical` + `SourceContext2D` for sources that need neither (P2.2).
 - **P1.2** `EntropyStable`'s Lax–Friedrichs dissipation (`flux::entropy_stable_dissipation_2d`) damps the shear at `|uₙ| + √(gh)`, as HLL did at the faces of `WetDry` (2026-12-23, "The shear at the element faces"). `u_t D_h − ½ |F_h| Δu_t` for its tangential part would carry it with the water and stay entropy stable. No run takes this formulation where it wets and dries, so nothing measured waits on it.
 - **P1.2** The normal velocity's jump at the faces: HLL's damping of it costs a further 8–10 % of the transport on the shoal fixture, but P3's order needs some of it (2026-12-23, same section). A damping scaled by how well the element resolves the jump, not by the Froude number alone, is untried.
-- **P1.2** Lower priority: convex DG/FV blending (Hennemann–Gassner) so one node below `h_dry` doesn't switch a whole element to subcells.
+- **P1.2** Lower priority: convex DG/FV blending (Hennemann–Gassner) so one shallow node doesn't switch a whole line to subcells (a whole element until 2026-12-23, "Flux differencing beside dry nodes").
+- **P1.2** The late error of the transport past the frictionless island with the shallow lines at 2× and 3× refinement (27 % off for the whole elements' 12–23 %, 2026-12-23, "Flux differencing beside dry nodes"): where the two schemes part, from the second half of the 12.42 h tide on (`shoal_tide(-1.0, 44712.0, 2, None)`, `State` for the other).
 
 ### Dropped
 

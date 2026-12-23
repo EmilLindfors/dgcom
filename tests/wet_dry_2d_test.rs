@@ -265,7 +265,7 @@ impl Thacker {
 /// field-scale default is 1 % of this laboratory case and dominates its
 /// error (7.4 % instead of 4.5 % for Standard at 20²).
 fn thacker_one_period(formulation: SWEFormulation2D, n: usize) -> (f64, f64) {
-    thacker_one_period_with(formulation, n, SubcellReconstruction::State, None)
+    thacker_one_period_with(formulation, n, SubcellReconstruction::default(), None)
 }
 
 /// [`thacker_one_period`] with a choice of reconstruction and subcell depth.
@@ -330,9 +330,9 @@ fn thacker_planar_oscillation_converges_standard() {
 
 #[test]
 fn thacker_planar_oscillation_converges_wet_dry() {
-    // Measured: 5.5 % / 1.7 % at 16² / 32² (rate 1.7), and 4.4 % / 1.2 %
-    // at 20² / 40². Every element the moving shoreline crosses uses subcell
-    // finite volumes; with first-order subcells (no reconstruction) this was
+    // Measured: 5.2 % / 1.8 % at 16² / 32² (rate 1.55); with the subcells on
+    // every line of an element the shoreline crosses 5.7 % / 1.7 %, and
+    // 4.4 % / 1.2 % at 20² / 40². With first-order subcells (no reconstruction) this was
     // 22.6 % / 7.3 %, about 3× Standard. Max |u| where h > 1 cm: 0.87 m/s at 32².
     check_thacker(SWEFormulation2D::WetDry, 0.02);
 }

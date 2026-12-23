@@ -40,9 +40,8 @@ pub struct SWEDeviceForm2D<'a> {
     /// `WetDry`'s subcell depth and dry-node depth
     /// (`SWE2DRhsConfig::subcells`)
     pub subcells: Option<(f64, f64)>,
-    /// What `WetDry`'s subcells reconstruct between the nodes
-    /// (`SWE2DRhsConfig::subcell_reconstruction`): the state, or the bed
-    /// alone (a 3D model's first-order shore flux)
+    /// What `WetDry`'s subcells reconstruct between the nodes, and on which
+    /// lines (`SWE2DRhsConfig::subcell_reconstruction`)
     pub subcell_reconstruction: SubcellReconstruction,
     /// The wet/dry correction after every stage, the thin-layer relaxation
     /// and the positivity-bounded step (the positivity limiter of a wet/dry

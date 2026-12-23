@@ -1600,7 +1600,8 @@ pub mod kernels {
     /// the barotropic pass of the 3D model sums them); the interfaces' mass
     /// fluxes with their `head` (`MassFluxHead::subcell`, `k·NSUB + slot`;
     /// empty: none); with `bed_only` the subcells reconstruct the bed alone
-    /// (`SubcellReconstruction::Bed`). With `BedOnShallowLines`, a line
+    /// (`SubcellReconstruction::Bed`). On the shallow lines alone
+    /// (`SubcellReconstruction::on_shallow_lines`, a 2D run's default) a line
     /// whose nodes all reach `line_depth` writes only the pairs' water
     /// through its cuts. `element_rhs_subcells` computes its volume term
     /// directly. Otherwise `line_depth` is infinite.
@@ -4039,9 +4040,9 @@ impl<'a> GpuSWE2D<'a> {
                 reconstruction,
             } => (true, subcell_depth, h_dry, reconstruction),
         };
-        let bed_only = reconstruction != SubcellReconstruction::State;
+        let bed_only = reconstruction.bed_alone();
         // +∞ disables flux differencing within subcell elements.
-        let line_depth = if reconstruction == SubcellReconstruction::BedOnShallowLines {
+        let line_depth = if reconstruction.on_shallow_lines() {
             subcell_depth
         } else {
             f64::INFINITY

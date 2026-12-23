@@ -99,8 +99,8 @@ use crate::solver::rhs::{
 use crate::solver::state::SWE_VAR_H;
 use crate::solver::state::Solution3D;
 use crate::solver::{
-    TracerLimiter3DConfig, TracerLimiter3DStats, TracerLimiterType3D, TracerReferenceProfile,
-    apply_tracer_limiters_3d,
+    SubcellReconstruction, TracerLimiter3DConfig, TracerLimiter3DStats, TracerLimiterType3D,
+    TracerReferenceProfile, apply_tracer_limiters_3d,
 };
 use crate::source::{CageDrag2D, CageNode, CoriolisSource2D, RiverSources};
 use crate::time::multirate::RhsStencil;
@@ -643,9 +643,14 @@ where
         g: f64,
         rho0: f64,
     ) -> Self {
-        // The 2D wet/dry kernel's subcells where the layers take them
+        // The 2D wet/dry kernel's subcells where the layers take them, and on
+        // every line of a shore element: the stratification's force has the
+        // lines without a shallow node only in `with_shallow_lines`' form
         swe_physics.subcell_depth =
             Some(Self::SUBCELL_DEPTH_RATIO * Self::DEFAULT_MIN_COLUMN_DEPTH);
+        if swe_physics.subcell_reconstruction == SubcellReconstruction::StateOnShallowLines {
+            swe_physics.subcell_reconstruction = SubcellReconstruction::State;
+        }
         let transport_scratch = Mutex::new(
             LayerTransport::new(mesh.n_elements, &ops, sigma.n_levels())
                 .with_metric(MetricForm::of(swe_physics.formulation)),
@@ -760,7 +765,6 @@ where
     /// too) and leaves a model it was never on in as it is (its 2D module's
     /// reconstruction included).
     pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
-        use crate::solver::SubcellReconstruction;
         if on {
             let h_min = self.swe_physics.equation.h_min.meters();
             if !self.shallow_lines() {
@@ -804,13 +808,11 @@ where
     /// The lines through a shallow node are as with the first-order shore
     /// flux alone.
     ///
-    /// Runs on the GPU and on the CPU. The CPU's SIMD batch hands the
-    /// 2D elements back to the scalar kernel under this switch.
+    /// Runs on the GPU and on the CPU.
     ///
     /// `false` takes back what `true` set and keeps the first-order shore
     /// flux.
     pub fn with_shallow_lines(mut self, on: bool) -> Self {
-        use crate::solver::SubcellReconstruction;
         if on {
             self = self.with_first_order_shore_flux(true);
             self.swe_physics.subcell_reconstruction = SubcellReconstruction::BedOnShallowLines;
@@ -822,7 +824,6 @@ where
 
     /// Whether [`Self::with_shallow_lines`] is on.
     pub fn shallow_lines(&self) -> bool {
-        use crate::solver::SubcellReconstruction;
         self.swe_physics.subcell_reconstruction == SubcellReconstruction::BedOnShallowLines
     }
 

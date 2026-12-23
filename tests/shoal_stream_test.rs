@@ -238,6 +238,98 @@ fn stream(
     mean.stream
 }
 
+/// The largest speed (m/s) in more than 0.5 m of water, and in the films
+/// over the dry depth, of a coast whose skerries flood and fall dry: a
+/// closed basin of 12 × 6 km on 128 P2 elements, 15 m deep on average over a
+/// random bed (its power falls as `k^−3.2` to 1 km waves), rocked by a slope
+/// that moves the water at its ends by ±1.5 m every 3 h, for 6 h.
+/// `subcell_depth` as [`stream`]'s.
+fn drying_coast(subcell_depth: Option<f64>) -> (f64, f64) {
+    use dgcom::source::SourceContext2D;
+    use std::f64::consts::TAU;
+    struct Rocking;
+    impl SourceTerm2D for Rocking {
+        fn evaluate(&self, ctx: &SourceContext2D) -> SWEState2D {
+            let slope = G * 1.5 / 6000.0 * (TAU * ctx.time / 10_800.0).sin();
+            SWEState2D::new(0.0, ctx.state.h * slope, 0.0)
+        }
+
+        fn name(&self) -> &'static str {
+            "rocking"
+        }
+    }
+
+    let mut seed = 1_u64;
+    let mut random = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f64 / (1_u64 << 31) as f64
+    };
+    let mut waves = Vec::new();
+    for i in 0..=24 {
+        for j in -12..=12 {
+            let (i, j) = (f64::from(i), f64::from(j));
+            let k = (0.5 * i).hypot(j);
+            if (1.0..=12.0).contains(&k) {
+                let amplitude = k.powf(-1.6) * (2.0 * random() - 1.0);
+                waves.push([TAU * i / LX, TAU * j / LY, amplitude, TAU * random()]);
+            }
+        }
+    }
+    let power: f64 = waves.iter().map(|w| 0.5 * w[2] * w[2]).sum();
+    let bed = |x: f64, y: f64| {
+        let wave = |w: &[f64; 4]| w[2] * (w[0] * x + w[1] * y + w[3]).cos();
+        -15.0 + 14.0 / power.sqrt() * waves.iter().map(wave).sum::<f64>()
+    };
+
+    let mesh = Arc::new(Mesh2D::uniform_rectangle(0.0, LX, 0.0, LY, 16, 8));
+    let ops = Arc::new(DGOperators2D::new(2));
+    let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
+    let bathymetry = Arc::new(Bathymetry2D::from_function(&mesh, &ops, &geom, bed));
+    let h_dry = WetDryConfig::DEFAULT_H_DRY;
+    let mut physics = PhysicsBuilder::swe_2d(
+        mesh.clone(),
+        ops.clone(),
+        geom,
+        ShallowWater2D::new(G),
+        Reflective2D::new(),
+    )
+    .with_bathymetry(bathymetry.clone())
+    .with_formulation(SWEFormulation2D::WetDry)
+    .with_limiter(StandardLimiter2D::Positivity(h_dry))
+    .with_wet_dry(WetDryConfig::default())
+    .with_source(Rocking)
+    .with_implicit_friction(ManningFriction2D::new(G, 0.025))
+    .build();
+    physics.subcell_depth = subcell_depth;
+
+    let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+    for (h, b) in q.data[0].iter_mut().zip(&bathymetry.data) {
+        *h = (-b).max(0.0);
+    }
+    let shores = q.data[0]
+        .chunks_exact(ops.n_nodes)
+        .filter(|h| h.contains(&0.0) && h.iter().any(|&h| h > 0.0))
+        .count();
+    assert!(shores > 30, "test regime: {shores} elements on a shoreline");
+    let (mut water, mut film) = (0.0_f64, 0.0_f64);
+    let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
+    let result = sim.run_with_callback(&mut q, 0.0, 6.0 * 3600.0, |q, _| {
+        for ((h, hu), hv) in q.data[0].iter().zip(&q.data[1]).zip(&q.data[2]) {
+            if *h > h_dry {
+                let speed = hu.hypot(*hv) / h;
+                let largest = if *h > 0.5 { &mut water } else { &mut film };
+                *largest = largest.max(speed);
+            }
+        }
+    });
+    assert!(result.success, "{result:?}");
+    assert_eq!(sim.physics().negative_depth_clips(), 0);
+    println!("subcells under {subcell_depth:?} m: {water:.2} m/s, {film:.2} in the films");
+    (water, film)
+}
+
 /// [`stream`] on 750 m elements in the 3D model: uniform water on six
 /// levels at the runs' thin depth of 1 m, so subcells under 2 m, with the
 /// first-order shore flux or the default.
@@ -316,23 +408,43 @@ const SEAS: [(f64, Stream); 2] = [
 ];
 
 /// On 750 m elements the 2D model carries 0.94 of the resolved transport
-/// over shoals under the surface and 0.78 over islands. HLL at the element
+/// over shoals under the surface and 0.91 over islands. HLL at the element
 /// faces, which damps the stream's shear at the speed of the surface waves,
-/// left 0.87 and 0.62.
+/// left 0.87 and 0.62, and subcells on every line of an element with a dry
+/// node 0.78 over islands.
 ///
 /// Measured 2026-12-23, transport / speed over the shoals (m/s, tops at −0.7
-/// and 1 m): 0.120 / 0.149, 0.096 / 0.091; with HLL 0.112 / 0.140, 0.077 /
-/// 0.082; resolved 0.128 / 0.187, 0.124 / 0.179.
+/// and 1 m): 0.120 / 0.149, 0.112 / 0.136 (0.096 / 0.091 with every line on the
+/// subcells; on 375 m elements 0.123 / 0.173 for 0.114 / 0.136); with HLL
+/// 0.112 / 0.140, 0.077 / 0.082; resolved 0.128 / 0.187, 0.124 / 0.179.
 #[test]
 fn a_stream_over_shoals_keeps_its_speed() {
-    for ((top, resolved), least) in SEAS.into_iter().zip([0.9, 0.7]) {
-        let stream = stream(8, SubcellReconstruction::State, None, top, HOURS);
+    for ((top, resolved), least) in SEAS.into_iter().zip([0.9, 0.85]) {
+        let stream = stream(8, SubcellReconstruction::default(), None, top, HOURS);
         let share = stream.transport / resolved.transport;
         assert!(
             share > least && share < 1.0,
             "tops at {top} m: {share:.3} of the resolved transport"
         );
     }
+}
+
+/// Beside its dry nodes a shore element keeps the flux differencing only on
+/// lines whose nodes hold 50 times the dry depth
+/// (`SHALLOW_LINE_DEPTH_FACTOR`), and a rough coast that floods and dries
+/// keeps its speeds: 1.86 m/s at the most, 0.59 in the films (2026-12-23).
+/// With every line that has no dry node on the flux differencing, films of
+/// millimetres beside deep water run away with it: 9.8 m/s, and the 20 m/s of
+/// the velocity cap in the films.
+#[test]
+fn a_drying_coast_keeps_its_films_slow() {
+    let (water, film) = drying_coast(None);
+    assert!(water < 2.5 && film < 2.0, "{water:.2} m/s, films {film:.2}");
+    let (water, film) = drying_coast(Some(WetDryConfig::DEFAULT_H_DRY));
+    assert!(
+        water > 5.0 && film > 5.0,
+        "test regime: the films no longer run away ({water:.2} m/s, films {film:.2})"
+    );
 }
 
 /// The same in the 3D model (uniform water; its subcells reach to 2 m): 0.72
@@ -367,7 +479,7 @@ fn print_the_resolved_stream() {
     for (top, _) in SEAS {
         stream(8, SubcellReconstruction::State, Some(2.0), top, HOURS);
         for rows in [16, 32] {
-            stream(rows, SubcellReconstruction::State, None, top, HOURS);
+            stream(rows, SubcellReconstruction::default(), None, top, HOURS);
         }
     }
 }

@@ -1626,9 +1626,7 @@ mod tests {
                 "crest {depth} m"
             );
             let lines = shoal_tide(depth, period, 1, Some(BedOnShallowLines));
-            // The coarse 2D solution itself reverses early at 0.5 m, and
-            // carries a fifth of the tide past the exposed crest (every
-            // line of its four elements there is on its own subcells).
+            // The coarse 2D solution itself reverses early at 0.5 m.
             // Compare against an independently refined 2D grid.
             let fine = shoal_tide(depth, period, 3, None);
             let (_, old) = shoal_error(whole, fine);
@@ -1640,13 +1638,13 @@ mod tests {
 
     /// The tide past a crest a metre above the water: its four elements
     /// have a dry corner, and every line of theirs was on the subcells (the
-    /// 2D model's too, which carries the hour's tide 45 % off the answer of
-    /// the mesh refined three times, and a fifth of the 12.42 h tide). With
-    /// the lines with a shallow node alone, the four lines of each element
-    /// that do not pass through the corner keep the flux differencing
-    /// beside it. Measured against the refined 2D model over the hour: 74 %
-    /// off with the whole elements on the subcells, 2.3 % with the lines
-    /// (98 % and 17 % over 12.42 h, `probe_shoal_transport`).
+    /// 2D model's too until 2026-12-23: 45 % off the answer of the mesh
+    /// refined three times over the hour, and a fifth of the 12.42 h tide).
+    /// With the lines with a shallow node alone, the four lines of each
+    /// element that do not pass through the corner keep the flux
+    /// differencing beside it. Measured against the refined 2D model over
+    /// the hour: 75 % off in 3D with the whole elements on the subcells,
+    /// 2.4 % with the lines, and 2.1 % in 2D.
     #[test]
     fn tidal_transport_past_an_exposed_crest() {
         use SubcellReconstruction::{Bed, BedOnShallowLines};
@@ -1656,10 +1654,10 @@ mod tests {
         let (ratio, lines) =
             shoal_error(shoal_tide(-1.0, 3600.0, 1, Some(BedOnShallowLines)), fine);
         assert!(
-            same_mesh > 0.3 && whole > 0.5,
-            "test regime: the subcells no longer choke the tide past the crest \
-             ({same_mesh}, {whole})"
+            whole > 0.5,
+            "test regime: the subcells no longer choke the tide past the crest ({whole})"
         );
+        assert!(same_mesh < 0.05, "2D: relative error {same_mesh}");
         assert!(
             lines < 0.05 && (ratio - 1.0).abs() < 0.05,
             "relative error {lines}, RMS ratio {ratio}"
