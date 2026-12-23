@@ -1294,7 +1294,13 @@ dgcom-gpu run cases/froya/rivers_coast_3d.toml --set compute.device=cuda \
     --set restart.keep=true --set output.directory=../../output/froya_gpu_day_20261212
 ```
 
-The local copy of the executable, resolved case, model fields, restarts and diagnostics are in `output/froya_gpu_day_20261212/`. Use a fresh output directory for a repeat. For the cold bottom cell and the gauge and current comparisons see `notes/geometry-mesh.md`, "The 24 h tide on the river mesh". The 96 h seeded rest and 72 h nested comparison remain open.
+The local copy of the executable, resolved case, model fields, restarts and diagnostics are in `output/froya_gpu_day_20261212/`. Use a fresh output directory for a repeat. On the GPU server's RTX 3090 (2026-12-17, `fd62207`, `output/froya_shoal_control`), the same case without its `[numerics]` block (a 3D run now refuses it) ran hours 9–24 alone in 3,991 s, 266 s per model hour. Each run held 7.3 GB of the card's 24 GB, and two ran side by side at about 570 s per model hour each. For the cold bottom cell and the gauge and current comparisons see `notes/geometry-mesh.md`, "The 24 h tide on the river mesh". The 96 h seeded rest and 72 h nested comparison remain open.
+
+## Limiting outflow from shore end cells (P1.3, 2026-12-17)
+
+The CPU and GPU share `transport_3d::shore_hop_value`. The shore route kernel now takes each tracer's reference slice too, or an empty slice in its absence. It changes the tracer on a hop out of the bed or surface into another level. Both ends use one value. The climbs and water fluxes are unchanged.
+
+On the RTX 4060 Laptop GPU, `cargo oxide build --no-fmad --features simd`, all 17 `transport3d` fixtures held against the CPU, including shore routes with central climbs and with the climbs in the vertical scheme. All 30 device judges held and all 25 mutants were caught. With equal heights and the first-order shore flux the wet/dry beach stayed at rest to 1.48e−13 m/s over 40 steps. The largest relative inventory drift in the tracer tests with both switches was 2.37e−11 for global steps and 1.36e−11 for local steps. The GPU day in [the Frøya comparison](geometry-mesh.md#tidal-transport-across-a-shoal) predates this flux change.
 
 ## On the RTX PRO 6000: what to run and what to record
 
