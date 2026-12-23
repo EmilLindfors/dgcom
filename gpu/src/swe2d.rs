@@ -63,13 +63,13 @@ use dgcom::solver::rhs::subcells::{
     add_pair_fluxes, deep_lines, is_deep_line, line_node, subcell_slot, telescoped_interfaces,
 };
 use dgcom::solver::rhs::{
-    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, hydrostatic_hll_with,
+    MassFluxHead, SubcellReconstruction, hydrostatic_hll_with, hydrostatic_hllc,
     reconstruct_subcell_bed,
 };
 use dgcom::solver::{
     PositivityBound, SUBCELL_CAP_DEPTH_FACTOR, SWEFormulation2D, SWESide2D, SWESolution2D,
-    WetDryConfig, damp_node, dt_from_reference_rate, hydrostatic_hll, node_reference_rate,
-    reconstruct_subcell, wet_dry_element,
+    WetDryConfig, damp_node, dt_from_reference_rate, node_reference_rate, reconstruct_subcell,
+    wet_dry_element,
 };
 use dgcom::source::{
     AtmosphereConstants, CageNode, CoriolisSource2D, DeviceFriction2D, DeviceSource2D,
@@ -484,11 +484,14 @@ fn surface_flux(
     (head, headed): (f64, bool),
 ) -> (SWEState2D, SWEState2D) {
     if hll {
-        let (f_a, f_b) = if headed {
-            hydrostatic_hll_headed(&q_a.into(), &q_b.into(), head, n, g, h_min)
-        } else {
-            hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, h_min)
-        };
+        let (f_a, f_b) = hydrostatic_hllc(
+            &q_a.into(),
+            &q_b.into(),
+            if headed { Some(head) } else { None },
+            n,
+            g,
+            h_min,
+        );
         return (f_a, -f_b);
     }
     let mut shared = wintermeyer_flux_2d(q_a, q_b, n, g);

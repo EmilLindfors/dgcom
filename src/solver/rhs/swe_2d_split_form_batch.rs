@@ -18,7 +18,7 @@
 //! **One source for the physics.** The pointwise physics is the scalar
 //! kernel's own, instantiated on `f64x8` ([`crate::types::Lane`]): the
 //! two-point flux (`wintermeyer_flux_2d`), the hydrostatic HLL with its wave
-//! speeds and wall pressure (`hydrostatic_hll`) and the subcells' limited
+//! speeds and wall pressure (`hydrostatic_hll`, `hydrostatic_hllc`) and the subcells' limited
 //! reconstruction (`reconstruct_subcell`), written once for the scalar, batched
 //! and GPU kernels. Their branches (the limiter's extrema, the dry-node rule
 //! for `η`, dry HLL sides, upwind wave speeds) are selects there; this module
@@ -62,8 +62,8 @@ use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
     ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SubcellReconstruction,
-    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, hydrostatic_hll_headed, hydrostatic_hll_with,
-    reconstruct_subcell, reconstruct_subcell_bed,
+    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell,
+    reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -422,12 +422,9 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     }
                     // surface_flux: (F_a, −F_b); boundary lanes keep their F*
                     #[allow(unused_mut)]
-                    let (mut f_a, mut f_b) = match heads {
-                        None => hydrostatic_hll(&a, &b, (mx, my), g, h_min),
-                        Some(_) => {
-                            let head = f64x8::<S>::from_slice(simd, &head[fi]);
-                            hydrostatic_hll_headed(&a, &b, head, (mx, my), g, h_min)
-                        }
+                    let (mut f_a, mut f_b) = {
+                        let head = heads.map(|_| f64x8::<S>::from_slice(simd, &head[fi]));
+                        hydrostatic_hllc(&a, &b, head, (mx, my), g, h_min)
                     };
                     #[cfg(test)]
                     {

@@ -729,7 +729,9 @@ where
     ///   velocity (the default, second order on smooth flow) it is not, and
     ///   the free surface that answers the stratification's depth-mean force
     ///   does work on the flow: a shore element of the unsmoothed Frøya
-    ///   coastline grew at rest, e-folding 2.1 h;
+    ///   coastline grew at rest, e-folding 2.1 h (with HLL at the element
+    ///   faces; since they take [`crate::solver::rhs::hydrostatic_hllc`],
+    ///   2026-12-23, it holds with the default as well, by measurement);
     /// - the stratification's depth-mean force along a subcell interface is
     ///   the adjoint of that flux, each column's velocity with the depth the
     ///   2D kernel's hydrostatic reconstruction leaves at the interface

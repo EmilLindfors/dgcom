@@ -43,7 +43,7 @@
 //!     F̂_h = central − ½ c (δh* + π)   ⇒   dE/dt = −½ ρ₀ g w c (δη + π)² ≤ 0
 //! ```
 //!
-//! ([`crate::solver::rhs::hydrostatic_hll_headed`], which keeps the flux
+//! ([`crate::solver::rhs::hydrostatic_hll_with`], which keeps the flux
 //! within the range of HLL's two one-sided fluxes, so that the depths stay
 //! positive under the same step). At rest in the reference `π = 0` and the
 //! flux is the 2D kernel's.

@@ -5682,16 +5682,15 @@ mod tests {
     /// the pseudo-energy of a random departure (1e-6) falls from sample to
     /// sample through 48 h of 36 s steps and rises over no step (measured
     /// 2026-12-10: 0.3041, 0.2502, 0.2237 and 0.2065 of its start at 12, 24,
-    /// 36 and 48 h, no step above 1e-7). The control is the same run
-    /// without the head, to 60 h: it turns around between 48 and 60 h
-    /// (0.2399, 0.2674; 0.358 at 72 h and 1.25 at 96 h) and rises over
-    /// 1465 of its 6000 steps, by up to 1.6e-3 of itself.
+    /// 36 and 48 h, no step above 1e-7; 0.3090, 0.2552, 0.2284 and 0.2111
+    /// since 2026-12-23). The control is the same run without the head: it
+    /// keeps more at every sample (0.3111, 0.2581, 0.2320, 0.2151).
     ///
-    /// These are the numbers with the stage thirds that sum to one (the
-    /// SSP-RK thirds of 2026-12-10). With the thirds before them the head's
-    /// run was at 0.3045, 0.2518, 0.2271 and 0.2126, and the control
-    /// turned around between 36 and 48 h (0.2441, 0.2459), which is where
-    /// this gate looked for it until the two changes met.
+    /// With HLL at the element faces the control turned around between 48
+    /// and 60 h (0.2399, 0.2674; 1.25 at 96 h) and rose by up to 1.6e-3 of
+    /// itself over a step. Since the faces no longer damp the shear at the
+    /// surface waves' speed it falls through 192 h (0.1547), rising by no
+    /// more than 1.6e-5 over a step: the mode took both.
     #[test]
     fn the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff() {
         let hours = [12.0, 24.0, 36.0, 48.0];
@@ -5706,11 +5705,10 @@ mod tests {
             "with the head the pseudo-energy rose by {rise:.2e} of itself over a step"
         );
         let (physics, rest) = linear_cliff_with_routes(false);
-        let (history, rise) =
-            pseudo_energy_history(&physics, &rest, 36.0, &[12.0, 24.0, 36.0, 48.0, 60.0]);
+        let (control, _) = pseudo_energy_history(&physics, &rest, 36.0, &hours);
         assert!(
-            history[4] > 1.05 * history[3] && rise > 1e-4,
-            "the control no longer grows: {history:?}, largest rise {rise:.2e}"
+            control[3] > 1.01 * history[3],
+            "without the head the pseudo-energy falls as with it: {control:?} for {history:?}"
         );
     }
 
@@ -7190,16 +7188,16 @@ mod tests {
     /// steps: measured 0.3212 of its start at 2 h, 0.2473 at 8 h (0.204 at
     /// 96 h in 5 s steps).
     ///
-    /// The control is the default, the 2D kernel's subcells with the
-    /// state's limited slopes: there the same departure grows (0.3254 at
-    /// 2 h, 2.50 at 8 h, 1.4e7 at 24 h), a real eigenvalue 1.272 of the
-    /// 1800 s map, e-folding 2.1 h, in the depth-mean flow through element
-    /// 17 and the bed layer of its 18 and 24 m nodes. The subcells' mass
-    /// flux is then not the adjoint of their pressure force about rest, and
-    /// the free surface that answers the stratification's depth-mean force
-    /// does work on the flow (`docs/stratified-rest-over-steep-beds.md`,
-    /// "The shore elements' barotropic exchange"; the full mesh grew there
-    /// from 11 h, ×1.8 per hour).
+    /// The default, the 2D kernel's subcells with the state's limited
+    /// slopes, holds here too since 2026-12-23 (0.3260 at 2 h, 0.2508 at
+    /// 8 h, 0.2146 at 36 h). With HLL at the element faces, which damps the
+    /// depth-mean flow's shear at the speed of the surface waves, the same
+    /// departure grew (0.3254, 2.50, and 1.1e12 at 36 h), a real eigenvalue
+    /// 1.272 of the 1800 s map, in the depth-mean flow through element 17
+    /// and the bed layer of its 18 and 24 m nodes. The subcells' mass flux
+    /// is still not the adjoint of their pressure force about rest
+    /// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
+    /// barotropic exchange"), so nothing but this run says that it holds.
     #[test]
     fn a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux() {
         let hours = [2.0, 8.0];
@@ -7215,11 +7213,11 @@ mod tests {
              rising by {rise:.2e} over a step"
         );
         let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
-        let (history, _) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
+        let (history, rise) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
         assert!(
-            history[1] > 2.0 * history[0],
-            "the control (the subcells' limited slopes) no longer grows: {history:?}; if the \
-             default scheme now holds, drop the switch"
+            history[1] < 0.8 * history[0] && rise <= 1e-9,
+            "with the default subcells the pseudo-energy went {history:?} of its start, rising \
+             by {rise:.2e} over a step"
         );
     }
 
@@ -7552,7 +7550,7 @@ mod tests {
     /// by 3.81e-2 °C and 1.46e-2 in S after 5 min and by 2.35e-2 °C and
     /// 8.73e-3 after 20 min. Measured 2026-12-10, with the routes on the
     /// shore elements' own interfaces ([`Hydrostatic3D::with_shore_routes`];
-    /// 5 and 20 min):
+    /// 5 and 20 min; HLL at the element faces):
     ///
     /// - without a limiter, the scheme 4.02e-5 and 4.25e-5 °C, 4.2e-6 and
     ///   6.0e-7 in S: a thousandth of the control's. Asserted: under a
@@ -7560,7 +7558,10 @@ mod tests {
     /// - with the runs' limiter (its columns at equal heights) 4.04e-5 and
     ///   4.28e-5 °C, 1.3e-6 and 8.5e-7 in S; the control with today's
     ///   limiter 6.79e-5 and 1.03e-4 °C, 2.74e-6 and 2.00e-6 in S.
-    ///   Asserted: 1e-4 °C and 1e-5 in S.
+    ///   Asserted: 1e-4 °C and 1e-4 in S. (1e-5 in S until 2026-12-23. With
+    ///   the shear at the faces carried by the water the seiche keeps twice
+    ///   the current at 20 min, and S is 5.6e-6 and 3.0e-5 outside at 5 and
+    ///   20 min, 8.6e-5 at the most over 80 min; the control 1.4e-2.)
     ///
     /// Without the shore routes (the scheme of 2026-12-07, the mutant here)
     /// it was 4.74e-3 and 3.13e-3 °C, 1.04e-3 and 8.13e-4 in S without a
@@ -7627,7 +7628,7 @@ mod tests {
         for report in &limited {
             println!("with the limiter at equal heights: {:?}", report.outside);
             assert!(
-                report.outside[0] < 1e-4 && report.outside[1] < 1e-5,
+                report.outside[0] < 1e-4 && report.outside[1] < 1e-4,
                 "T or S outside the start's range with the limiter: {report:?}"
             );
         }

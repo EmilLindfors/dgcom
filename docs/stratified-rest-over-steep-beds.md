@@ -1021,6 +1021,15 @@ largest growth of the norm / leading Ritz value at 30 vectors, 1.2746 /
   switched off* so that nothing new damps the flow, 0.9992 (1.0886 without
   step 5).
 
+**Since 2026-12-23** the element faces of the 2D kernel carry the shear with
+the water where HLL damped it at the speed of the surface waves
+(`hydrostatic_hllc`), and the departure falls here with the default subcells
+too, for 36 h (0.215 of its start; 1.1e12 with HLL). The rest of this section
+was measured with HLL at the faces. The pair it derives is still missing
+with the limited slopes: that they hold is this patch's measurement, not a
+property of the scheme (`notes/2d-numerics.md`, "The shear at the element
+faces").
+
 **The cause.** In a subcell element the 2D wet/dry kernel reconstructs the
 depth, the free surface and the velocity in every subcell with limited
 slopes and takes the hydrostatic HLL flux of the two face states at each

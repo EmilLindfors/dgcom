@@ -391,6 +391,43 @@ pub(crate) fn hll_flux_face_aligned_headed<T: Lane>(
     }
 }
 
+/// [`hll_flux_face_aligned_headed`] with the contact wave that HLL's two
+/// waves leave out (HLLC; Toro, Spruce & Speares 1994, Toro 2009 §10.4):
+/// the tangential velocity is carried by the water,
+///
+/// ```text
+///     F_hut = F_h ut↑,   ut↑ of the side that F_h comes from,
+/// ```
+///
+/// where HLL damps its jump at the speed of the surface waves. HLL's
+/// `−½ √(gh) h Δut` is a viscosity of `½ √(gh) Δx` on a shear that no
+/// surface wave is part of: 10³ m²/s at 30 m over 100 m. Here it is
+/// `−½ |F_h| Δut`, zero about rest, and the rate of the energy
+/// `½ h |u|² + ½ g h²` it gives, `−½ |F_h| Δut²`, is not positive for any
+/// mass flux. The mass flux and the normal momentum are HLL's to the bit, and
+/// with them the positivity of the depths and lake at rest; so is the whole
+/// flux of a supercritical face, but for round-off.
+///
+/// For the faces between elements. The subcells of a shore element keep HLL:
+/// their nodes' differences are first order, and with the limited slopes a
+/// stratified shore grows at rest without its damping
+/// (`notes/2d-numerics.md`, "The shear at the element faces").
+#[inline(always)]
+pub(crate) fn hllc_flux_face_aligned_headed<T: Lane>(
+    l: HllSide<T>,
+    r: HllSide<T>,
+    head: Option<T>,
+    g: f64,
+    h_min: f64,
+) -> SWEState2D<T> {
+    let hll = hll_flux_face_aligned_headed(l, r, head, l.h.none(), g, h_min);
+    let from_left = hll.h.at_least(l.h.constant(0.0));
+    SWEState2D {
+        hv: hll.h * T::select(from_left, l.ut, r.ut),
+        ..hll
+    }
+}
+
 /// Einfeldt wave speed estimates for 2D (generic over [`Lane`]: the
 /// branches are selects).
 #[allow(clippy::too_many_arguments)]
@@ -615,6 +652,69 @@ mod tests {
         assert!((flux.h - 6.0).abs() < TOL);
         assert!((flux.hu - 38.0).abs() < TOL);
         assert!((flux.hv - 6.0).abs() < TOL);
+    }
+
+    /// The HLLC flux has HLL's mass and normal momentum to the bit, is HLL
+    /// where the flow is fast, a side is dry or there is no shear, and gives
+    /// the energy `−½ |F_h| Δut²` for a shear: it dissipates for either sign
+    /// of the mass flux, with a head too, and nothing at rest, where HLL's
+    /// rate is that of the surface waves.
+    #[test]
+    fn the_hllc_flux_carries_the_shear_with_the_water() {
+        let side = |h: f64, un: f64, ut: f64| HllSide {
+            h,
+            hun: h * un,
+            hut: h * ut,
+            un,
+            ut,
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |lo: f64, hi: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            lo + (hi - lo) * (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let energy = |l: &HllSide, r: &HllSide, f: &SWEState2D| {
+            (r.ut - l.ut) * f.hv - 0.5 * (r.ut * r.ut - l.ut * l.ut) * f.h
+        };
+        for sample in 0..20_000 {
+            let (h_l, h_r) = (random(0.01, 40.0), random(0.01, 40.0));
+            let l = side(h_l, random(-2.0, 2.0), random(-2.0, 2.0));
+            let r = side(h_r, random(-2.0, 2.0), random(-2.0, 2.0));
+            let head = (sample % 2 == 1).then_some(random(-1.0, 1.0));
+            let hll = hll_flux_face_aligned_headed(l, r, head, false, G, H_MIN);
+            let flux = hllc_flux_face_aligned_headed(l, r, head, G, H_MIN);
+            assert_eq!([flux.h, flux.hu], [hll.h, hll.hu]);
+            let rate = energy(&l, &r, &flux);
+            let expected = -0.5 * flux.h.abs() * (r.ut - l.ut).powi(2);
+            assert!(
+                (rate - expected).abs() < 1e-12 * (1.0 + flux.h.abs()),
+                "{l:?} {r:?}: {rate} for {expected}"
+            );
+        }
+        let near = |a: SWEState2D, b: SWEState2D| (a.hv - b.hv).abs() < 1e-12 * (1.0 + b.hv.abs());
+        for (l, r) in [
+            // Supercritical, either way
+            (side(1.0, 9.0, 1.0), side(1.2, 8.0, -2.0)),
+            (side(1.0, -8.0, 1.0), side(1.2, -9.0, -2.0)),
+            // A dry side, both dry
+            (side(2.0, 0.5, 1.5), side(0.0, 0.0, 0.0)),
+            (side(0.0, 0.0, 0.0), side(2.0, 0.5, 1.5)),
+            (side(0.0, 0.0, 0.0), side(0.0, 0.0, 0.0)),
+            // No shear
+            (side(2.0, 0.5, 1.5), side(3.0, -0.2, 1.5)),
+        ] {
+            let hll = hll_flux_face_aligned_headed(l, r, None, false, G, H_MIN);
+            let flux = hllc_flux_face_aligned_headed(l, r, None, G, H_MIN);
+            assert!(near(flux, hll), "{l:?} {r:?}: {flux:?}, HLL {hll:?}");
+        }
+        // A shear at rest: nothing, where HLL takes ½ √(gh) h Δut
+        let (l, r) = (side(10.0, 0.0, 1.0), side(10.0, 0.0, -1.0));
+        let hll = hll_flux_face_aligned_headed(l, r, None, false, G, H_MIN);
+        let flux = hllc_flux_face_aligned_headed(l, r, None, G, H_MIN);
+        assert_eq!(flux.hv, 0.0);
+        assert!((hll.hv - 10.0 * (G * 10.0).sqrt()).abs() < 1e-10);
     }
 
     #[test]

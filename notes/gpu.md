@@ -1338,6 +1338,14 @@ The same 12.42 h run with contraction passed the 3D channel gate from `gpu/time.
 
 The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratification-and-beside-dry-nodes) remains open. The limit on every cross-level hop is still a CPU test option. The long rest runs with all switches, the Frøya day and the 72 h run remain separate checks before a change of default.
 
+## HLLC at the element faces: not run on a device yet (P1.2, 2026-12-23)
+
+`gpu/src/swe2d.rs`'s `surface_flux` takes the CPU's `hydrostatic_hllc` (`notes/2d-numerics.md`, "The shear at the element faces"). It was changed where cuda-oxide's toolchain is not installed, so it has not been compiled, and the gates are open. Expected of them:
+
+- `dgcom-gpu all`: the kernels still mirror the CPU's bits (the function is shared). The wet/dry fixtures' own numbers change with the CPU's.
+- `dgcom-gpu shore`: the first mutant ("the subcells' reconstruction of the state ...") should no longer be caught. The default's subcells hold at rest on the 2926 patch now, on the CPU for 36 h. Make it a judge that they do.
+- `dgcom-gpu heights`: the mutant without the mass flux's head falls through 192 h on the CPU's gate, with rises of 1.6e-5 over a step for a bar of 1e-4. If it is not caught, compare the two runs' samples as `the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff` does now.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:
