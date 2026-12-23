@@ -61,7 +61,8 @@ use dgcom::physics::builder::LINE_LOCAL_HEADROOM;
 use dgcom::physics::{PhysicsModule, PhysicsModuleInfo, SWEDeviceForm2D};
 use dgcom::solver::rhs::subcells::{subcell_slot, telescoped_interfaces};
 use dgcom::solver::rhs::{
-    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, reconstruct_subcell_bed,
+    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, hydrostatic_low_froude,
+    reconstruct_subcell_bed,
 };
 use dgcom::solver::{
     PositivityBound, SUBCELL_CAP_DEPTH_FACTOR, SWEFormulation2D, SWESide2D, SWESolution2D,
@@ -643,7 +644,10 @@ fn line_terms(
     #[unroll]
     for a in 0..N1 - 1 {
         let m = interfaces[a + 1];
-        let (f_a, f_b) = if headed {
+        let (f_a, f_b) = if bed_only {
+            let head = (heads[a], headed);
+            hydrostatic_low_froude(&faces[a].1, &faces[a + 1].0, head, m, g, h_min)
+        } else if headed {
             hydrostatic_hll_headed(&faces[a].1, &faces[a + 1].0, heads[a], m, g, h_min)
         } else {
             hydrostatic_hll(&faces[a].1, &faces[a + 1].0, m, g, h_min)

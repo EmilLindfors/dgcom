@@ -226,10 +226,11 @@ pub fn hll_flux_swe_2d(
     rotate_from_normal(&flux_rot, nx, ny)
 }
 
-/// One side of a face for [`hll_flux_face_aligned`], in face-aligned
-/// components: depth, normal and tangential momentum, and the velocities the
-/// wave speeds and fluxes use (zero on a side at or below `h_min`; the
-/// momenta still enter the dissipation term).
+/// One side of a face for [`hll_flux_face_aligned`] and
+/// [`low_froude_flux_face_aligned`], in face-aligned components: depth,
+/// normal and tangential momentum, and the velocities the wave speeds and
+/// fluxes use (zero on a side at or below `h_min`; the momenta still enter
+/// HLL's dissipation term).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HllSide<T = f64> {
     pub h: T,
@@ -261,6 +262,90 @@ impl HllSide {
             un,
             ut,
         }
+    }
+}
+
+/// The two waves of the HLL fan between two sides: Einfeldt's speeds
+/// `s_l < s_r`, their product and the reciprocal of their difference, and
+/// the lanes where the flux is not the fan's.
+struct HllFan<T: Lane> {
+    s_l: T,
+    s_r: T,
+    s_lr: T,
+    inv_ds: T,
+    /// Both sides at or below `h_min`: no flux
+    dry: T::Mask,
+    /// `s_l ≥ 0`: the left side's flux
+    from_l: T::Mask,
+    /// `s_r ≤ 0`: the right side's flux
+    from_r: T::Mask,
+}
+
+impl<T: Lane> HllFan<T> {
+    #[inline(always)]
+    fn new(l: &HllSide<T>, r: &HllSide<T>, g: f64, h_min: f64) -> Self {
+        let (h_l, h_r) = (l.h, r.h);
+        let zero = h_l.constant(0.0);
+        let h_min_v = h_l.constant(h_min);
+        let dry = h_l.at_most(h_min_v) & h_r.at_most(h_min_v);
+
+        // √h once per side: the celerity √(gh) = √g √h and the Roe weights
+        let (sqrt_h_l, sqrt_h_r) = (h_l.max(zero).sqrt(), h_r.max(zero).sqrt());
+        let sqrt_g = h_l.constant(g).sqrt();
+        let (c_l, c_r) = (sqrt_g * sqrt_h_l, sqrt_g * sqrt_h_r);
+
+        // Wave speed estimates (Einfeldt)
+        let (s_l, s_r) = einfeldt_speeds_2d(
+            h_l,
+            h_r,
+            (sqrt_h_l, sqrt_h_r),
+            l.un,
+            r.un,
+            c_l,
+            c_r,
+            g,
+            h_min,
+        );
+        Self {
+            s_l,
+            s_r,
+            s_lr: s_l * s_r,
+            inv_ds: h_l.constant(1.0) / (s_r - s_l),
+            dry,
+            from_l: s_l.at_least(zero),
+            from_r: s_r.at_most(zero),
+        }
+    }
+
+    /// The fan's mass flux from the sides' own `f_l` and `f_r`, with the
+    /// head of [`hll_flux_face_aligned_headed`] if `headed`.
+    #[inline(always)]
+    fn mass(&self, (h_l, f_l): (T, T), (h_r, f_r): (T, T), head: T, headed: bool) -> T {
+        let Self {
+            s_l,
+            s_r,
+            s_lr,
+            inv_ds,
+            ..
+        } = *self;
+        let star = inv_ds * (s_r * f_l - s_l * f_r + s_lr * (h_r - h_l));
+        if headed {
+            let from_left = inv_ds * (s_r * f_l - s_lr * h_l);
+            let from_right = inv_ds * (s_lr * h_r - s_l * f_r);
+            (star + inv_ds * (s_lr * head))
+                .max(from_right)
+                .min(from_left)
+        } else {
+            star
+        }
+    }
+
+    /// The flux across the face: a side's own (`f_l`, `f_r`) where both
+    /// waves run away from it, the fan's (`star`) between, zero where dry.
+    #[inline(always)]
+    fn pick(&self, f_l: T, f_r: T, star: T) -> T {
+        let between = T::select(self.from_l, f_l, T::select(self.from_r, f_r, star));
+        T::select(self.dry, star.constant(0.0), between)
     }
 }
 
@@ -312,63 +397,118 @@ pub(crate) fn hll_flux_face_aligned_headed<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> SWEState2D<T> {
-    let (h_l, h_r) = (l.h, r.h);
-    let zero = h_l.constant(0.0);
-    let h_min_v = h_l.constant(h_min);
-    let dry = h_l.at_most(h_min_v) & h_r.at_most(h_min_v);
-
-    // √h once per side: the celerity √(gh) = √g √h and the Roe weights
-    let (sqrt_h_l, sqrt_h_r) = (h_l.max(zero).sqrt(), h_r.max(zero).sqrt());
-    let sqrt_g = h_l.constant(g).sqrt();
-    let (c_l, c_r) = (sqrt_g * sqrt_h_l, sqrt_g * sqrt_h_r);
-
-    // Wave speed estimates (Einfeldt)
-    let (s_l, s_r) = einfeldt_speeds_2d(
-        h_l,
-        h_r,
-        (sqrt_h_l, sqrt_h_r),
-        l.un,
-        r.un,
-        c_l,
-        c_r,
-        g,
-        h_min,
-    );
-
-    // Physical fluxes in rotated coordinates
-    let half_g = h_l.constant(0.5 * g);
+    let fan = HllFan::new(&l, &r, g, h_min);
+    let HllFan {
+        s_l,
+        s_r,
+        s_lr,
+        inv_ds,
+        ..
+    } = fan;
+    let half_g = l.h.constant(0.5 * g);
     let (f_l, f_r) = (l.flux(half_g), r.flux(half_g));
-
-    // HLL flux in rotated coordinates
-    let inv_ds = h_l.constant(1.0) / (s_r - s_l);
-    let s_lr = s_l * s_r;
-    let star_h = inv_ds * (s_r * f_l.h - s_l * f_r.h + s_lr * (h_r - h_l));
-    let star_h = if headed {
-        let from_left = inv_ds * (s_r * f_l.h - s_lr * h_l);
-        let from_right = inv_ds * (s_lr * h_r - s_l * f_r.h);
-        (star_h + inv_ds * (s_lr * head))
-            .max(from_right)
-            .min(from_left)
-    } else {
-        star_h
-    };
     let star = SWEState2D {
-        h: star_h,
+        h: fan.mass((l.h, f_l.h), (r.h, f_r.h), head, headed),
         hu: inv_ds * (s_r * f_l.hu - s_l * f_r.hu + s_lr * (r.hun - l.hun)),
         hv: inv_ds * (s_r * f_l.hv - s_l * f_r.hv + s_lr * (r.hut - l.hut)),
     };
-    let (from_l, from_r) = (s_l.at_least(zero), s_r.at_most(zero));
-    let pick = |f_l: T, f_r: T, star: T| {
-        T::select(
-            dry,
-            zero,
-            T::select(from_l, f_l, T::select(from_r, f_r, star)),
-        )
-    };
     SWEState2D {
-        h: pick(f_l.h, f_r.h, star.h),
-        hu: pick(f_l.hu, f_r.hu, star.hu),
-        hv: pick(f_l.hv, f_r.hv, star.hv),
+        h: fan.pick(f_l.h, f_r.h, star.h),
+        hu: fan.pick(f_l.hu, f_r.hu, star.hu),
+        hv: fan.pick(f_l.hv, f_r.hv, star.hv),
+    }
+}
+
+/// HLL's mass flux and pressure with the velocity carried by the water: the
+/// flux between two columns of water, in face-aligned components,
+///
+/// ```text
+///     F_h = HLL's mass flux,
+///     F_u = F_h u↑ + (p̂ − ¼ γ h₋ |Δuₙ| Δuₙ) (1, 0),
+///     u↑  the velocity of the side F_h leaves,   h₋ the smaller depth,
+///     p̂   = (s_r p_l − s_l p_r)/(s_r − s_l),     p = ½ g h²,
+///     γ   = −4 s_l s_r/(s_r − s_l)² ≈ 1 − Fr² .
+/// ```
+///
+/// **Why not HLL.** HLL knows two waves, both of the free surface, and damps
+/// every jump at their speed `c = √(gh)`: about a stream of Froude number
+/// `Fr = |uₙ|/c` its momentum flux holds `−½ h (c + uₙ²/c) Δuₙ` and
+/// `−½ h c Δu_t`. The velocity of a slow stream over an uneven bed has jumps
+/// at the resolution of the mesh that no surface wave is part of (the depth
+/// changes along it, the shear across it), and that is a viscosity of
+/// `½ c Δx`: 10³ m²/s at 30 m over 100 m, a drag that grows as `1/Fr` beside
+/// the stream's own inertia. Godunov-type schemes lose their accuracy at low
+/// Mach number this way, and the cure is to take the sound (here surface-
+/// wave) speed out of the velocity's dissipation alone (Rieper 2011,
+/// doi:10.1016/j.jcp.2011.03.025; for layered shallow water Couderc, Duran &
+/// Vila 2017, doi:10.1016/j.jcp.2017.04.018). Here the jump terms are
+/// `−½ h (|uₙ| + ½|Δuₙ|) Δuₙ` and `−½ |F_h| Δu_t`: the shear at its exact
+/// upwind rate (the contact wave HLL leaves out), the normal velocity at the
+/// speed of the faster side. (The term in `|Δuₙ|` is for two columns that
+/// run at each other: the mass flux between them is zero, the free surface
+/// does not see them, and without it two neighbours in a pond walled in by
+/// land keep such a pair for ever. With it their speed falls as `Δx/t`.)
+/// The layers of the 3D model carry their momentum in the same form,
+/// `F_l u↑`.
+///
+/// **What it keeps.** The mass flux is HLL's to the bit, and with it the
+/// positivity of the depths. Two equal depths at rest exchange nothing and
+/// see `p`: lake at rest. In supercritical flow (`s_l ≥ 0` or `s_r ≤ 0`) and
+/// beside a dry side it *is* the HLL flux.
+///
+/// **Entropy.** With `w = (g h − ½|u|², u)` and `ψ = ½ g h² uₙ`, an interface
+/// over a level bed changes the total energy at the rate `Δw·F − Δψ`, which
+/// is here, with `h`, `uₙ` the means and `β = (s_r + s_l)/(s_r − s_l) ≈ uₙ/c`,
+///
+/// ```text
+///     −½ [ g c Δh² + 2 β g h Δh Δuₙ + |F_h| (Δuₙ² + Δu_t²) + ½ γ h₋ |Δuₙ|³ ] + ¼ g Δuₙ Δh² .
+/// ```
+///
+/// The bracket's first terms are a quadratic form that is not negative where
+/// `g h β² ≤ c |uₙ|`, for every Froude number up to one (and a square at
+/// one, where the scheme becomes the upwind one); the cubic term is smaller
+/// than the first while `|Δuₙ| < 2c`
+/// (`tests::the_low_froude_flux_dissipates_energy` takes finite jumps). About
+/// rest `−½ g c Δh²` is left: the free surface's jump alone is damped.
+///
+/// `head` and `headed` are [`hll_flux_face_aligned_headed`]'s, and act on the
+/// mass flux alone.
+#[inline(always)]
+pub(crate) fn low_froude_flux_face_aligned<T: Lane>(
+    l: HllSide<T>,
+    r: HllSide<T>,
+    head: T,
+    headed: bool,
+    g: f64,
+    h_min: f64,
+) -> SWEState2D<T> {
+    let fan = HllFan::new(&l, &r, g, h_min);
+    let HllFan {
+        s_l,
+        s_r,
+        s_lr,
+        inv_ds,
+        ..
+    } = fan;
+    let (f_l, f_r) = (l.h * l.un, r.h * r.un);
+    let star = fan.mass((l.h, f_l), (r.h, f_r), head, headed);
+    let mass = fan.pick(f_l, f_r, star);
+
+    let half_g = l.h.constant(0.5 * g);
+    let (p_l, p_r) = (half_g * l.h * l.h, half_g * r.h * r.h);
+    let pressure = fan.pick(p_l, p_r, inv_ds * (s_r * p_l - s_l * p_r));
+    // The faster side's speed where the mass flux has the mean's
+    let zero = l.h.constant(0.0);
+    let jump = r.un - l.un;
+    let subcritical = -(s_lr * inv_ds * inv_ds);
+    let converging = l.h.min(r.h) * subcritical * jump.abs() * jump;
+    let converging = fan.pick(zero, zero, converging);
+
+    let from_left = mass.at_least(zero);
+    SWEState2D {
+        h: mass,
+        hu: mass * T::select(from_left, l.un, r.un) + pressure - converging,
+        hv: mass * T::select(from_left, l.ut, r.ut),
     }
 }
 
@@ -723,5 +863,116 @@ mod tests {
         assert!((flux.hu - 5.0).abs() < TOL);
         // y-momentum flux should be zero (no normal velocity to advect it)
         assert!(flux.hv.abs() < TOL);
+    }
+
+    fn random(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn side(h: f64, un: f64, ut: f64) -> HllSide {
+        HllSide {
+            h,
+            hun: h * un,
+            hut: h * ut,
+            un,
+            ut,
+        }
+    }
+
+    /// The low-Froude flux has HLL's mass flux to the bit, and is the HLL
+    /// flux to round-off where HLL has nothing to damp: in supercritical
+    /// flow, beside a dry side, and between equal sides.
+    #[test]
+    fn the_low_froude_flux_is_hll_where_the_flow_is_fast_or_a_side_is_dry() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        let (mut subcritical, mut apart) = (0, 0.0_f64);
+        for case in 0..20_000 {
+            let mut r = || random(&mut seed);
+            let h = 0.1 + 20.0 * r();
+            let c = (G * h).sqrt();
+            let (l, r) = match case % 4 {
+                // both waves to one side
+                0 => (
+                    side(h, 1.6 * c, r() - 0.5),
+                    side(h * (0.9 + 0.2 * r()), 1.6 * c + 0.2 * r(), r() - 0.5),
+                ),
+                // a front onto a dry bed, from either side
+                1 => (side(h, c * (r() - 0.5), r() - 0.5), side(0.0, 0.0, 0.0)),
+                2 => (side(0.0, 0.0, 0.0), side(h, c * (r() - 0.5), r() - 0.5)),
+                _ => (
+                    side(h, 0.1 * c * (r() - 0.5), r() - 0.5),
+                    side(h * (0.5 + r()), 0.1 * c * (r() - 0.5), r() - 0.5),
+                ),
+            };
+            let hll = hll_flux_face_aligned(l, r, G, H_MIN);
+            let low = low_froude_flux_face_aligned(l, r, 0.0, false, G, H_MIN);
+            assert_eq!(hll.h.to_bits(), low.h.to_bits(), "mass, {l:?} {r:?}");
+            let scale = G * h * h + h * 4.0 * c * c;
+            let difference = (hll.hu - low.hu).abs().max((hll.hv - low.hv).abs()) / scale;
+            if case % 4 == 3 {
+                subcritical += 1;
+                apart = apart.max(difference);
+            } else {
+                assert!(difference < 1e-14, "{difference:e}: {l:?} {r:?}");
+            }
+        }
+        assert!(subcritical > 0 && apart > 1e-3, "the control: {apart:e}");
+        let q = side(7.0, 0.4, -0.3);
+        let flux = low_froude_flux_face_aligned(q, q, 0.0, false, G, H_MIN);
+        let exact = q.flux(0.5 * G);
+        assert!((flux.h - exact.h).abs() < 1e-13);
+        assert!((flux.hu - exact.hu).abs() < 1e-12 * exact.hu);
+        assert!((flux.hv - exact.hv).abs() < 1e-13);
+    }
+
+    /// Between two wet sides over a level bed the low-Froude flux never adds
+    /// energy: `Δw·F − Δψ ≤ 0` with the entropy variables
+    /// `w = (g h − ½|u|², u)` and the potential `ψ = ½ g h² uₙ`, for finite
+    /// jumps up to a Froude number of one; and about a slow stream it
+    /// removes `½ |F_h|` of the square of the shear's jump, where HLL
+    /// removes `½ h c`.
+    #[test]
+    fn the_low_froude_flux_dissipates_energy() {
+        let rate = |l: HllSide, r: HllSide, f: SWEState2D| {
+            let w = |q: HllSide| G * q.h - 0.5 * (q.un * q.un + q.ut * q.ut);
+            let psi = |q: HllSide| 0.5 * G * q.h * q.h * q.un;
+            (w(r) - w(l)) * f.h + (r.un - l.un) * f.hu + (r.ut - l.ut) * f.hv - (psi(r) - psi(l))
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..200_000 {
+            let mut r = || random(&mut seed);
+            let h = 0.1 + 20.0 * r();
+            let c = (G * h).sqrt();
+            let froude = 2.0 * (r() - 0.5);
+            // jumps from 1e-3 of the state to a third of it
+            let size = 10f64.powf(-3.0 * r()) / 3.0;
+            let (dh, du, dt) = (
+                h * size * (r() - 0.5),
+                c * size * (r() - 0.5),
+                c * (r() - 0.5),
+            );
+            let l = side(h - dh, froude * c - du, -dt);
+            let r = side(h + dh, froude * c + du, dt);
+            let f = low_froude_flux_face_aligned(l, r, 0.0, false, G, H_MIN);
+            let production = rate(l, r, f);
+            assert!(
+                production <= 1e-12 * h * c * c * c,
+                "Fr {froude:.3}: energy made at {production:e} ({l:?}, {r:?})"
+            );
+        }
+        // A shear of 0.2 m/s across a stream of 0.1 m/s, 30 m deep
+        let (l, r) = (side(30.0, 0.1, -0.1), side(30.0, 0.1, 0.1));
+        let low = rate(
+            l,
+            r,
+            low_froude_flux_face_aligned(l, r, 0.0, false, G, H_MIN),
+        );
+        let hll = rate(l, r, hll_flux_face_aligned(l, r, G, H_MIN));
+        let c = (G * 30.0_f64).sqrt();
+        assert!((low + 0.5 * 30.0 * 0.1 * 0.04).abs() < 1e-10, "{low}");
+        assert!((hll / low - c / 0.1).abs() < 1.0, "HLL's {hll}, {low}");
     }
 }

@@ -725,7 +725,8 @@ where
     ///   ([`crate::solver::SubcellReconstruction::Bed`], set on the 2D
     ///   module: its mass flux through a subcell interface is then the
     ///   adjoint of its pressure force, less the Riemann flux's
-    ///   dissipation). With the limited slopes of the free surface and the
+    ///   dissipation of the free surface's jump; the velocity's jumps are
+    ///   left to the stream, [`crate::solver::rhs::hydrostatic_low_froude`]). With the limited slopes of the free surface and the
     ///   velocity (the default, second order on smooth flow) it is not, and
     ///   the free surface that answers the stratification's depth-mean force
     ///   does work on the flow: a shore element of the unsmoothed Frøya
@@ -741,8 +742,9 @@ where
     /// A 2D model run on its own is not touched (its subcells reconstruct
     /// the state unless it is told otherwise). The price is the accuracy of
     /// the depth-mean flow in the subcell elements of a 3D run: first order
-    /// there, with the Riemann flux's dissipation on the nodes' own
-    /// differences.
+    /// there. A stream over a field of shoals keeps 0.87 of the 2D model's
+    /// transport (0.51 with HLL between the subcells, until 2026-12-23;
+    /// `tests/shoal_stream_test.rs`).
     ///
     /// Not covered by this switch alone: an interface to a thin column that
     /// holds water beside deep ones, which the scheme leaves without

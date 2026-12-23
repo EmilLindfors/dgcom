@@ -1179,6 +1179,8 @@ Branch `claude/p13-equal-heights-gpu`, on `main` at 2198962 (PR #317's scheme wi
 
 ## The first-order shore flux on the device (2026-12-11)
 
+**Changed since, not yet run on a device (2026-12-23).** The first-order subcells' interfaces take `hydrostatic_low_froude` for HLL (`notes/2d-numerics.md`, "The velocity's jump"): one branch on `bed_only` in `line_terms` (`gpu/src/swe2d.rs`), with dgcom's own function. It was written where cuda-oxide's toolchain was not at hand, so before the next run: compile it, then `dgcom-gpu all` and `dgcom-gpu shore` with `--no-fmad` (bit for bit is what they should still find), and the timing below again.
+
 Branch `claude/p13-equal-heights-gpu`, on `main` at 2198962, on top of the section above's work. `Hydrostatic3D::with_first_order_shore_flux` (`[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`; `docs/stratified-rest-over-steep-beds.md`, "The shore elements' barotropic exchange") runs on the device, held to the CPU's bits under `--no-fmad`: no new difference between the backends. `Model3D::new` and `SWEPhysics2D::device_form` refuse nothing of it any more, so a bed with shores that is not smoothed has both of its switches there (`debug_3d=shore1,heights`; in a case file `[three_d] first_order_shore_flux` and `equal_heights`).
 
 - **The pieces on the device.** On the CPU the switch is two settings (`SubcellReconstruction::Bed` in the 2D module, `ShorePairing::InterfaceDepths` in the 3D one), read in three places:

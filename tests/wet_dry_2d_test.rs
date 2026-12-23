@@ -341,10 +341,11 @@ fn thacker_planar_oscillation_converges_wet_dry() {
 /// element the moving shoreline crosses is first order in the free surface
 /// and the velocity there. No depth is negative or clipped and the mass
 /// holds (asserted in `thacker_one_period_with`); the error is what the
-/// first order costs. Measured: 10.4 % / 2.75 % at 16² / 32² (rate 1.9)
-/// against the state's 5.75 % / 1.75 % (with no reconstruction at all it was
-/// 22.6 % / 7.3 %: the bed is still reconstructed here), and a largest speed
-/// of 0.83 m/s where h > 1 cm (exact 0.70; the state's 0.98).
+/// first order costs. Measured: 10.7 % / 2.81 % at 16² / 32² (rate 1.9;
+/// 10.4 % / 2.75 % with HLL between the subcells, until 2026-12-23) against
+/// the state's 5.75 % / 1.75 % (with no reconstruction at all it was 22.6 % /
+/// 7.3 %: the bed is still reconstructed here), and a largest speed of
+/// 0.83 m/s where h > 1 cm (exact 0.70; the state's 0.98).
 #[test]
 fn thacker_planar_oscillation_with_bed_only_subcells() {
     let bed = SubcellReconstruction::Bed;

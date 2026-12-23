@@ -46,6 +46,7 @@ not (
   | test(=simulation::simulation_3d::tests::the_models_step_with_the_routes_is_advections_and_holds_the_reference_over_a_cliff)
   | test(=simulation::simulation_3d::tests::implicit_vertical_advection_holds_beyond_the_explicit_courant_limit)
   | test(=simulation::simulation_3d::tests::spurious_mixing_is_set_by_the_grid_reynolds_number)
+  | test(=a_3d_stream_over_shoals_keeps_its_speed_with_the_first_order_shore_flux)
   | test(=variable_diffusivity_keeps_a_uniform_distribution_uniform)
   | test(=a_halocline_traps_swimming_larvae)
   | test(=light_seeking_larvae_reach_the_analytic_profile)

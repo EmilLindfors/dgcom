@@ -62,8 +62,8 @@ use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
     ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SubcellReconstruction,
-    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, hydrostatic_hll_headed, reconstruct_subcell,
-    reconstruct_subcell_bed,
+    SurfaceFlux, VOLUME_BATCH, hydrostatic_hll, hydrostatic_hll_headed, hydrostatic_low_froude,
+    reconstruct_subcell, reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -864,15 +864,23 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                 for a in 0..N1 - 1 {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
+                    let (q_a, q_b, m) = (&faces[a].1, &faces[a + 1].0, (m.0, m.1));
+                    let head = self.config.mass_flux_head.map(|heads| {
+                        let slot = (direction * N1 + line) * (N1 - 1) + a;
+                        f64x8::<S>::from_slice(simd, &lanes.map(|k| heads.subcell(k, slot)))
+                    });
                     #[allow(unused_mut)]
-                    let (mut f_a, mut f_b) = match self.config.mass_flux_head {
-                        None => hydrostatic_hll(&faces[a].1, &faces[a + 1].0, (m.0, m.1), g, h_min),
-                        Some(heads) => {
-                            let slot = (direction * N1 + line) * (N1 - 1) + a;
-                            let head = lanes.map(|k| heads.subcell(k, slot));
-                            let head = f64x8::<S>::from_slice(simd, &head);
-                            let (q_a, q_b) = (&faces[a].1, &faces[a + 1].0);
-                            hydrostatic_hll_headed(q_a, q_b, head, (m.0, m.1), g, h_min)
+                    let (mut f_a, mut f_b) = match (self.subcell_reconstruction, head) {
+                        (SubcellReconstruction::Bed, head) => {
+                            let zero = f64x8::<S>::splat(simd, 0.0);
+                            let head = (head.unwrap_or(zero), head.is_some());
+                            hydrostatic_low_froude(q_a, q_b, head, m, g, h_min)
+                        }
+                        (SubcellReconstruction::State, None) => {
+                            hydrostatic_hll(q_a, q_b, m, g, h_min)
+                        }
+                        (SubcellReconstruction::State, Some(head)) => {
+                            hydrostatic_hll_headed(q_a, q_b, head, m, g, h_min)
                         }
                     };
                     #[cfg(test)]
@@ -884,10 +892,6 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         let m = (m.0, m.1);
                         (f_a, f_b) =
                             probe::node_velocities((f_a, f_b), (q_a, q_b), velocities, m, g, h_min);
-                        let share = probe::share(&probe::SUBCELL_MOMENTUM_DISSIPATION);
-                        probe::momentum_dissipation(
-                            share, q_a, q_b, m, g, h_min, &mut f_a, &mut f_b,
-                        );
                         let share = probe::share(&probe::SUBCELL_DISSIPATION);
                         f_a.h = probe::mass_flux(share, q_a, q_b, (m.0, m.1), h_min, f_a.h);
                         f_b.h = f_a.h;

@@ -1091,16 +1091,20 @@ the third is the default's too.
    as before (gate
    `test_bed_subcells_keep_lake_at_rest_mass_and_flood_dry_nodes`), and the
    mass flux is an HLL flux of one pair of states, so its positivity is
-   that scheme's. About rest, with `Δ` the difference from `a` to `b`,
+   that scheme's. The velocity is carried by the water and not damped at the
+   speed of the surface waves (since 2026-12-23, `hydrostatic_low_froude`;
+   `notes/2d-numerics.md`, "The velocity's jump"). About rest, with `Δ` the difference from `a` to `b`,
 
    ```text
        F̂ = ½ h* m·(u_a + u_b) − ½ |m| c Δη,                c = √(g h*),
-       w J ∂(D u)_a/∂t = Σ over the two interfaces of a:  −½ g h* Δη m  ±  ½ |m| c h* Δu,
+       w J ∂(D u)_a/∂t = Σ over the two interfaces of a:  −½ g h* Δη m,
    ```
 
-   each interface with its own `h*`, `m` and differences (`+` for the
-   interface towards `b`, `−` for the one before `a`). The first term is
-   what the fluxes' pressure parts, the hydrostatic corrections
+   each interface with its own `h*`, `m` and differences. (Until 2026-12-23
+   the flux was HLL's, with a second term `±½ |m| c h* Δu`, `+` for the
+   interface towards `b` and `−` for the one before `a`. It only took energy
+   out, and the measurements above without it say that the rest state does
+   not need it.) The force is what the fluxes' pressure parts, the hydrostatic corrections
    `½g(h² − h*²)` and the subcell's bed term add up to. Within a subcell
    the free surface is the node's, so the bed term is `½g(h_R² − h_L²)` of
    its two face depths and cancels the corrections' `½g h²`, whatever the
@@ -1113,10 +1117,11 @@ the third is the default's too.
    So the force on `D u` is the adjoint of the first part of the flux, and
 
    ```text
-       d/dt ½ Σ m (D |u|² + g δη²) = −Σ_interfaces w |m| ½ c (g Δη² + h* |Δu|²),
+       d/dt ½ Σ m (D |u|² + g δη²) = −Σ_interfaces w |m| ½ c g Δη²,
    ```
 
-   with the faces' and the walls' jump terms besides. A 2D model run on its
+   with the faces' and the walls' jump terms besides (HLL's, which damp the
+   velocity's jumps too). A 2D model run on its
    own keeps the limited slopes (`SubcellReconstruction::State`, the
    default of `SWEPhysics2D`).
 2. **Step 5's force as that flux's adjoint.** The layers carry their shares
@@ -1180,7 +1185,7 @@ So the central exchange cancels exactly (gate
 `the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly`,
 its `paired` cases: the potential energy's rate and the force's work agree
 to 1e-11 of their terms with the layers on shares of that flux). The
-velocity's jump term only removes energy. The free surface's does where
+velocity's jump term (at the faces) only removes energy. The free surface's does where
 `Δη` and `Δη + 𝒫/ρ₀` have one sign. Where the anomaly's pressure difference
 opposes the free surface's and is the larger of the two, the dissipative
 mass flux moves the stratification against it and the term has the other

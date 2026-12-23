@@ -5667,8 +5667,7 @@ mod tests {
     /// apart, to see which piece a mode needs:
     /// - `DGRS_SUBCELL_DISSIPATION`, `DGRS_FACE_DISSIPATION` (1): the share
     ///   kept of the dissipative part of the 2D mass flux on the subcell
-    ///   interfaces and at the faces; `DGRS_MOMENTUM_DISSIPATION` (1): of
-    ///   the subcell interfaces' momentum flux;
+    ///   interfaces and at the faces;
     /// - `DGRS_VELOCITY_SLOPES=0`: the subcells do not reconstruct the
     ///   velocity; `DGRS_MASS_SLOPES=0`, `DGRS_MOMENTUM_SLOPES=0`: the
     ///   subcell interfaces' mass flux, or their momentum flux, with the
@@ -5710,10 +5709,6 @@ mod tests {
         for (key, share) in [
             ("DGRS_SUBCELL_DISSIPATION", &probe_2d::SUBCELL_DISSIPATION),
             ("DGRS_FACE_DISSIPATION", &probe_2d::FACE_DISSIPATION),
-            (
-                "DGRS_MOMENTUM_DISSIPATION",
-                &probe_2d::SUBCELL_MOMENTUM_DISSIPATION,
-            ),
         ] {
             if let Some(value) = asked(key) {
                 share.store(value.to_bits(), Relaxed);
