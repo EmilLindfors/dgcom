@@ -1281,6 +1281,8 @@ The GPU completed 15 June 2025 on the unsmoothed bed with equal heights and firs
 
 **Restart test.** Repeated 06:00–06:15 from `froya_rivers_coast_3d_006.00h.restart` in two separate directories, using the same executable, output intervals and switches. Both started with the same saved fields and 7.318 °C at the bottom of 8528, node 2. With `three_d.levels_lts=3`, 15 coarse steps of 60 s gave 7.191 °C. Both snapshot frames and the station records through 06:15 matched the day run byte for byte. With `three_d.levels_lts=0`, 101 steps of 8.68–9.04 s gave 7.145 °C at the same node. The cooling continued under both schemes. Both inherited the first six hours, including the onset.
 
+**Gone since PR #320 (2026-12-17).** The day run's build predates #320's tracer-outflow bound (`feb632c`, `7f0f911`). The same case built at `fd62207` (`output/froya_shoal_control`, RTX 3090, hours 0–9) keeps the bottom cell of 8528, node 2 at 8.20–8.30 °C from 5 to 9 h, against 7.09 °C at 07:00 in the day run. Its lowest layer value over hours 0–9 is 7.389 °C, at 2.5 h in the bottom cell of element 8901, node 6 (95.5 m deep, 0.18 °C under the vertex's other bed cells). The day run has the same cell there at 7.418 °C, so that one predates #320.
+
 **Water level and currents.** At Mausund after the ramp, 24 hourly gauge observations gave RMSE 4.19 cm, centred RMSE 3.93 cm, bias +1.45 cm and correlation 0.9995. The peak depth-mean speed on the mesh was 1.96 m/s and the peak layer speed 3.63 m/s in the sampled columns at least 1 m deep. At Kattholmen the RMS depth-mean speed over hours 3–24 was only 0.007 m/s against 0.194 m/s in NorKyst (`norkyst_profiles_3d`, mean depths 27.8 and 50.2 m). NorKyst supplies the open boundary and is a comparison model. An independent current record is needed to judge this discrepancy.
 
 #### Weak coastal currents at Kattholmen
@@ -1352,6 +1354,370 @@ The 85 frames from hours 3–24 give these RMS speeds of the depth-mean vector o
 - **Not the bottom drag's coefficient.** The 3D log layer (z₀ = 3 mm, C_d bounded to [2.5e-3, 0.1] at the bottom layer's centre, 10.6 % of the column: σ_rho[0] = −0.894 with θ_s 5, θ_b 0.4) has a median C_d 1.7–1.9 times 2D's Manning 0.025 (g n² / h^⅓) in every depth band of the box, from 0–5 m to over 30 m, on both beds (hours 3–9). It does not single out the skerries; it is the likeliest part of the strait's 0.6–0.7 (`notes/validation.md` has 3D at 0.78 of 2D in 3–20 m).
 - **Next:** P1.3's last step is a shore flux that still holds the subcell elements at rest (`a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux`, `the_first_order_shore_flux_holds_an_element_between_the_thin_depth_and_twice_it`) and carries a stream across a shoal at 2D's speed; the bed as it is needs one (without it its tracers leave their range in minutes, `notes/gpu.md`). A fixture to judge it before a whole run: a tidal channel with a shoal of subcell elements in open water, the 3D depth-mean flux across the shoal against the 2D run's on the same mesh. Ways to try: the first order only where a node is near dry rather than over all of twice the thin depth, or the first order in the departure from the depth-mean flow (a stream through the element) rather than from rest. Then the strait: a 2D run with the 3D log layer's C_d, or a 3D run with `bottom_roughness_m = 0.0003`. The scores: `uv run scripts/mooring_speeds.py scripts/froya_current_moorings.csv <runs> parent=data/froya_norkyst_3d.nc window=3,24 "box=NE stream:4,14,6,14,30" "box=Kattholmen 2 km:1.9,5.9,5.9,9.9,10" "box=strait S:0,12,-17,-12,10"`.
 
+#### Tidal transport across a shoal
+
+**F.5 / P1.3 / P3.1, 2026-12-16, following #321.** The first-order shore flux now reduces momentum damping in elements that are on subcells in 3D while every node is still wet. The pressure force and the water flux retain their pairing at rest. The switch stays off by default. On the Frøya day (below, "On the Frøya day") it lifts the NE stream from 0.58 to 0.78 of the 2D run's on the same mesh, and it puts a cold bed cell under the faster stream at one vertex (open).
+
+**Which elements this reaches.** In the saved river-mesh runs from #321 (`output/froya_gpu_day_20261212` and `output/froya_bed_2d/raw_flat`), the nodes, beds and 85 sample times from 3 to 24 h coincide. Take the 108 elements with mean nodal positions in the NE box (x 4–14, y 6–14 km). At each frame classify both runs by the minimum of the nine **3D** nodal depths `η − B`. Average the magnitudes of the depth-mean vectors over all nine nodes and all element-frame pairs in each class, including dry nodes. This differs from classifying once at the mean surface above and from the deep-node box score.
+
+| 3D minimum depth | Element-frame pairs | 3D cm/s | 2D cm/s |
+|---|---:|---:|---:|
+| Below 1 mm | 1,087 | 2.20 | 3.36 |
+| 1 mm to below 2 m | 1,842 | 4.61 | 18.23 |
+| 2 m or more | 6,251 | 10.96 | 18.99 |
+
+The middle group accounts for 95% of the summed 2D minus 3D speed difference **within subcell elements** and 33% across the box. This is a count from old snapshots. A node can change class between frames.
+
+**Test.** A periodic 4.5 by 1.5 km channel, twelve 750 m P2 elements, 40 m deep with a Gaussian shoal at the centre. Four elements share the crest. The imposed pressure gradient would drive a 0.25 m/s sine over a flat bed. No drag, rotation, stratification or initial shear. The 3D run uses three uniform layers, a thin depth of 1 m and both switches. Compare the GLL integral of `hu` across the crest from the west at eight equally spaced times through the first cycle. The ratio is RMS(Q₃) / RMS(Q₂), the error RMS(Q₃ − Q₂) / RMS(Q₂), so a phase shift counts. The control uses the solver at `fd62207` with the same fixture.
+
+| Period | Crest depth | RMS ratio, old → new | Relative error, old → new |
+|---|---:|---:|---:|
+| 1 h | 0.5 m | 0.694 → 0.977 | 0.707 → 0.199 |
+| 1 h | 1.5 m | 0.712 → 0.975 | 0.682 → 0.194 |
+| 12.42 h | 0.5 m | 0.109 → 0.621 | 0.933 → 0.562 |
+| 12.42 h | 1.5 m | 0.106 → 0.569 | 0.980 → 0.754 |
+| 12.42 h | −1 m (land) | 0.435 → 0.435 | 0.569 → 0.569 |
+
+```sh
+cargo test --profile ci --no-default-features --lib tidal_transport_across_a_shoal -- --nocapture
+cargo test --profile ci --no-default-features --lib probe_shoal_transport -- --ignored --nocapture
+```
+
+**What changed.** HLL diffuses a jump in the nodes' velocities at the gravity wave speed. In the interior subcell flux only, scale the velocity jump over the common reconstructed depth by the local Froude number capped at one ([derivation](../docs/stratified-rest-over-steep-beds.md#the-shore-elements-barotropic-exchange-2026-11-29)). Keep the momentum of the depth difference, the mass flux including its head, and all element faces as before. The scalar, SIMD and GPU kernels use the same flux. With the correction on every subcell element, the exposed crest at 12.42 h carried 2.681 times the 2D RMS. This is why a single node below `h_dry` keeps full HLL throughout its element. Cutting the mass jump too made the reversal earlier. Reducing damping at the element faces made little difference in the one-hour run.
+
+**Rest tests.** On the Frøya patch around element 2926, the pseudo-energy of a small disturbance fell from 0.321241 of its initial value at 2 h to 0.247340 at 8 h. On the patch around 9092 with both switches, it fell from 0.196841 at 24 h to 0.177586 at 48 h. No step raised it in 9,600 steps.
+
+**Moving shoreline.** In Thacker's 0.1 m bowl, extend the bed-only subcells to 0.02 m while keeping the dry threshold at 1e−5 m. After one period, the relative L1 errors in depth were 5.870% at 32² and 2.138% at 64² (rate 1.46), the same to four digits as at `fd62207`. Mass drift stayed below 6e−15 with no negative depths or clips (`thacker_planar_oscillation_with_fully_wet_shore_elements`).
+
+**CPU and GPU.** The scalar and SIMD kernels agreed bit for bit. With `cargo oxide build --no-fmad --features simd`, all ten `phase0` fixtures matched the SIMD kernel bit for bit, including all 6,480 nodes on the beach with a 2 m subcell threshold. All 30 GPU checks passed and caught all 25 mutations (`judges`). The largest layer speed on the stratified beach with both switches was 1.48e−13 m/s over 40 steps.
+
+**On the Frøya day (2026-12-17).** The day run's case (`output/froya_gpu_day_20261212/case.resolved.toml`: river mesh, bed as it is, both switches, local 3D steps on 3 levels, 15-minute frames, without its `[numerics]` block, which 3D runs now refuse) was run twice for 24 h on the GPU server's RTX 3090 with `cargo oxide build --features simd,netcdf`. One build has this change on `fd62207` (`output/froya_shoal_damping`), the other `fd62207` alone as the control (`output/froya_shoal_control`). Hours 0–9 ran side by side (5,121 and 5,088 s), hours 9–24 one after the other from each run's 9 h restart (4,057 and 3,991 s, 270 s per model hour). There were no negative-depth clips. The control matches the day run's stream to 0.05 cm/s, so #320's tracer bound does not confound the comparison. The yardstick is the 2D run on the same mesh and bed (`output/froya_bed_2d/raw_flat`): over the same shoals, 3D should carry what 2D carries. NorKyst is the parent and only context here: its 800 m grid has none of these skerries, and its June 2025 hindcast has the tidal and datum defects of `notes/norkyst-issues.md`.
+
+Hours 3–24, 85 frames, mean depth-mean speed in cm/s. The classes are those of "Which elements this reaches" (the day run's 3D depths, the same 9,180 element-frame pairs in every run). The boxes are `mooring_speeds.py`'s (nodes deeper than 30 m in the NE stream, 10 m in the other two).
+
+| | Control | Damping | 2D, bed as it is | 3D default, bed smoothed | NorKyst (parent) |
+|---|---:|---:|---:|---:|---:|
+| Dry node (1,087 pairs) | 2.20 | 2.10 | 3.36 | | |
+| Submerged shoal, 1 mm to 2 m (1,842) | 4.59 | 10.89 | 18.23 | | |
+| Deep, 2 m or more (6,251) | 10.91 | 14.64 | 18.99 | | |
+| NE stream box | 8.0 | 10.9 | 13.8 | 16.5 | 19.4 |
+| Kattholmen 2 km box | 2.1 | 3.7 | 6.2 | 4.7 | 16.2 |
+| Strait S box | 10.8 | 11.6 | 17.8 | 11.3 | 21.9 |
+
+- **The stream as a whole.** The box-mean vector over the NE box's deep nodes has an RMS of 6.87 cm/s in the control, 9.07 with the damping and 11.35 in 2D. Its RMS difference from 2D's vector falls from 0.43 to 0.23 of 2D's RMS: amplitude and phase together. The deep elements gain as well (0.57 to 0.77 of 2D), because the shoals were choking the whole stream. 3D still turns the northward component before 2D does (at 8 h: −0.5, 0.1 and 1.4 cm/s). The shoals carry 0.60 of 2D, close to the channel's 57–62 % at 12.42 h. Hours 3–9 alone give the same picture: NE box 6.9 → 9.7 against 2D's 13.5; shoals 4.82 → 11.17, deep 9.36 → 13.38 against 2D's 19.07 and 19.01.
+- **Mausund.** Against the hourly gauge over hours 3–24, the centred RMSE goes from 3.41 to 3.12 cm (2D 2.95). The bias goes from +0.77 to +0.96 cm. The RMS distance from 2D's surface goes from 1.00 to 0.84 cm. The case's own score over hours 1–24 against the tidal prediction gives a centred RMSE of 5.1 → 4.8 cm (3.9 cm against the gauge in both).
+- **No general overshoot.** Take the 3,185 elements on which the damping acts in at least half the frames (fully wet, a node under 2 m), and of those the 2,020 where 2D's mean speed exceeds 2 cm/s. Their 3D/2D speed ratio has a median of 0.35 → 0.63, a 90th percentile of 0.79 → 0.96 and a 99th of 1.37 → 1.34. No element mean is more than 1.5 times 2D's and 5 cm/s above it. At single nodes, 9 nodes in damped elements exceed that in both runs, in different places; elsewhere 184 → 108 nodes.
+- **A cold bed cell under the faster stream (original GPU run, fixed on the CPU patch below).** The worst damped site is the vertex at (18.145, 15.374) km shared by elements 8462 and 8469, 45.2 m deep. Element 8462's beds run from −1.6 to −103.2 m, and it stays fully wet (minimum depth 0.6–2.3 m). Over hours 3–24, node 2's depth-mean speed is 8.3 cm/s in the control, 23.2 with the damping and 15.5 in 2D; over 17–19.5 h it is 8.1, 31.5 and 13.4. As that stream slackens (27.9 → 15.5 cm/s from 19.25 to 20.0 h), the bottom cell falls from 8.28 to 7.22 °C and recovers to 7.35 °C by 20.25 h. Meanwhile the cell above holds 8.33–8.66 °C and the vertex's other bed cells 8.06–8.44 °C; the parent's lowest value in the mesh is about 7.5 °C. In the control the cell stays at 8.47–8.61 °C, and no layer value falls below 7.43 °C after 3 h. This is 8528's signature (1.6 km to the south, "Gone since PR #320"): a bed cell under a slackening stream. Hours 0–9 alone gave identical extremes in both runs (T 7.38–14.38 °C against 7.39–14.38 °C, thin columns 8.13–14.23 °C).
+
+**The cold cell traced (2026-12-17).** A CPU patch replays it. The patch is the 4 km around 8462 (`--set mesh.patch.element=8462 --set mesh.patch.radius_km=4`): 220 elements, nested in the damping run's 15-minute frames from its 9 h restart, with `restart.changes=['compute.device']`. Hours 9–20.5 take 45 s on the laptop (`output/froya_shoal_patch_9to20`). Element 8462 is the patch's 114. Node 2's bed cell falls from 8.30 to 7.27 °C between 18.75 and 19.75 h, against 8.28 to 7.22 °C 15 minutes later in the whole run. A temporary probe (`DGRS_WATCH=e:n`, since removed) printed the cell after every part of every step:
+
+- **One node.** Through the event, the bed layer's Hz-weighted mean in 8462 stays at 8.78–8.85 °C (8.87–8.95 °C in the whole run). The element's other bed nodes stay at 8.7–9.4 °C, and its 1.6 m node at 11.6–11.9 °C. The mean looks reasonable even when no distribution of that inventory fits the bounds at the nodes' heights.
+- **The explicit transport cools the cell all the time, in both runs.** At node 2 the rate is −1.7 to −2.9 °C/h, a small sum of large parts. At 19.3 h the parts are: horizontal −22, the shore routes −10, and the vertical (with the routes' climbs) +30 °C/h. Over 9–17 h the transport takes 5.5 °C off the cell, and the stage limiter and the step's post-process give back 4.8 °C. A coarse element beside finer ones runs its stages once per fine substep it follows, from the first stage whose stencil reaches them, so a step's passes have to be weighted (the probe's budget does).
+- **The limiter held it until 19 h.** At 17 h node 2's departure from the reference is −0.638 °C. Its vertex patch's lowest column at its height (z = −40.4 m) gives −0.615 °C, and the at-heights Kuzmin pass puts the node there (α = 0.87).
+- **At 19.3 h the pass lets go.** The departure is −1.24 °C against the same bound of −0.57 °C, and α = 1. The layer's departure from its own columns, Σw(value − base)/Σw, is −0.092 °C, four times the −0.024 °C at 17 h. `kuzmin_layer_alpha_at_heights` keeps that inventory in three steps. First, node 2, the only node with a departure of that sign, takes what fits in its 0.55 °C of room, but it holds about 2.5 % of the layer's weight. Second, the other nodes' own ranges at their heights are ±0.04 °C. Third, the rest goes back to node 2 as its own departure, beyond its bounds ("What the bounds cannot hold stays where the scheme put it"). From then on the explicit cooling runs free, and it feeds itself: the colder the node gets, the larger the layer's deficit, and the less the bounds can hold.
+- **The control.** The same patch replays it with the damping off (a third probe switch, `DGRS_NO_LOW_FROUDE=1`, nested in the control's frames from its 9 h restart; `output/froya_shoal_patch_control`). There node 2 holds 8.42–8.54 °C (8.47–8.61 °C in the whole control run), 0.4–0.7 °C under its element's other bed nodes. The transport cools the corner there too, at a bit under half the damping's rate:
+
+  | Window | Control: transport / limiters | Damping: transport / limiters |
+  |---|---|---|
+  | 9–17 h | −2.6 / +2.1 °C | −5.5 / +4.8 °C |
+  | 17–19 h | −3.6 / +3.0 °C | −9.3 / +7.9 °C |
+
+  The bound holds the control's node throughout. At the vertex the control's stream is a quarter of the damping's (8.1 against 31.5 cm/s over 17–19.5 h). The budget's sums leak by up to about 0.1 °C where a step has several passes, so these are approximate.
+- **A spread step is no fix as it stands.** The probe added a step between the second and the third (`DGRS_KUZMIN_SPREAD=1`, since removed) in which every node takes a share within its patch bounds. It holds node 2 at 8.30 °C through the event (`output/froya_shoal_patch_spread`). But it moves the patch's T by 0.03–0.08 °C RMS, with a 99th percentile of 0.12–0.33 °C and up to 1.1–1.4 °C at single nodes, the largest in the surface layers of 8462's neighbour 111. The matched restart below isolates the immediate shift into the mixed layer that the at-heights pass was built to avoid (the 2926 patch, `with_columns_at_heights`).
+
+**What cools the donor (2026-12-17).** Replaying both original patches with the corner fluxes printed reproduced all saved frame data to the bit. The clean release build also matched the trial with the new flux on both the long and short replays (`output/froya_shoal_patch_final` and `output/froya_shoal_patch_shortfinal`). For donor temperature T and signed incoming volume q, the contribution to the concentration rate is q (T* − T) / V. The large inventory rates above include T times the change of water volume. Removing that part gives these instantaneous rates in °C/h at stage 0 of the damping replay.
+
+| Hour | Two element faces | Shore hops to node 1 | Vertical, including climbs | Reference | Sum |
+|---|---:|---:|---:|---:|---:|
+| 17 | +0.664 | −3.755 | +0.210 | +0.011 | −2.87 |
+| 19.3 | +2.518 | −6.004 | +1.796 | +0.025 | −1.66 |
+
+At 19.3 h the corner is at 7.646 °C. Both faces bring in warmer water (8.305 and 8.115 °C), as does the vertical flux (8.135 °C). At the only outgoing subcell interface the three hops take the average with 8.976 and 9.171 °C at levels 2 and 3 of the deeper column. They export 6.85% of the bed cell's volume in the 30 s Euler update. The centred value makes the loss grow with the temperature difference even at arbitrarily small steps. At 17–19 h the stage-0 samples average −3.62 °C/h on those hops with the damping and −1.03 without. Those are unweighted samples, distinct from a stage-integrated budget. This cell does not hit the missing Courant bound. The bound remains open for other cells.
+
+The original 15-minute CPU frames read 8.30 °C at 18.75 h and 8.12 at 19 h. The separate GPU rerun finished successfully. Its 19 five-minute samples from the 19 h restart fall from 8.277 to 7.461 °C at 20 h 5 min and recover to 7.825 at 20.5 h. The 7.22 °C minimum belongs to the original day run. Both GPU runs predate the tracer change.
+
+**Why the cell runs away (review, 2026-12-17).** Hold a stage's fluxes fixed. Inflows bring fixed values `C_in` (the faces' upwind values, the vertical flux). A centred outflow carries `(C + C_R)/2`. The cell then relaxes to `C_eq = (Σ q_in C_in − ½ Σ q_out C_R) / (Σ q_in − ½ Σ q_out)`. With equal volumes in and out, this is `2 C̄_in − C̄_R`, below every neighbour when the receivers are warmer than the inflows. The original short replay's probe lines (`froya_shoal_patch_shortbase/watch.log`, stage 0, 145 samples) put `C_eq` 0.4–0.55 °C under the cell from 19.0 to 20.5 h. It reaches 6.82 °C at 19.75 h. The cell follows it down to 7.26 °C at 19.8 h and turns as `C_eq` rises. The equilibrium does not depend on the step, so every cap gave about the same minimum. It also feeds itself, because the receivers stay warm. With the end-cell hop the outflow carries `C_D` plus at most half the reference's chord, so `C_eq` becomes the inflows' value less that half chord. The same rebuild reproduced the original and the fixed short replays bit for bit (`output/review_hop_centred`, `_fixed`). With the centred hop restored, `a_routed_bed_outflow_cannot_export_the_receivers_anomaly` fails. With the reference ignored in the hop, `the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly` fails (scratch switches in `output/review_hop_probes.diff`).
+
+**Limit the flux at its source.** On the CPU and GPU, a shore hop out of a bed or surface cell to a different level now takes the donor's value plus half the smaller same-sign jump of the tracer and its reference at the hop ends. This retains the part supported by the reference and upwinds the excess ([derivation](../docs/stratified-rest-over-steep-beds.md#pairs-at-equal-heights-2026-11-30-2026-12-07-2026-12-09-2026-12-10), `transport_3d::shore_hop_value`). Within-layer hops keep the centred flux. A hop between layers changes the inventory the horizontal limiter must subsequently keep. Volume, pressure work at the reference, the limiter and the Froude scaling stay as before. The temporary switches and probes have been removed.
+
+- **Matched 19 h start.** Save the original CPU patch's 19 h restart (`output/froya_shoal_patch_pre19`), resume each variant from it to 20.5 h with one-minute output. On the first evaluation the three outgoing contributions sum to −0.385 °C/h against −3.630, with exactly the same water fluxes. The first minute takes 8.123 to 8.143 °C against 8.087. The original reaches 7.261 °C after 48 min. With the change it stays at or above its restart value and ends at 8.368 °C. Changes below are relative to the original, over nodes deeper than 2 m at the comparison time, all layers equally weighted. The top five are the five σ-layers nearest the surface.
+
+| Variant | 1 min T RMS (°C) | 1 min largest change in top five (°C) | 90 min T RMS (°C) |
+|---|---:|---:|---:|
+| Spread the layer's deficit within patch bounds | 0.01074 | 0.179 | 0.03222 |
+| Donor on every shore hop | 0.00282 | 0.052 | 0.02767 |
+| Upwind the excess on every shore hop | 0.00263 | 0.052 | 0.02608 |
+| Upwind the excess on cross-level outflows from end cells | 0.00094 | 0.023 | 0.01581 |
+
+- **Physical depth.** For the top 5 m, weight each node by its GLL area and each layer by its thickness inside that interval, using the original run's water depths and the same 2 m cutoff. At one minute the RMS temperature difference is 0.00054 °C for the end-cell change, 0.01170 °C for the layer spread. Across all 91 frames their largest RMS differences are 0.0213 and 0.0382 °C. The largest absolute change in the top 5 m mean is 0.00129 and 0.00089 °C respectively. These measure differences between two evolving patches with open boundaries.
+- **Step size and the surface.** Repeated the matched 19 h start with smaller caps on the 3D step. Compare each pair at its own cap. The original loses at least 0.78 °C at the bed for every cap. With the change the minimum is the initial value in all four. The largest difference in the top five levels at 60 s is at patch element 111, node 3, on the surface after 80 min. The other element at that point starts 0.67 °C warmer. At 80 min it is 0.35 °C colder in the original and 0.86 °C warmer with the change. A 1e−6 °C perturbation of the bed cell at 19 h moves the original surface value there by only 0.008 °C. The large difference there is sensitive to the step size. Other sites still show large changes. There is no evidence of pointwise convergence across the patch yet.
+
+| 3D cap (s) | Minimum at 8462, original / changed (°C) | Surface at 111 after 80 min, original / changed (°C) | Largest change in top five, anywhere, 0–90 min (°C) |
+|---:|---:|---:|---:|
+| 60 | 7.261 / 8.123 | 11.923 / 10.779 | 1.144 |
+| 30 | 7.298 / 8.123 | 10.919 / 10.946 | 0.632 |
+| 15 | 7.334 / 8.123 | 11.682 / 11.731 | 0.556 |
+| 7.5 | 7.329 / 8.123 | 11.776 / 11.766 | 0.758 |
+
+- **Sensitivity.** Changing just the initial bed cell at 9 h by one representable increment or 1e−6 °C, leaving the original scheme alone, gives 0.038 or 0.043 °C patch RMS difference at 19.75 h and 0.84 or 1.33 °C at single surface nodes. So a large late difference alone cannot identify direct transfer to the mixed layer. With the flux change the unperturbed difference is 0.047 °C RMS, 0.67 °C peak in the top five. In the control at the same time the change is 0.090 °C RMS against 0.067 from one increment alone. The source of this sensitivity is open. The matched short run and seiche give stronger evidence about direct redistribution.
+- **Hours 9–20.5.** On the original patch and the two perturbed starts the 19–20.5 h minima at node 2 in the 15-minute samples were 7.266, 7.573 and 7.445 °C. With the change they are 8.265, 8.292 and 8.328 °C. At 19.75 h the original start gives 8.32 °C against 7.27. Over 17–20.5 h the mean difference from the other elements' bed cells at that vertex goes from −0.318 to +0.049 °C on the damping replay, −0.094 to +0.017 on the control. The latter used the temporary damping switch. The 17–19.5 h patch speed remains high (31.9 → 32.1 cm/s).
+- **At rest and under a seiche.** Closed the same 220 elements with walls and imposed the horizontally uniform summer reference, no tilt, 20 levels, thin depth 1 m, both switches and the limiter. In one hour of 10 s steps the final range excess was 3.6e−15 °C, 1.4e−13 in salt, before and after. The initial perturbation energy is zero, so its ratio is undefined. On the 2926 fixture the 0.5 m seiche with the limiter was within 4.29e−5 °C and 1.19e−6 in salt at 5 and 20 min. In the 2 m seiche the largest excursions through 5 min were 0.0951 °C and 0.0393 in salt. The regression in `transport_3d` isolates a shallow donor draining into a deeper column, both flow directions and both signs of the anomaly.
+
+- **Half the stratification, four hours.** The 2926 shore seiche in Parked, 0.5 m tilt, explicit 1 s RK3 steps with the limiter at heights. At four hours T was 1.76e−5 °C outside its starting range before the change and 1.77e−5 after. The S excursion at three hours grew from 1.25e−4 to 1.46e−4. At four hours it was 1.35e−3 in both runs. This older issue remains. Both kept 0.9989 of the initial energy, with relative drift of 1.3e−12 in volume, heat and salt.
+
+**A more general change to test.** The at-heights limiter can still receive an infeasible layer inventory. An entire σ-layer can span the surface and the deep bed. Use the actual 3D transfers to impose bounds before the stage spends the inventory. Keep the present grid and pressure scheme initially. Compare [Pazner's subcell convex limiting](https://arxiv.org/abs/2004.08503) with [FESOM2's unsplit flux correction](https://fesom2.readthedocs.io/en/latest/spatial_discretization.html). A prototype on the shore elements would have three parts.
+
+1. Form a donor update on the signed water transfers, with the same incoming boundary data, sources and new volumes. Count all outgoing hops, faces and explicit net vertical transport against the Euler stage's available water. A donor update is a convex combination only if no cell spends more water than it has. Handle the implicit vertical share consistently.
+2. Use bounds at each cell's physical height and its connected donors. Allocate the remaining positive and negative inventory room to the difference from the high-order flux. Apply one factor to both ends of each correction so the transfers sum to zero. Include the reference's non-pairwise compensation in that budget and verify that the pressure work identity at rest survives. Independently clipping the horizontal and vertical terms can destroy a cancellation.
+3. Compare on the matched restart, the perturbed starts, the 2926 seiches, seeded rest, a smooth convergence test and the tidal day. Measure tracer variance loss, heat and salt by physical depth, face jumps, Courant numbers and cost. Keep the current limiter as a diagnostic during that comparison.
+
+Given a bounded low-order tracer inventory `L_i` and the corresponding volume `V_i`, form
+
+```text
+P_i+ = V_i Cmax_i − L_i                 P_i− = L_i − V_i Cmin_i
+S_i+ = sum of incoming corrections       S_i− = sum of outgoing corrections
+R_i± = min(1, P_i± / S_i±)              use 1 when S_i± = 0
+```
+
+Count both sums as positive magnitudes, with fluxes integrated over the stage. A positive correction from i to j takes `min(R_i−, R_j+)`. This bounds the **sum** at both ends and conserves the pair's inventory. A negative P means the starting update already fails, so record that cell and its volume, donors, sources and bounds before trying any correction. In particular, a reference profile transported by a donor scheme can mix across a slope. Test whether the exact reference update fits the budget before enabling this on the evolving model. At a local time step boundary the two elements must agree on the same integrated correction through the fine steps.
+
+**First checks on the actual transfers (2026-12-17).**
+
+- At the 19 h restart the lowest incoming or local temperature is the bed cell's own 8.123 °C. On the explicit transfers alone, donor values give +0.532 °C/h on the faces, +1.078 from above and zero on the outflows. The vertical reconstruction spends 0.578 °C/h of this 1.610, the original centred outflows another 3.630. A donor-side factor would keep at most 1.610 / 4.208 = 0.383 of those combined corrections. With the new outflows the two corrections together spend 0.963, which fits. At 19.3 h in the original the same ratio is 5.815 / 7.505 = 0.775. This is one side's test with the local minimum as a bound. It omits the reference compensation, sources and the receiving cells' constraints. The full 3D limiter remains a proposal.
+- I counted every outward face, interface beside a thin column, routed hop and **explicit** vertical flux including climbs, divided by the current cell volume and multiplied by the local forward-Euler step. Only the nonthin columns of subcell elements are covered. The scratch build's frames match the new flux build bit for bit. In the long replay 2,156 of 48,177,480 cell evaluations exceeded one, all in interior layers of patch elements 81, 82, 181 and 195. Repeated evaluations in the local time stepping are counted. The highest was 1.387 at 82, node 2, level 12, in 1.185 m of water. A transfer to a thin column spent 0.662, the explicit vertical flux 0.726. The bed cell at 114 peaked at 0.102. Patch element 111, where the surface changes most on the short run, stayed outside the subcell set.
+- At the matched 19 h restart with a 60 s step cap, 177 of 7,008,320 evaluations exceeded one, all in patch element 181. The worst was at node 6, level 13, in 38.26 m of water, with 0.479 through the faces and 0.575 vertically. At 30 and 15 s the maxima fell to 0.600 and 0.297. This is a failure of the sufficient condition for a convex donor update. A negative coefficient in the explicit part alone does not prove an instability of the actual split scheme.
+- **Scratch trial.** After the existing split, let H be the total horizontal outflow fraction and W the explicit vertical one. For each cell send only `min(W, max(0, 1 − H))` explicitly, putting the rest of the same vertical flux into the existing implicit tracer solve. Use the outgoing cell's fraction at each shared interface. This leaves the water transports alone. A cell with H above one would need a shorter step or another treatment of the horizontal transfers. On the matched 90 min run no excess remained above 1e−12. Relative to the end-cell change alone the largest patch RMS temperature difference was 0.00118 °C, the largest individual difference 0.111 °C and the largest in the top five layers 0.0164 °C.
+
+- On the 9–20.5 h replay that trial left zero excesses above 1e−12 in 46,784,020 evaluations. The different number of evaluations comes with different local steps. The bed minimum from 19 h was 8.291 °C. The largest RMS difference from the end-cell fix alone was 0.0493 °C at 20 h, the largest individual difference 1.418 °C on the surface at 111, node 6, at 17.5 h. For comparison, a 1e−6 °C initial perturbation with the end-cell fix alone gave maxima of 0.0531 and 1.448 °C. This trial tests feasibility, not accuracy. Only the end-cell change is in the solver. The local experiments are in `output/hop_tests/` (ignored), with `audit.diff` for the measurement and `fitted.diff` for the alternative split, each against the end-cell change. The CPU trial recomputes the routes. For production accumulate the outflows when forming the climbs and compare with the alternative of a shorter local step. Check the vertical mixing, rest and conservation on both backends.
+- The trial's split is Shchepetkin's adaptive, Courant-number-dependent implicit vertical advection (Ocean Modelling 91, 2015, doi:10.1016/j.ocemod.2015.03.006), the ROMS lineage's way of bounding the explicit vertical Courant number. It is the first step of this change, and the published scheme has its own accuracy and stability analysis to check ours against.
+
+**How often the at-heights pass is left out of bounds (review, 2026-12-17).** A scratch probe after `kuzmin_layer_alpha_at_heights` (`output/review_hop_probes.diff`, not in the solver) recorded, for every layer the pass limits, how far its final values lie outside the bounds the pass itself uses: the patch columns at each node's height, relaxed. On the matched 19 h start with a 60 s cap, 90 minutes on the CPU, each layer is limited at about 580 passes, or 2.6 million layer evaluations per tracer.
+
+| | Original | End-cell hop | Plus the DG pairs' end-cell hops upwinded (scratch) |
+|---|---:|---:|---:|
+| T evaluations more than 0.1 °C out | 25,926 in 157 element-levels | 24,611 in 158 | 22,920 in 150 |
+| T more than 0.3 °C out (share at end levels) | 2,933 (53 %) | 1,912 (29 %) | 1,754 (30 %) |
+| S more than 0.1 out | 1,916 in 4 bed cells | 1,293 in 3 | 862 in 3 |
+| Worst T | 1.046 °C (114, bed) | 0.741 °C | 0.743 °C |
+
+About 1 % of T's layer evaluations end more than 0.1 °C outside their bounds. They sit mostly in interior σ-levels of the high-relief elements, several at every pass: 41 (1.8–138.5 m, levels 8–15), 219, 174, 210 and 213. 45 % of them lie within 1 km of the patch edge, where 68 % of the elements are, so the nesting band does not explain them. Sources (surface heat, rivers) were not separated. The end-cell hop removes the worst cell. The infeasible inventories this change aims at are routine on the cliffs, and the third step of the pass absorbs them. The DG elements' pairs at equal heights (`route_correction_levels`) still carry centred hops out of end cells. Upwinding them cut element 120's bed S excursions from 496 to 169 passes and left 218's (471), so they are a minor part. The three variants differ by up to 1.2 °C at single surface nodes, the patch's sensitivity, so the counts compare only roughly.
+
+Changing coordinates alone would still leave the centred outflow problem on a flat interface. If the remaining error is dominated by long climbs or artificial mixing in the implicit part, test physical overlap of adjacent layers on the shore interfaces, with a matching pressure operator. [MOM6's vertical Lagrangian remap](https://mom6docs.readthedocs.io/en/latest/api/generated/pages/ALE.html) is a larger alternative if the grid itself limits accuracy. It would require a consistent remap of mass, momentum and tracers and a new check of the split modes.
+
+**On the GPU day (2026-12-17).** The damping run's case was resumed from its 9 h restart to 24 h with the end-cell hop on the RTX 3090 (`~/dgcom/output/froya_shoal_hop`, laptop copy `output/froya_shoal_hop`; `cargo oxide build --features simd,netcdf`, 4,110 s for 15 model hours, 0 negative-depth clips). Over the 61 frames, 15 minutes apart, from 9 to 24 h:
+
+| | Damping | Damping + end-cell hop | Control |
+|---|---:|---:|---:|
+| 8462 node 2 bed cell, lowest over 17–21 h | 7.223 °C at 20.0 h | 8.288 °C at 18.0 h | 8.466 °C at 19.0 h |
+| ... at 19.75 / 20.0 h | 7.417 / 7.223 | 8.479 / 8.431 | 8.518 / 8.522 |
+| ... mean departure from the point's other bed cells, 17–20.5 h | −0.259 °C | +0.094 °C | −0.045 °C |
+| Lowest T, nodes ≥ 2 m | 7.223 °C (that cell) | 7.493 °C (22 h) | 7.495 °C (10.5 h) |
+| Lowest S, nodes ≥ 2 m | 26.989 | 26.997 | 26.765 |
+| NE stream / Kattholmen 2 km / strait S boxes (cm/s) | 11.3 / 4.0 / 12.3 | 11.3 / 4.0 / 12.3 | 8.5 / 2.4 / 11.5 |
+| Mausund centred RMSE against the gauge | 3.914 cm | 3.911 cm | |
+
+The hop run differs from the damping run by 0.033 °C RMS in T and 0.015 in S at 24 h (nodes ≥ 2 m, all levels; 0.039 and 0.023 in the top five), up to 1.9 °C at single nodes, the sensitivity seen on the patch. Heat by depth and five-minute frames through the event were not taken. The thin columns' salinity of 1.00 from 17 h is river water at low tide in both runs.
+
+#### Subcells on shallow lines
+
+**F.5 / P1.3, 2026-12-18, on `bb6ecfa`.** In an otherwise wet P2 element, a single shallow corner changes **six** GLL lines to finite volumes. Only two of them pass through the corner. Keeping DG on the other four gets most of the tide back in the unstratified 3D channel. It began as a scalar CPU experiment in the tests (`SubcellReconstruction::BedOnShallowLines`). Since the same day it has its stratified force and step bound, takes the lines beside dry nodes too, and is a switch of the model: `Hydrostatic3D::with_shallow_lines`, a case's `[three_d] shallow_lines` ("Under stratification, and beside dry nodes" below). It is off by default and runs on the [GPU](gpu.md#shallow-lines-on-the-device) and the scalar CPU kernel. The SIMD batch hands its elements back to the scalar kernel.
+
+**Why 8462 runs fast.** The point at (18.145, 15.374) km is shared by five elements. In the saved damping run, all five traces have the fast current over hours 17–19.5 (30.3–31.5 cm/s, against 10.7–13.7 in 2D). The difference is mainly a turn to the north. At 18.25 h, node 2 in 8462 has (−20.2, +25.1) cm/s against (−14.2, −6.3) in 2D. Its neighbour on the eastern face is node 5, only 1.57 m deep at mean water, while the other seven nodes are 27–103 m deep.
+
+**The pressure at the corner.** Freeze the damping run's 3D depth means and surface at those 11 times. Split the barotropic momentum flux into the central pressure, advection and the remainder as in the energy check below. Compare just the central pressure acceleration at node 2. On either GLL line, number its nodes from the corner as `i,j,k` and take the metric in that direction. DG gives `−g (2 m_ij Δη_ij − ½ m_ik Δη_ik)/J` with pair-average metrics. The bed-only subcells give `−g (h_i*/h_i) m_face Δη_ij/(2 w_i J)` with `w_i = ⅓` and `m_face = (4 m_ij − m_ik)/3`. These are the surface-difference terms after the metric balance. The two northward contributions have opposite signs.
+
+| Line into 8462 | Depth on side 2 at the cut at 18.25 h | Mean northward DG acceleration | Mean northward subcell acceleration |
+|---|---:|---:|---:|
+| 2 → 1 → 0, deep | 54.32 m | +649 µm/s² | +618 µm/s² |
+| 2 → 5 → 8, across the shoal | 0.93 m | −1,133 µm/s² | −14 µm/s² |
+| Sum | | −484 µm/s² | +603 µm/s² |
+
+Node 2 itself is 44.53 m deep at 18.25 h. The common water over the sill transmits very little of the southward pressure force on that column. The comparison holds the surface fixed and omits faces, velocity and depth jumps, advection, rotation, drag and stratification. It diagnoses the sign change of one term. The line experiment still uses subcells across the sill. Its improvement comes through the other lines and how the state adjusts.
+
+Repeat the **2D** case from rest for 24 h on the 220 elements within 4 km of 8462, nested in the saved **2D** run's 15-minute fields. All variants have the same boundary data, rotation, mesh, stepper and bed. Use Manning 0.025 or the 3D grid's bottom-layer centre (`z_b/h = 0.1057444`) and 3 mm roughness to compute `BottomDrag3D::log_layer` on the depth-mean speed. This isolates the coefficient with no vertical shear. Sample node 2 of patch element 114 at the 85 frames from 3 to 24 h and the 11 frames from 17 to 19.5 h, endpoints included.
+
+| 2D volume scheme | Drag | Mean speed 3–24 h | Mean speed 17–19.5 h | Mean (east, north) 17–19.5 h, cm/s |
+|---|---|---:|---:|---:|
+| Original | Manning | 15.50 | 13.34 | (−11.63, −5.62) |
+| Original | Log layer | 16.57 | 16.23 | (−15.97, +0.41) |
+| Whole element below 2 m | Manning | 30.45 | 44.23 | (−29.66, +32.79) |
+| Whole element below 2 m | Log layer | 29.84 | 42.76 | (−28.38, +31.97) |
+| Lines below 2 m, fully wet elements only (the first form) | Manning | 17.98 | 22.46 | (−16.93, +14.66) |
+| Lines below 2 m, fully wet elements only | Log layer | 18.73 | 24.82 | (−18.66, +16.33) |
+| Lines below 2 m, beside dry nodes too (the rule now) | Manning | 18.86 | 26.40 | (−18.91, +18.34) |
+| Lines below 2 m, beside dry nodes too | Log layer | 19.17 | 27.08 | (−19.50, +18.76) |
+
+The original patch is within 0.05 cm/s of the 2D run's 15.45 over 3–24 h. Switching the shore operator alone reproduces the turn and more than the observed speed difference. Matching the drag coefficient leaves the turn. In two further 2D tests with Manning, using the wet subcells only in 8462 and 8469 gave 24.88 cm/s, and using them everywhere except those two gave 24.41. Both the local routing and the incoming flow matter. At fixed Manning drag the RMS vector difference from the original patch falls from 27.37 to 12.45 cm/s with the line scheme, which still turns too far north (15.42 cm/s with the lines beside dry nodes too: the original keeps its own whole-element subcells in the elements with a dry node, where "The tide past an exposed crest" below finds it choked, so this replay cannot say which of the two rules is nearer the truth at this node). None of the runs clipped negative depths. These comparisons isolate numerical effects. No current meter was used.
+
+**What removes energy in the channel.** Use the periodic channel above. At each 3D step through the first quarter of the 12.42 h tide, evaluate the depth-mean energy rate again with DG in every element. That gives the common face and wall losses because the DG volume terms conserve energy. On a submerged subcell interface, write `{·}` for an average, `Δ` for right minus left, `h` for the hydrostatically reconstructed depths, `m` for the metric vector, `u` for velocity and `(F_h,F_q)` for the numerical flux. Subtract the Wintermeyer flux. The two residual powers per unit density and transverse weight are
+
+```text
+mass       g Δη (F_h − {hu}·m)
+momentum   Δu·(F_q − {u} F_h − ½g h_L h_R m)
+```
+
+The pressure exchange `g Δη {hu}·m` enters potential and kinetic energy with opposite signs. Count it once as a transfer, leave it out of the total loss. The sum of the residuals matches the change from DG in the directly evaluated energy rate to 1e−6 at every sample. Trapezoidal integration gives the following work in 10⁶ m⁵/s². The balance closes to 1e−4 of the input.
+
+| Crest | Scheme | Input | Faces and walls | Mass jump | Momentum jump | Energy left | Pressure exchange on FV lines |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 0.5 m | Whole | 4.157 | −0.864 | −1.799 | −0.888 | 0.605 | −3.999 |
+| 0.5 m | Lines | 7.294 | −0.108 | −0.012 | −0.040 | 7.135 | +0.092 |
+| 1.5 m | Whole | 4.265 | −0.882 | −1.837 | −0.891 | 0.656 | −4.054 |
+| 1.5 m | Lines | 7.316 | −0.118 | −0.021 | −0.068 | 7.109 | +0.087 |
+
+The mass jump costs twice the momentum jump. In a separate trial taking out the common-depth velocity jump entirely, the 1.5 m RMS ratio to coarse 2D went from 0.569 to only 0.625. The line change retains the full mass-jump term on the lines that need it and changes the pressure stencil on the others.
+
+**The reference matters.** At 0.5 m, the coarse 2D run has already reversed to +3,316 m³/s at ⅞ of the cycle. Refining the mesh by factors 2, 3, 4 and 6 in both directions gives −9,263, −9,315, −9,349 and −9,331 there. All meshes use the same Gaussian in physical coordinates. The eight-sample RMS difference of the 3× and 6× series relative to 6× is 2.21% at 0.5 m and 0.34% at 1.5 m. The repeatable test uses 3× for cost. Set the refinement in its final `shoal_tide` call to 6 for the finer check. The final columns below use 6× as a check.
+
+| Crest | 3D transport at ¼ cycle, whole → lines (m³/s) | 3× 2D | Signed RMS error vs 3×, whole → lines | vs 6×, whole → lines |
+|---|---:|---:|---:|---:|
+| 0.5 m | 3,587 → 12,648 | 12,944 | 83.6% → 7.9% | 84.4% → 9.2% |
+| 1.5 m | 3,772 → 12,667 | 13,245 | 83.6% → 9.7% | 83.7% → 9.9% |
+
+In this first form (lines in fully wet elements only) the exposed −1 m crest kept the old series bit for bit; the rule changed below. The one-hour tide's error against the same-mesh 2D model goes from 19.9% to 1.1% at 0.5 m and 19.4% to 1.3% at 1.5 m.
+
+**Two details that make the experiment work.**
+
+- Distorted quadrilaterals need the same pressure balance in both directions. In the metric-weighted RHS at rest, DG leaves `−g h η Dm/2` per direction, finite volumes `−g h² Dm/2`. The metric identity cancels either pair. Mixing them without correction drove metre-per-second flow on the patch in 15 minutes. Add `g h B Dm/2` on the DG lines, with `Dm = (m_right − m_left)/w` from the telescoped interfaces. This vanishes on the rectangular channel.
+- Keep the 3D layers' adjacent interfaces. Each DG pair `a < b` contributes `2 w_a D_ab F#_h` to each cut from `a` through `b−1`. Intermediate nodes cancel. The distorted-grid test checks the resulting divergence against the depth rate node by node, mass conservation and lake at rest at P1–P4.
+
+**Cost.** In `probe_shoal_cost` every element of a 24² periodic P2 mesh has one submerged corner. Time the scalar barotropic RHS, including all face and interface water fluxes handed to the layers. Use the `ci` profile, no SIMD or parallelism, alternating order, a warm-up followed by nine blocks of 100 evaluations per scheme. In three runs after the other jobs finished, medians were 816/703, 808/696 and 810/701 ns per element (whole/lines). That is 13.5–13.8% less kernel time on this fixture, which is the best case and not a forecast: every element has a shallow corner, the kernel is the scalar one, and the SIMD batch and the device do not run the scheme at all. On the Frøya mesh the lines that change are 5% of all lines (12% in the NE box, the counts below), so a run would gain about 1% at most even with ported kernels, and today's switch costs time because it takes the 2D elements out of the SIMD batch. Judge the scheme on accuracy. Whole-run and device timings remain open.
+
+How much can it reach? In the saved damping frames at 3–24 h, count the lines in fully wet elements with a minimum depth below 2 m. The experiment would return 6,443 of 11,034 lines to DG in the NE box (58.4%) and 589,936 of 1,574,202 over the domain (37.5%). Including all elements, these are 11.7% and 4.86% of the lines respectively (the first form's counts: the lines beside a dry node, which the rule now keeps too, are not in them). The counts weight every frame equally. Local time stepping changes the share of actual evaluations.
+
+**Reproduce.** For the patch, copy `output/froya_bed_2d/froya_bed_2d.toml` to `output/shore_budget/patch.toml` and append the following section. Both case files and the saved parent are local run artifacts.
+
+```toml
+[mesh.patch]
+element = 8462
+radius_km = 4.0
+whole_run = "../froya_bed_2d/raw_flat/froya_bed_2d.dgsnap"
+```
+
+```powershell
+cargo test --profile ci --no-default-features --lib tidal_transport_across_a_shoal
+cargo test --profile ci --no-default-features --lib shallow_lines_balance
+cargo test --profile ci --no-default-features --lib probe_shoal_transport -- --ignored --nocapture
+cargo test --profile ci --no-default-features --lib probe_shoal_cost -- --ignored --nocapture
+$env:DGRS_2D = 'output/shore_budget/patch.toml'
+$env:DGRS_3D = 'output/froya_shoal_damping/case.toml'
+cargo test --profile ci --lib probe_shore_patch -- --ignored --nocapture
+```
+
+##### Under stratification, and beside dry nodes
+
+**F.5 / P1.3, 2026-12-18, on `bb6ecfa` with the experiment above.** What the experiment left open is done, on the CPU: the stratification's force and the step's bound on the lines that keep DG, a switch of the model, and the checks it asked for (the exchange identity, rest round 2926 and 9092, the 8462 replay with its bed temperature). One rule changed on the way, on the measurements below: the lines without a shallow node keep DG **beside a dry node too**. The [GPU port](gpu.md#shallow-lines-on-the-device) followed these CPU measurements. The GPU day is still to come.
+
+**The force.** On a line that keeps DG, the 2D kernel's pair `a < b` sends `2 w_a D_ab ½ m_ab·(Q̄_a + Q̄_b)` through the cuts from `a` to `b − 1` (`m_ab` the mean of the two nodes' metrics), and the layers take their `Δσ_l` shares of what passes each cut, as on any subcell element. Each cut advects the reference along its own tangent. With `𝒫_c = Σ_l Δσ_l Δp_l` of cut `c` and its sums from the line's first node `S_a = Σ_{c<a} 𝒫_c`, the adjoint gives both ends of the pair, at every level,
+
+```text
+    w_line w_a D_ab m_ab (S_b − S_a) / m_node
+```
+
+the split form's derivative of the line's cumulative mean pressure, with the columns' own depths (no `h*/D`: the pair flux is central in the transports). At P1 it is the central flux's term. The reference's advection and the layers' transports read the actual cut fluxes and needed no change (`baroclinic::subcell_mean_term`, `subcells::deep_lines`, `add_pair_fluxes`).
+
+- **The exchange identity holds.** `the_reference_advection_and_the_pressure_gradient_exchange_pseudo_energy_exactly` has 27 new cases (nine set-ups, three forms each) with 4 or 8 lines on the pairs: across the 30 m cliff, and beside the shore's shallow and dry nodes with the land dry and with it flooded, each with the σ-pairs, the routes, and the routes on the shore's own interfaces. The potential energy's rate and the force's work cancel to 1e−11 of their scale in all of them. The control (the interfaces' force along those lines, against the pairs' water) misses by 1.5e−2 to 2.8e−2 of the terms.
+- **The step's bound.** A cut's flux is `Σ_a Φ_c[a] Q̄_a`, with `Φ_c[a]` the signed sum of node `a`'s pairs across the cut, so every node of the line couples to the cut, where an interface couples its two sides. `sloping_level_rate_of` counts those rows and columns. In the gate the shore element's frequency is 1.777e−3 s⁻¹ under a bound of 5.24e−3 to 5.27e−3 (2.95 to 2.97 times; on distorted elements 1.794e−3 under 5.49e−3 to 5.52e−3). The gate does not show the new rows are needed: without the lines the bound is 2.81 to 2.93 times the frequency there.
+
+**Beside dry nodes.** The first form kept an element with a dry node whole on the subcells, as the Froude-scaled damping does. That leaves most steep shore elements out, because land is dry: at rest the 2926 fixture had 0 such lines at a thin depth of 0.1 m and 8 lines of 2 elements at 1 m, and the 9092 fixture none. Without that condition they have 59 lines of 18 elements, 48 of 17 and 24 of 7, and in the 8462 patch 63 of the 220 elements have a dry node against 43 submerged shoals. Every node of such a line holds the subcell depth of water (twice the thin depth), and the two lines through a dry node stay on the subcells, so the positivity argument is the subcells' own.
+
+- **Balance and positivity in 2D.** Four distorted quads round a vertex 0.5 m above the water: at rest the momentum rate is below 1e−12 and the depth rate below 1e−13 at P1 to P4, and under flow the cuts' divergence gives every node's depth rate (`shallow_lines_balance_beside_a_dry_vertex`). Thacker's bowl with subcells to 0.02 m: 5.11% and 1.94% at 32² and 64² (rate 1.40) against 5.87% and 2.14% for the whole elements, no negative depth, no clip, mass to 8e−15 (`thacker_planar_oscillation_with_shallow_lines`).
+- **The tide past an exposed crest.** The channel above with its crest 1 m above the water: an island 65 m in radius in the four elements that span the channel. Relative error of the signed transport against the 2D model on the mesh refined three times (RMS ratio in brackets):
+
+  | Tide | 2D, same mesh | 3D, whole elements | 3D, lines | 3D stratified, lines |
+  |---|---:|---:|---:|---:|
+  | 1 h | 44.7% (0.88) | 74.0% (0.67) | 2.3% (1.02) | |
+  | 12.42 h | 94.1% (0.19) | 97.8% (0.08) | 16.6% (1.00) | 5.0% (1.00), from 98.0% |
+
+  **The 2D model on the same mesh is no yardstick where its elements have a dry node.** Its own subcells take every line of such an element, and it carries a fifth of the 12.42 h tide here. This is also what "2.681 times the 2D RMS" under "What changed" measured: about half the refined answer. So on the Frøya day the "dry node" class (2D 3.36 cm/s) is scored against a reference that is itself low, by an amount not measured there yet.
+
+**Rest.** Pseudo-energy of a random departure as a share of its start, 3D stages of SSP-RK(4,3), every switch of the scheme at equal heights on. No step of any run raised it (`probe_pseudo_energy` with `DGRS_LINES=1`; logs in `output/shallow_lines/rest*`).
+
+| Fixture | Lines | Step | 2 h | 8 h | 24 h | 48 h | 96 h | 192 h |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 2926, thin 1 m | none | 30 s | 0.3437 | 0.2742 | 0.2433 | 0.2330 | 0.2244 | |
+| | 48 of 17 elements | 30 s | 0.3435 | 0.2739 | 0.2431 | 0.2328 | 0.2240 | |
+| | 48 of 17 elements | 15 s | 0.3436 | 0.2741 | 0.2432 | 0.2329 | 0.2242 | |
+| 2926, thin 1 m, seeded in every unknown | none | 30 s | 0.7759 | 0.5892 | 0.4282 | 0.3645 | 0.3226 | |
+| | 48 of 17 elements | 30 s | 0.7755 | 0.5886 | 0.4280 | 0.3642 | 0.3225 | |
+| 2926, thin 0.1 m | 59 of 18 elements | 30 s | 0.3414 | 0.2753 | 0.2459 | 0.2359 | 0.2276 | |
+| 9092 | none | 18 s | | | 0.1968 | 0.1776 | 0.1642 | 0.1538 |
+| | 24 of 7 elements | 18 s | | | 0.1967 | 0.1774 | 0.1640 | 0.1536 |
+| | 24 of 7 elements | 9 s | | | 0.1983 | 0.1781 | 0.1642 | 0.1538 |
+| 9092, seeded in every unknown | 24 of 7 elements | 18 s | | | 0.5056 | 0.4453 | 0.3981 | 0.3633 |
+
+**Rest, every hop limited** (`DGRS_EVERY_HOP=1`, the remedy for the tracers' range below; logs in `output/shallow_lines/rest_hop`): the same runs give 0.224043 at 96 h round 2926 with the lines (0.224043 without the limit), 0.224367 without the lines (0.224367), 0.322456 seeded (0.322456), and round 9092 at 192 h 0.153636 with the lines (0.153638), 0.153792 without (0.153786) and 0.363260 seeded (0.363261). No step raised it. Near rest a tracer's jump is its reference's, so the limited value is the centred one.
+
+The lines change the decay by a part in a thousand. With the first-order shore flux alone (no equal heights) round 2926 it is 0.3232 → 0.1984 without them and 0.3228 → 0.1980 with them over 2 to 96 h. The gate is `the_steep_shore_fixtures_hold_at_rest_on_the_shallow_lines` (2 to 6 h and 24 to 48 h).
+
+**The stratified tide across the shoal** (`stratified_shoal_tide`: the channel under a summer pycnocline, 20 levels, the scheme at equal heights, SSP-RK(4,3); the four elements round the crest have σ-levels across the pycnocline).
+
+- **One hour.** Against the 2D model on the same mesh the whole elements are 20.6% and 20.1% off (crests of 0.5 and 1.5 m), the lines 2.1% and 1.9%. T leaves its start's range by 7e−4 to 8e−4 °C either way. The gate is `a_stratified_tide_across_a_shoal_keeps_its_transport_on_the_shallow_lines`.
+- **12.42 h, against its own refinement.** The stratified tide is not the 2D one: on the mesh refined three times both schemes are 36% to 40% from the refined 2D series (RMS ratio 0.87 to 0.90, the phase earlier), and 6% to 7% from each other. So the stratified runs are scored against the refined stratified runs, either one (crest 1.5 m; relative error of the signed series):
+
+  | Mesh | Whole elements | Lines |
+  |---|---:|---:|
+  | 1× | 63% to 67% | 14% to 21% |
+  | 2× | 11% to 17% | 3% to 10% |
+
+  At 0.5 m on the 2× mesh it is 11% to 16% and 5% to 10%.
+- **What it costs: the tracers' range.** T outside its start's range of 9.93 to 14.00 °C at the eighths of the 12.42 h tide, crests of 0.5 / 1.5 m:
+
+  | Mesh | Whole elements | Lines |
+  |---|---:|---:|
+  | 1× | 0.003 / 0.012 °C | 0.061 / 0.129 °C |
+  | 2× | 0.044 / 0.046 °C | 0.417 / 0.772 °C |
+  | 3× | 0.039 / 0.092 °C | 0.116 / 0.216 °C |
+
+  `DGRS_WHERE=1` names the cells. On the 1× mesh they are near-bed cells (levels 1 and 2) of the 38.6 m column upstream of the crest, on the line that runs 38.6, 23.2, 1.5 m to it, cooled to 9.80 °C at the first flood's peak. On the 2× mesh it is a mid-depth cell (level 5 of 20, started at 13.90 °C) of a 26.3 m column whose line runs 8.7, 14.5, 26.3 m, warmed to 14.77 °C at ¾ of the cycle. Both are interior cells whose water crosses a cut to a much shallower column along the shore routes, each hop with the centred value. The end-cell limit of "Limit the flux at its source" does not reach them, and on the 1× mesh twice the water crosses the element with the lines.
+- **The cause, tested: the centred value on the hops out of interior cells.** `DGRS_EVERY_HOP=1` (`transport_3d::PROBE_EVERY_HOP_LIMITED`, a switch of the tests) gives every hop into another level the end cells' rule: the donor's value plus half the smaller same-sign jump of the tracer and its reference. This is the variant "Upwind the excess on every shore hop" of the 8462 work above, set aside there because it changed more of the patch than the end cells needed. Crest 1.5 m, 12.42 h:
+
+  | Mesh | Whole elements | Lines | Lines, every hop limited | Whole elements, every hop limited |
+  |---|---:|---:|---:|---:|
+  | 1× | 0.012 °C | 0.129 °C | 0.029 °C | 0.012 °C |
+  | 2× | 0.046 °C | 0.772 °C | 0.032 °C | 0.071 °C |
+
+  The transport does not move: on the 2× mesh the eight samples change by 0.2 to 148 m³/s of 12,600 at the largest, and the errors against the refined 2D run by 0.2 points (33.2% to 33.4%; 1×: 23.9% to 24.8%). The 0.77 °C overshoot at ¾ of the cycle is gone and what is left is at bed cells, as with the whole elements. The smallest step of the lines' 2× run fell from 6.2 s to 0.43 s (the mean stays 9.99 s) and the whole elements' rose from 1.45 to 3.39 s, so the step's low points move with the state. Rest with this rule is under "Rest, every hop limited" above: unchanged to five digits. It is a change to every run with the shore routes, on the device too (`shore_hop_value` is shared), so it is the next change to make, with its own gates, and not part of this switch.
+- **Steps.** At 1× every run stays at the 10 s cap. On the finer meshes the whole elements fall to 0.30 to 1.45 s at their smallest (2×) and 0.39 to 0.47 s (3×), the lines to 1.0 to 6.2 s and 0.64 to 0.66 s.
+
+**The 8462 patch, stratified** (the replay of "The cold cell traced": 220 elements, hours 9 to 20.5 from the damping run's restart, nested in its frames; `--set three_d.shallow_lines=true --set "restart.changes=['compute.device','three_d.shallow_lines']"`). The control with this tree reproduces `output/froya_shoal_patch_final` bit for bit in all 47 frames (only the header's commit differs), so the default path is unchanged by all of the above. Depth-mean speed in cm/s over nodes deeper than 2 m, by the element classes of "On the Frøya day"; 2D is `output/froya_bed_2d/raw_flat`.
+
+| Hours 12 to 20.5 | Control | Lines, wet elements only | Lines | 2D |
+|---|---:|---:|---:|---:|
+| Elements with a dry node (63) | 2.61 | 2.63 | 4.33 | 4.93 |
+| Submerged shoals (43) | 7.51 | 9.58 | 10.75 | 14.16 |
+| Deep (114) | 14.20 | 13.89 | 14.61 | 18.56 |
+| Node 2 of 8462 | 21.71 | 10.66 | 11.79 | 13.47 |
+| ... hours 17 to 19.5 | 32.13 | 10.16 | 12.87 | 13.36 |
+| ... RMS vector difference from 2D | 21.23 | 10.33 | 11.47 | |
+| Bed cell of node 2, lowest T (°C) | 8.265 | 8.366 | 8.495 | |
+| T over nodes deeper than 2 m (°C) | 7.71 to 12.88 | 7.71 to 12.54 | 7.71 to 12.54 | |
+
+The shoals go from 0.53 to 0.76 of 2D's speed and the elements with a dry node from 0.53 to 0.88 (of a 2D reference that is itself low there). The 1.5-fold excess at 8462 is gone: 0.88 of 2D's speed over 12 to 20.5 h. The current there still turns north of 2D's (mean (−3.6, +5.7) against (−5.2, −4.0) cm/s). The bed cell stays warmer than in the control, and the warm overshoot of the control (12.88 °C against a start of 12.54) does not appear: on this patch the lines improve the tracers' range, the opposite of the channel. No depth was clipped, and the smallest 3D element step is 62 s (control 63 s). The band at the patch's cut reaches 55% of its elements' centres and relaxes them to the damping run, so the whole mesh will differ more than this.
+
+**Reproduce.**
+
+```powershell
+cargo test --profile ci --no-default-features --lib shallow_lines
+cargo test --profile ci --no-default-features --lib tidal_transport
+cargo test --profile ci --no-default-features --lib the_reference_advection_and_the_pressure_gradient_exchange -- --nocapture
+cargo test --profile ci --no-default-features --test wet_dry_2d_test thacker_planar_oscillation_with_shallow_lines -- --nocapture
+# the stratified tide: DGRS_CREST (0.5 and 1.5; -1 is the island), DGRS_REFINE, DGRS_WHERE=1
+$env:DGRS_PERIOD = '44712'; $env:DGRS_CREST = '1.5'; $env:DGRS_REFINE = '2'; $env:DGRS_WHERE = '1'
+cargo test --profile ci --no-default-features --lib probe_stratified_shoal -- --ignored --nocapture
+# (with $env:DGRS_EVERY_HOP = '1' every hop into another level is limited, here and in the rest probe)
+# rest: the 9092 fixture, every switch, the lines, 192 h in the runs' step
+$env:DGRS_FIXTURE = 'tests/data/froya_shore_patch_9092.txt'; $env:DGRS_SHORE = '1'; $env:DGRS_HEIGHTS = '1'
+$env:DGRS_HEAD = '1'; $env:DGRS_THIN_HEIGHTS = '1'; $env:DGRS_NET = '1'; $env:DGRS_SHORE_ROUTES = '1'
+$env:DGRS_LINES = '1'; $env:DGRS_RK = '43'; $env:DGRS_DT = '18'; $env:DGRS_HOURS = '24,48,96,192'
+cargo test --profile ci --no-default-features --lib probe_pseudo_energy -- --ignored --nocapture
+# the patch (default features; the conda env's Library\bin on PATH)
+dgcom run output/froya_shoal_patch_final/case.toml --set "output.directory='../shallow_lines/patch8462_all_lines'" `
+    --set three_d.shallow_lines=true --set "restart.changes=['compute.device','three_d.shallow_lines']"
+```
+
+**Next.** (1) Give every cross-level hop of the shore routes the end cells' limit (`shore_hop_value`; the measurements above), with its gates: the device's `transport3d` fixtures and judges, the 8462 patch (it changes the runs without the lines too) and the channel's 2× mesh. (2) Port the lines to the SIMD batch, run the long rest checks on the device, then run the Frøya day against `output/froya_shoal_damping`. (3) Give the skerries a reference: the 2D model with the lines (Parked below) or a refined patch. Keep `slopes_3d` until these are done. GitHub issue #323 has the whole list to the change of default (rest on the device, the Frøya day, the default itself); the switch's pull request is #324.
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -1370,10 +1736,17 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 - **P1.3** Is the first-order shore flux still needed at rest? (2026-12-23.) With HLLC at the element faces the default subcells hold the 2926 patch for 36 h and the 9092 patch for 24 h (`notes/2d-numerics.md`, "The shear at the element faces"), and they carry more of a stream over shoals (0.092 for 0.083 m/s). Their pressure and mass flux still have no skew pair, so check before dropping the switch: the 1800 s map's leading Ritz value on both patches, a thin depth of 1.2 m and more, and the unsmoothed full mesh at rest past the 11 h where it grew.
+- **P1.3 / P1.2** (2026-12-18, "Under stratification, and beside dry nodes") The 2D model's own wet/dry elements lose every line to the subcells for one dry node, and carry a fifth of the 12.42 h tide past an island in `shoal_tide(-1.0, 44712.0, 1, None)` (45% off over an hour) where 3D with the lines is 17% (2%) off. `BedOnShallowLines` needs a subcell depth well above the dry depth, which 2D does not have (its subcell depth is `h_dry`; but a probe of 2026-12-23 at that depth already took the 12.42 h error past the island from 93 % to 27 %, `TODO.md` P1.2, `notes/2d-numerics.md` "The shear at the element faces"): try a 2D run with `subcell_depth` of 1 to 2 m and the lines against the refined mesh, on the channel and then on `output/froya_bed_2d`'s case. It would also give the 3D runs a same-mesh reference that is not choked at the skerries.
+- **P1.3** (2026-12-18) `the_sloping_level_rate_bounds_the_pairs_frequency` cannot tell the lines' rows of the bound from the old bound: the shore element's frequency is a third of either. A fixture whose shore element sets the step (deep lines of unequal columns, a sharp reference across them) would. The shore elements also take `Δt ≤ 1/rate` where the others take the scheme's own limit of the same rate (`Hydrostatic3D::sloping_level_step`): measure the element's own frequency on the 2× channel before loosening it.
+- **P1.3** (2026-12-18) In a shore element the layers take `Δσ_l` shares of each cut's barotropic flux and no baroclinic exchange. That was written for shallow shores; with the lines, elements such as 8462 (1.6 to 103 m) move most of their water this way, without shear. The lines that keep DG could carry the layers' own pair fluxes with the pairs' routes, as a wet element's do, leaving the shares to the two lines through the shallow node. It needs the pass's water per pair (not per cut) and the force per level along those lines.
+- **P1.3** (2026-12-18) For the SIMD port of shallow lines, count the active line masks at the barotropic stages before choosing a batch layout. The NE box would skip 58% of a submerged shoal's finite-volume lines at snapshot times, but the share over all lines is 12% there and 5% on the mesh. Reuse the DG pair flux already evaluated by `line_volume` in the cut sums (`deep_line`) and compare elapsed time with the sorting cost included.
 - **P1.3 / P1.6** A coarse element's bed in a skerry field (2026-12-15, "Weak coastal currents at Kattholmen", "What the saved fields say"; `Sampling::Projected`, `BedRaster`'s projection onto the nodes). The L2 projection keeps an element's mean bed, not what it lets through: a reef of one or two 50 m pixels on an element of 750 m becomes a shoal half an element wide, and the 24 of 108 elements north-east of Mausund with a node shallower than 1 m carry a quarter to a third of the others' speed. In 2D the skerries cost the stream 22 % against the smoothed bed. Two routes: elements under ~200 m where the raster has reefs (the mesh's size field from the raster's roughness), or a bed per element that keeps the flow's conveyance (e.g. the projection of h^(5/3), Manning's, turned back into a depth). Measure the 2D stream on both against the same mesh refined.
-- **P1.3** (2026-12-13) Trace the bottom cell of element 8528, node 2 on the ebb in "The 24 h tide on the river mesh". Start from the 05:00 restart, before the sharp drop at 05:15–06:00. Record the horizontal, vertical and reference tracer tendencies, then the limiter and implicit changes separately. Compare the other four values at the shared vertex. At 07:00 the difference from the warmest of them exceeded 1.2 °C.
+- **P1.3** (2026-12-17) Bound the combined tracer fluxes on the actual 3D connections. The cross-level end outflow fix stops the cold cell on the 8462 replay. The at-heights limiter still cannot bound an infeasible layer, and that is routine on the cliffs, not one cell. About 1 % of T's layer evaluations on the 19 h replay end more than 0.1 °C outside their bounds, mostly in interior levels of high-relief elements ("How often the at-heights pass is left out of bounds"). See "A more general change to test" above for the conservative flux correction, the reference and the time step.
+- **P1.3** (2026-12-17) Budget the explicit vertical tracer flux after accounting for horizontal outflow. In the 8462 replay 2,156 evaluations exceeded a cell volume. The largest spent 0.662 horizontally and 0.726 vertically. Compare a shorter local step against passing the excess to the implicit solve, which cleared the excesses on this patch. That solve is Shchepetkin's adaptive implicit vertical advection (2015). See "First checks on the actual transfers" above.
+- **P1.3** (2026-12-17) Check the surface jumps around 8462 against the step size, mixing and advective split. At patch 111, node 3 the 80-minute temperature in the original varies by 1 °C between 60 and 30 s steps. The end-cell flux changes it by 1.14 °C at 60 s and 0.011 °C at 7.5 s. See "Step size and the surface" above.
+- **P1.3** (2026-12-17) Locate the first amplification of a one-increment change in the 9 h restart of the 8462 patch. By 19.75 h it moves a surface node by 0.84 °C, 1.72 in the control. Compare local step levels, wet and thin masks, limiter choices and the implicit vertical split over the first diverging steps. See "Sensitivity" above.
 
-- **P1.3** The routes' hops have no advective bound of their own (2026-12-10, "The surface bounds a route"; `routes::route_of`, `transport_3d::route_correction_levels`, `shore_routes_of`). A hop is explicit and central and lands in a cell that is not the pair's own level, so what a cell passes in a stage is the sum of the hops that land in it; the step's bounds count the direct edges (advection) and the climbs (the vertical bound, the implicit split), not that sum. Two shapes concentrate hops. (a) *A fall*: every level of the upper column over the lower one's surface lands in the lower column's top cell. That is the shape that took the beach's bore from round-off to 1e19 (163 volumes a stage through 4 mm), and it is still the rule where the upper column has no water at the lower one's heights. In the 0.5 m seiche's shore elements the falls are films draining through a subcell interface, whose flux is the film's own water. A column of some depth perched over a stretched column's top cell, in an element off the subcells where a pair's flux carries half of each column's layer transport (an ebb off a flat into a channel), would pass that cell many volumes: not seen in a run, and not looked for. (b) *Columns of unequal depth*: a pair's flux carries both columns' layer transports, so a hop between the pair's level (layers `H_z` thick) and a landing cell `h_z` thick has about `√(H_z/h_z)` times the σ-pair's frequency (the two-cell skew problem; an estimate, not measured). The 2 m seiche over the 2926 patch (columns of 6 to 63 m) holds at 5 s steps. What would close it: the hops' rate per cell from the stage's transports beside `net_vertical_rates_into` in the step's bound (and in an element's level on local steps), or the hops' share beyond a Courant number taken implicitly with the climbs'. A judge of seconds for it: the device's beach at a steeper stretching and a stronger wind with a uniform tracer, which showed the first defect within one step.
+- **P1.3** The routes' hops have no advective bound of their own (2026-12-10, "The surface bounds a route"; `routes::route_of`, `transport_3d::route_correction_levels`, `shore_routes_of`). A hop is explicit, usually central and can land in a cell that is not the pair's own level, so what a cell passes in a stage is the sum of the hops that land in it; the step's bounds count the direct edges (advection) and the climbs (the vertical bound, the implicit split), not that sum. Two shapes concentrate hops. (a) *A fall*: every level of the upper column over the lower one's surface lands in the lower column's top cell. That is the shape that took the beach's bore from round-off to 1e19 (163 volumes a stage through 4 mm), and it is still the rule where the upper column has no water at the lower one's heights. In the 0.5 m seiche's shore elements the falls are films draining through a subcell interface, whose flux is the film's own water. A column of some depth perched over a stretched column's top cell, in an element off the subcells where a pair's flux carries half of each column's layer transport (an ebb off a flat into a channel), would pass that cell many volumes: not seen in a run, and not looked for. (b) *Columns of unequal depth*: a pair's flux carries both columns' layer transports, so a hop between the pair's level (layers `H_z` thick) and a landing cell `h_z` thick has about `√(H_z/h_z)` times the σ-pair's frequency (the two-cell skew problem; an estimate, not measured). The 2 m seiche over the 2926 patch (columns of 6 to 63 m) holds at 5 s steps. What would close it: the hops' rate per cell from the stage's transports beside `net_vertical_rates_into` in the step's bound (and in an element's level on local steps), or the hops' share beyond a Courant number taken implicitly with the climbs'. A judge of seconds for it: the device's beach at a steeper stretching and a stronger wind with a uniform tracer, which showed the first defect within one step.
 - **P1.3** The long rest probes default to SSP-RK3 and the runs take SSP-RK(4,3) (2026-12-10; `probe_pseudo_energy`, `probe_terrace_run`, `pseudo_energy_history`). The head at the faces alone grew between two shore elements with SSP-RK(4,3) in 18 s steps and at 9 s with either scheme, and SSP-RK3 at 18 s damped it for 192 h, so every rest run of the fixtures before that day had passed it. Make the runs' scheme and half the step part of each long rest check (`DGRS_RK=43`, `DGRS_DT`), or the probes' default.
 - **P1.3** The gate `two_shore_elements_side_by_side_hold_at_rest_at_equal_heights` takes minutes in the `ci` profile (2026-12-10; 9600 steps of 12 elements, the pseudo-energy taken at every step) and does not tell the scheme from the rule of commit 917714e (no head between two shore elements, none on the interfaces), whose steps rise from 72 h. Cheaper: 36 h (0.4029 with the head at the faces alone, a margin of 2 for 8). Sharper: a horizon past 72 h, or the count of rising steps there. Its controls cannot run inside it while `PROBE_FORCE` is one static of the test binary; a field of the physics for the probes' bits would let gates hold their own controls.
 - **P1.3** The reference's advection on the vertical edges is not split as the tracers' volume is (2026-12-10, "The second review", 3; `baroclinic::add_reference_advection`, the σ-surface loop): with the implicit vertical advection on it takes `Ω`'s explicit part and the climbs in full, the tracers `Ω` with the climbs less their own implicit part. Aligned by the reviewer's patch, the 2 m seiche in 20 s steps without a limiter moved the routed elements from 0.624 to 0.639 °C (S 0.291 to 0.297), the energy the same to five digits; with nothing implicit the two are one. To judge it needs a case where the implicit part is large and the reference curved: the day's tide of check (b) with and without the alignment, and a gate with a curved reference (the present one's is linear in z).

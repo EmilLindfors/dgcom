@@ -78,8 +78,9 @@
 //! inventory form: in split form within the elements
 //! ([`advective_divergence_element`], which the 3D model's energy balance
 //! over sloping σ-levels needs; on the subcell interfaces of a subcell
-//! element central between two columns that are not thin, and the donor's
-//! value beside a thin one), upwind in `C` on the face fluxes, and on `Ω`
+//! element central between two columns that are not thin, with the
+//! cross-level outflows of end cells limited by [`shore_hop_value`], and
+//! the donor's value beside a thin one), upwind in `C` on the face fluxes, and on `Ω`
 //! by one of the [`VerticalAdvection`] schemes (by default fourth-order
 //! Akima under a TVD limiter, [`VerticalAdvection::LimitedAkima`]).
 //!
@@ -869,6 +870,21 @@ fn subtract_face_lift_levels(
             }
         }
     }
+}
+
+/// Probe (P1.3): a shore route's hop into another level keeps only the part
+/// of its jump that the reference supports out of every cell
+/// ([`shore_hop_value`]), not out of the end cells alone.
+#[cfg(test)]
+pub(crate) static PROBE_EVERY_HOP_LIMITED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+fn every_hop_limited() -> bool {
+    #[cfg(test)]
+    return PROBE_EVERY_HOP_LIMITED.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
 }
 
 /// Probe (P1.3): the layers of a subcell element take their shares of the
@@ -2433,7 +2449,8 @@ fn advect_fields<const N: usize>(
                         geom,
                         k,
                         transport,
-                        fields.map(|(tracer, ..)| tracer),
+                        fields
+                            .map(|(tracer, reference, ..)| (tracer, reference.unwrap_or_default())),
                         &mut rhs_k,
                         &mut scratch.climbs,
                         !transport.net_vertical_flux,
@@ -3453,6 +3470,53 @@ fn shore_routed(transport: &ElementTransport) -> bool {
         && transport.n_levels >= 2
 }
 
+/// The tracer carried by a shore route's hop from column `a` to `b` for
+/// positive `flux`, the reverse for negative. Both fields are column major
+/// with `nl` layers per column. An empty `reference` means no stratification.
+///
+/// A hop out of an end cell into another level can export a tracer anomaly
+/// from the whole end layer. The layer limiter conserves that inventory,
+/// and there is no cell beyond the end to support a centred reconstruction.
+/// With donor D and receiver R, a centred outflow Q > 0 alone contributes
+/// `−Q (C_R − C_D) / 2` to the donor's inventory relative to its water.
+/// It cools a cold donor even if every inflow is warmer.
+///
+/// On those hops retain only the part of the jump supported by the
+/// reference at the two actual heights, as on the vertical edges:
+/// `C* = C_D + minmod(C_R − C_D, ref_R − ref_D) / 2`. The remainder is
+/// upwind. Thus a mixed tracer and any offset or weaker copy of the
+/// reference keep the centred flux exactly, including the reference
+/// required by the pressure work identity. Both cells use one flux.
+/// This bounds the outgoing increment, not the sum of a cell's fluxes.
+#[inline]
+pub fn shore_hop_value(
+    flux: f64,
+    nl: usize,
+    [a, b]: [usize; 2],
+    [ta, tb]: [usize; 2],
+    tracer: &[f64],
+    reference: &[f64],
+) -> f64 {
+    let (p, q) = (a * nl + ta, b * nl + tb);
+    let centred = 0.5 * (tracer[p] + tracer[q]);
+    let (donor, receiver, level) = if flux >= 0.0 { (p, q, ta) } else { (q, p, tb) };
+    if ta == tb || (level != 0 && level + 1 != nl && !every_hop_limited()) {
+        return centred;
+    }
+    let own = tracer[donor];
+    if reference.is_empty() {
+        return own;
+    }
+    let jump = tracer[receiver] - own;
+    let chord = reference[receiver] - reference[donor];
+    let kept = jump.clamp(chord.min(0.0), chord.max(0.0));
+    if kept == jump {
+        centred
+    } else {
+        own + 0.5 * kept
+    }
+}
+
 /// The routes' correction on the subcell interfaces of the subcell element
 /// `k` between two columns that are not thin
 /// ([`LayerTransport::shore_routes`]; pairs at equal heights,
@@ -3463,7 +3527,7 @@ fn shore_routed(transport: &ElementTransport) -> bool {
 /// value of the two ([`LayerContext::flux_divergence`]): an edge along the
 /// σ-level, which between a column of 8.6 m and one of 63 m joins two
 /// cells 52 m apart. Here that edge is replaced by its route, each hop
-/// with the central value of its own two cells, which lie at most a layer
+/// with [`shore_hop_value`] of its own two cells, which lie at most a layer
 /// apart in height: [`route_correction_levels`], for the interfaces'
 /// fluxes. Every cell keeps the direct edge's volume, so the layers, `Ω`
 /// and the 2D update are untouched and a constant field gets no
@@ -3479,7 +3543,7 @@ fn shore_route_correction<const N: usize>(
     geom: &GeometricFactors2D,
     k: usize,
     transport: &ElementTransport,
-    fields: [&[f64]; N],
+    fields: [(&[f64], &[f64]); N],
     rhs: &mut [&mut [f64]; N],
     up: &mut [f64],
     central_climbs: bool,
@@ -3509,7 +3573,7 @@ fn shore_routes_of<const N: usize>(
     transport: &ElementTransport,
     fluxes: &[f64],
     thin: &[bool],
-    fields: [&[f64]; N],
+    fields: [(&[f64], &[f64]); N],
     rhs: &mut [&mut [f64]; N],
     up: &mut [f64],
     central_climbs: bool,
@@ -3547,7 +3611,7 @@ fn shore_routes_of<const N: usize>(
                         continue;
                     }
                     let r = route_from(l, z_a, water_a, z_b, water_b, &mut cursors);
-                    for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
+                    for (&(field, reference), rhs) in fields.iter().zip(rhs.iter_mut()) {
                         let (at_a, at_b) = (
                             &field[(k * nn + ia) * nl..][..nl],
                             &field[(k * nn + ib) * nl..][..nl],
@@ -3558,7 +3622,14 @@ fn shore_routes_of<const N: usize>(
                         rhs[ib * nl + l] -= in_b * flux * c;
                         // The route's hops in
                         r.for_each_hop(l, |ta, tb, share| {
-                            let c = 0.5 * (at_a[ta] + at_b[tb]);
+                            let c = shore_hop_value(
+                                flux,
+                                nl,
+                                [k * nn + ia, k * nn + ib],
+                                [ta, tb],
+                                field,
+                                reference,
+                            );
                             rhs[ia * nl + ta] -= out_a * share * flux * c;
                             rhs[ib * nl + tb] += in_b * share * flux * c;
                         });
@@ -3587,7 +3658,7 @@ fn shore_routes_of<const N: usize>(
     for node in 0..nn {
         let mass = geom.node_mass(k, node);
         let up = &up[node * surfaces..][..surfaces];
-        for (field, rhs) in fields.iter().zip(rhs.iter_mut()) {
+        for (&(field, _), rhs) in fields.iter().zip(rhs.iter_mut()) {
             let column = &field[(k * nn + node) * nl..][..nl];
             for (s, &v) in up.iter().enumerate() {
                 if v == 0.0 {
@@ -4684,6 +4755,95 @@ mod tests {
             rates.iter().all(|&rate| rate == 0.0),
             "elements on the subcells are in the vertical bound: {rates:?}"
         );
+    }
+
+    #[test]
+    fn shore_hops_centre_only_the_supported_end_layer_jump() {
+        let reference = [7.0, 8.0, 10.0, 5.0, 9.0, 11.0];
+        for level in [0, 2] {
+            let chord = reference[4] - reference[level];
+            for fraction in [-1.0, 0.0, 0.5, 1.0, 2.0] {
+                let mut tracer = [8.0; 6];
+                tracer[4] += fraction * chord;
+                let hop = |flux, columns, levels| {
+                    shore_hop_value(flux, 3, columns, levels, &tracer, &reference)
+                };
+                let expected = 8.0 + 0.5 * fraction.clamp(0.0, 1.0) * chord;
+                assert_eq!(hop(1.0, [0, 1], [level, 1]), expected);
+                assert_eq!(hop(-1.0, [1, 0], [1, level]), expected);
+                // An interior donor, or a transfer within a layer.
+                let centred = 0.5 * (8.0 + tracer[4]);
+                assert_eq!(hop(-1.0, [0, 1], [level, 1]), centred);
+                assert_eq!(hop(1.0, [0, 1], [1, 1]), centred);
+            }
+        }
+    }
+
+    /// On a smooth slope with a fixed vertical grid, the share that
+    /// changes level is O(dx). For C = x its upwind increment is O(dx)
+    /// too. Check the whole bottom route's flux at the midpoint.
+    #[test]
+    fn a_shore_routes_flux_converges_quadratically_on_a_smooth_slope() {
+        use crate::solver::rhs::routes::route;
+        let error = |dx: f64| {
+            let a = Water {
+                bed: -4.0,
+                surface: 0.0,
+            };
+            let b = Water {
+                bed: a.bed - dx,
+                ..a
+            };
+            let za = [-3.5, -2.5, -1.5, -0.5];
+            let zb = za.map(|z| z * b.bed / a.bed);
+            let tracer = [0.0, 0.0, 0.0, 0.0, dx, dx, dx, dx];
+            let mut flux = 0.0;
+            route(0, &za, a, &zb, b).for_each_hop(0, |ta, tb, share| {
+                flux += share * shore_hop_value(1.0, 4, [0, 1], [ta, tb], &tracer, &[]);
+            });
+            (flux - 0.5 * dx).abs()
+        };
+        for dx in [0.25, 0.125, 0.0625] {
+            let rate = (error(dx) / error(dx * 0.5)).log2();
+            assert!((1.95..=2.0).contains(&rate), "dx {dx}, order {rate}");
+        }
+    }
+
+    /// A shallow subcell drains past its bed into the interior of a deeper
+    /// column. A centred hop takes half the receiving column's anomaly out
+    /// of the donor, driving its minimum down (or its maximum up). Compare
+    /// inventories with the same flow carrying a uniform tracer, so a change
+    /// of volume cannot count as a change of concentration.
+    #[test]
+    fn a_routed_bed_outflow_cannot_export_the_receivers_anomaly() {
+        let mut case = Case::closed();
+        let (nl, n1) = (case.sigma.n_levels(), case.ops.n_1d);
+        case.state.eta.data.fill(0.0);
+        case.du_subcell[..subcell_interfaces(n1)].fill(0.0);
+        let uniform = vec![8.0; case.state.temp.len()];
+        for (donor, receiver, flux) in [(0, 1, 2.0), (1, 0, -2.0)] {
+            case.du_subcell[subcell_slot(n1, 0, 0, 0)] = flux;
+            case.bathymetry.data[donor] = -45.0;
+            case.bathymetry.data[receiver] = -90.0;
+            let transport = case.transport_set(&Exterior3D::default(), |t| {
+                t.equal_heights = true;
+                t.shore_routes = true;
+                t.net_vertical_flux = true;
+            });
+            assert!(transport.subcell_elements[0]);
+            let rate =
+                |c: &[f64]| case.tracer_rhs(&transport, c, &ExtrapolationTracerBC3D)[donor * nl];
+            let expected = rate(&uniform);
+            for receiving in [7.0, 9.0] {
+                let mut tracer = uniform.clone();
+                tracer[receiver * nl..][..nl].fill(receiving);
+                let difference = rate(&tracer) - expected;
+                assert!(
+                    difference.abs() < 1e-13,
+                    "flux {flux}, receiver {receiving}, change {difference}"
+                );
+            }
+        }
     }
 
     /// The routes on a subcell element's own interfaces

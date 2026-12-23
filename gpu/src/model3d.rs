@@ -54,9 +54,12 @@
 //! kernel's subcells reconstruct the bed alone (`swe2d`), and the
 //! depth-mean force and the step's bound of an element on the subcells take
 //! each column's velocity with the depth the kernel leaves at the interface
-//! (`baroclinic`'s `interface_shares`, `bound3d`). Not yet on the device:
-//! the conservative momentum form and the constant-depth pressure gradient;
-//! [`Model3D::new`] refuses them by name.
+//! (`baroclinic`'s `interface_shares`, `bound3d`). With
+//! `Hydrostatic3D::with_shallow_lines`, each line that reaches the subcell
+//! depth throughout keeps its pairs. Their fluxes through the cuts between
+//! nodes determine the layer transports, depth-mean force and step bound.
+//! [`Model3D::new`] refuses the conservative momentum form and the
+//! constant-depth pressure gradient by name.
 //!
 //! As `Simulation3D`'s model ([`RunModel3D`], 4.5c) it runs the step's
 //! bound (4.5e), `post_process` and the blow-up check on the device. Its
@@ -1544,6 +1547,7 @@ where
             },
         ));
         baroclinic.shore_routes = p.shore_routes_in_use();
+        baroclinic.shallow_lines = p.shallow_lines();
         let viscosity = cuda(Viscosity3D::new(
             gpu,
             &statics,

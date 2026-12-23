@@ -45,7 +45,9 @@ use dgcom::solver::rhs::baroclinic::{
     sigma_pair_difference, taken_back_weight,
 };
 use dgcom::solver::rhs::routes::add_climb;
-use dgcom::solver::rhs::subcells::{line_interface_depths, line_node, side_at_rest, subcell_slot};
+use dgcom::solver::rhs::subcells::{
+    deep_lines, is_deep_line, line_interface_depths, line_node, side_at_rest, subcell_slot,
+};
 use dgcom::solver::{ReferenceProfileView, TracerReferenceProfile};
 use dgcom::source::CoriolisSource2D;
 use dgcom::types::ElementIndex;
@@ -93,6 +95,25 @@ fn pair_end(
         reference,
         stratification: gamma,
     }
+}
+
+/// Sum of the two `subcells::node_metric` vectors of a deep line's pair.
+/// The pressure gradient and its step bound both use the 2D kernel's metric.
+#[device]
+#[allow(unused_attributes)]
+#[inline(always)]
+pub(crate) fn line_metric_sum(
+    k: usize,
+    dir: usize,
+    i: usize,
+    j: usize,
+    affine: bool,
+    contra: &[[f64; 4]],
+) -> (f64, f64) {
+    let l = contra[k * NN + if affine { 0 } else { i }];
+    let r = contra[k * NN + if affine { 0 } else { j }];
+    let d = 2 * dir;
+    (l[d] + r[d], l[d + 1] + r[d + 1])
 }
 
 /// The derivative coefficients of the pair `(i, j)` of element `k`
@@ -675,14 +696,17 @@ pub mod kernels_baroclinic {
     ///
     /// With `sub_share` (`interface_shares`; empty: none) the depth-mean
     /// term at each node is times its side's share `h*/D` of the interface
-    /// (`ShorePairing::InterfaceDepths`).
+    /// (`ShorePairing::InterfaceDepths`). When `line_affine` is present,
+    /// a line with no shallow node takes the adjoint of the pairs' fluxes
+    /// through its cuts, using the columns' own transports.
     ///
     /// `routed` (`PressureGradientForm::EqualHeights`): the volume term's
     /// pairs at equal heights, each pair's difference the sum over its
     /// route's hops of the σ-pairs differences between the hops' levels
     /// (`pressure_differences`; dgcom's `route_of` in the two columns'
-    /// heights, found from the level itself). The faces and the subcell
-    /// interfaces keep the σ-pairs.
+    /// heights, found from the level itself). The faces keep the σ-pairs.
+    /// The interfaces use the differences from `subcell_means`, including
+    /// the shore routes when enabled.
     #[kernel]
     pub fn pressure_gradient(
         nl: u32,
@@ -702,6 +726,7 @@ pub mod kernels_baroclinic {
         at_level: &[f64],
         sigma_rho: &[f64],
         averaged: &[u32],
+        line_affine: &[u32],
         contra: &[[f64; 4]],
         jinv: &[f64],
         dr: &[f64],
@@ -822,10 +847,49 @@ pub mod kernels_baroclinic {
         } else if reference {
             // `subcell_mean_term`: the interfaces between columns that are
             // not thin, in the CPU's order
+            let deep = if line_affine.is_empty() {
+                0
+            } else {
+                deep_lines(N1, |i| eta[k * NN + i] - bed[k * NN + i], subcell_depth)
+            };
             #[unroll]
             for dir in 0..2 {
                 #[unroll]
                 for line in 0..N1 {
+                    if is_deep_line(deep, N1, dir, line) {
+                        // Each pair works against the sum of the mean
+                        // pressure differences of all the cuts it crosses.
+                        let mut summed = [0.0; N1];
+                        #[unroll]
+                        for a in 0..N1 - 1 {
+                            let slot = k * NSUB + subcell_slot(N1, dir, line, a);
+                            summed[a + 1] = summed[a] + sub_mean[slot];
+                        }
+                        #[unroll]
+                        for a in 0..N1 {
+                            let i = line_node(N1, dir, line, a);
+                            #[unroll]
+                            for b in 0..N1 {
+                                if b <= a {
+                                    continue;
+                                }
+                                let j = line_node(N1, dir, line, b);
+                                // The first r-line's D_r is D_1d.
+                                let through =
+                                    w[line] * w[a] * dr[a * NN + b] * (summed[b] - summed[a]);
+                                let (x, y) =
+                                    line_metric_sum(k, dir, i, j, line_affine[k] != 0, contra);
+                                let (mx, my) = (0.5 * x, 0.5 * y);
+                                let si = through / mass[k * NN + i];
+                                let sj = through / mass[k * NN + j];
+                                px[i] += si * mx;
+                                py[i] += si * my;
+                                px[j] += sj * mx;
+                                py[j] += sj * my;
+                            }
+                        }
+                        continue;
+                    }
                     #[unroll]
                     for a in 0..N1 - 1 {
                         let (i, j) = (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
@@ -1682,6 +1746,9 @@ pub struct Baroclinic3D {
     /// 2D mass flux's head there along the routes; the transport's
     /// `Transport3D::shore_routes` is set with it)
     pub shore_routes: bool,
+    /// Keep the 2D pairs on deep lines of shore elements, including in
+    /// the depth-mean force and its step bound.
+    pub shallow_lines: bool,
     /// One over each tracer's `ReferenceFields::chord_floor` (the
     /// reference's range times `CHORD_FLOOR`; infinite for none)
     inverse_chord_floor: [f64; 2],
@@ -1807,6 +1874,7 @@ impl Baroclinic3D {
             // the column layout, including short lists of local steps.
             route_element_min: (2 * COLUMN_BLOCK * gpu.sms) as usize,
             shore_routes: false,
+            shallow_lines: false,
             inverse_chord_floor: match setup.profile {
                 Some(profile) => profile
                     .view()
@@ -2139,6 +2207,15 @@ impl Baroclinic3D {
         &self.sub_share
     }
 
+    /// Empty when every line in a shore element takes the subcells.
+    pub(crate) fn line_affine<'a>(&'a self, s: &'a Statics3D) -> &'a DeviceBuffer<u32> {
+        if self.shallow_lines {
+            &s.affine
+        } else {
+            &self.none_u32
+        }
+    }
+
     /// [`Self::momentum`]'s second part, after [`Self::pressures`]: the
     /// force and Coriolis into `rhs_u`, `rhs_v`.
     pub(crate) fn gradient(
@@ -2185,6 +2262,7 @@ impl Baroclinic3D {
                 &self.at_level,
                 &s.sigma_rho,
                 &s.averaged,
+                self.line_affine(s),
                 &s.contra,
                 &s.jinv,
                 &s.dr,

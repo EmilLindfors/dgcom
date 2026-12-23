@@ -39,7 +39,8 @@
 //!   end). With [`Transport3D::shore_routes`] a subcell element's own
 //!   interfaces between two columns that are not thin take the routes too
 //!   (`shore_route_correction`): each level's share of the interface's flux
-//!   along its route, the climbs in the same volume, and the step's bound
+//!   along its route with the CPU's `shore_hop_value` for the tracers,
+//!   the climbs in the same volume, and the step's bound
 //!   counts those elements (`net_vertical_rates`; one with a column between
 //!   the thin depth and the subcell depth with the central flux of its
 //!   columns' transports, `central_subcell_fluxes`).
@@ -79,7 +80,7 @@ use dgcom::solver::rhs::subcells::{
     line_metric, line_node, outer_neighbour, subcell_interfaces, subcell_slot,
     telescoped_interfaces,
 };
-use dgcom::solver::rhs::transport_3d::{open_height_share, pair_flux};
+use dgcom::solver::rhs::transport_3d::{open_height_share, pair_flux, shore_hop_value};
 use dgcom::solver::rhs::{
     Boundaries3D, ColumnCells, ColumnScratch, DeviceTracerBC3D, EndLayerShed, ExteriorField,
     FaceExterior, MetricForm, UNBOUNDED, VerticalAdvection, column_vertical_flux,
@@ -1597,6 +1598,8 @@ pub mod kernels3d {
         sub: &[f64],
         phi_a: &[f64],
         phi_b: &[f64],
+        reference_a: &[f64],
+        reference_b: &[f64],
         omega: &[f64],
         mut net: DisjointSlice<f64>,
         mut rhs_a: DisjointSlice<f64>,
@@ -1673,8 +1676,10 @@ pub mod kernels3d {
                             if share == 0.0 {
                                 continue;
                             }
-                            let va = 0.5 * (phi_a[ca * nl + ta] + phi_a[cb * nl + tb]);
-                            let vb = 0.5 * (phi_b[ca * nl + ta] + phi_b[cb * nl + tb]);
+                            let va =
+                                shore_hop_value(flux, nl, [ca, cb], [ta, tb], phi_a, reference_a);
+                            let vb =
+                                shore_hop_value(flux, nl, [ca, cb], [ta, tb], phi_b, reference_b);
                             if first {
                                 ra[ta] -= out_a * share * flux * va;
                                 rb[ta] -= out_a * share * flux * vb;
@@ -2069,6 +2074,9 @@ pub struct Statics3D {
     /// Whether element `k`'s volume terms take the averaged metric
     /// (`MetricForm::Averaged` on an element that is not a parallelogram)
     pub(crate) averaged: DeviceBuffer<u32>,
+    /// The 2D kernel uses node zero's metric throughout a parallelogram,
+    /// independently of the 3D volume terms' metric form.
+    pub(crate) affine: DeviceBuffer<u32>,
     /// `J∇r`, `J∇s` of every node (`GeometricFactors2D::contravariant`)
     pub(crate) contra: DeviceBuffer<[f64; 4]>,
     pub(crate) jinv: DeviceBuffer<f64>,
@@ -2162,6 +2170,7 @@ impl Statics3D {
         // The pair kernels take the GLL lines' pairs alone
         check_tensor_product(ops);
         let mut averaged = Vec::with_capacity(n_el);
+        let mut affine = Vec::with_capacity(n_el);
         let mut contra = Vec::with_capacity(n_el * NN);
         let mut jinv = Vec::with_capacity(n_el * NN);
         let mut mass = Vec::with_capacity(n_el * NN);
@@ -2175,6 +2184,7 @@ impl Statics3D {
         let mut metric_line = [(0.0, 0.0); N1];
         let mut interfaces = [(0.0, 0.0); N1 + 1];
         for k in 0..n_el {
+            affine.push(u32::from(geom.element_is_affine(k)));
             averaged.push(u32::from(
                 metric == MetricForm::Averaged && !geom.element_is_affine(k),
             ));
@@ -2241,6 +2251,7 @@ impl Statics3D {
             n_levels: nl,
             bed: DeviceBuffer::from_host(stream, &bathymetry.data)?,
             averaged: DeviceBuffer::from_host(stream, &averaged)?,
+            affine: DeviceBuffer::from_host(stream, &affine)?,
             contra: DeviceBuffer::from_host(stream, &contra)?,
             jinv: DeviceBuffer::from_host(stream, &jinv)?,
             mass: DeviceBuffer::from_host(stream, &mass)?,
@@ -3021,6 +3032,8 @@ impl Transport3D {
                 &self.subcell,
                 fields[0].field,
                 fields[1].field,
+                fields[0].reference.unwrap_or(&self.none),
+                fields[1].reference.unwrap_or(&self.none),
                 if routes.net_vertical_flux {
                     &self.omega
                 } else {

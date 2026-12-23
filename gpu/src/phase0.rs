@@ -225,6 +225,20 @@ impl Case {
         self
     }
 
+    /// Keep flux differencing on lines reaching `depth` at every node.
+    pub fn with_shallow_lines(mut self, depth: f64) -> Self {
+        if let Formulation::WetDry {
+            subcell_depth,
+            reconstruction,
+            ..
+        } = &mut self.formulation
+        {
+            *subcell_depth = depth;
+            *reconstruction = SubcellReconstruction::BedOnShallowLines;
+        }
+        self
+    }
+
     pub fn n_elements(&self) -> usize {
         self.mesh.n_elements
     }
@@ -280,7 +294,13 @@ impl Case {
             builder = builder.with_implicit_friction(ManningFriction2D::new(G, n));
         }
         let mut physics = builder.build();
-        if let Formulation::WetDry { reconstruction, .. } = self.formulation {
+        if let Formulation::WetDry {
+            subcell_depth,
+            reconstruction,
+            ..
+        } = self.formulation
+        {
+            physics.subcell_depth = Some(subcell_depth);
             physics.subcell_reconstruction = reconstruction;
         }
         physics
@@ -371,7 +391,17 @@ fn run_case(
          field's largest: {}",
         case.affine_elements(),
         n_el * NN,
-        cpu_kernel(),
+        if matches!(
+            case.formulation,
+            Formulation::WetDry {
+                reconstruction: SubcellReconstruction::BedOnShallowLines,
+                ..
+            }
+        ) {
+            "scalar"
+        } else {
+            cpu_kernel()
+        },
         gate::verdict(label, holds(identical, n_el * NN, worst_rel))
     );
 
@@ -406,10 +436,9 @@ fn run_case(
     Ok(())
 }
 
-/// The mutant of the subcells' reconstruction: the device with `mutant`'s
-/// subcells (the state's reconstruction) against the CPU with `case`'s (the
-/// bed alone) must not hold.
+/// The device with `mutant`'s reconstruction against the CPU with `case`'s.
 fn bed_mutant(
+    what: &str,
     case: &Case,
     mutant: &Case,
     gpu: &Arc<Gpu>,
@@ -430,7 +459,7 @@ fn bed_mutant(
     let n = n_el * NN;
     let (caught, verdict) = gate::mutant(!holds(identical, n, worst_rel), identical < n);
     println!(
-        "  mutant (the subcells reconstruct the state, not the bed alone): {} of {n} nodes \
+        "  mutant ({what}): {} of {n} nodes \
          differ, by up to {worst_rel:.1e} of the field's largest{verdict}",
         n - identical
     );
@@ -459,7 +488,38 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     // shore flux), and as a mutant the state's reconstruction against them
     let bed = Case::beach(36, 20, 0.2, true).with_bed_subcells();
     run_case("films, jittered, the subcells' bed alone", &bed, gpu, 0)?;
-    bed_mutant(&bed, &Case::beach(36, 20, 0.2, true), gpu)?;
+    bed_mutant(
+        "the subcells reconstruct the state, not the bed alone",
+        &bed,
+        &Case::beach(36, 20, 0.2, true),
+        gpu,
+    )?;
+    // The 3D pass at a thin depth of 1 m also puts fully wet elements on
+    // subcells. Only those get the low-Froude momentum correction.
+    let mut shoal = bed;
+    if let Formulation::WetDry { subcell_depth, .. } = &mut shoal.formulation {
+        *subcell_depth = 2.0;
+    }
+    run_case("wet shoal and dry nodes, bed alone", &shoal, gpu, 0)?;
+    let lines = Case::beach(36, 20, 0.2, true).with_shallow_lines(2.0);
+    run_case(
+        "wet shoal and dry nodes, shallow lines, jittered",
+        &lines,
+        gpu,
+        0,
+    )?;
+    bed_mutant(
+        "subcells on every line of the shore elements",
+        &lines,
+        &shoal,
+        gpu,
+    )?;
+    run_case(
+        "wet shoal and dry nodes, shallow lines, parallelograms",
+        &Case::beach(36, 20, 0.0, true).with_shallow_lines(2.0),
+        gpu,
+        0,
+    )?;
     run_case(
         "films, jittered, timing",
         &Case::beach(320, 300, 0.2, true),

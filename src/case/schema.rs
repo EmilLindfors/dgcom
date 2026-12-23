@@ -1098,9 +1098,20 @@ pub struct ThreeDSection {
     /// barotropic pass moves the water of its subcell elements (a column
     /// shallower than twice the thin depth) on subcells that are first
     /// order in the departure from rest, and the stratification's force
-    /// there is that flux's adjoint. The GPU runs it too.
+    /// there is that flux's adjoint. Where all nodes are wet, the local
+    /// Froude number limits velocity damping. The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_order_shore_flux: bool,
+    /// The first-order shore flux on the lines with a shallow node alone
+    /// (`Hydrostatic3D::with_shallow_lines`; default false; an experiment,
+    /// P1.3): in a shore element, the GLL lines whose nodes all reach twice
+    /// the thin depth keep the barotropic pass's second-order volume term
+    /// (beside a dry node too), and the stratification's force along them
+    /// is the adjoint of the water they pass. Turns
+    /// `first_order_shore_flux` on. Runs on the GPU and on the CPU, where
+    /// the 2D elements leave the SIMD batch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow_lines: bool,
     /// The scheme at equal heights, for a bed that is not smoothed
     /// (`Hydrostatic3D::with_equal_heights`; default false): the
     /// stratification's force and the tracers' advection between the nodes

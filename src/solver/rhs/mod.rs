@@ -17,7 +17,7 @@ mod swe_2d_split_form;
 #[cfg(test)]
 pub(crate) use swe_2d_split_form::probe as probe_2d;
 pub use swe_2d_split_form::{
-    SWESide2D, SubcellReconstruction, hydrostatic_hll, hydrostatic_hll_headed, hydrostatic_hllc,
+    SWESide2D, SubcellReconstruction, hydrostatic_hll, hydrostatic_hll_with, hydrostatic_hllc,
     reconstruct_subcell, reconstruct_subcell_bed,
 };
 mod mass_flux_head;

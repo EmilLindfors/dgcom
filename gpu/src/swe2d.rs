@@ -59,15 +59,17 @@ use dgcom::mesh::{Bathymetry2D, BoundaryTag, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::builder::LINE_LOCAL_HEADROOM;
 use dgcom::physics::{PhysicsModule, PhysicsModuleInfo, SWEDeviceForm2D};
-use dgcom::solver::rhs::subcells::{subcell_slot, telescoped_interfaces};
+use dgcom::solver::rhs::subcells::{
+    add_pair_fluxes, deep_lines, is_deep_line, line_node, subcell_slot, telescoped_interfaces,
+};
 use dgcom::solver::rhs::{
-    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, hydrostatic_hllc,
+    MassFluxHead, SubcellReconstruction, hydrostatic_hll_with, hydrostatic_hllc,
     reconstruct_subcell_bed,
 };
 use dgcom::solver::{
     PositivityBound, SUBCELL_CAP_DEPTH_FACTOR, SWEFormulation2D, SWESide2D, SWESolution2D,
-    WetDryConfig, damp_node, dt_from_reference_rate, hydrostatic_hll, node_reference_rate,
-    reconstruct_subcell, wet_dry_element,
+    WetDryConfig, damp_node, dt_from_reference_rate, node_reference_rate, reconstruct_subcell,
+    wet_dry_element,
 };
 use dgcom::source::{
     AtmosphereConstants, CageNode, CoriolisSource2D, DeviceFriction2D, DeviceSource2D,
@@ -482,7 +484,14 @@ fn surface_flux(
     (head, headed): (f64, bool),
 ) -> (SWEState2D, SWEState2D) {
     if hll {
-        let (f_a, f_b) = hydrostatic_hllc(&q_a.into(), &q_b.into(), (head, headed), n, g, h_min);
+        let (f_a, f_b) = hydrostatic_hllc(
+            &q_a.into(),
+            &q_b.into(),
+            if headed { Some(head) } else { None },
+            n,
+            g,
+            h_min,
+        );
         return (f_a, -f_b);
     }
     let mut shared = wintermeyer_flux_2d(q_a, q_b, n, g);
@@ -588,6 +597,7 @@ fn line_terms(
     h_min: f64,
     h_dry: f64,
     bed_only: bool,
+    low_froude: bool,
     (heads, headed): ([f64; N1 - 1], bool),
 ) -> ([[SWEState2D; LINE_TERMS]; N1], [f64; N1 - 1]) {
     let mut terms = [[SWEState2D::zero(); LINE_TERMS]; N1];
@@ -640,11 +650,15 @@ fn line_terms(
     #[unroll]
     for a in 0..N1 - 1 {
         let m = interfaces[a + 1];
-        let (f_a, f_b) = if headed {
-            hydrostatic_hll_headed(&faces[a].1, &faces[a + 1].0, heads[a], m, g, h_min)
-        } else {
-            hydrostatic_hll(&faces[a].1, &faces[a + 1].0, m, g, h_min)
-        };
+        let (f_a, f_b) = hydrostatic_hll_with(
+            &faces[a].1,
+            &faces[a + 1].0,
+            if headed { Some(heads[a]) } else { None },
+            low_froude,
+            m,
+            g,
+            h_min,
+        );
         mass[a] = f_a.h;
         terms[a][1] = -((1.0 / w[a]) * f_a);
         terms[a + 1][if a + 1 == N1 - 1 { 1 } else { 0 }] = (1.0 / w[a + 1]) * f_b;
@@ -1586,9 +1600,10 @@ pub mod kernels {
     /// the barotropic pass of the 3D model sums them); the interfaces' mass
     /// fluxes with their `head` (`MassFluxHead::subcell`, `k·NSUB + slot`;
     /// empty: none); with `bed_only` the subcells reconstruct the bed alone
-    /// (`SubcellReconstruction::Bed`). A line is a sixth of
-    /// an element's subcell work: the chain each thread runs, which bounds a
-    /// short pass of local time stepping, is a sixth as long.
+    /// (`SubcellReconstruction::Bed`). With `BedOnShallowLines`, a line
+    /// whose nodes all reach `line_depth` writes only the pairs' water
+    /// through its cuts. `element_rhs_subcells` computes its volume term
+    /// directly. Otherwise `line_depth` is infinite.
     #[kernel]
     #[allow(clippy::too_many_arguments)]
     pub fn subcell_terms(
@@ -1596,6 +1611,7 @@ pub mod kernels {
         h_min: f64,
         h_dry: f64,
         bed_only: u32,
+        line_depth: f64,
         list: &[u32],
         counts: &[u32],
         h: &[f64],
@@ -1621,13 +1637,14 @@ pub mod kernels {
             return;
         };
         let (line, direction) = (j / 2, j % 2);
-        let node = |a: usize| {
-            if direction == 0 {
-                line * N1 + a
-            } else {
-                a * N1 + line
-            }
-        };
+        let node = |a: usize| line_node(N1, direction, line, a);
+        // A deep line needs no HLL terms. Its volume update is accumulated
+        // directly in element_rhs_subcells, in order with the other lines.
+        let deep =
+            line_depth != f64::INFINITY && (0..N1).all(|a| h[k * NN + node(a)] >= line_depth);
+        if deep && mass.is_empty() {
+            return;
+        }
         // The GLL weights, nodes and D as arrays: constant lengths for the
         // loops of the subcells (telescoped_interfaces reads their length)
         let (mut w_a, mut xi_a, mut d1_a) = ([0.0; N1], [0.0; N1], [0.0; NN]);
@@ -1662,6 +1679,26 @@ pub mod kernels {
                 }
             };
         }
+        if deep {
+            // The layers still take their water through adjacent cuts.
+            // A pair crosses every cut between its two nodes, without a head.
+            let mut cuts = [0.0; N1 - 1];
+            let pair = |a: usize, b: usize| {
+                let (l, r) = (metric[a], metric[b]);
+                let m = (0.5 * (l.0 + r.0), 0.5 * (l.1 + r.1));
+                wintermeyer_flux_2d(&q[a], &q[b], m, g).h
+            };
+            add_pair_fluxes(&w_a, &d1_a, pair, &mut cuts);
+            #[unroll]
+            for a in 0..N1 - 1 {
+                // SAFETY: as below, this thread owns its line's cuts.
+                unsafe {
+                    *mass.get_unchecked_mut(k * NSUB + subcell_slot(N1, direction, line, a)) =
+                        cuts[a];
+                }
+            }
+            return;
+        }
         let outer = |face: usize, fi: usize| {
             outer_node(
                 k,
@@ -1691,6 +1728,15 @@ pub mod kernels {
                 heads[a] = head[k * NSUB + subcell_slot(N1, direction, line, a)];
             }
         }
+        // Match the CPU's whole-element test, including dry nodes on
+        // other lines of this element.
+        let mut low_froude = bed_only != 0;
+        if low_froude {
+            #[unroll]
+            for a in 0..NN {
+                low_froude &= h[k * NN + a] >= h_dry;
+            }
+        }
         let (line_t, line_mass) = line_terms(
             &q,
             &metric,
@@ -1703,6 +1749,7 @@ pub mod kernels {
             h_min,
             h_dry,
             bed_only != 0,
+            low_froude,
             (heads, headed),
         );
         if !mass.is_empty() {
@@ -1745,6 +1792,7 @@ pub mod kernels {
     pub fn element_rhs_subcells(
         g: f64,
         h_min: f64,
+        line_depth: f64,
         list: &[u32],
         counts: &[u32],
         h: &[f64],
@@ -1753,6 +1801,9 @@ pub mod kernels {
         bed: &[f64],
         affine: &[u32],
         egeom: &[[f64; EG]],
+        contra: &[[f64; 4]],
+        d1: &[f64],
+        w: &[f64],
         jinv: &[f64],
         fgeom: &[[f64; 3]],
         lift: &[f64],
@@ -1776,18 +1827,51 @@ pub mod kernels {
             nodes[i] = node_state(h, hu, hv, bed, k * NN + i, h_min);
         }
         let mut rhs = [SWEState2D::zero(); NN];
+        let aff = affine[k] != 0;
+        let eg = egeom[k];
+        let deep = if line_depth != f64::INFINITY {
+            deep_lines(N1, |i| nodes[i].h, line_depth)
+        } else {
+            0
+        };
         #[unroll]
         for line in 0..N1 {
             #[unroll]
             for direction in 0..2 {
+                let idx = |a| line_node(N1, direction, line, a);
+                if is_deep_line(deep, N1, direction, line) {
+                    // SplitFormSWE2D::deep_line. The metric correction is
+                    // added after the last pair, even on the second line
+                    // through a node. Pre-summing the line loses those bits.
+                    let mut metric = [(0.0, 0.0); N1];
+                    let d = 2 * direction;
+                    if aff {
+                        let m = (eg[d], eg[d + 1]);
+                        line_volume::<true, _>(&nodes, &mut rhs, &metric, idx, m, d1, g);
+                    } else {
+                        #[unroll]
+                        for a in 0..N1 {
+                            let m = contra[k * NN + idx(a)];
+                            metric[a] = (m[d], m[d + 1]);
+                        }
+                        line_volume::<false, _>(&nodes, &mut rhs, &metric, idx, metric[0], d1, g);
+                        let mut interfaces = [(0.0, 0.0); N1 + 1];
+                        telescoped_interfaces(&w[..N1], d1, &metric, false, &mut interfaces);
+                        #[unroll]
+                        for a in 0..N1 {
+                            let i = idx(a);
+                            let (l, r) = (interfaces[a], interfaces[a + 1]);
+                            let c = 0.5 * g * nodes[i].h * nodes[i].b / w[a];
+                            rhs[i].hu += c * (r.0 - l.0);
+                            rhs[i].hv += c * (r.1 - l.1);
+                        }
+                    }
+                    continue;
+                }
                 let first = (k * 2 * N1 + 2 * line + direction) * N1 * LINE_TERMS;
                 #[unroll]
                 for a in 0..N1 {
-                    let node = if direction == 0 {
-                        line * N1 + a
-                    } else {
-                        a * N1 + line
-                    };
+                    let node = idx(a);
                     #[unroll]
                     for t in 0..LINE_TERMS {
                         let [th, thu, thv] = terms[first + a * LINE_TERMS + t];
@@ -1797,8 +1881,6 @@ pub mod kernels {
             }
         }
 
-        let aff = affine[k] != 0;
-        let eg = egeom[k];
         finish_element(
             k,
             &nodes,
@@ -3947,18 +4029,22 @@ impl<'a> GpuSWE2D<'a> {
         let (gpu, s) = (&self.gpu, &self.statics);
         // The element kernels split at the subcell depth (none for the
         // entropy-stable form: no depth is below −∞)
-        let (hll, subcell_depth, h_dry, bed_only) = match self.formulation {
-            Formulation::EntropyStable => (false, f64::NEG_INFINITY, 0.0, false),
+        let (hll, subcell_depth, h_dry, reconstruction) = match self.formulation {
+            Formulation::EntropyStable => {
+                (false, f64::NEG_INFINITY, 0.0, SubcellReconstruction::State)
+            }
             Formulation::WetDry {
                 subcell_depth,
                 h_dry,
                 reconstruction,
-            } => (
-                true,
-                subcell_depth,
-                h_dry,
-                reconstruction == SubcellReconstruction::Bed,
-            ),
+            } => (true, subcell_depth, h_dry, reconstruction),
+        };
+        let bed_only = reconstruction != SubcellReconstruction::State;
+        // +∞ disables flux differencing within subcell elements.
+        let line_depth = if reconstruction == SubcellReconstruction::BedOnShallowLines {
+            subcell_depth
+        } else {
+            f64::INFINITY
         };
         let mut faces = self.faces.lock().expect("face buffer");
         let mut no_mass = self.no_mass.lock().expect("empty rows");
@@ -4147,6 +4233,7 @@ impl<'a> GpuSWE2D<'a> {
                         self.h_min,
                         h_dry,
                         u32::from(bed_only),
+                        line_depth,
                         &*shallow,
                         &*counts,
                         &state.h,
@@ -4177,6 +4264,7 @@ impl<'a> GpuSWE2D<'a> {
                         elements_cfg,
                         self.g,
                         self.h_min,
+                        line_depth,
                         &*shallow,
                         &*counts,
                         &state.h,
@@ -4185,6 +4273,9 @@ impl<'a> GpuSWE2D<'a> {
                         &s.bed,
                         &s.affine,
                         &s.egeom,
+                        &s.contra,
+                        &s.d1,
+                        &s.w,
                         &s.jinv,
                         &s.fgeom,
                         &s.lift,

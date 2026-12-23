@@ -926,9 +926,10 @@ file = \"parent.nc\"
         assert_eq!(slopes.thin_depth(with_slopes.three_d.as_ref()), 1.0);
         // The switches of a bed that is not smoothed (TODO P1.3): off by
         // default, and not written back when off
-        assert!(!d.first_order_shore_flux && !d.equal_heights);
+        assert!(!d.first_order_shore_flux && !d.equal_heights && !d.shallow_lines);
         let written = toml::to_string(&case).unwrap();
         assert!(!written.contains("equal_heights") && !written.contains("first_order_shore_flux"));
+        assert!(!written.contains("shallow_lines"));
         let at_heights = parse(&three_d(&format!(
             "{profile}\nequal_heights = true\nfirst_order_shore_flux = true"
         )))
@@ -936,6 +937,10 @@ file = \"parent.nc\"
         at_heights.validate().unwrap();
         let d_heights = at_heights.three_d.as_ref().unwrap();
         assert!(d_heights.equal_heights && d_heights.first_order_shore_flux);
+        assert!(!d_heights.shallow_lines);
+        let lines = parse(&three_d(&format!("{profile}\nshallow_lines = true"))).unwrap();
+        lines.validate().unwrap();
+        assert!(lines.three_d.as_ref().unwrap().shallow_lines);
 
         for (text, says) in [
             (

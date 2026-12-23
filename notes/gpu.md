@@ -1294,7 +1294,49 @@ dgcom-gpu run cases/froya/rivers_coast_3d.toml --set compute.device=cuda \
     --set restart.keep=true --set output.directory=../../output/froya_gpu_day_20261212
 ```
 
-The local copy of the executable, resolved case, model fields, restarts and diagnostics are in `output/froya_gpu_day_20261212/`. Use a fresh output directory for a repeat. For the cold bottom cell and the gauge and current comparisons see `notes/geometry-mesh.md`, "The 24 h tide on the river mesh". The 96 h seeded rest and 72 h nested comparison remain open.
+The local copy of the executable, resolved case, model fields, restarts and diagnostics are in `output/froya_gpu_day_20261212/`. Use a fresh output directory for a repeat. On the GPU server's RTX 3090 (2026-12-17, `fd62207`, `output/froya_shoal_control`), the same case without its `[numerics]` block (a 3D run now refuses it) ran hours 9–24 alone in 3,991 s, 266 s per model hour. Each run held 7.3 GB of the card's 24 GB, and two ran side by side at about 570 s per model hour each. For the cold bottom cell and the gauge and current comparisons see `notes/geometry-mesh.md`, "The 24 h tide on the river mesh". The 96 h seeded rest and 72 h nested comparison remain open.
+
+## Limiting outflow from shore end cells (P1.3, 2026-12-17)
+
+The CPU and GPU share `transport_3d::shore_hop_value`. The shore route kernel now takes each tracer's reference slice too, or an empty slice in its absence. It changes the tracer on a hop out of the bed or surface into another level. Both ends use one value. The climbs and water fluxes are unchanged.
+
+On the RTX 4060 Laptop GPU, `cargo oxide build --no-fmad --features simd`, all 17 `transport3d` fixtures held against the CPU, including shore routes with central climbs and with the climbs in the vertical scheme. All 30 device judges held and all 25 mutants were caught. With equal heights and the first-order shore flux the wet/dry beach stayed at rest to 1.48e−13 m/s over 40 steps. The largest relative inventory drift in the tracer tests with both switches was 2.37e−11 for global steps and 1.36e−11 for local steps. The GPU day in [the Frøya comparison](geometry-mesh.md#tidal-transport-across-a-shoal) predates this flux change.
+
+## Shallow lines on the device
+
+**P1.3, 2026-12-18, issue #323.** A P2 case can now use `[three_d] shallow_lines = true` with `[compute] device = "cuda"`. The switch enables the first-order shore flux and leaves `equal_heights` independent. Both backend defaults are unchanged. On the CPU the SIMD batch still hands these elements to the scalar kernel.
+
+- **Water and momentum.** At each barotropic stage `swe2d::subcell_terms` tests the three current depths on its line. If they all reach the subcell depth it passes the pair fluxes through the cuts with `subcells::add_pair_fluxes`. The element thread runs `line_volume` for those lines in the CPU's accumulation order, then adds the metric correction from `telescoped_interfaces` on distorted elements. Lines with a shallow node retain the bed reconstruction, HLL flux and whole-element test for low-Froude damping.
+- **Stratification.** `baroclinic::pressure_gradient` sums the cuts' mean pressure differences along a deep line. Each pair works against the difference of those sums at its ends, with the columns' own transports. The heads are still available for a later substep if a node turns shallow. The layers use the existing adjacent interfaces and shore routes.
+- **Step bound.** `bound3d::DeviceElement` supplies the deep lines and their pair coefficients to the shared `sloping_level_rate_of`. Both force and bound use the 2D metric, including node zero's metric throughout an affine element, in either 3D metric form.
+
+On the RTX 4060 Laptop GPU, `cargo oxide build --no-fmad --features simd` gave the CPU's bits for the new fixtures.
+
+| Gate | With shallow lines | Returning to whole-element subcells on the device |
+|---|---|---|
+| `phase0` | All 6,480 nodes matched on each of the jittered and affine beaches | 1,969 nodes changed on the jittered mesh |
+| `pass3d` | All 30,240 entries of `DU_avg2`, including the cuts, matched with a pressure head on global and local steps | The pass differed in 86,535 and 86,474 values respectively |
+| `momentum3d` | Both components of the force and the heads matched on affine and distorted meshes, including the shore routes | The old interface force changed 18,780 to 26,040 values of the u tendency |
+| `step3d` | All 11 fields matched after each of four global steps with σ-pairs and four local steps at equal heights | Both comparisons detected the change |
+| Step bound in `step3d` | Five states at CFL 4 and 400 matched for each fixture, including 7,200 element steps apiece | Both tests caught the old interface rows |
+
+`dgcom-gpu all` passed 139 fixtures against the CPU and 41 device checks, which caught all 34 of their mutants. The whole-step timing used `DGCOM_STEP3D_ELEMENTS=4800`. On the jittered beach, the lake's largest speed was 6.09e-14 m/s and the two drying runs kept nonnegative depths without clipping, with relative volume changes at most 1.21e-15. At equal heights over 40 steps the largest speed at stratified rest was 1.41e-13 m/s. Across global and local steps the largest drift of a uniform tracer was 8.15e-9 and the largest relative drift of a tracer inventory was 2.48e-11.
+
+The case runner also matched over 12.42 h on the stratified tidal channel, with 746 steps on each backend, identical final volumes, zero negative-depth clips, all 375 station records identical and zero differing bytes in the 12,449,740-byte snapshot. Reproduce from `gpu/` with the build without contraction.
+
+```powershell
+.\target\release\dgcom-gpu.exe case ..\cases\tidal_channel\three_d.toml `
+    --set run.name=tidal_channel_lines_cycle --set run.duration_hours=12.42 `
+    --set bathymetry.slopes_3d=false --set three_d.equal_heights=true --set three_d.shallow_lines=true
+```
+
+With contraction (`cargo oxide build --features simd`), all 79 fixtures in `phase0`, `momentum3d`, `pass3d` and `step3d` held under their existing tolerances. These gates detected the shallow-line mutants in both builds. Nine other mutants fell below the contracted build's tolerances and were judged in the build without contraction. The whole-step tolerance applies to the first step. On the two new fixtures at most 1.97% and 0.03% of a field lay beyond 1e-6 of its maximum, within the 4% allowance.
+
+With contraction the device also passed all 41 checks and caught all 34 of their mutants. With shallow lines at equal heights the peak speed at stratified rest was 1.67e-13 m/s. The largest relative drift of a tracer inventory was 2.49e-11 on global steps and 1.14e-11 on local steps.
+
+The same 12.42 h run with contraction passed the 3D channel gate from `gpu/time.sh` (`--tolerance 1e-2 --outliers 1e-3`). Both runs took 746 steps without clips. Final volumes differed by 3.8e-9 in relative terms. Of 748,800 samples per velocity component, one u and ten v values differed by more than 1% of the component's maximum, with the largest difference 2.2%. All other fields stayed within 1%. Logs are under `output/shallow_lines/gpu_port_*.log`.
+
+The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratification-and-beside-dry-nodes) remains open. The limit on every cross-level hop is still a CPU test option. The long rest runs with all switches, the Frøya day and the 72 h run remain separate checks before a change of default.
 
 ## HLLC at the element faces: not run on a device yet (P1.2, 2026-12-23)
 
@@ -1319,6 +1361,7 @@ The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (thei
 ## Out of TODO.md
 
 ### Parked
+- **P2.7 / P1.3** (2026-12-18) The deep lines' mass flux is evaluated in `swe2d::subcell_terms` and again as part of `line_volume` in `element_rhs_subcells`. Profile reusing the latter's pair flux for the cut sums before changing the split. This would move cut writes from a thread per line to a thread per element.
 - **P2.7 / P1.3** (2026-12-12) After "Sharing the tracer routes with the vertical scheme", `reference_routes` takes 16.7% of kernel time on Frøya. On long lists it already owns each pair, yet `reference_edges` (8.1%) recomputes the hops for the per-level totals. Try accumulating those totals in `reference_routes` in CPU order. The combined `route_correction` (10.8%) still computes a pair at both ends. It uses `pair_volume`, while the reference uses `pair_half_flux` with the pressure gradient's coefficients. Preserve both flux calculations if sharing geometry. A table of two bracket levels, two weights and the shares per pair and level would take about 19 B per entry or 330 MB for 47,912 P2 elements at 20 levels. The CPU's opportunities are in `notes/geometry-mesh.md`.
 - **P2.7 / P1.3** (2026-12-12) `limiter::kuzmin_limit` still costs 15.6% of kernel time on the unsmoothed Frøya mesh after the binary search in the element's own columns. Check the vertex patch search next. On steep layers `pair_bounds_at` uses only the indices from `HeightBracket::find`, which also computes the interpolation fraction. Check whether the compiler skips the division there.
 - **P2.7 / P1.3** (2026-12-12) `bound3d::route_frequencies` is one thread's serial work per element (the power iteration of `route_frequency_of`, whose hops and climbs cross the levels), where the σ-pairs' frequencies take a warp per element since 2026-11-28. On the unsmoothed Frøya mesh above it took 76 ms per step, 4.6% of kernel time after both changes.

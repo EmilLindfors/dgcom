@@ -93,6 +93,8 @@ pub(crate) struct Terms {
     /// kernel's subcells reconstruct the bed alone, and the shore elements'
     /// depth-mean force and bound take the interfaces' depths
     pub(crate) shore_flux: bool,
+    /// Keep the 2D pairs on deep lines of shore elements.
+    pub(crate) shallow_lines: bool,
 }
 
 impl Terms {
@@ -114,6 +116,7 @@ impl Terms {
         limiter_at_heights: false,
         shore_routes: false,
         shore_flux: false,
+        shallow_lines: false,
     };
 }
 
@@ -249,6 +252,9 @@ pub(crate) fn physics_with(
     }
     if terms.shore_flux {
         physics = physics.with_first_order_shore_flux(true);
+    }
+    if terms.shallow_lines {
+        physics = physics.with_shallow_lines(true);
     }
     physics.boundaries = fx.boundaries.clone();
     match &fx.profile {
@@ -555,7 +561,11 @@ fn gate(
         let what = "the shore elements' own interfaces along the σ-levels, not along their routes";
         same &= report_mutant(what, &cpu, &mutant);
     }
-    if base.shore_flux {
+    if base.shallow_lines {
+        let mutant = self::physics(&fx, base).with_shallow_lines(false);
+        let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
+        same &= report_mutant("the whole shore element on subcells", &cpu, &mutant);
+    } else if base.shore_flux {
         let mutant = self::physics(
             &fx,
             Terms {
@@ -911,6 +921,12 @@ fn bound_gate(
                     ..base
                 },
             ),
+        ));
+    }
+    if base.shallow_lines {
+        mutants.push((
+            "interface rows in the bound on deep lines",
+            self::physics(&fx, base).with_shallow_lines(false),
         ));
     }
     if base.shore_flux {
@@ -1332,6 +1348,26 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         local(2),
         false,
     )?;
+    let lines = |terms: Terms| Terms {
+        shallow_lines: true,
+        ..terms
+    };
+    same &= gate(
+        gpu,
+        "beach, jittered and stretched, shallow lines",
+        jittered,
+        lines(base),
+        run,
+        false,
+    )?;
+    same &= gate(
+        gpu,
+        "beach, at equal heights, shallow lines, local 3D steps",
+        Shape::BEACH,
+        lines(equal_heights),
+        local(2),
+        false,
+    )?;
     // One state's bound and its blow-up check: a single evaluation's bar
     gate::set(Bar::MIRRORED);
     gate::scope(None);
@@ -1370,6 +1406,18 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         "beach, the scheme at equal heights, the first-order shore flux",
         Shape::BEACH,
         shore_flux(equal_heights),
+    )?;
+    same &= bound_gate(
+        gpu,
+        "beach, jittered and stretched, shallow lines",
+        jittered,
+        lines(base),
+    )?;
+    same &= bound_gate(
+        gpu,
+        "beach, at equal heights, shallow lines",
+        Shape::BEACH,
+        lines(equal_heights),
     )?;
     // 48,000 elements by default: the model takes ≈ 136 kB an element
     // (6.5 GB at 48,000), and a card that cannot hold it pages to the

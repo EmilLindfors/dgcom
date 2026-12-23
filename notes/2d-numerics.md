@@ -137,7 +137,7 @@ The transport gains everywhere; the speed over the shoals themselves hardly does
 
 **Tried on the way, and dropped.** The normal velocity's jump has the same excess (the low-Mach failure of Godunov-type schemes; Rieper 2011, doi:10.1016/j.jcp.2011.03.025; Couderc, Duran & Vila 2017, doi:10.1016/j.jcp.2017.04.018).
 - *A low-Froude flux at every face* (the normal jump damped at `|uₙ| + ½|Δuₙ|` too): P3 loses half an order (momentum 3.2–3.6 on squares for HLL's 4.3–4.7), P2's step limit a quarter, and a stratified terrace grew.
-- *The same between the first-order subcells alone* (PR #326's first form, commit `1e64762`): 3D transport 0.057 → 0.097 and 0.039 → 0.093. PR #322 had found and cured the same thing before it (its damping scaled by the Froude number, HLL kept in elements with a dry node), and PR #324's shallow lines go much further. A 12.42 h tide in #324's channel, eight samples of the transport through the crest, the error relative to 2D refined 3× (6× for the island):
+- *The same between the first-order subcells alone* (PR #326's first commit): 3D transport 0.057 → 0.097 and 0.039 → 0.093. PR #322 had found and cured the same thing before it (its damping scaled by the Froude number, HLL kept in elements with a dry node), and PR #324's shallow lines go much further. A 12.42 h tide in #324's channel, eight samples of the transport through the crest, the error relative to 2D refined 3× (6× for the island):
 
 | 3D scheme | crest 0.5 m deep | 1.5 m deep | island of 1 m |
 |---|---:|---:|---:|

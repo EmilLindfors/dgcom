@@ -743,8 +743,11 @@ where
     /// A 2D model run on its own is not touched (its subcells reconstruct
     /// the state unless it is told otherwise). The price is the accuracy of
     /// the depth-mean flow in the subcell elements of a 3D run: first order
-    /// there, with the Riemann flux's dissipation on the nodes' own
-    /// differences.
+    /// there. The HLL mass flux damps the nodes' surface differences.
+    /// In fully wet elements the velocity jump over the common water
+    /// depth is damped at the current speed up to the gravity wave speed
+    /// ([`crate::solver::rhs::hydrostatic_hll_with`]). Element faces and
+    /// elements with dry nodes keep full HLL.
     ///
     /// Not covered by this switch alone: an interface to a thin column that
     /// holds water beside deep ones, which the scheme leaves without
@@ -753,13 +756,16 @@ where
     /// columns beside 150 m at 1 m; the doc's section has the numbers).
     /// [`Self::with_thin_interfaces_at_heights`] closes it.
     ///
-    /// `false` takes back what `true` set and leaves a model it was never on
-    /// in as it is (its 2D module's reconstruction included).
+    /// `false` takes back what `true` set ([`Self::with_shallow_lines`]
+    /// too) and leaves a model it was never on in as it is (its 2D module's
+    /// reconstruction included).
     pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
         use crate::solver::SubcellReconstruction;
         if on {
             let h_min = self.swe_physics.equation.h_min.meters();
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
+            if !self.shallow_lines() {
+                self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
+            }
             self.shore_pairing = ShorePairing::InterfaceDepths { h_min };
         } else if self.first_order_shore_flux() {
             self.swe_physics.subcell_reconstruction = SubcellReconstruction::State;
@@ -771,6 +777,53 @@ where
     /// Whether [`Self::with_first_order_shore_flux`] is on.
     pub fn first_order_shore_flux(&self) -> bool {
         self.shore_pairing != ShorePairing::ColumnTransports
+    }
+
+    /// The first-order shore flux ([`Self::with_first_order_shore_flux`],
+    /// which `true` turns on) on the lines with a shallow node alone (P1.3,
+    /// an experiment; off by default). A shore element is on the subcells
+    /// for one column shallower than [`Self::subcell_depth`], and loses its
+    /// order on every line: the tide's transport across a shoal with a
+    /// 1.5 m crest came out 84 % short of the refined 2D answer
+    /// (`notes/geometry-mesh.md`, "Subcells on shallow lines"). With this
+    /// switch, in a shore element (with a dry node or without):
+    ///
+    /// - the barotropic pass keeps the flux differencing on the lines whose
+    ///   nodes all reach the subcell depth
+    ///   ([`crate::solver::SubcellReconstruction::BedOnShallowLines`], set on
+    ///   the 2D module), and passes the pairs' water on through the cuts
+    ///   between adjacent nodes, so the layers move as in any shore element;
+    /// - the stratification's depth-mean force along such a line is the
+    ///   adjoint of those cut fluxes, each pair working against the sum of
+    ///   its cuts' mean pressure differences, with the columns' own depths
+    ///   (`baroclinic`'s `subcell_mean_term`): the exchange of pseudo-energy
+    ///   with the reference's advection stays exact;
+    /// - the step's bound on the reference's waves counts every node of the
+    ///   line in a cut's flux ([`ReferenceFields::sloping_level_rate`]).
+    ///
+    /// The lines through a shallow node are as with the first-order shore
+    /// flux alone.
+    ///
+    /// Runs on the GPU and on the CPU. The CPU's SIMD batch hands the
+    /// 2D elements back to the scalar kernel under this switch.
+    ///
+    /// `false` takes back what `true` set and keeps the first-order shore
+    /// flux.
+    pub fn with_shallow_lines(mut self, on: bool) -> Self {
+        use crate::solver::SubcellReconstruction;
+        if on {
+            self = self.with_first_order_shore_flux(true);
+            self.swe_physics.subcell_reconstruction = SubcellReconstruction::BedOnShallowLines;
+        } else if self.shallow_lines() {
+            self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
+        }
+        self
+    }
+
+    /// Whether [`Self::with_shallow_lines`] is on.
+    pub fn shallow_lines(&self) -> bool {
+        use crate::solver::SubcellReconstruction;
+        self.swe_physics.subcell_reconstruction == SubcellReconstruction::BedOnShallowLines
     }
 
     /// The barotropic pass's mass flux dissipates the jump of the whole
@@ -904,8 +957,8 @@ where
     /// [`Self::with_tracer_limiter`]). The routes need a reference
     /// ([`Self::with_reference_profile`]). The six run on the GPU too
     /// (`gpu/`, since 2026-12-10); the shore elements' exchange
-    /// ([`Self::with_first_order_shore_flux`], which a bed with shores that
-    /// is not smoothed needs besides) runs on the CPU alone.
+    /// ([`Self::with_first_order_shore_flux`], also needed on an unsmoothed
+    /// bed with shores) runs on both backends.
     ///
     /// `false` takes the six back from a model whose pairs are routed and
     /// leaves any other as it is (its form and the other pieces, if they
@@ -1300,6 +1353,7 @@ where
     ) {
         fields.shore = self.shore_pairing;
         fields.shore_routes = self.shore_routes_in_use();
+        fields.shallow_lines = self.shallow_lines();
         fields.fill(
             profile,
             |t, s| self.eos.compute_density(t, s, 0.0),
@@ -1335,6 +1389,7 @@ where
             let (fields, _) = &mut *guard;
             fields.shore = self.shore_pairing;
             fields.shore_routes = self.shore_routes_in_use();
+            fields.shallow_lines = self.shallow_lines();
             crate::profiling::scope("3d: reference", || {
                 fields.fill(
                     profile,
@@ -2193,6 +2248,7 @@ where
                 let (fields, _) = &mut *fields;
                 fields.shore = self.shore_pairing;
                 fields.shore_routes = self.shore_routes_in_use();
+                fields.shallow_lines = self.shallow_lines();
                 crate::profiling::scope("3d: reference", || {
                     fields.fill(
                         profile,

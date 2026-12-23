@@ -1739,6 +1739,107 @@ impl<'a> Output<'a> {
 mod tests {
     use super::*;
 
+    /// Replay a 2D case from rest with the 3D model's shore treatment
+    /// and log-layer drag varied independently. Hold the boundary forcing,
+    /// bathymetry, time stepper and sampling fixed. DGRS_2D names the
+    /// nested patch case and DGRS_3D supplies the vertical grid and drag.
+    /// See notes/geometry-mesh.md for the experiment and sample windows.
+    #[test]
+    #[ignore = "P1.3: requires a 2D element patch and a 3D case"]
+    fn probe_shore_patch() {
+        use crate::physics::{BottomDrag3D, hydrostatic_3d::SUBCELL_DEPTH_RATIO};
+        use crate::solver::SubcellReconstruction::{Bed, BedOnShallowLines};
+        use crate::source::BottomFriction2D;
+        use crate::vertical::{SigmaGrid, SongHaidvogelStretching};
+        use std::{env::var, path::Path};
+
+        // Identical C_d(h) to 3D. The only available velocity is the
+        // depth mean, so this isolates the coefficient, without shear.
+        struct Unsheared(BottomDrag3D, f64);
+        impl BottomFriction2D for Unsheared {
+            fn damping_rate(&self, _: usize, h: f64, speed: f64) -> f64 {
+                self.0.rate(self.1 * h, speed) / h
+            }
+        }
+
+        let read = |key| CaseFile::read(Path::new(&var(key).unwrap()), &[]).unwrap();
+        let file = read("DGRS_2D");
+        let d = read("DGRS_3D").case.three_d.unwrap();
+        let sigma = SigmaGrid::new(
+            d.levels,
+            SongHaidvogelStretching::new(d.theta_s, d.theta_b, d.hc_m),
+        );
+        let drag = Arc::new(Unsheared(
+            BottomDrag3D::log_layer(d.bottom_roughness_m),
+            1.0 + sigma.sigma_rho()[0],
+        ));
+        let case = &file.case;
+        assert!(case.physics.wetting_drying && case.three_d.is_none() && case.waves.is_none());
+        let domain = file.build_domain().unwrap();
+        assert!(
+            domain.run_parent.is_some()
+                && domain.run_start.is_none()
+                && file.resume_path().is_none()
+        );
+        let patch = domain.patch.as_ref().unwrap();
+        let element = case.mesh.patch.as_ref().unwrap().element.unwrap();
+        let k = patch.element_of_whole(element).unwrap();
+        let opens = file
+            .open_boundaries(&domain, case.clock().unwrap().as_ref())
+            .unwrap();
+        let wall = Reflective2D::new();
+        let n = &case.numerics;
+        let interval = 60.0 * case.output.landing_interval();
+        let levels = n.local_time_stepping_levels;
+        let stepper = Multirate::with_base(n.integrator.standard(), levels);
+        eprintln!(
+            "{} elements, element {element} at {k}, z_b/h = {}",
+            domain.mesh.n_elements, drag.1
+        );
+        println!("sample,shore,log,hours,node,h,u,v");
+        for shore in [None, Some(Bed), Some(BedOnShallowLines)] {
+            for log in [false, true] {
+                let mut physics = file.physics(&domain, boundary_conditions(&wall, &opens));
+                if log {
+                    physics.friction = Some(drag.clone());
+                }
+                if let Some(scheme) = shore {
+                    physics.subcell_depth = Some(d.thin_depth_m * SUBCELL_DEPTH_RATIO);
+                    physics.subcell_reconstruction = scheme;
+                }
+                let mut q = still_water(case, &domain);
+                let (result, clips) = drive(
+                    Simulation::new(physics, stepper),
+                    n.cfl_at(case.mesh.order),
+                    interval,
+                    n.dt_max_s,
+                    &Arc::new(AtomicBool::new(false)),
+                    &mut q,
+                    (0.0, 3600.0 * case.run.duration_hours),
+                    None,
+                    |q, t| {
+                        let frame = t / (60.0 * case.output.interval_minutes);
+                        if (frame - frame.round()).abs() < 1e-6 {
+                            for j in 0..domain.ops.n_nodes {
+                                let i = k * domain.ops.n_nodes + j;
+                                let h = q.data[0][i];
+                                let (u, v) = crate::flux::node_velocity(
+                                    h,
+                                    q.data[1][i],
+                                    q.data[2][i],
+                                    H_VELOCITY,
+                                );
+                                println!("sample,{shore:?},{log},{},{j},{h},{u},{v}", t / 3600.0);
+                            }
+                        }
+                    },
+                );
+                assert!(result.success, "{:?}", result.error);
+                assert_eq!(clips, 0);
+            }
+        }
+    }
+
     /// The progress line reads the water at least `Progress::DEPTH` deep: a
     /// film on a beach sets neither its range nor its largest speed, and is
     /// reported beside it. Where no node is that deep, the wet nodes.
