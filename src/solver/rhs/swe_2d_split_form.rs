@@ -48,8 +48,9 @@
 //! dry nodes, where η = B ≠ η₀. The wet/dry variant therefore (following
 //! Wintermeyer et al. 2018 and the Trixi.jl shallow-water solvers):
 //!
-//! - uses HLL on Audusse et al. (2004) hydrostatically reconstructed states at
-//!   every face, `F* = F_HLL(q*⁻, q*⁺)·n + ½g(h⁻² − h*⁻²)(0, n)` with
+//! - uses HLLC (HLL with the shear carried by the water, [`hydrostatic_hllc`])
+//!   on Audusse et al. (2004) hydrostatically reconstructed states at
+//!   every face, `F* = F_HLLC(q*⁻, q*⁺)·n + ½g(h⁻² − h*⁻²)(0, n)` with
 //!   `h* = max(0, η − max(B⁻, B⁺))`. At lake at rest `F* = F(q⁻)·n`, wet or
 //!   dry, and its mass part is positivity preserving (h* ≤ h). Where both
 //!   `h*` are dry, a wet side's flow into the dry bank meets a wall's ram
@@ -70,7 +71,7 @@
 //!   `h`, `η`, `u`, `v` are reconstructed linearly from the node values with a
 //!   monotonized-central limiter (`η` not through a dry node below the
 //!   water beside it: its `η` is its bed, not a water level); end subcells
-//!   take their outer neighbour from the next element. `F̂` is the same hydrostatic HLL flux on the
+//!   take their outer neighbour from the next element. `F̂` is the hydrostatic HLL flux on the
 //!   reconstructed face states `q_a,L`, `q_a,R`, and `S_a` is the Audusse et al.
 //!   (2004) second-order bed term. At the element faces `F̂` is the physical
 //!   flux `F(q)·m` of the node, which the surface term replaces by `F*`.
@@ -97,7 +98,7 @@
 use crate::boundary::{BoundaryState, SWEBoundaryCondition2D};
 use crate::flux::{
     HllSide, SWENodeState2D, entropy_stable_dissipation_2d, hll_flux_face_aligned_headed,
-    low_froude_flux_face_aligned, rotate_from_normal, wintermeyer_bed_interface_term_2d,
+    hllc_flux_face_aligned_headed, rotate_from_normal, wintermeyer_bed_interface_term_2d,
     wintermeyer_flux_2d,
 };
 use crate::mesh::Mesh2D;
@@ -381,8 +382,8 @@ fn bed_slope<T: Lane>(nodes: &[SWESide2D<T>; 3], inv: &SlopeDistances<T>) -> T {
 /// balances as in [`reconstruct_subcell`].
 ///
 /// **About rest the subcells' exchange is skew.** With the free surface and
-/// the velocity those of the nodes, the [`hydrostatic_low_froude`] flux
-/// through the interface between the nodes `a` and `b` is, to first order in a
+/// the velocity those of the nodes, the hydrostatic HLL flux through the
+/// interface between the nodes `a` and `b` is, to first order in a
 /// departure `(δη, u)` from lake at rest,
 ///
 /// ```text
@@ -391,14 +392,10 @@ fn bed_slope<T: Lane>(nodes: &[SWESide2D<T>; 3], inv: &SlopeDistances<T>) -> T {
 ///
 /// with `h*` the smaller of the two face depths, and the fluxes and bed
 /// terms of the momentum of node `a` add up to
-/// `−½ g h* (δη_b − δη_a) m` from each of its interfaces: the force is the
-/// mass flux's adjoint in `½ Σ w J (h |u|² + g δη²)`, which the free
-/// surface's jump term only lowers. (The velocity's jump term is of second
-/// order: `½ |F̂_h| (u_b − u_a)`. With HLL it was
-/// `½ |m| √(g h*) h* (u_b − u_a)`, first order, which held a stream over a
-/// shoal at a fifth of its speed: `notes/2d-numerics.md`, "The velocity's
-/// jump".)
-/// The limited slopes of [`reconstruct_subcell`] have no such pair (the face
+/// `−½ g h* (δη_b − δη_a) m` from each of its interfaces, less
+/// `½ |m| √(g h*) h* (u_b − u_a)`: the force is the mass flux's adjoint in
+/// `½ Σ w J (h |u|² + g δη²)`, which the two jump terms only lower. The
+/// limited slopes of [`reconstruct_subcell`] have no such pair (the face
 /// values of `η` and of `u` come from different stencils, and the face's
 /// bed moves with the free surface), and under a force that the free
 /// surface must answer (a 3D model's baroclinic one) their exchange can
@@ -448,9 +445,8 @@ pub fn hydrostatic_hll<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> (SWEState2D<T>, SWEState2D<T>) {
-    let zero = m.0.constant(0.0);
     on_reconstructed_sides(q_a, q_b, m, g, h_min, |a, b| {
-        hll_flux_face_aligned_headed(a, b, zero, false, g, h_min)
+        hll_flux_face_aligned_headed(a, b, a.h.constant(0.0), false, g, h_min)
     })
 }
 
@@ -478,18 +474,13 @@ pub fn hydrostatic_hll_headed<T: Lane>(
     })
 }
 
-/// [`hydrostatic_hll`] (with the `head.0` of [`hydrostatic_hll_headed`] if
-/// `head.1`) with its mass flux and pressure, but the velocity carried by
-/// the water and not damped at the speed of the surface waves
-/// ([`crate::flux::low_froude_flux_face_aligned`]): the flux through the
-/// interfaces of [`SubcellReconstruction::Bed`]'s subcells.
-///
-/// Not of the others (`notes/2d-numerics.md`, "The velocity's jump"). The
-/// exchange of [`SubcellReconstruction::State`]'s subcells is not skew about
-/// rest, and HLL's damping is what holds a stratified shore there; the DGSEM
-/// loses half an order at odd N without it, and a third of its time step.
+/// The flux of the faces between elements: [`hydrostatic_hll`] (if `headed`,
+/// [`hydrostatic_hll_headed`]) with the tangential velocity carried by the
+/// water and not damped at the surface waves' speed
+/// ([`crate::flux::hllc_flux_face_aligned_headed`]). The same mass flux and
+/// normal momentum, to the bit.
 #[inline(always)]
-pub fn hydrostatic_low_froude<T: Lane>(
+pub fn hydrostatic_hllc<T: Lane>(
     q_a: &SWESide2D<T>,
     q_b: &SWESide2D<T>,
     (head, headed): (T, bool),
@@ -498,7 +489,7 @@ pub fn hydrostatic_low_froude<T: Lane>(
     h_min: f64,
 ) -> (SWEState2D<T>, SWEState2D<T>) {
     on_reconstructed_sides(q_a, q_b, m, g, h_min, |a, b| {
-        low_froude_flux_face_aligned(a, b, head, headed, g, h_min)
+        hllc_flux_face_aligned_headed(a, b, head, headed, g, h_min)
     })
 }
 
@@ -541,20 +532,17 @@ fn on_reconstructed_sides<T: Lane>(
         hu: norm * rotated.hu,
         hv: norm * rotated.hv,
     };
-    // Pressure as in F(q)·m = F#(q, q)·m: all of it where the flux is dry
-    let flux_dry = a.h.at_most(h_min_v) & b.h.at_most(h_min_v);
-    let (h_star_a, h_star_b) = (
-        T::select(flux_dry, zero, a.h),
-        T::select(flux_dry, zero, b.h),
-    );
+    // Pressure as in F(q)·m = F#(q, q)·m: all of it where HLL is dry
+    let hll_dry = a.h.at_most(h_min_v) & b.h.at_most(h_min_v);
+    let (h_star_a, h_star_b) = (T::select(hll_dry, zero, a.h), T::select(hll_dry, zero, b.h));
     // (zero unless a side is dry: two divisions and a square root per side
     // that most faces do not need)
-    let (wall_a, wall_b) = if T::any(flux_dry) {
+    let (wall_a, wall_b) = if T::any(hll_dry) {
         let wall = |q: &SWESide2D<T>, towards: f64| {
             let un = q.u.constant(towards) * (q.u * nx + q.v * ny);
             let sill = b_face - (q.h + q.b);
             let ram = wall_ram_pressure(q.h, un, sill, g);
-            T::select(flux_dry & q.h.greater_than(h_min_v), ram, zero)
+            T::select(hll_dry & q.h.greater_than(h_min_v), ram, zero)
         };
         (wall(q_a, 1.0), wall(q_b, -1.0))
     } else {
@@ -588,7 +576,7 @@ pub(crate) mod probe {
 
     const ONE: u64 = 0x3FF0_0000_0000_0000;
     /// The share kept of the dissipative part of the mass flux (the
-    /// hydrostatic flux less the central flux of its two reconstructed
+    /// hydrostatic HLL flux less the central flux of its two reconstructed
     /// sides) on the subcell interfaces.
     pub(crate) static SUBCELL_DISSIPATION: AtomicU64 = AtomicU64::new(ONE);
     /// The same at the faces between elements.
@@ -633,11 +621,55 @@ pub(crate) mod probe {
         (f_a, f_b)
     }
 
+    /// The share kept of the dissipative part of the momentum flux on the
+    /// subcell interfaces (about rest: `−½ √(g h*) |m| (h*_b u_b − h*_a u_a)`).
+    pub(crate) static SUBCELL_MOMENTUM_DISSIPATION: AtomicU64 = AtomicU64::new(ONE);
     /// Whether the subcells reconstruct the free surface (else the depth's
     /// slope is that of the bed alone and the free surface the node's at
     /// both faces, as [`super::reconstruct_subcell_bed`]'s; the velocity is
     /// still reconstructed).
     pub(crate) static SURFACE_SLOPES: AtomicBool = AtomicBool::new(true);
+
+    /// The momentum fluxes `f_a`, `f_b` of [`super::hydrostatic_hll`] with
+    /// `share` of their dissipative part, as it is about rest.
+    #[inline(always)]
+    pub(crate) fn momentum_dissipation<T: Lane>(
+        share: f64,
+        q_a: &SWESide2D<T>,
+        q_b: &SWESide2D<T>,
+        m: (T, T),
+        g: f64,
+        h_min: f64,
+        f_a: &mut crate::solver::SWEState2D<T>,
+        f_b: &mut crate::solver::SWEState2D<T>,
+    ) {
+        if share == 1.0 {
+            return;
+        }
+        let zero = m.0.constant(0.0);
+        let h_min = m.0.constant(h_min);
+        let b_face = q_a.b.max(q_b.b);
+        let side = |q: &SWESide2D<T>| {
+            let h_star = (q.h + q.b - b_face).max(zero);
+            let wet = q.h.greater_than(h_min) & h_star.greater_than(h_min);
+            (
+                h_star,
+                h_star * T::select(wet, q.u, zero),
+                h_star * T::select(wet, q.v, zero),
+            )
+        };
+        let ((h_a, hu_a, hv_a), (h_b, hu_b, hv_b)) = (side(q_a), side(q_b));
+        let dry = h_a.at_most(h_min) & h_b.at_most(h_min);
+        let norm = (m.0 * m.0 + m.1 * m.1).sqrt();
+        let c = (m.0.constant(g) * h_a.max(h_b)).sqrt();
+        // The flux has −½ c |m| (U_b − U_a): give (1 − share) of it back
+        let back = T::select(dry, zero, m.0.constant(0.5 * (1.0 - share)) * c * norm);
+        let (du, dv) = (back * (hu_b - hu_a), back * (hv_b - hv_a));
+        f_a.hu = f_a.hu + du;
+        f_a.hv = f_a.hv + dv;
+        f_b.hu = f_b.hu + du;
+        f_b.hv = f_b.hv + dv;
+    }
 
     /// The switch as a number.
     pub(crate) fn share(switch: &AtomicU64) -> f64 {
@@ -682,7 +714,7 @@ enum SurfaceFlux {
     EntropyConservative,
     /// The same plus Lax–Friedrichs dissipation in entropy variables
     EntropyStable,
-    /// [`hydrostatic_hll`] (wet/dry)
+    /// HLL on hydrostatically reconstructed states (wet/dry)
     HydrostaticHll,
 }
 
@@ -920,12 +952,14 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             SurfaceFlux::HydrostaticHll => {
                 let h_min = self.reconstruction.h_min;
                 #[allow(unused_mut)]
-                let (mut f_a, mut f_b) = match head {
-                    None => hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, h_min),
-                    Some(head) => {
-                        hydrostatic_hll_headed(&q_a.into(), &q_b.into(), head, n, g, h_min)
-                    }
-                };
+                let (mut f_a, mut f_b) = hydrostatic_hllc(
+                    &q_a.into(),
+                    &q_b.into(),
+                    (head.unwrap_or(0.0), head.is_some()),
+                    n,
+                    g,
+                    h_min,
+                );
                 #[cfg(test)]
                 {
                     let share = probe::share(&probe::FACE_DISSIPATION);
@@ -1312,15 +1346,9 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
             let h_min = self.reconstruction.h_min;
             #[allow(unused_mut)]
-            let (mut f_a, mut f_b) = match (self.subcell_reconstruction, head) {
-                (SubcellReconstruction::Bed, head) => {
-                    let head = head.map_or((0.0, false), |(head, k, first)| {
-                        (head.subcell(k, first + a), true)
-                    });
-                    hydrostatic_low_froude(q_a, q_b, head, m, g, h_min)
-                }
-                (SubcellReconstruction::State, None) => hydrostatic_hll(q_a, q_b, m, g, h_min),
-                (SubcellReconstruction::State, Some((head, k, first))) => {
+            let (mut f_a, mut f_b) = match head {
+                None => hydrostatic_hll(q_a, q_b, m, g, h_min),
+                Some((head, k, first)) => {
                     hydrostatic_hll_headed(q_a, q_b, head.subcell(k, first + a), m, g, h_min)
                 }
             };
@@ -1332,6 +1360,8 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
                 (f_a, f_b) =
                     probe::node_velocities((f_a, f_b), (q_a, q_b), velocities, m, g, h_min);
+                let share = probe::share(&probe::SUBCELL_MOMENTUM_DISSIPATION);
+                probe::momentum_dissipation(share, q_a, q_b, m, g, h_min, &mut f_a, &mut f_b);
                 let share = probe::share(&probe::SUBCELL_DISSIPATION);
                 f_a.h = probe::mass_flux(share, q_a, q_b, m, h_min, f_a.h);
                 f_b.h = f_a.h;
@@ -1982,12 +2012,11 @@ mod tests {
     ///   `½ m·(h*_a u_a + h*_b u_b) − ½ |m| √(g h*) (h*_b − h*_a)` with the
     ///   depths of [`crate::solver::rhs::subcells::interface_depths`] (their
     ///   difference is the free surface's);
-    /// - the energy `½ Σ w J (h |u|² + g δη²)` changes by minus the fluxes'
-    ///   jump terms and nothing else: `½ √(g h*) g Δη²` on every subcell
-    ///   interface (the velocity's jump is damped at the rate of the mass
-    ///   flux, which vanishes at rest), HLL's `½ √(g h*) (g Δη² + h* |Δu|²)`
-    ///   on every face and `√(g h) h uₙ²` at a wall. So the exchange between
-    ///   the velocity and the free surface is skew.
+    /// - the energy `½ Σ w J (h |u|² + g δη²)` changes by minus the Riemann
+    ///   fluxes' jump terms and nothing else: `½ √(g h*) (g Δη² + h* |Δu|²)`
+    ///   on every subcell interface, with `Δuₙ` for `Δu` on a face (its flux
+    ///   does not damp the shear), `√(g h) h uₙ²` at a wall. So
+    ///   the exchange between the velocity and the free surface is skew.
     ///
     /// With the state's limited slopes ([`SubcellReconstruction::State`]) the
     /// energy's rate is not that: the control.
@@ -2153,12 +2182,13 @@ mod tests {
                                         continue;
                                     }
                                     open += 1;
+                                    let momentum = (h_b * u_b - h_a * u_a) * (u_b - u_a)
+                                        + (h_b * v_b - h_a * v_a) * (v_b - v_a);
                                     jumps += ops.weights_1d[line]
                                         * norm
                                         * 0.5
                                         * c
-                                        * G
-                                        * (h_b - h_a).powi(2);
+                                        * (G * (h_b - h_a).powi(2) + momentum);
                                 }
                             }
                         }
@@ -2194,8 +2224,9 @@ mod tests {
                                 continue;
                             }
                             let c = (G * 0.5 * (h_l + h_r)).sqrt();
-                            let momentum = (h_r * u_r - h_l * u_l) * (u_r - u_l)
-                                + (h_r * v_r - h_l * v_l) * (v_r - v_l);
+                            let (nx, ny) = geom.normal(k, f, fi);
+                            let (un_l, un_r) = (u_l * nx + v_l * ny, u_r * nx + v_r * ny);
+                            let momentum = (h_r * un_r - h_l * un_l) * (un_r - un_l);
                             jumps += weight * 0.5 * c * (G * (h_r - h_l).powi(2) + momentum);
                         }
                     }

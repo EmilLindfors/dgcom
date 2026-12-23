@@ -114,44 +114,42 @@ On the Frøya coastline day in 3D (`froya_real_data mesh=data/froya_coast.msh �
 - **Tools.** The temporary snapshot tools `examples/tmp_snap_elem.rs` (one element over time, and the fastest deep nodes) and `examples/tmp_snap_ponds.rs` (ponds at a level, with their speeds) are uncommitted in the working tree.
 
 
-### The velocity's jump (found and fixed on the shore elements 2026-12-23; F.5, P1.3)
+### The shear at the element faces (found and fixed 2026-12-23; P1.2, F.5)
 
-HLL damps every jump of the state at the speed of the surface waves. For a stream of Froude number `Fr = |uₙ|/c`, `c = √(gh)`, its momentum flux holds `−½ h (c + uₙ²/c) Δuₙ` and `−½ h c Δu_t`: a viscosity of `½ c Δx` on the jumps of the velocity, 10³ m²/s at 30 m over 100 m. A slow stream over an uneven bed has such jumps wherever the mesh does not resolve the bed, and no surface wave is part of them. This is the known failure of Godunov-type schemes at low Mach (here Froude) number, and its known cure is to take the wave speed out of the velocity's dissipation alone (Rieper 2011, doi:10.1016/j.jcp.2011.03.025; for layered shallow water Couderc, Duran & Vila 2017, doi:10.1016/j.jcp.2017.04.018). On first-order subcells (`SubcellReconstruction::Bed`, the 3D model's first-order shore flux) the jumps are the nodes' differences, the largest there are: that is what stops the Frøya day run's stream over the skerries (`notes/geometry-mesh.md`, "What the saved fields say"). Neither the stratification nor the 3D step is needed to see it.
+HLL knows two waves, the surface waves, and damps every jump at their speed. For the tangential velocity at a face that is `−½ √(gh) h Δu_t`, a viscosity of `½ √(gh) Δx` (10³ m²/s at 30 m over 100 m) on a shear that no surface wave is part of. A slow stream over a bed the mesh does not resolve has such jumps at most faces. The faces between the elements of `WetDry` now take HLLC (`hydrostatic_hllc`, `flux::hllc_flux_face_aligned_headed`; Toro 2009 §10.4): `F_hut = F_h u_t↑`. The mass flux and the normal momentum are HLL's to the bit, so positivity, lake at rest and the 3D head are as they were, and the shear's energy rate is `−½ |F_h| Δu_t² ≤ 0`.
 
-**The fixture** (`tests/shoal_stream_test.rs`): a periodic sea of 12 × 6 km, 40 m deep, 24 shoals of 350 m rising to −0.7 m (or to islands of +1 m), an M2 surface slope, Manning 0.025, P2 elements of 750 m. Transport / speed over the shoals' elements, m/s, means over the second hour from rest:
+**The fixture** (`tests/shoal_stream_test.rs`): a periodic sea of 12 × 6 km, 40 m deep, 24 shoals of 350 m, an M2 surface slope, friction, P2 elements of 750 m. Transport / speed over the shoals' elements, m/s, over the second hour from rest:
 
-| | tops −0.7 m | tops +1 m |
+| | tops −0.7 m, HLL → HLLC | tops +1 m, HLL → HLLC |
 |---|---|---|
-| resolved (188 m elements, HLL) | 0.128 / 0.187 | 0.124 / 0.179 |
-| 2D: DGSEM wherever there is water, HLL | 0.112 / 0.140 | 0.077 / 0.082 |
-| limited-slope subcells under 2 m, HLL | 0.076 / 0.061 | 0.053 / 0.042 |
-| first-order subcells under 2 m, HLL (before) | 0.058 / 0.035 | 0.036 / 0.022 |
-| **first-order subcells, the new flux between them** | **0.101 / 0.116** | **0.088 / 0.104** |
-| ... and at the faces around those elements | 0.109 / 0.124 | 0.102 / 0.120 |
-| ... and at every face | 0.117 / 0.140 | 0.108 / 0.129 |
+| resolved (188 m) | 0.128 / 0.187 → 0.128 / 0.188 | 0.124 / 0.179 → 0.123 / 0.170 |
+| 2D | 0.112 / 0.140 → **0.120 / 0.149** | 0.077 / 0.082 → **0.096 / 0.091** |
+| 3D, default subcells | 0.074 / 0.060 → **0.092 / 0.062** | 0.056 / 0.045 → **0.084 / 0.052** |
+| 3D, first-order shore flux | 0.057 / 0.034 → **0.083 / 0.031** | 0.039 / 0.023 → **0.074 / 0.025** |
 
-Over 1.5 M2 periods both fluxes converge to one transport on resolved shoals (0.194 and 0.196 m/s at 188 m), so the difference is dissipation and not another equation.
+The transport gains everywhere; the speed over the shoals themselves hardly does (that loss is the subcells': #324's lines).
 
-In the whole 3D step (uniform water, six levels, thin depth 1 m; `a_3d_stream_over_shoals_keeps_its_speed_with_the_first_order_shore_flux`) the first-order shore flux goes from 0.057 / 0.034 and 0.039 / 0.023 m/s to **0.097 / 0.111 and 0.093 / 0.109**. The default subcells carry 0.074 / 0.060 and 0.056 / 0.045, less than the first-order ones now.
+**At rest.** The 2926 shore patch with the default 3D subcells, which grew with an e-folding of 2.1 h, falls at every step: 0.251, 0.221 and 0.215 of its start at 8, 24 and 36 h, where HLL at the faces gives 2.5, 1.4e7 and 1.1e12 (at a thin depth of 1 m 0.249, 0.219, 0.212). The cliff slice without the mass flux's head, which turned round at 48–60 h, falls through 192 h (0.155; rises over a step of up to 1.6e-5). The patch around 9092 with the default subcells falls to 0.183 at 24 h and rises over no step (HLL: 0.208, rises of up to 1.2e-4). So the growth took HLL's damping of the depth-mean shear as well as what those sections found. The likely route (not shown): the damping keeps a flow along the depth contours from staying in balance, and the surface jumps this leaves at the faces are what does the unsigned work on the stratification. Nothing here proves that the default holds on another shore.
 
-**The flux** (`flux::low_froude_flux_face_aligned`, `hydrostatic_low_froude`): `F_h` is HLL's mass flux to the bit (the positivity bound and the 3D head with it), the momentum is `F_h u↑ + p̂ − ¼ γ h₋ |Δuₙ| Δuₙ`, with `p̂` HLL's weighted pressure and `γ = −4 s_l s_r/(s_r − s_l)²`. The layers of the 3D model carry their momentum the same way (`F_l u↑`).
-- It is HLL in supercritical flow and beside a dry side, and keeps lake at rest.
-- It lowers the energy for Froude numbers up to one (derivation in the function's docs; gate `the_low_froude_flux_dissipates_energy`).
-- About rest only `−½ g c Δη²` is left, so the first-order subcells' exchange stays skew (`test_bed_subcells_exchange_is_skew_about_rest`).
-- The term in `|Δuₙ| Δuₙ` is for two columns that run at each other. The mass flux between them is zero, and without the term a pair of node copies in a walled pond kept 0.28 m/s for ever.
+**Where not.** *On the subcells HLL stays.* With the shear carried by the water on the limited-slope subcells and HLL at the faces the same patch grew to 1.4e10 at 8 h, and the forced-subcell convergence gates fail. On the first-order ones it changes little.
 
-**Where it is used: between the first-order subcells, and nowhere else.** Each wider use was tried and failed a gate:
-- *At every face* the DGSEM loses half an order at odd N: P3 momentum 3.22 and 3.56 on squares (8 → 16 → 32) against HLL's 4.31 and 4.67, 3.24 and 3.29 on distorted elements against 3.73 and 3.82, with 2.8–6.5 times its error at 32. The linear CFL limit falls too: P2 under SSP-RK(4,3) from 1.36 to 1.02 as stepped, a third more 2D work.
-- *On the limited-slope subcells* (`State`, the default) the exchange is not skew about rest, and HLL's damping is what holds a stratified shore: the terrace fixture grew from 1.1e-6 to 4.2e-4 m/s between 1 and 3 h. (In 2D alone they converge at second order: 1.48, 1.99, 2.06 at P2 from 8 to 64 elements on a distorted mesh.)
-- *At the faces around the first-order elements* it holds a further 8–15 % of the transport, but gives a deep element beside a steep shore the lower CFL limit, and needs the neighbour's kind at every face. Parked.
+**What it costs.** P2 and P3 convergence as before (2.86–2.96 and 3.91–4.02 between 8 and 16 elements for HLL's 2.95–3.06 and 3.89–4.02); no gate of the linear step limits moved. In the 0.5 m seiche over the 2926 patch, with the routes and the limiter, the salt leaves its start's range by 3.0e-5 at 20 min for 8.2e-7 and by 8.6e-5 at the most over 80 min for 2.9e-5: the current at 20 min is twice HLL's. The gate's bar went from 1e-5 to 1e-4 (the smoothed bed's control is at 1.4e-2).
 
-**Also tried, on the first-order subcells:**
-- Limiting HLL's jump by the reconstruction's (`θ`, the parked "Second-order subcells with a skew exchange"): 0.079 → 0.09–0.10 in the long run, where the new flux gives 0.146.
-- The contact wave alone (HLLC's upwind shear): 0.106.
-- Dissipating the jump of the transport for that of the velocity: nothing.
-- A floor of `ε c` on the normal damping at every face: `ε` = 0.05 wins back 8–9 % of the CFL limit and costs a fifth of the shoals' speed.
+**Tried on the way, and dropped.** The normal velocity's jump has the same excess (the low-Mach failure of Godunov-type schemes; Rieper 2011, doi:10.1016/j.jcp.2011.03.025; Couderc, Duran & Vila 2017, doi:10.1016/j.jcp.2017.04.018).
+- *A low-Froude flux at every face* (the normal jump damped at `|uₙ| + ½|Δuₙ|` too): P3 loses half an order (momentum 3.2–3.6 on squares for HLL's 4.3–4.7), P2's step limit a quarter, and a stratified terrace grew.
+- *The same between the first-order subcells alone* (PR #326's first form, commit `1e64762`): 3D transport 0.057 → 0.097 and 0.039 → 0.093. PR #322 had found and cured the same thing before it (its damping scaled by the Froude number, HLL kept in elements with a dry node), and PR #324's shallow lines go much further. A 12.42 h tide in #324's channel, eight samples of the transport through the crest, the error relative to 2D refined 3× (6× for the island):
 
-**Cost:** Thacker's depth error 10.7 / 2.81 % at 16² / 32² for HLL's 10.4 / 2.75. None in the time step (the subcells' linear limits run from HLL's to 11 % above them: `tests/linear_stability_test.rs` checks both). Runs without the first-order shore flux keep their bits.
+| 3D scheme | crest 0.5 m deep | 1.5 m deep | island of 1 m |
+|---|---:|---:|---:|
+| #322 | 84 % | 84 % | 97 % |
+| low-Froude between all first-order subcells | 75 % | 75 % | 64 % |
+| #324, shallow lines | 7.9 % | 9.7 % | 27 % |
+| ... and low-Froude on those lines | 8.1 % | 9.4 % | 29 % |
+| ... and HLLC at the faces | **5.6 %** | **7.7 %** | 27 % |
+
+  On #324's lines the subcells' flux no longer matters, so it was taken out again. #322's rule for elements with a dry node was set against 2D on the same mesh, which is itself 93 % off at the island (next).
+
+**The 2D model past an island (open, `TODO.md` P1.2).** In the same channel the plain 2D model carries 0.17 of the resolved tide past the island: one dry node puts all six GLL lines of a P2 element on subcells. With #324's rule in 2D (only the lines with a dry node, `SubcellReconstruction::BedOnShallowLines` at the default subcell depth) it carries 0.90, its error 93 % → 27 %. In the sea of islands over 12.42 h the RMS transport goes from 0.068 to 0.094 m/s, 0.102 with HLLC at the faces, for 0.103 at half the mesh size.
 
 ### Mixed polynomial order (#231): the measurement says no (2026-11-12)
 
@@ -215,11 +213,9 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.2** Chen–Noelle (2017) reconstruction instead of Audusse, for bed steps larger than the depth.
 - **P1.2** `outer_nodes` scales by affine element heights: per-node isoparametric factors (P1.3).
 - **P1.1** Specialise hot paths through the kernel split: a `const N` kernel for fixed-size products; skip `reference_to_physical` + `SourceContext2D` for sources that need neither (P2.2).
+- **P1.2** `EntropyStable`'s Lax–Friedrichs dissipation (`flux::entropy_stable_dissipation_2d`) damps the shear at `|uₙ| + √(gh)`, as HLL did at the faces of `WetDry` (2026-12-23, "The shear at the element faces"). `u_t D_h − ½ |F_h| Δu_t` for its tangential part would carry it with the water and stay entropy stable. No run takes this formulation where it wets and dries, so nothing measured waits on it.
+- **P1.2** The normal velocity's jump at the faces: HLL's damping of it costs a further 8–10 % of the transport on the shoal fixture, but P3's order needs some of it (2026-12-23, same section). A damping scaled by how well the element resolves the jump, not by the Froude number alone, is untried.
 - **P1.2** Lower priority: convex DG/FV blending (Hennemann–Gassner) so one node below `h_dry` doesn't switch a whole element to subcells.
-
-- **P1.2** The low-Froude flux at the faces around the first-order shore elements (2026-12-23, "The velocity's jump"): transport 0.109 / 0.102 against 0.101 / 0.088 m/s on the shoal fixture. Needs `on_subcells` of both sides at each face (scalar, batch and GPU) and the lower linear CFL limit in the elements beside them.
-- **P1.1** `EntropyStable`'s Lax–Friedrichs dissipation (`flux::entropy_stable_dissipation_2d`) damps the velocity's jumps at `|uₙ| + c` as HLL does (2026-12-23, "The velocity's jump"): a matrix dissipation (Roe's in entropy variables) would damp the shear at `|uₙ|` and keep the normal velocity's damping, which the order at odd N needs. The same holds for HLL at the faces of `WetDry`: HLLC's contact wave is the part that costs no stability; measure it on the shoal fixture (0.112 of 0.128 m/s today) and on the P3 convergence gate.
-- **P1.2** The limited-slope subcells (`SubcellReconstruction::State`) carry 0.076 of the resolved 0.128 m/s over the shoal fixture when they reach to 2 m, less than the first-order ones with the new flux (0.101). In 2D they reach only to `h_dry`, so it does not show; a 3D run on a smoothed bed with the default takes them under 2 m. Whether the first-order subcells should be the 3D default is P1.3's last step.
 
 ### Dropped
 

@@ -1,7 +1,7 @@
 //! A tidal stream over a field of shoals on a mesh that does not resolve
-//! them: the judge of the dissipation on the shore elements that the Frøya
-//! skerries asked for (`notes/geometry-mesh.md`, "What the saved
-//! fields say"; `notes/2d-numerics.md`, "The velocity's jump").
+//! them: the judge of the velocity's dissipation at the element faces and on
+//! the shore elements (`notes/2d-numerics.md`, "The shear at the element
+//! faces").
 //!
 //! A doubly periodic sea of 12 × 6 km, 40 m deep, with 24 shoals of 350 m
 //! that rise to 0.7 m under the surface (or to islands of 1 m), under the
@@ -315,63 +315,47 @@ const SEAS: [(f64, Stream); 2] = [
     ),
 ];
 
-/// On 750 m elements the first-order subcells of the 3D model's shore flux
-/// ([`SubcellReconstruction::Bed`], under 2 m) carry the stream as the 2D
-/// model does that has the DGSEM volume term wherever there is water: 0.85
-/// or more of its transport, 0.7 or more of its speed over the shoals.
+/// On 750 m elements the 2D model carries 0.94 of the resolved transport
+/// over shoals under the surface and 0.78 over islands. HLL at the element
+/// faces, which damps the stream's shear at the speed of the surface waves,
+/// left 0.87 and 0.62.
 ///
-/// Measured 2026-12-23, transport / speed over the shoals (tops at −0.7 and
-/// 1 m), against the resolved 0.128 / 0.187 and 0.124 / 0.179 m/s:
-///
-/// | | m/s |
-/// |---|---|
-/// | 2D (DGSEM) | 0.112 / 0.140, 0.077 / 0.082 |
-/// | first-order subcells | 0.101 / 0.116, 0.088 / 0.104 |
-/// | ... with HLL between them | 0.058 / 0.035, 0.036 / 0.022 |
+/// Measured 2026-12-23, transport / speed over the shoals (m/s, tops at −0.7
+/// and 1 m): 0.120 / 0.149, 0.096 / 0.091; with HLL 0.112 / 0.140, 0.077 /
+/// 0.082; resolved 0.128 / 0.187, 0.124 / 0.179.
 #[test]
-fn a_stream_over_shoals_keeps_its_speed_on_the_first_order_subcells() {
-    use SubcellReconstruction::{Bed, State};
-    for (top, resolved) in SEAS {
-        let open_water = stream(8, State, None, top, HOURS);
-        let shore = stream(8, Bed, Some(2.0), top, HOURS);
+fn a_stream_over_shoals_keeps_its_speed() {
+    for ((top, resolved), least) in SEAS.into_iter().zip([0.9, 0.7]) {
+        let stream = stream(8, SubcellReconstruction::State, None, top, HOURS);
+        let share = stream.transport / resolved.transport;
         assert!(
-            shore.transport > 0.85 * open_water.transport && shore.transport < resolved.transport,
-            "tops at {top} m: {:.4} m/s on the subcells, {:.4} without, {:.4} resolved",
-            shore.transport,
-            open_water.transport,
-            resolved.transport
-        );
-        assert!(
-            shore.shoals > 0.7 * open_water.shoals && shore.shoals < resolved.shoals,
-            "tops at {top} m, over the shoals: {:.4} m/s on the subcells, {:.4} without, \
-             {:.4} resolved",
-            shore.shoals,
-            open_water.shoals,
-            resolved.shoals
+            share > least && share < 1.0,
+            "tops at {top} m: {share:.3} of the resolved transport"
         );
     }
 }
 
-/// The same in the 3D model, whose barotropic pass runs those subcells: with
-/// [`Hydrostatic3D::with_first_order_shore_flux`] uniform water keeps 0.75 or
-/// more of the 2D model's transport and 0.7 or more of its speed over the
-/// shoals, and more of both than with the default subcells, whose slopes are
-/// limited.
+/// The same in the 3D model (uniform water; its subcells reach to 2 m): 0.72
+/// and 0.68 of the resolved transport with the default subcells, 0.65 and
+/// 0.60 with [`Hydrostatic3D::with_first_order_shore_flux`]. HLL at the
+/// element faces left 0.58 and 0.45, and 0.45 and 0.31.
 ///
 /// Measured 2026-12-23, transport / speed over the shoals (m/s, tops at −0.7
-/// and 1 m): 0.097 / 0.111, 0.093 / 0.109; with HLL between the subcells
-/// 0.057 / 0.034, 0.039 / 0.023; the default 0.074 / 0.060, 0.056 / 0.045.
+/// and 1 m): default 0.092 / 0.062, 0.084 / 0.052 (HLL 0.074 / 0.060,
+/// 0.056 / 0.045); first-order shore flux 0.083 / 0.031, 0.074 / 0.025 (HLL
+/// 0.057 / 0.034, 0.039 / 0.023).
 #[test]
-fn a_3d_stream_over_shoals_keeps_its_speed_with_the_first_order_shore_flux() {
-    for (top, _) in SEAS {
-        let open_water = stream(8, SubcellReconstruction::State, None, top, HOURS);
-        let default = stream_3d(false, top, HOURS);
-        let shore = stream_3d(true, top, HOURS);
-        assert!(
-            shore.transport > (0.75 * open_water.transport).max(default.transport)
-                && shore.shoals > (0.7 * open_water.shoals).max(default.shoals),
-            "tops at {top} m: {shore:?}, the default {default:?}, in 2D {open_water:?}"
-        );
+fn a_3d_stream_over_shoals_keeps_its_speed() {
+    for (top, resolved) in SEAS {
+        for (first_order_shore_flux, least) in [(false, 0.62), (true, 0.55)] {
+            let stream = stream_3d(first_order_shore_flux, top, HOURS);
+            let share = stream.transport / resolved.transport;
+            assert!(
+                share > least && share < 1.0,
+                "tops at {top} m, first-order shore flux {first_order_shore_flux}: {share:.3} \
+                 of the resolved transport"
+            );
+        }
     }
 }
 

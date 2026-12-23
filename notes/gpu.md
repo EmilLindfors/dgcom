@@ -1179,8 +1179,6 @@ Branch `claude/p13-equal-heights-gpu`, on `main` at 2198962 (PR #317's scheme wi
 
 ## The first-order shore flux on the device (2026-12-11)
 
-**Changed since, not yet run on a device (2026-12-23).** The first-order subcells' interfaces take `hydrostatic_low_froude` for HLL (`notes/2d-numerics.md`, "The velocity's jump"): one branch on `bed_only` in `line_terms` (`gpu/src/swe2d.rs`), with dgcom's own function. It was written where cuda-oxide's toolchain was not at hand, so before the next run: compile it, then `dgcom-gpu all` and `dgcom-gpu shore` with `--no-fmad` (bit for bit is what they should still find), and the timing below again.
-
 Branch `claude/p13-equal-heights-gpu`, on `main` at 2198962, on top of the section above's work. `Hydrostatic3D::with_first_order_shore_flux` (`[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`; `docs/stratified-rest-over-steep-beds.md`, "The shore elements' barotropic exchange") runs on the device, held to the CPU's bits under `--no-fmad`: no new difference between the backends. `Model3D::new` and `SWEPhysics2D::device_form` refuse nothing of it any more, so a bed with shores that is not smoothed has both of its switches there (`debug_3d=shore1,heights`; in a case file `[three_d] first_order_shore_flux` and `equal_heights`).
 
 - **The pieces on the device.** On the CPU the switch is two settings (`SubcellReconstruction::Bed` in the 2D module, `ShorePairing::InterfaceDepths` in the 3D one), read in three places:
@@ -1297,6 +1295,14 @@ dgcom-gpu run cases/froya/rivers_coast_3d.toml --set compute.device=cuda \
 ```
 
 The local copy of the executable, resolved case, model fields, restarts and diagnostics are in `output/froya_gpu_day_20261212/`. Use a fresh output directory for a repeat. For the cold bottom cell and the gauge and current comparisons see `notes/geometry-mesh.md`, "The 24 h tide on the river mesh". The 96 h seeded rest and 72 h nested comparison remain open.
+
+## HLLC at the element faces: not run on a device yet (P1.2, 2026-12-23)
+
+`gpu/src/swe2d.rs`'s `surface_flux` takes the CPU's `hydrostatic_hllc` (`notes/2d-numerics.md`, "The shear at the element faces"). It was changed where cuda-oxide's toolchain is not installed, so it has not been compiled, and the gates are open. Expected of them:
+
+- `dgcom-gpu all`: the kernels still mirror the CPU's bits (the function is shared). The wet/dry fixtures' own numbers change with the CPU's.
+- `dgcom-gpu shore`: the first mutant ("the subcells' reconstruction of the state ...") should no longer be caught. The default's subcells hold at rest on the 2926 patch now, on the CPU for 36 h. Make it a judge that they do.
+- `dgcom-gpu heights`: the mutant without the mass flux's head falls through 192 h on the CPU's gate, with rises of 1.6e-5 over a step for a bar of 1e-4. If it is not caught, compare the two runs' samples as `the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff` does now.
 
 ## On the RTX PRO 6000: what to run and what to record
 

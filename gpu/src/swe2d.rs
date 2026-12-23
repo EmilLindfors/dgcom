@@ -61,7 +61,7 @@ use dgcom::physics::builder::LINE_LOCAL_HEADROOM;
 use dgcom::physics::{PhysicsModule, PhysicsModuleInfo, SWEDeviceForm2D};
 use dgcom::solver::rhs::subcells::{subcell_slot, telescoped_interfaces};
 use dgcom::solver::rhs::{
-    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, hydrostatic_low_froude,
+    MassFluxHead, SubcellReconstruction, hydrostatic_hll_headed, hydrostatic_hllc,
     reconstruct_subcell_bed,
 };
 use dgcom::solver::{
@@ -482,11 +482,7 @@ fn surface_flux(
     (head, headed): (f64, bool),
 ) -> (SWEState2D, SWEState2D) {
     if hll {
-        let (f_a, f_b) = if headed {
-            hydrostatic_hll_headed(&q_a.into(), &q_b.into(), head, n, g, h_min)
-        } else {
-            hydrostatic_hll(&q_a.into(), &q_b.into(), n, g, h_min)
-        };
+        let (f_a, f_b) = hydrostatic_hllc(&q_a.into(), &q_b.into(), (head, headed), n, g, h_min);
         return (f_a, -f_b);
     }
     let mut shared = wintermeyer_flux_2d(q_a, q_b, n, g);
@@ -644,10 +640,7 @@ fn line_terms(
     #[unroll]
     for a in 0..N1 - 1 {
         let m = interfaces[a + 1];
-        let (f_a, f_b) = if bed_only {
-            let head = (heads[a], headed);
-            hydrostatic_low_froude(&faces[a].1, &faces[a + 1].0, head, m, g, h_min)
-        } else if headed {
+        let (f_a, f_b) = if headed {
             hydrostatic_hll_headed(&faces[a].1, &faces[a + 1].0, heads[a], m, g, h_min)
         } else {
             hydrostatic_hll(&faces[a].1, &faces[a + 1].0, m, g, h_min)

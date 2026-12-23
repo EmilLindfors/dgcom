@@ -27,8 +27,8 @@ use dgcom::mesh::{Bathymetry2D, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{PhysicsBuilder, PhysicsModule, SWEPhysics2D};
 use dgcom::solver::{
-    SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, SubcellReconstruction,
-    WetDryConfig, linear_cfl_subcells_swe_2d, linear_cfl_swe_2d, positivity_cfl_swe_2d,
+    SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig,
+    linear_cfl_subcells_swe_2d, linear_cfl_swe_2d, positivity_cfl_swe_2d,
 };
 use dgcom::time::SspScheme;
 use dgcom::types::{Depth, ElementIndex};
@@ -73,8 +73,6 @@ struct Case {
     /// Every element on the `WetDry` subcells (a dry threshold above the
     /// depth), as elements with a dry node are
     subcells: bool,
-    /// What the subcells reconstruct, and with it the flux between them
-    reconstruction: SubcellReconstruction,
 }
 
 impl Case {
@@ -87,7 +85,6 @@ impl Case {
             distorted: false,
             bed_amplitude: 0.0,
             subcells: false,
-            reconstruction: SubcellReconstruction::State,
         }
     }
 }
@@ -125,7 +122,7 @@ impl Linearised {
             -DEPTH + amplitude * (2.0 * PI * x / lx).sin() * (2.0 * PI * y / ly).cos()
         };
         let bathymetry = Arc::new(Bathymetry2D::from_function(&mesh, &ops, &geom, bed));
-        let mut physics = PhysicsBuilder::swe_2d(
+        let physics = PhysicsBuilder::swe_2d(
             mesh.clone(),
             ops.clone(),
             geom.clone(),
@@ -144,7 +141,6 @@ impl Linearised {
             G,
         ))
         .build();
-        physics.subcell_reconstruction = case.reconstruction;
 
         let speed = case.froude * (G * DEPTH).sqrt() / 2.0_f64.sqrt();
         let mut q0 = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -474,41 +470,22 @@ fn perturbation_stays_bounded(
 /// zero, so this is the first-order scheme), and the largest CFL at which
 /// the limited second-order reconstruction keeps a random perturbation
 /// bounded.
-fn subcell_case(
-    order: usize,
-    size: (f64, f64),
-    froude: f64,
-    reconstruction: SubcellReconstruction,
-) -> Case {
+fn subcell_case(order: usize, size: (f64, f64), froude: f64) -> Case {
     Case {
         subcells: true,
-        reconstruction,
         ..Case::new(order, SWEFormulation2D::WetDry, size, froude)
     }
 }
 
-const ORDERS_AND_SUBCELLS: [(usize, SubcellReconstruction); 8] = [
-    (1, SubcellReconstruction::State),
-    (2, SubcellReconstruction::State),
-    (3, SubcellReconstruction::State),
-    (4, SubcellReconstruction::State),
-    (1, SubcellReconstruction::Bed),
-    (2, SubcellReconstruction::Bed),
-    (3, SubcellReconstruction::Bed),
-    (4, SubcellReconstruction::Bed),
-];
-
 /// The tabulated subcell limits (`linear_cfl_subcells_swe_2d`) lie below
 /// the linear limits of the first-order subcells on squares, 3:1 and 10:1
 /// rectangles, and below the DGSEM ones: `PositivityBound` caps elements
-/// with a dry node at 0.9 of them. So they do for the subcells that
-/// reconstruct the bed alone, whose flux leaves the velocity's jumps to the
-/// stream (`hydrostatic_low_froude`): from HLL's limits to 11 % above them.
+/// with a dry node at 0.9 of them.
 #[test]
 fn subcell_limits_are_inside_the_stability_regions() {
     for size in [(1.0, 1.0), (3.0, 1.0), (10.0, 1.0)] {
-        for (order, reconstruction) in ORDERS_AND_SUBCELLS {
-            let case = subcell_case(order, size, 0.0, reconstruction);
+        for order in 1..=4 {
+            let case = subcell_case(order, size, 0.0);
             let linearised = Linearised::new(&case, 3);
             let eigenvalues = linearised.bloch_spectrum(&case, THETAS);
             for (scheme, r) in SCHEMES {
@@ -535,19 +512,17 @@ fn subcell_limits_are_inside_the_stability_regions() {
 /// first-order scheme, sets the limit (1.13 against 1.30 on 10:1).
 #[test]
 fn subcell_reconstruction_is_stable_at_the_tabulated_limit() {
-    let perturbed =
-        |reconstruction| Linearised::new(&subcell_case(2, (10.0, 1.0), 0.0, reconstruction), 6);
-    for reconstruction in [SubcellReconstruction::State, SubcellReconstruction::Bed] {
-        for (scheme, _) in SCHEMES {
-            let table = linear_cfl_subcells_swe_2d(2, scheme).unwrap();
-            assert!(
-                perturbation_stays_bounded(&perturbed(reconstruction), scheme, table, 1000),
-                "{reconstruction:?}, {scheme:?} at {table}"
-            );
-        }
+    let case = subcell_case(2, (10.0, 1.0), 0.0);
+    let perturbed = Linearised::new(&case, 6);
+    for (scheme, _) in SCHEMES {
+        let table = linear_cfl_subcells_swe_2d(2, scheme).unwrap();
+        assert!(
+            perturbation_stays_bounded(&perturbed, scheme, table, 1000),
+            "{scheme:?} at {table}"
+        );
     }
     assert!(!perturbation_stays_bounded(
-        &perturbed(SubcellReconstruction::State),
+        &perturbed,
         SspScheme::Rk43,
         1.25,
         1000
@@ -579,8 +554,8 @@ fn print_subcell_limits() {
         ((10.0, 1.0), 0.5),
     ];
     for (size, froude) in cases {
-        for (order, reconstruction) in ORDERS_AND_SUBCELLS {
-            let case = subcell_case(order, size, froude, reconstruction);
+        for order in 1..=4 {
+            let case = subcell_case(order, size, froude);
             let linearised = Linearised::new(&case, 3);
             let eigenvalues = linearised.bloch_spectrum(&case, THETAS);
             let linear = SCHEMES.map(|(_, r)| cfl_limit(&eigenvalues, linearised.dt1, r));
@@ -598,7 +573,7 @@ fn print_subcell_limits() {
                 lo
             });
             println!(
-                "N={order} {reconstruction:?} size {size:?} Fr {froude}: linear {linear:.3?}, nonlinear {nonlinear:.3?}"
+                "N={order} size {size:?} Fr {froude}: linear {linear:.3?}, nonlinear {nonlinear:.3?}"
             );
         }
     }
