@@ -217,9 +217,26 @@ Convergence on the distorted meshes (8 → 16 elements per side):
 | Case | Observed order |
 |------|----------------|
 | 2D advection P2 / P3 | 2.80 / 3.88 |
-| SWE manufactured, `EntropyStable` P2 / P3 | 2.95 / 3.88 |
-| SWE manufactured, `WetDry` fully wet P2 / P3 | 2.95 / 3.89 |
+| SWE manufactured, `EntropyStable` P1 / P2 / P3, depth (momentum) | 2.24 / 2.95 / 3.88 (1.92 / 3.24 / 3.78) |
+| SWE manufactured, `WetDry` fully wet P1 / P2 / P3, depth (momentum) | 2.19 / 2.86 / 3.91 (2.09 / 3.41 / 3.93) |
 | SWE manufactured, `WetDry` subcells forced P1 / P2 / P3 | 1.92 / 1.74 / 1.86 (P2 16 → 32: 1.91; uniform mesh 1.90) |
+
+Those meshes are distorted by a smooth field, so their elements approach
+parallelograms under refinement. **A mesh generator's do not, and there the
+order is N, not N + 1** (advection has reached it at these resolutions, the
+split forms are falling towards it): each vertex moved at random by up to 0.15 of an
+element's side, afresh on every mesh (`test_convergence_on_jittered_elements`,
+`notes/2d-numerics.md` "Order N on a generated mesh"):
+
+| Jittered elements | Observed orders, 4 → 8 → 16 → 32 |
+|------|----------------|
+| 2D advection P1 | 1.17, 1.20, 1.08 |
+| 2D advection P2 | 2.35, 2.28, 2.07 |
+| SWE manufactured, `WetDry` P1, depth (momentum) | 2.50, 2.01, 1.84 (1.96, 1.70, 1.71) |
+| SWE manufactured, `WetDry` P2, depth (momentum) | 2.79, 2.85, 2.71 (3.30, 3.03, 2.50) |
+
+At 32 elements a side `EntropyStable`'s P2 error is 1.5 times the squares' in
+depth and 3.5 times in momentum.
 
 #### 3D on general quadrilaterals
 
@@ -241,7 +258,7 @@ its adjoint.
 | The pseudo-energy of a random departure from rest over the 15 → 300 m cliff | falls at every step (96 h) |
 | The 2D wet/dry subcells that reconstruct the bed alone, about lake at rest with shorelines: the rate of `½ Σ wJ (h|u|² + g δη²)` against minus the leading jump terms (P1 to P3, smooth and rough beds, including fully wet subcell elements) | 7 digits (the control with limited slopes differs from that sum by 0.13 to 3.0 %) |
 | [Tidal channel](../notes/geometry-mesh.md#tidal-transport-across-a-shoal), P2, 0.5 and 1.5 m over the shoal, 3D with both shore switches against 2D | 97.5–97.7 % of 2D's RMS transport at a 1 h period, 56.9–62.1 % at 12.42 h with an early reversal |
-| [The same channel](../notes/geometry-mesh.md#under-stratification-and-beside-dry-nodes) with `with_shallow_lines` (2026-12-18, off by default; CPU): the signed transport over 12.42 h against the mesh refined three times | 7.9 % and 9.7 % off the refined 2D run (83.6 % with the whole elements on the subcells); 5.6 % and 7.7 % since the element faces take HLLC (2026-12-23; the rest of this row and the row above are from before it); under a summer pycnocline, 1.5 m crest, 14 to 21 % off the refined stratified runs (63 to 67 %); past an island 16.6 % (97.8 %; the 2D model on the same mesh 94.1 %, and 33 % since it keeps the flux differencing beside dry nodes too, 2026-12-23). **Open**: under the pycnocline T leaves its start's range by up to 0.77 °C on the mesh refined twice (0.05 °C without the switch; 0.03 °C with every hop of the shore routes into another level limited, a switch of the tests) |
+| [The same channel](../notes/geometry-mesh.md#under-stratification-and-beside-dry-nodes) with `with_shallow_lines` (2026-12-18, off by default; CPU): the signed transport over 12.42 h against the mesh refined three times | 7.9 % and 9.7 % off the refined 2D run (83.6 % with the whole elements on the subcells); 5.6 % and 7.7 % since the element faces take HLLC (2026-12-23; the rest of this row and the row above are from before it); under a summer pycnocline, 1.5 m crest, 14 to 21 % off the refined stratified runs (63 to 67 %); past an island 16.6 % (97.8 %; the 2D model on the same mesh 94.1 %, and 33 % since it keeps the flux differencing beside dry nodes too, 2026-12-23). Under the pycnocline T leaves its start's range by at most 0.06 °C (0.52 °C on the mesh refined twice until 2026-12-24, when every hop of the shore routes into another level was limited) |
 | A steep shore element of the Frøya coastline bed that is not smoothed (the 2926 patch) with `with_first_order_shore_flux`: the pseudo-energy of a random departure | falls at every step (96 h in 5 s steps and 600 h in 60 s steps, at a thin depth of 0.1 m and of 1 m); without the switch it grew, e-folding 2.1 h, until the element faces stopped damping the shear at the surface waves' speed (2026-12-23): it falls at every step for 36 h, to 0.215 |
 | The 1800 s map of that patch with the switch, 150 vectors, thin depths of 0.1, 0.3, 0.5, 0.7 and 1 m: the leading Ritz value (HLL at the element faces, before 2026-12-23) | 0.99992 to 0.99993 (1.27204 without the switch) |
 | The same from a thin depth of 1.2 m (a 1.1 m column between 19 to 44 m ones is thin) | **open**: a real eigenvalue 1.0194 to 1.0197 at 1.2, 1.5 and 2 m, 1.0332 at 3 m (e-folding 26 h; the pseudo-energy of a random departure does not follow it: flat at 250 to 300 h). With `with_thin_interfaces_at_heights` (2026-12-07, off by default) the pseudo-energy falls at every step for 300 h at thin depths of 1 and 1.5 m (to 0.185 and 0.195 of its start) |
@@ -252,7 +269,7 @@ its adjoint.
 | Half the reference's stratification in that seiche | leaves its range by 1.4 to 5 °C within two hours (2 to 4 °C with the runs' limiter): the σ form's error of an anomaly that is not the reference. With `with_equal_heights` (2026-12-07, off by default): 1.9e-3 to 5.6e-3 °C over two hours without a limiter, 1.9e-5 to 4.4e-5 with it. With the routes on the shore elements' own interfaces (2026-12-10) 3.2e-5 °C over every step of four hours with the limiter (before, one bed cell of a shore element 1.2e-2 to 5.3e-2 °C by two to four hours). **Open**: a routed element's salt, 1.3e-3 out of range by four hours (`notes/geometry-mesh.md`, Parked) |
 | Uniform water under the stratified reference at rest on that patch, not smoothed: the largest layer speed within two hours | 0.063 m/s with `with_equal_heights` (1.39 before; 0.31 on the smoothed bed) |
 | The pairs at equal heights (`PressureGradientForm::EqualHeights`): the pseudo-energy's exchange, every case of the gate above | 1e-11 of its terms |
-| A shore route with an end cell draining into a different level, both flow directions | A receiver anomaly changes the donor's inventory rate by less than 1e−13 for uniform background. At fixed vertical resolution on a smooth slope, the bottom route's flux for C = x converges to its midpoint value at order 1.95–2.00 (`a_shore_routes_flux_converges_quadratically_on_a_smooth_slope`). |
+| A shore route's bed cell and the interior cell above it draining into a different level, both flow directions | A receiver anomaly changes the donor's inventory rate by less than 1e−13 for uniform background. At fixed vertical resolution on a smooth slope, the bottom route's flux for C = x converges to its midpoint value at order 1.95–2.00 (`a_shore_routes_flux_converges_quadratically_on_a_smooth_slope`). |
 | ... the force at rest of water that is not the reference over a ridge of slope 0.16, per doubling of the levels (8 → 64) | falls 4.2, 3.6 and 4.0 times (the σ-pairs' does not fall) |
 | ... the frequency along the routes that the step takes, against the operator assembled from the kernels | 0.9907 to 1.0000 of it |
 | ... the step's vertical bound with the routes' climbs (`with_net_vertical_flux`), a current along the levels of a 1 % slope | 405 s for the 448 s of `Δσ D/(ū\|σ\|∂D/∂x)`; `Ω` alone bounds nothing there |

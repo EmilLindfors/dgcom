@@ -1350,6 +1350,10 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 
 2D runs keep the flux differencing on the lines without a shallow node (`SubcellReconstruction::StateOnShallowLines`, `notes/2d-numerics.md` "Flux differencing beside dry nodes"). The kernels have had the rule since "Shallow lines on the device": `GpuSWE2D` now passes `line_depth` for any reconstruction that is `on_shallow_lines()`, with the state's slopes when it is not `bed_alone()`. Written without a device or the toolchain: **not compiled**. New in `dgcom-gpu phase0`: "films, jittered, a 2D run's shallow lines" bit for bit against the CPU, and a mutant with the subcells on every line. The CPU's side of the shallow-line gates is the SIMD batch now, no longer the scalar kernel.
 
+## Every shore hop limited: not run on a device yet (P1.3, 2026-12-24)
+
+`transport_3d::shore_hop_value` limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. To rerun: `dgcom-gpu transport3d` (the fixtures against the CPU, bit for bit without contraction) and the judges.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:
