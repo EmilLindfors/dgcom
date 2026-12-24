@@ -86,6 +86,11 @@ order = 2
 gmsh = "../../data/kattholmen_pen_fine.msh"
 origin = { lat = 63.871, lon = 8.679 }   # the box's centre, the mesh's projection
 
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: chart datum at Mausund,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.43, 2.0]
+
 [bathymetry.raster]
 file = "../../data/froya_topobathy.tif"  # the parent's raster and cut
 kind = "topobathy"

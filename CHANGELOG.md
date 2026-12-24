@@ -134,6 +134,11 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **The bed's lowest and highest water are the case's own tide: `[bathymetry] water_levels_m` (P8.12, #219, 2026-12-24; `notes/tech-debt.md` "Norway out of the core").** The 3D bed raised cliff shores to +2 m and filled ponds from −1.43 m, one coast's tides, in every case that did not say otherwise. One key, `[lowest, highest]` in metres above mean sea level, replaces `slopes_3d.pond_low_water_m`, `slopes_3d.high_water_m` and `wall_low_water_m`.
+  - Left out, it is the tide at the open boundaries: the sum of the amplitudes of a `[boundary.tide]`, an atlas or a parent's atlas. A bed that needs the levels in a case without such a tide is an error.
+  - A finished run is warned when its water went more than a thin column beyond the levels: a basin that amplifies the tide, or a surge. Levels narrower than the boundary's tide, and a raster's `land_elevation_m` no higher than the highest water, are warned of before the run.
+  - The shipped Frøya and Bodø cases state the levels their runs were made with, so their beds keep their bits; `cases/chiloe/tide_3d.toml` states ±4 m, and its bed changes.
+  - A restart whose case holds a key since removed (every restart before this has `wall_low_water_m`) is compared as written instead of refused: `restart.changes = ["bathymetry.wall_low_water_m"]` lets the key go.
 - **Contact zones take any footprint (F.2, 2026-12-24).** `source::CageFootprint` is `mesh::Footprint` (circle, polygon, ring), and `ContactZone` holds one: `ContactZone::circular` where it had a centre and a radius. The distance a particle must have been beyond the zone it was released in is the zone's (`ContactZone::with_return_distance`, not `ConnectivityRecorder`'s) and holds for every zone around the release, so `ConnectivityRecorder::add` takes the release's position.
 - **`froya_real_data` no longer tracks particles (F.2, 2026-12-24):** `particles=` and its options are `[particles]` in a case file.
 

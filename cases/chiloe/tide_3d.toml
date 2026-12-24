@@ -28,6 +28,11 @@ order = 2
 gmsh = "../../data/chiloe_coast_500.msh"
 origin = { lat = -43.95, lon = -74.1 }
 
+[bathymetry]
+# The inner sea amplifies the tide at the boundary: over 7 m of range at
+# Puerto Montt
+water_levels_m = [-4.0, 4.0]
+
 [bathymetry.raster]
 file = "../../data/chiloe_gebco.tif"
 kind = "topobathy"

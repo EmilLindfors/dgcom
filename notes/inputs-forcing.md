@@ -159,7 +159,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Folded
 
-- **P1.6** Check a nested 3D case's tide against the default 3D bed's levels (−1.43 to +2 m) from the parent's own ζ at the boundary over the run, as `default_3d_bed_tide_warning` does for a `[[boundary]]` atlas; the shipped 3D cases are nested and unchecked (`notes/case-files.md`, P8.1 sixth part). *(Folded 2026-11-15 into `TODO.md`'s P8.12 the 3D bed's levels from the case's tide.)*
+- **P1.6** Check a nested 3D case's tide against the default 3D bed's levels (−1.43 to +2 m) from the parent's own ζ at the boundary over the run, as `default_3d_bed_tide_warning` does for a `[[boundary]]` atlas; the shipped 3D cases are nested and unchecked (`notes/case-files.md`, P8.1 sixth part). *(Done 2026-12-24 with P8.12, `notes/tech-debt.md`: the levels are the case's own tide, its parent's atlas included, and the finished run is held against them.)*
 
 ### Parked
 

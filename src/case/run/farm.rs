@@ -310,9 +310,9 @@ impl CaseFile {
         let mut notes = Vec::new();
         let mut run = Finished::open(&dir, region, "the run", &mut notes)?;
         let ours = restart::flatten_resolved(&self.case);
-        let differ = run.case.differences(&ours, |key| {
-            restart::covers("farm", key) && !restart::covers("farm.report", key)
-        });
+        let of_the_farm =
+            |key: &str| restart::covers("farm", key) && !restart::covers("farm.report", key);
+        let differ = run.case.differences(&ours, of_the_farm, "that run's");
         if !differ.is_empty() {
             return invalid(format!(
                 "the farm of the run in {} is not the case's: {}",
@@ -332,9 +332,10 @@ impl CaseFile {
             let Some(path) = path else { return Ok(None) };
             let other = Finished::open(&self.resolve(path), region, what, &mut notes)?;
             other.check_same_grid(&run)?;
-            let differ = other.case.differences(&run.case.keys, |key| {
-                !MAY_DIFFER.iter().any(|p| restart::covers(p, key))
-            });
+            let the_same = |key: &str| !MAY_DIFFER.iter().any(|p| restart::covers(p, key));
+            let differ = other
+                .case
+                .differences(&run.case.keys, the_same, "that run's");
             if !differ.is_empty() {
                 notes.push(format!(
                     "{what} differs from the run in more than the farm: {}",

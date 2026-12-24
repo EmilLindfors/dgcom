@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use super::{
     CaseDevice, DeviceRun3D, H_VELOCITY, Output, Progress, RunReport, StateView3D, StationSample,
-    boundary_conditions, restart, score_gauges, summarize, volume,
+    WaterReached, boundary_conditions, restart, score_gauges, summarize, volume,
 };
 use crate::boundary::{
     ColumnContext3D, DeepReference, Nesting3D, NestingBand3D, OceanColumnsOptions,
@@ -484,6 +484,7 @@ impl CaseFile {
         // stopped run wrote out: its samples are the next interpolation's
         // start only
         let mut at_restart = resumed.is_some();
+        let mut reached = WaterReached::new(case, domain);
         // Every step reads the depth means (the stations), a field output
         // the whole state: a device run copies only what is read
         let mut on_step = |view: &mut dyn StateView3D,
@@ -546,10 +547,14 @@ impl CaseFile {
             })();
             previous = Some((t, now));
             match written {
-                Ok(()) if on_field => progress(&Progress {
-                    tracers: Some(ranges(view.full())),
-                    ..summarize(domain, &q, t, t_end)
-                }),
+                Ok(()) if on_field => {
+                    let now = Progress {
+                        tracers: Some(ranges(view.full())),
+                        ..summarize(domain, &q, t, t_end)
+                    };
+                    reached.see(&now);
+                    progress(&now);
+                }
                 Ok(()) => {}
                 Err(e) => failure = Some(e),
             }
@@ -658,6 +663,7 @@ impl CaseFile {
             "{} barotropic substeps in the last step, {} negative-depth clips",
             ran.last_substeps, ran.clips
         ));
+        notes.extend(reached.warning());
         // The work of the barotropic pass and of the 3D stages on local time
         // steps, and the steps the elements could take at the end: what
         // global steps, more levels or another cap would cost

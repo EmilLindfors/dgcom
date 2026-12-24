@@ -2100,6 +2100,36 @@ fn an_atlas_is_corrected_at_a_gauge() {
     assert!(err.to_string().contains("no point within"), "{err}");
 }
 
+/// Every case file in `cases/` reads and validates in this build: a key
+/// renamed or a rule added (P8.12's `water_levels_m`) must reach those that
+/// need data no test has.
+#[test]
+fn the_shipped_cases_read() {
+    let cases = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/cases"));
+    let mut read = 0;
+    for coast in std::fs::read_dir(cases).unwrap() {
+        let coast = coast.unwrap().path();
+        if !coast.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&coast).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|e| e == "toml") {
+                match CaseFile::read(&file, &[]) {
+                    Ok(_) => {}
+                    // It stops there in a build without NetCDF
+                    Err(e)
+                        if !cfg!(feature = "netcdf")
+                            && e.to_string().contains("built with the `netcdf` feature") => {}
+                    Err(e) => panic!("{}: {e}", file.display()),
+                }
+                read += 1;
+            }
+        }
+    }
+    assert!(read >= 20, "{read} case files in {}", cases.display());
+}
+
 // ---------------------------------------------------------------------------
 // The bed treatments of `froya_real_data`: wall land, the 3D bed
 // ---------------------------------------------------------------------------
@@ -2121,13 +2151,15 @@ fn fjord_elevation(lon: f64, lat: f64) -> f64 {
 /// A case on the fjord raster in `dir`, sampled at the nodes, its land
 /// kept, with `bathymetry` appended to its `[bathymetry]`.
 fn fjord_case(dir: &Path, bathymetry: &str) -> CaseFile {
+    let bathymetry = &format!("water_levels_m = [-1.43, 2.0]\n{bathymetry}");
     let friction = "[physics]\nfriction = { manning = 0.025 }";
     raster_case(dir, fjord_elevation, bathymetry, friction)
 }
 
 /// A case on a raster of `elevation` over `BAY` in `dir`, sampled at the
 /// nodes, its land kept, with `bathymetry` appended to its `[bathymetry]`
-/// and `sections` (such as `[physics]` or `[three_d]`) to the file.
+/// and `sections` (such as `[physics]` or `[three_d]`) to the file. Its tide
+/// is ±1.4 m.
 fn raster_case(
     dir: &Path,
     elevation: fn(f64, f64) -> f64,
@@ -2156,7 +2188,11 @@ fn raster_case(
 
         [[boundary]]
         tag = "open"
-        still = {{}}
+        [boundary.tide]
+        constituents = [
+            {{ name = "M2", amplitude_m = 1.0 }},
+            {{ name = "S2", amplitude_m = 0.4 }},
+        ]
 
         {sections}
         "#
@@ -2202,6 +2238,16 @@ fn a_3d_run_on_a_raster_bed_takes_the_3d_bed_by_default() {
     assert!(has(&default, by_default), "{default:?}");
     assert!(has(&default, "smoothed for 3D"), "{default:?}");
     assert!(has(&default, within), "{default:?}");
+    // ... for the case's own tide
+    assert!(
+        has(&default, "made for water from -1.4 to +1.4 m, the tide's"),
+        "{default:?}"
+    );
+    assert!(
+        has(&default, "cliff shores raised to land (+1.4 m)")
+            && has(&default, "tidal ponds between -1.4 and +1.4 m"),
+        "{default:?}"
+    );
     assert!(!has(&default, "warning: σ-levels"), "{default:?}");
 
     // Switched off, the bed is over the bound and the run is warned
@@ -2329,7 +2375,7 @@ fn wall_land_is_lowered_to_the_water_beside_it() {
         CaseFile::read(&path, &[]).unwrap().build_domain().unwrap()
     };
     let plain = case("");
-    let lowered = case("lower_wall_land = true");
+    let lowered = case("lower_wall_land = true\nwater_levels_m = [-2.0, 2.0]");
     let mut bed = (*plain.bathymetry).clone();
     let w = bed.lower_wall_land(&plain.mesh, &plain.ops, &plain.geom, -2.0);
     assert!(w.changed > 0 && w.volume > 0.0, "{w:?}");

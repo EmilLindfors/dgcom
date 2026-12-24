@@ -31,6 +31,11 @@ order = 2
 gmsh = "../../data/mausund_kattholmen_fine.msh"
 origin = { lat = 63.865, lon = 8.675 }   # the Mausund box's centre
 
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: chart datum at Mausund,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.43, 2.0]
+
 [bathymetry.raster]
 file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
