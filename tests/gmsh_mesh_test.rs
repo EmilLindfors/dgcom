@@ -250,7 +250,6 @@ fn run_config<'a>(
     h_dry: f64,
 ) -> SWE2DRhsConfig<'a, MultiBoundaryCondition2D<'a>> {
     SWE2DRhsConfig::new(equation, bc)
-        .with_coriolis(false)
         .with_formulation(formulation)
         .with_dry_threshold(h_dry)
         .with_bathymetry(&bay.bed)
@@ -356,7 +355,7 @@ fn closed_bay_conserves_mass() {
     let mut q =
         bay.at_level(|x, y| 0.2 * (-((x - 500.0).powi(2) + (y - 700.0).powi(2)) / 1e5).exp());
     let mass0 = bay.mass(&q);
-    for formulation in [SWEFormulation2D::Standard, SWEFormulation2D::WetDry] {
+    for formulation in [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry] {
         let config = run_config(&equation, &bc, &bay, formulation, 1e-3);
         run(&bay, &config, &mut q, 100.0);
         let drift = (bay.mass(&q) - mass0).abs() / mass0;

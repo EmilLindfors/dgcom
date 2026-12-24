@@ -63,7 +63,7 @@ src/
 ├── basis/          # Vandermonde matrices for nodal-modal transforms
 ├── operators/      # Dr/Ds, Mass, LIFT, geometric factors (reference element)
 ├── mesh/           # Mesh1D/Mesh2D, connectivity, bathymetry, land mask, Gmsh
-├── flux/           # Numerical fluxes (upwind, Lax-Friedrichs, Roe, HLL)
+├── flux/           # Numerical fluxes (upwind, Lax-Friedrichs, HLL/HLLC, entropy-stable)
 ├── equations/      # ConservationLaw trait, advection, SWE 1D/2D, EOS
 ├── source/         # Source terms (Coriolis, friction, wind, tidal, sponge,
 │                   # well-balanced bathymetry)

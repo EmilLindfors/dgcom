@@ -58,7 +58,7 @@
   - Face-discontinuous B: split forms, `test_lake_at_rest_any_nodal_bathymetry` (cell-averaged and rough beds, P1–P4).
   - Shorelines: `WetDry`, `test_wet_dry_lake_at_rest_with_shorelines` (RHS) and `tests/wet_dry_2d_test.rs::lake_at_rest_with_shoreline_is_exact` (100 s runs). `Standard` is bounded by `…_stays_near_rest`.
 - [x] Mass conservation with discontinuous B and slope-correlated flow: split forms `test_mass_conservation`, `WetDry` with dry regions `test_wet_dry_mass_conservation_with_dry_regions`; `Standard` covered by the P0.13 tests.
-- [x] Thacker parabolic bowl (dynamic wet/dry), planar SWASHES case: `thacker_planar_oscillation_converges_{standard,wet_dry}`. Both converge at ≈ 2nd order. Also the Ritter dry dam break, for both formulations.
+- [x] Thacker parabolic bowl (dynamic wet/dry), planar SWASHES case: `thacker_planar_oscillation_converges` (one for `Standard` too until 2026-12-24). Both converge at ≈ 2nd order. Also the Ritter dry dam break, for both formulations.
 - [x] Outgoing-pulse reflection < 1 %; delivered tidal amplitude: `tests/open_boundary_flather_test.rs` for all three fluxes and both split forms, plus oblique incidence and elevation-only forcing (P1.4).
 - [x] Nonlinear SWE convergence with bathymetry on curved meshes, asserting N+1 (2026-12-24): `test_convergence_swe_2d_split_forms` and `_split_form_distorted_mesh`, P1 to P3, depth and momentum, both split forms, N + 0.75 or better. On jittered meshes the order is N: "Order N on a generated mesh" below.
 - [x] Fix vacuous tests (2026-09-28):

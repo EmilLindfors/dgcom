@@ -33,8 +33,8 @@
 //!
 //! The DG divergence ([`transport_divergence_element`]) is linear in the nodal
 //! transport and the face flux, and its volume term takes the 2D module's
-//! metric form ([`MetricForm`]: on general quadrilaterals the split forms'
-//! averaged metric is a different operator from the collocated form's), so
+//! metric form ([`MetricForm`]: on general quadrilaterals its averaged
+//! metric is a different operator from the conservative form's), so
 //! `Σ_l ∇·Q_l = ∇·DU_avg2 = Σ_l s_l − ∂η/∂t`
 //! and `Ω` at the surface vanishes to round-off. That holds wherever the barotropic pass
 //! keeps the nodal identity and its 2D module has no mass source of its own.
@@ -147,7 +147,6 @@ use crate::mesh::Mesh2D;
 use crate::mesh::data::Bathymetry2D;
 use crate::mesh::data::BoundaryTag;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
-use crate::solver::SWEFormulation2D;
 use crate::solver::core::blocks::{Blocks, Neighbourhood, Pooled, for_each_block, max_over_blocks};
 use crate::solver::rhs::advection_3d::{TracerBCContext3D, TracerBoundaryCondition3D};
 use crate::solver::rhs::boundary_3d::{Boundaries3D, Exterior3D, ExteriorField, FaceExterior};
@@ -162,36 +161,26 @@ use crate::types::ElementIndex;
 use crate::vertical::SigmaGrid;
 
 /// How the curvilinear metric enters the volume term of a horizontal flux
-/// divergence. The 3D kernels take the 2D module's form
-/// ([`Self::of`]), so that the layer continuity is the barotropic mass
-/// equation's operator and `Σ_l ∇·Q_l = ∇·DU_avg2` holds node by node (see
-/// the module docs). On a parallelogram the metric is constant and the two
+/// divergence. The 3D kernels take the 2D module's form (the split forms'
+/// [`Self::Averaged`], the default), so that the layer continuity is the
+/// barotropic mass equation's operator and `Σ_l ∇·Q_l = ∇·DU_avg2` holds node
+/// by node (see the module docs). On a parallelogram the metric is constant and the two
 /// are the same operator; on a general quadrilateral they differ by the
 /// aliasing of the metric times the flux.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MetricForm {
-    /// The collocated strong form `J⁻¹[D_r(J∇r·q) + D_s(J∇s·q)]`
-    /// (`SWEFormulation2D::Standard`).
-    #[default]
+    /// The collocated strong form `J⁻¹[D_r(J∇r·q) + D_s(J∇s·q)]`: what the
+    /// other form is on a parallelogram. No run takes it elsewhere.
     Conservative,
     /// Two-point fluxes with the averaged metric,
     /// `J⁻¹ Σ_j [D_r,ij {{J∇r}}_ij + D_s,ij {{J∇s}}_ij]·(q_i + q_j)`: the
     /// mass flux of the split forms (`EntropyConservative`, `EntropyStable`,
     /// `WetDry`; Wintermeyer et al. 2017).
+    #[default]
     Averaged,
 }
 
 impl MetricForm {
-    /// The form of the 2D module's mass equation under `formulation`.
-    pub fn of(formulation: SWEFormulation2D) -> Self {
-        match formulation {
-            SWEFormulation2D::Standard => Self::Conservative,
-            SWEFormulation2D::EntropyConservative
-            | SWEFormulation2D::EntropyStable
-            | SWEFormulation2D::WetDry => Self::Averaged,
-        }
-    }
-
     /// Whether element `k` takes the averaged two-point volume term (on a
     /// parallelogram it is the conservative one, which is cheaper).
     #[inline]
@@ -979,7 +968,7 @@ pub struct LayerTransport {
     /// identity `η̄ − ηⁿ = −Δt∇·DU_avg2`.
     pub surface_residual: f64,
     /// The volume form of every horizontal divergence of these transports:
-    /// the 2D module's ([`MetricForm::of`]; see [`Self::with_metric`]).
+    /// the 2D module's ([`MetricForm::Averaged`]; see [`Self::with_metric`]).
     pub metric: MetricForm,
     /// Pairs at equal heights ([`crate::solver::rhs::routes`]): the tracers
     /// cross the pairs of an element that moves its layers by the pairs
@@ -1075,7 +1064,7 @@ impl LayerTransport {
     }
 
     /// The transports with `metric`'s volume form (the default is
-    /// [`MetricForm::Conservative`], the same on parallelograms).
+    /// [`MetricForm::Averaged`], the 2D module's).
     pub fn with_metric(mut self, metric: MetricForm) -> Self {
         self.metric = metric;
         self

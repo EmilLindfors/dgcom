@@ -651,10 +651,8 @@ where
         if swe_physics.subcell_reconstruction == SubcellReconstruction::StateOnShallowLines {
             swe_physics.subcell_reconstruction = SubcellReconstruction::State;
         }
-        let transport_scratch = Mutex::new(
-            LayerTransport::new(mesh.n_elements, &ops, sigma.n_levels())
-                .with_metric(MetricForm::of(swe_physics.formulation)),
-        );
+        let transport_scratch =
+            Mutex::new(LayerTransport::new(mesh.n_elements, &ops, sigma.n_levels()));
         // The 3D walls are the 2D boundary condition's
         let boundaries = Boundaries3D::matching(&mesh, &swe_physics.bc);
         Self {
@@ -1411,7 +1409,7 @@ where
     /// mass equation's, so that the layers carry exactly the barotropic
     /// pass's water on general quadrilaterals too ([`MetricForm`]).
     pub fn metric_form(&self) -> MetricForm {
-        MetricForm::of(self.swe_physics.formulation)
+        MetricForm::Averaged
     }
 
     /// Advection of the turbulence `k`, `ψ` of a prognostic closure

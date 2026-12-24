@@ -28,7 +28,6 @@ pub mod diagnostics;
 pub mod limiters;
 pub mod probe;
 pub mod rhs;
-pub mod simd;
 pub mod state;
 pub mod water_column;
 
@@ -148,12 +147,6 @@ pub use diagnostics::{
     DiagnosticsTracker, PotentialEnergy, PotentialEnergy3D, ProgressReporter, SWEDiagnostics2D,
     current_cfl_2d, total_energy_2d, total_mass_2d, total_momentum_2d,
 };
-
-// Re-export the collocated form's kernels
-pub use simd::{apply_diff_matrix_scalar, apply_lift_scalar, coriolis_source_scalar};
-
-#[cfg(feature = "simd")]
-pub use simd::{apply_diff_matrix, apply_lift, coriolis_source};
 
 #[cfg(feature = "parallel")]
 pub use rhs::compute_rhs_parallel;

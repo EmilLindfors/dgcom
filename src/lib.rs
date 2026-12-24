@@ -63,10 +63,7 @@ pub mod waves;
 // 1D types
 pub use basis::Vandermonde;
 pub use equations::{Advection1D, ConservationLaw, ShallowWater1D, ShallowWater2D};
-pub use flux::{
-    SWEFluxType2D, compute_flux_swe_2d, hll_flux_swe_2d, lax_friedrichs_flux, roe_flux_swe_2d,
-    rusanov_flux_swe_2d, upwind_flux,
-};
+pub use flux::{lax_friedrichs_flux, upwind_flux};
 pub use mesh::Mesh1D;
 pub use operators::DGOperators1D;
 pub use solver::{
@@ -147,8 +144,8 @@ pub use solver::{
 pub use source::{
     AtmosphericPressure2D, CombinedSource2D, CoriolisSource2D, DragCoefficient,
     GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress, HorizontalViscosity2D,
-    HydrostaticReconstruction2D, P_STANDARD, RectangularBoundary, SourceContext2D, SourceTerm2D,
-    SpongeLayer2D, SpongeProfile, WindStress2D,
+    P_STANDARD, RectangularBoundary, SourceContext2D, SourceTerm2D, SpongeLayer2D, SpongeProfile,
+    WindStress2D,
 };
 
 // Analysis types

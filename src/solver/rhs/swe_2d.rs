@@ -8,44 +8,33 @@
 //! The DG semi-discrete form uses the weak formulation:
 //!   dq/dt = L(q) = -(volume terms) + (surface terms) + (source terms)
 //!
-//! Two spatial formulations are available ([`SWEFormulation2D`]): the standard
-//! collocated form below, and the entropy-stable, well-balanced split form of
-//! Wintermeyer et al. (2017) in `swe_2d_split_form.rs`.
+//! The volume and surface terms are the well-balanced split form of
+//! Wintermeyer et al. (2017), in `swe_2d_split_form.rs`, with the interface
+//! fluxes and the wetting and drying of [`SWEFormulation2D`]. This module
+//! holds the configuration, the drivers (serial, parallel, on a subset of the
+//! elements) and the source terms.
 
 use crate::boundary::{BCContext2D, BoundaryState, SWEBoundaryCondition2D};
 use crate::equations::ShallowWater2D;
-use crate::flux::{SWEFluxType2D, compute_flux_swe_2d};
 use crate::mesh::{Bathymetry2D, Mesh2D};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::solver::core::disjoint::{DisjointChunks, all_distinct};
 use crate::solver::rhs::subcells::subcell_interfaces;
 use crate::solver::{SWESolution2D, SWEState2D};
 use crate::source::swe_2d::viscosity::HorizontalViscosity2D;
-use crate::source::{ElementSources, HydrostaticReconstruction2D, SourceTerm2D};
+use crate::source::{ElementSources, SourceTerm2D};
 use crate::time::SspScheme;
 use crate::types::{Depth, ElementIndex};
 
 use super::diffusion_2d::ScalarGradient2D;
 use super::swe_2d_split_form::{ELEMENT_CHUNK, SplitFormSWE2D, SplitFormWorkspace};
 use super::swe_2d_viscosity::{ViscousScratch, ViscousTerm, ViscousWorkspace};
-#[cfg(feature = "simd")]
-use crate::solver::simd::{apply_diff_matrix, apply_lift, coriolis_source};
-#[cfg(not(feature = "simd"))]
-use crate::solver::simd::{
-    apply_diff_matrix_scalar as apply_diff_matrix, apply_lift_scalar as apply_lift,
-    coriolis_source_scalar as coriolis_source,
-};
 use std::cell::RefCell;
 
-/// Spatial discretization of the 2D SWE flux divergence and bathymetry terms.
+/// Spatial discretization of the 2D SWE flux divergence and bathymetry terms:
+/// the split form's interface fluxes and its treatment of dry nodes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SWEFormulation2D {
-    /// Collocated nodal DG: the nodal flux is differentiated directly, faces use
-    /// the `flux_type` Riemann solver (optionally on hydrostatically reconstructed
-    /// states, `well_balanced`), and the bed slope comes from `BathymetrySource2D`
-    /// in `source_terms`. Lake-at-rest is exact only for deg B ≤ p/2 per element.
-    #[default]
-    Standard,
     /// Wintermeyer et al. (2017) split-form DGSEM with entropy-conservative
     /// fluxes in the volume *and* at faces (no interface dissipation).
     ///
@@ -58,11 +47,9 @@ pub enum SWEFormulation2D {
     ///
     /// Well-balanced for *any* nodal bathymetry, including bathymetry that jumps
     /// across faces, with exact mass conservation and a discrete entropy
-    /// (energy) inequality. The bed slope is part of the operator: `flux_type`
-    /// and `well_balanced` are ignored, and `source_terms` must not contain
-    /// `BathymetrySource2D` (the RHS panics if it does). Assumes wet nodes; there
-    /// is no wetting/drying treatment (use [`Self::WetDry`]). See
-    /// `solver/rhs/swe_2d_split_form.rs`.
+    /// (energy) inequality. The bed slope is part of the operator, not a
+    /// source term. Assumes wet nodes; there is no wetting/drying treatment
+    /// (use [`Self::WetDry`]). See `solver/rhs/swe_2d_split_form.rs`.
     EntropyStable,
     /// Split form for wetting and drying:
     /// - fully wet elements use the flux-differencing volume term of
@@ -76,16 +63,11 @@ pub enum SWEFormulation2D {
     /// Well-balanced at lake at rest also across wet/dry shorelines,
     /// mass-conservative, and positivity preserving for the element means under
     /// `positivity_cfl_swe_2d` (with the positivity limiter). Like the other
-    /// split forms the bed slope is part of the operator: no
-    /// `BathymetrySource2D`; `flux_type` and `well_balanced` are ignored.
+    /// split forms the bed slope is part of the operator.
     ///
-    /// Compared with [`Self::Standard`] with hydrostatic reconstruction, which
-    /// leaves a stationary spurious circulation at a lake-at-rest shoreline
-    /// (≈ 5 cm/s where h > 1 cm on a 2 % beach), it is also more accurate on a
-    /// moving shoreline (Thacker's paraboloid at 40², L1 depth error: P1
-    /// 3.2 % vs 10 %, P2 1.2 % vs 1.3 %, P3 0.9 % vs 1.8 %, P4 0.7 % vs 2.3 %;
-    /// `tests/wet_dry_2d_test.rs`). `SWEPhysics2DBuilder` uses it by default
-    /// for runs with wetting/drying.
+    /// Thacker's paraboloid at 40², L1 depth error after one period: P1 3.2 %,
+    /// P2 1.2 %, P3 0.9 %, P4 0.7 % (`tests/wet_dry_2d_test.rs`).
+    #[default]
     WetDry,
 }
 
@@ -93,41 +75,17 @@ pub enum SWEFormulation2D {
 pub struct SWE2DRhsConfig<'a, BC: SWEBoundaryCondition2D> {
     /// The shallow water equation parameters
     pub equation: &'a ShallowWater2D,
-    /// Spatial formulation (collocated or split-form entropy-stable)
+    /// Spatial formulation
     pub formulation: SWEFormulation2D,
-    /// Numerical flux type (`SWEFormulation2D::Standard` only)
-    pub flux_type: SWEFluxType2D,
     /// Boundary condition handler
     pub bc: &'a BC,
-    /// Whether to include Coriolis source term (legacy, use source_terms instead)
-    pub include_coriolis: bool,
-    /// Optional trait-based source terms (preferred over include_coriolis)
-    ///
-    /// When set, these source terms are evaluated at each node and added to the RHS.
-    /// Multiple sources can be combined using `CombinedSource2D`.
+    /// Source terms (Coriolis, wind, rivers, …), evaluated at each node and
+    /// added to the RHS; several are combined with `CombinedSource2D`. The bed
+    /// slope is not one of them: it is part of the operator.
     pub source_terms: Option<&'a dyn SourceTerm2D>,
-    /// Optional bathymetry data for well-balanced schemes and source terms.
-    ///
-    /// When set, bathymetry values and gradients are passed to boundary conditions
-    /// and source terms for proper handling of variable bottom topography.
+    /// Bed elevation of the operator's slope term, the boundary conditions and
+    /// the source terms (a flat bed at 0 if left out).
     pub bathymetry: Option<&'a Bathymetry2D>,
-    /// Enable hydrostatic reconstruction for well-balanced treatment of bathymetry.
-    ///
-    /// When enabled, the numerical flux is evaluated on Audusse et al. (2004)
-    /// hydrostatically reconstructed interface states and the interior side gets
-    /// the momentum correction ½g(h*² − h²)·n. This balances the bathymetry
-    /// *jumps* across faces; the interior flux stays that of the nodal state, so
-    /// mass is conserved exactly.
-    ///
-    /// Requires `bathymetry` to be set. The in-element slope ∂B still has to be
-    /// balanced by `BathymetrySource2D` in `source_terms`:
-    /// - cell-constant B (`Bathymetry2D::to_cell_average`): the source is zero and
-    ///   may be omitted; lake-at-rest is preserved to round-off;
-    /// - nodal (non-constant) B: **include** `BathymetrySource2D`, otherwise the
-    ///   volume term leaves an unbalanced `g h ∂B/∂x` (O(1) m/s² accelerations).
-    ///   Even with the source, lake-at-rest is exact only if `½gh²` is resolved by
-    ///   the element polynomials (deg B ≤ p/2).
-    pub well_balanced: bool,
     /// Optional horizontal viscosity for momentum diffusion.
     ///
     /// When set, adds ∇·(ν h ∇u) and ∇·(ν h ∇v) to the momentum equations.
@@ -163,13 +121,10 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     pub fn new(equation: &'a ShallowWater2D, bc: &'a BC) -> Self {
         Self {
             equation,
-            formulation: SWEFormulation2D::Standard,
-            flux_type: SWEFluxType2D::Roe,
+            formulation: SWEFormulation2D::default(),
             bc,
-            include_coriolis: true,
             source_terms: None,
             bathymetry: None,
-            well_balanced: false,
             viscosity: None,
             h_dry: crate::solver::WetDryConfig::DEFAULT_H_DRY,
             subcell_depth: None,
@@ -183,7 +138,6 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     /// # Example
     /// ```ignore
     /// // Well-balanced for arbitrary (also face-discontinuous) nodal bathymetry.
-    /// // The bed slope is part of the operator: no BathymetrySource2D here.
     /// let config = SWE2DRhsConfig::new(&equation, &bc)
     ///     .with_formulation(SWEFormulation2D::EntropyStable)
     ///     .with_bathymetry(&bathymetry)
@@ -194,21 +148,7 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
         self
     }
 
-    /// Set the numerical flux type.
-    pub fn with_flux_type(mut self, flux_type: SWEFluxType2D) -> Self {
-        self.flux_type = flux_type;
-        self
-    }
-
-    /// Set whether to include Coriolis (legacy method).
-    ///
-    /// For new code, prefer using `with_source_terms` with `CoriolisSource2D`.
-    pub fn with_coriolis(mut self, include: bool) -> Self {
-        self.include_coriolis = include;
-        self
-    }
-
-    /// Set trait-based source terms.
+    /// Set the source terms.
     ///
     /// Source terms are evaluated at each quadrature node and added to the RHS.
     /// Use `CombinedSource2D` to compose multiple source terms.
@@ -217,7 +157,6 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     /// ```ignore
     /// let coriolis = CoriolisSource2D::f_plane_at_latitude(60.0);
     /// let config = SWE2DRhsConfig::new(&equation, &bc)
-    ///     .with_coriolis(false)  // Disable legacy Coriolis
     ///     .with_source_terms(&coriolis);
     /// ```
     pub fn with_source_terms(mut self, sources: &'a dyn SourceTerm2D) -> Self {
@@ -225,11 +164,7 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
         self
     }
 
-    /// Set bathymetry data for well-balanced schemes.
-    ///
-    /// When bathymetry is provided, the values and gradients are passed to:
-    /// - Boundary condition contexts (for correct ghost state computation)
-    /// - Source term contexts (for bathymetry-dependent physics)
+    /// Set the bed elevation ([`Self::bathymetry`]).
     ///
     /// # Example
     /// ```ignore
@@ -242,37 +177,6 @@ impl<'a, BC: SWEBoundaryCondition2D> SWE2DRhsConfig<'a, BC> {
     /// ```
     pub fn with_bathymetry(mut self, bathymetry: &'a Bathymetry2D) -> Self {
         self.bathymetry = Some(bathymetry);
-        self
-    }
-
-    /// Enable hydrostatic reconstruction for well-balanced treatment of bathymetry.
-    ///
-    /// Uses the Audusse et al. (2004) hydrostatic reconstruction at element faces,
-    /// which balances bathymetry *jumps* across faces while keeping discrete mass
-    /// conservation exact. Lake-at-rest (η = h + B = const, u = v = 0) is preserved
-    /// to machine precision when the in-element bathymetry is also balanced, see
-    /// the requirements below.
-    ///
-    /// # Requirements
-    /// - `bathymetry` must be set via `with_bathymetry()`
-    /// - For nodal (non-constant within elements) bathymetry, **include**
-    ///   `BathymetrySource2D` in `source_terms`; it balances the volume pressure
-    ///   term. Only for cell-constant bathymetry (`Bathymetry2D::to_cell_average`),
-    ///   whose gradient is zero, is the source term a no-op that may be omitted.
-    /// - Even with the source term, nodal bathymetry is balanced exactly only when
-    ///   deg B ≤ p/2 in each element.
-    ///
-    /// # Example
-    /// ```ignore
-    /// // Well-balanced scheme for steep Norwegian bathymetry
-    /// let bathy_source = BathymetrySource2D::new(g);
-    /// let config = SWE2DRhsConfig::new(&equation, &bc)
-    ///     .with_bathymetry(&bathymetry)
-    ///     .with_source_terms(&bathy_source)
-    ///     .with_well_balanced(true);
-    /// ```
-    pub fn with_well_balanced(mut self, enable: bool) -> Self {
-        self.well_balanced = enable;
         self
     }
 
@@ -362,68 +266,17 @@ pub(super) fn boundary_state<BC: SWEBoundaryCondition2D>(
     config.bc.boundary_state(&ctx)
 }
 
-/// Scratch space for one element of the RHS kernel (SoA, one `Vec` per
-/// variable).
+/// Scratch space for one element of the RHS kernel.
 struct ElementWorkspace {
     n_nodes: usize,
-    n_face_nodes: usize,
-    /// Contravariant fluxes F·J∇r and F·J∇s
-    flux_r: [Vec<f64>; 3],
-    flux_s: [Vec<f64>; 3],
-    /// Dr·F̃r and Ds·F̃s
-    dfr_dr: [Vec<f64>; 3],
-    dfs_ds: [Vec<f64>; 3],
-    /// hu, hv of the element (f-plane Coriolis kernel)
-    momentum: [Vec<f64>; 2],
-    /// F(q⁻)·n − F* at the face nodes
-    flux_diff: [Vec<f64>; 3],
-    /// Exterior (neighbour or ghost) states at the face nodes
-    ext: [Vec<f64>; 3],
-    /// Face nodes whose exterior state is a boundary state `q_b` with flux
-    /// `F(q_b)·n` ([`BoundaryState::Exact`])
-    ext_exact: Vec<bool>,
-    int_bathy: Vec<f64>,
-    ext_bathy: Vec<f64>,
     split_form: SplitFormWorkspace,
     viscous: ViscousScratch,
 }
 
-/// `n` zeros with two cache lines of unused capacity after them.
-///
-/// Workspaces of different threads are small and allocated at about the same
-/// time, so without the slack their buffers can share cache lines, and every
-/// write then invalidates another core's copy (false sharing): the cached
-/// workspaces made the parallel RHS ~25 % slower than fresh ones.
-fn padded(n: usize) -> Vec<f64> {
-    const SLACK: usize = 16; // 128 bytes
-    let mut v = Vec::with_capacity(n + SLACK);
-    v.resize(n, 0.0);
-    v
-}
-
 impl ElementWorkspace {
-    fn new(n_nodes: usize, n_face_nodes: usize) -> Self {
-        let nodes = || [padded(n_nodes), padded(n_nodes), padded(n_nodes)];
-        let face = || {
-            [
-                padded(n_face_nodes),
-                padded(n_face_nodes),
-                padded(n_face_nodes),
-            ]
-        };
+    fn new(n_nodes: usize) -> Self {
         Self {
             n_nodes,
-            n_face_nodes,
-            flux_r: nodes(),
-            flux_s: nodes(),
-            dfr_dr: nodes(),
-            dfs_ds: nodes(),
-            momentum: [padded(n_nodes), padded(n_nodes)],
-            flux_diff: face(),
-            ext: face(),
-            ext_exact: vec![false; n_face_nodes],
-            int_bathy: padded(n_face_nodes),
-            ext_bathy: padded(n_face_nodes),
             split_form: SplitFormWorkspace::new(n_nodes),
             viscous: ViscousScratch::new(n_nodes),
         }
@@ -447,13 +300,12 @@ struct WorkspaceGuard(Option<ElementWorkspace>);
 
 impl WorkspaceGuard {
     fn take(ops: &DGOperators2D) -> Self {
-        let (n_nodes, n_face_nodes) = (ops.n_nodes, ops.n_face_nodes);
         let cached = ELEMENT_WORKSPACE
             .with(|cell| cell.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
-            .filter(|ws| ws.n_nodes == n_nodes && ws.n_face_nodes == n_face_nodes);
-        Self(Some(cached.unwrap_or_else(|| {
-            ElementWorkspace::new(n_nodes, n_face_nodes)
-        })))
+            .filter(|ws| ws.n_nodes == ops.n_nodes);
+        Self(Some(
+            cached.unwrap_or_else(|| ElementWorkspace::new(ops.n_nodes)),
+        ))
     }
 }
 
@@ -616,11 +468,10 @@ struct SWE2DRhsKernel<'a, 'c, BC: SWEBoundaryCondition2D> {
     q: &'a SWESolution2D,
     mesh: &'a Mesh2D,
     ops: &'a DGOperators2D,
-    geom: &'a GeometricFactors2D,
     config: &'a SWE2DRhsConfig<'c, BC>,
     time: f64,
-    /// Split-form (Wintermeyer et al. 2017) operator, if selected
-    split_form: Option<SplitFormSWE2D<'a, 'c, BC>>,
+    /// Volume and surface terms
+    split_form: SplitFormSWE2D<'a, 'c, BC>,
 }
 
 impl<'a, 'c, BC: SWEBoundaryCondition2D> SWE2DRhsKernel<'a, 'c, BC> {
@@ -636,21 +487,19 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SWE2DRhsKernel<'a, 'c, BC> {
             q,
             mesh,
             ops,
-            geom,
             config,
             time,
             split_form: SplitFormSWE2D::new(q, mesh, ops, geom, config, time),
         }
     }
 
-    /// The split form whose interior-face fluxes need a face pass: not the
-    /// collocated formulation, and not a split form whose element batches
-    /// evaluate them ([`SplitFormSWE2D::fuses_faces`]).
+    /// The split form if its interior-face fluxes need a face pass: its
+    /// element batches do not evaluate them ([`SplitFormSWE2D::fuses_faces`]).
     fn face_pass(&self) -> Option<&SplitFormSWE2D<'a, 'c, BC>> {
-        self.split_form.as_ref().filter(|s| !s.fuses_faces())
+        (!self.split_form.fuses_faces()).then_some(&self.split_form)
     }
 
-    /// Interior-face fluxes of the split forms, once per face, into `faces`
+    /// Interior-face fluxes, once per face, into `faces`
     /// (resized as needed; left empty without a [`Self::face_pass`]).
     fn face_fluxes(&self, faces: &mut Vec<SWEState2D>) {
         let Some(split_form) = self.face_pass() else {
@@ -706,26 +555,31 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SWE2DRhsKernel<'a, 'c, BC> {
         let [out_h, out_hu, out_hv] = out;
 
         // 1–2. Volume and surface terms
-        match &self.split_form {
-            Some(split_form) => split_form.element_rhs(
-                k_idx,
-                &mut ws.split_form,
-                faces,
-                [out_h, out_hu, out_hv],
-                face_mass,
-                subcell_mass,
-                batched,
-            ),
-            None => {
-                if let Some(mass) = subcell_mass {
-                    mass.fill(f64::NAN);
-                }
-                self.collocated_terms(k_idx, ws, [out_h, out_hu, out_hv], face_mass)
-            }
-        }
+        self.split_form.element_rhs(
+            k_idx,
+            &mut ws.split_form,
+            faces,
+            [&mut *out_h, &mut *out_hu, &mut *out_hv],
+            face_mass,
+            subcell_mass,
+            batched,
+        );
 
-        // 3–4. Source terms
-        self.source_terms(k_idx, ws, [out_h, out_hu, out_hv]);
+        // 3. Source terms, one call per element: each source reads only the
+        //    node data it needs
+        if let Some(sources) = self.config.source_terms {
+            let element = ElementSources {
+                element: k_idx,
+                time: self.time,
+                solution: self.q,
+                mesh: self.mesh,
+                ops: self.ops,
+                bathymetry: self.config.bathymetry,
+                g: self.config.equation.g,
+                h_min: self.config.equation.h_min.meters(),
+            };
+            sources.add_element(&element, out_h, out_hu, out_hv);
+        }
     }
 
     /// Split-form volume and surface terms of the elements `ks` (at most
@@ -744,9 +598,8 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SWE2DRhsKernel<'a, 'c, BC> {
         face_mass: bool,
         ws: &mut ElementWorkspace,
     ) -> u64 {
-        self.split_form.as_ref().map_or(0, |split_form| {
-            split_form.chunk_rhs(ks, ahead, faces, time_of, face_mass, &mut ws.split_form)
-        })
+        self.split_form
+            .chunk_rhs(ks, ahead, faces, time_of, face_mass, &mut ws.split_form)
     }
 
     /// [`Self::element`] for the consecutive elements `k0..` whose rows are
@@ -792,219 +645,6 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SWE2DRhsKernel<'a, 'c, BC> {
             let slot = ((batched >> l) & 1 == 1).then_some(l);
             self.element(k, ws, faces, [h, &mut *hu, &mut *hv], fm, sm, slot);
             after(k, ws, hu, hv);
-        }
-    }
-
-    /// Collocated nodal DG volume and surface terms in conservative
-    /// (divergence) form, with the metric at every node (Kopriva 2009, ch. 6):
-    ///   −J⁻¹[Dr·F̃r + Ds·F̃s] + J⁻¹ Σ_f LIFT_f sJ_f (F(q⁻)·n − F*)
-    /// with the contravariant fluxes F̃r = F·J∇r, F̃s = F·J∇s. With the
-    /// discrete metric identities (`GeometricFactors2D`) it preserves a uniform
-    /// state on non-affine elements, and it conserves mass on any element
-    /// (the volume term telescopes to the faces, `D` being SBP).
-    fn collocated_terms(
-        &self,
-        k: ElementIndex,
-        ws: &mut ElementWorkspace,
-        out: [&mut [f64]; 3],
-        mut face_mass: Option<&mut [f64]>,
-    ) {
-        let (q, mesh, ops, geom, config) = (self.q, self.mesh, self.ops, self.geom, self.config);
-        let ki = k.as_usize();
-        let n_nodes = ops.n_nodes;
-        let n_face_nodes = ops.n_face_nodes;
-        let g = config.equation.g;
-        let h_min = config.equation.h_min.meters();
-        let [out_h, out_hu, out_hv] = out;
-
-        // 1. Volume term: −J⁻¹[Dr·F̃r + Ds·F̃s], from the contravariant fluxes
-        //    (into the workspace flux_r, flux_s)
-        {
-            let [fr_h, fr_hu, fr_hv] = &mut ws.flux_r;
-            let [fs_h, fs_hu, fs_hv] = &mut ws.flux_s;
-            for i in 0..n_nodes {
-                let state = q.get_state(k, i);
-                let fx = config.equation.flux_x(&state);
-                let fy = config.equation.flux_y(&state);
-                let ((ar_x, ar_y), (as_x, as_y)) = geom.contravariant(ki, i);
-                let fr = ar_x * fx + ar_y * fy;
-                let fs = as_x * fx + as_y * fy;
-                (fr_h[i], fr_hu[i], fr_hv[i]) = (fr.h, fr.hu, fr.hv);
-                (fs_h[i], fs_hu[i], fs_hv[i]) = (fs.h, fs.hu, fs.hv);
-            }
-        }
-        for (d, flux, out) in [
-            (&ops.dr_row_major, &ws.flux_r, &mut ws.dfr_dr),
-            (&ops.ds_row_major, &ws.flux_s, &mut ws.dfs_ds),
-        ] {
-            let [o_h, o_hu, o_hv] = out;
-            apply_diff_matrix(d, &flux[0], &flux[1], &flux[2], o_h, o_hu, o_hv, n_nodes);
-        }
-        for i in 0..n_nodes {
-            let j_inv = geom.jacobian_inv(ki, i);
-            out_h[i] = -j_inv * (ws.dfr_dr[0][i] + ws.dfs_ds[0][i]);
-            out_hu[i] = -j_inv * (ws.dfr_dr[1][i] + ws.dfs_ds[1][i]);
-            out_hv[i] = -j_inv * (ws.dfr_dr[2][i] + ws.dfs_ds[2][i]);
-        }
-
-        // 2. Surface terms
-        let well_balanced = config.bathymetry.filter(|_| config.well_balanced);
-        let hr = well_balanced.map(|_| HydrostaticReconstruction2D::new(g, h_min));
-
-        for face in 0..4 {
-            let face_nodes = &ops.face_nodes[face];
-            let [ext_h, ext_hu, ext_hv] = &mut ws.ext;
-
-            // Interior bathymetry at the face (well-balanced reconstruction only)
-            match well_balanced {
-                Some(b) => {
-                    for (fi, &node) in face_nodes.iter().enumerate() {
-                        ws.int_bathy[fi] = b.get(k, node);
-                    }
-                }
-                None => ws.int_bathy.fill(0.0),
-            }
-
-            // Exterior states and bathymetry: neighbour (face nodes reversed) or ghost
-            ws.ext_exact.fill(false);
-            if let Some(neighbor) = mesh.neighbor(k, face) {
-                let nb = ElementIndex::new(neighbor.element);
-                let nb_face_nodes = &ops.face_nodes[neighbor.face];
-                for fi in 0..n_face_nodes {
-                    let nb_node = nb_face_nodes[n_face_nodes - 1 - fi];
-                    let state = q.get_state(nb, nb_node);
-                    (ext_h[fi], ext_hu[fi], ext_hv[fi]) = (state.h, state.hu, state.hv);
-                    ws.ext_bathy[fi] = well_balanced.map_or(0.0, |b| b.get(nb, nb_node));
-                }
-            } else {
-                for (fi, &node) in face_nodes.iter().enumerate() {
-                    let normal = geom.normal(ki, face, fi);
-                    let ghost = match boundary_state(
-                        q, mesh, ops, config, self.time, k, face, node, normal,
-                    ) {
-                        BoundaryState::Ghost(ghost) => ghost,
-                        BoundaryState::Exact(q_b) => {
-                            ws.ext_exact[fi] = true;
-                            q_b
-                        }
-                    };
-                    (ext_h[fi], ext_hu[fi], ext_hv[fi]) = (ghost.h, ghost.hu, ghost.hv);
-                }
-                // Boundary faces mirror the interior bathymetry
-                ws.ext_bathy.copy_from_slice(&ws.int_bathy);
-            }
-
-            // Numerical flux and flux difference at the face nodes
-            let [diff_h, diff_hu, diff_hv] = &mut ws.flux_diff;
-            for (fi, &node) in face_nodes.iter().enumerate() {
-                let normal = geom.normal(ki, face, fi);
-                // Per-node GLL lift scale sJ/J (LIFT couples a face node only
-                // to the volume node it coincides with)
-                let scale = geom.lift_scale(ki, face, fi, node);
-                let q_int = q.get_state(k, node);
-                let q_ext = SWEState2D::new(ext_h[fi], ext_hu[fi], ext_hv[fi]);
-
-                // Boundary state q_b: the face flux is its physical flux F(q_b)·n
-                if ws.ext_exact[fi] {
-                    let f_b = config.equation.normal_flux(&q_ext, normal);
-                    if let Some(face_mass) = face_mass.as_deref_mut() {
-                        face_mass[face * n_face_nodes + fi] = f_b.h;
-                    }
-                    let diff = scale * (config.equation.normal_flux(&q_int, normal) - f_b);
-                    (diff_h[fi], diff_hu[fi], diff_hv[fi]) = (diff.h, diff.hu, diff.hv);
-                    continue;
-                }
-
-                // Hydrostatically reconstructed states for F* (if enabled)
-                let (q_int_flux, q_ext_flux) = match &hr {
-                    Some(r) => r.reconstruct(&q_int, &q_ext, ws.int_bathy[fi], ws.ext_bathy[fi]),
-                    None => (q_int, q_ext),
-                };
-                let f_star = compute_flux_swe_2d(
-                    &q_int_flux,
-                    &q_ext_flux,
-                    normal,
-                    g,
-                    h_min,
-                    config.flux_type,
-                );
-                if let Some(face_mass) = face_mass.as_deref_mut() {
-                    face_mass[face * n_face_nodes + fi] = f_star.h;
-                }
-
-                // Interior flux F(q⁻)·n of the actual nodal state. It must match the
-                // volume term for the surface/volume pair to telescope (SBP); using the
-                // reconstructed state here adds −∮(h⁻ − h*⁻)u⁻·n to the element mass.
-                let mut diff = config.equation.normal_flux(&q_int, normal) - f_star;
-
-                // Well-balancing enters as the Audusse momentum correction ½g(h*⁻² − h⁻²)·n
-                if let Some(r) = &hr {
-                    diff = diff + r.pressure_correction(q_int.h, q_int_flux.h, normal);
-                }
-                let diff = scale * diff;
-                (diff_h[fi], diff_hu[fi], diff_hv[fi]) = (diff.h, diff.hu, diff.hv);
-            }
-
-            // out += LIFT_f (sJ/J)(F(q⁻)·n − F*), the scale already applied
-            apply_lift(
-                &ops.lift_row_major[face],
-                diff_h,
-                diff_hu,
-                diff_hv,
-                out_h,
-                out_hu,
-                out_hv,
-                n_nodes,
-                n_face_nodes,
-                1.0,
-            );
-        }
-    }
-
-    /// Legacy built-in Coriolis and the trait-based source terms, added to `out`.
-    fn source_terms(&self, k: ElementIndex, ws: &mut ElementWorkspace, out: [&mut [f64]; 3]) {
-        let (q, mesh, ops, config) = (self.q, self.mesh, self.ops, self.config);
-        let n_nodes = ops.n_nodes;
-        let g = config.equation.g;
-        let h_min = config.equation.h_min.meters();
-        let [out_h, out_hu, out_hv] = out;
-
-        // 3. Legacy Coriolis (only without trait-based source terms)
-        if config.include_coriolis
-            && config.source_terms.is_none()
-            && (config.equation.f0.abs() > 1e-14 || config.equation.beta.abs() > 1e-14)
-        {
-            if config.equation.beta.abs() < 1e-14 {
-                let [hu, hv] = &mut ws.momentum;
-                for i in 0..n_nodes {
-                    let state = q.get_state(k, i);
-                    (hu[i], hv[i]) = (state.hu, state.hv);
-                }
-                coriolis_source(hu, hv, out_hu, out_hv, config.equation.f0, n_nodes);
-            } else {
-                for i in 0..n_nodes {
-                    let [_x, y] = mesh.reference_to_physical(k, ops.nodes_r[i], ops.nodes_s[i]);
-                    let source = config.equation.coriolis_source(&q.get_state(k, i), y);
-                    out_hu[i] += source.hu;
-                    out_hv[i] += source.hv;
-                }
-            }
-        }
-
-        // 4. Trait-based source terms (preferred), one call per element: each
-        //    source reads only the node data it needs
-        if let Some(sources) = config.source_terms {
-            let element = ElementSources {
-                element: k,
-                time: self.time,
-                solution: q,
-                mesh,
-                ops,
-                bathymetry: config.bathymetry,
-                g,
-                h_min,
-            };
-            sources.add_element(&element, out_h, out_hu, out_hv);
         }
     }
 }
@@ -1058,8 +698,7 @@ pub fn compute_rhs_swe_2d_into<BC: SWEBoundaryCondition2D>(
 /// the element's outward normal (m²/s; [`face_mass_len`] values). With the
 /// nodal `(hu, hv)` it is the transport whose DG divergence is the mass
 /// tendency: `dh/dt = −(∇·(hu, hv) − J⁻¹ Σ_f LIFT_f sJ_f ((hu, hv)·n − F*_h))`
-/// for the collocated and flux-differencing volume terms (the mass part of
-/// the two-point flux is the mean of `(hu, hv)`). In `WetDry` elements with a
+/// for the flux-differencing volume term (the mass part of the two-point flux is the mean of `(hu, hv)`). In `WetDry` elements with a
 /// dry node the volume term is a subcell finite-volume update; there only the
 /// element balance `∫ dh/dt = −∮ F*_h` holds.
 pub fn compute_rhs_swe_2d_face_mass_into<BC: SWEBoundaryCondition2D>(
@@ -1285,7 +924,7 @@ pub const fn positivity_cfl_swe_2d(order: usize) -> f64 {
 /// (`tests/linear_stability_test.rs`, which checks these values stay below
 /// the measured limits): flat and sinusoidal beds at rest, a diagonal flow at
 /// Froude 0.5, square, 3:1 and 10:1 rectangles and distorted quadrilaterals,
-/// `WetDry` and `Standard` alike. The per-node metric of the time step makes
+/// all with `WetDry`. The per-node metric of the time step makes
 /// distortion and a varying depth raise the limit, not lower it; elongated
 /// elements at rest set it.
 ///
@@ -2327,16 +1966,10 @@ mod tests {
         }
         let n_face = ops.n_face_nodes;
 
-        for formulation in [
-            SWEFormulation2D::Standard,
-            SWEFormulation2D::EntropyStable,
-            SWEFormulation2D::WetDry,
-        ] {
+        for formulation in [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry] {
             let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
                 .with_formulation(formulation)
-                .with_bathymetry(&bathymetry)
-                .with_flux_type(SWEFluxType2D::HLL);
+                .with_bathymetry(&bathymetry);
             let plain = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
             let mut rhs = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
             let mut face_mass = vec![f64::NAN; face_mass_len(&mesh, &ops)];
@@ -2540,7 +2173,6 @@ mod tests {
         let visc = HorizontalViscosity2D::constant(10.0);
         let inviscid = || {
             SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_bathymetry(&bathymetry)
         };
@@ -2625,7 +2257,6 @@ mod tests {
         ] {
             let inviscid = || {
                 SWE2DRhsConfig::new(&equation, &bc)
-                    .with_coriolis(false)
                     .with_formulation(SWEFormulation2D::WetDry)
                     .with_bathymetry(&bathymetry)
             };
@@ -2717,11 +2348,9 @@ mod tests {
                     }
                 }
                 let config = SWE2DRhsConfig::new(&equation, &bc)
-                    .with_coriolis(false)
                     .with_formulation(SWEFormulation2D::WetDry)
                     .with_bathymetry(&bathymetry)
-                    .with_subcell_depth(0.1)
-                    .with_flux_type(SWEFluxType2D::HLL);
+                    .with_subcell_depth(0.1);
                 let plain = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
                 let mut rhs = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
                 let mut face_mass = vec![f64::NAN; face_mass_len(&mesh, &ops)];
@@ -2817,7 +2446,7 @@ mod tests {
         let (mesh, ops, geom) = create_test_setup(2);
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc);
 
         let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
         // Set h = 2.0, u = v = 0 everywhere
@@ -2854,7 +2483,7 @@ mod tests {
         let (_mesh, ops, _geom) = create_test_setup(2);
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc);
 
         // Use periodic mesh to avoid boundary effects
         let mesh_periodic = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
@@ -2895,7 +2524,7 @@ mod tests {
         let geom = GeometricFactors2D::compute(&mesh, &ops);
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc);
 
         // Non-uniform initial condition
         let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -3099,23 +2728,20 @@ mod tests {
         // P1.1: `_into` must overwrite a reused (stale) output buffer and give the
         // allocating result, for both formulations and repeated evaluations (the
         // thread-local workspace is reused across them and across orders).
-        let (mesh, ops, geom, bathymetry) = sloped_periodic_setup(2, false);
+        let (mesh, ops, geom, bathymetry) = sloped_periodic_setup(2);
         let q = sloped_state(&mesh, &ops, &bathymetry, 0.5);
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let bathy_source = crate::source::BathymetrySource2D::new(G);
-        let standard = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
+        let coriolis = CoriolisSource2D::f_plane(1.2e-4);
+        let wet_dry = SWE2DRhsConfig::new(&equation, &bc)
             .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-        let split = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
+            .with_source_terms(&coriolis);
+        let stable = SWE2DRhsConfig::new(&equation, &bc)
             .with_formulation(SWEFormulation2D::EntropyStable)
             .with_bathymetry(&bathymetry);
 
         let mut out = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for config in [&standard, &split, &standard] {
+        for config in [&wet_dry, &stable, &wet_dry] {
             let expected = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, config, 0.0);
             for v in out.data.iter_mut().flatten() {
                 *v = 1.0e30;
@@ -3149,9 +2775,10 @@ mod tests {
     fn test_coriolis_source() {
         // Test that Coriolis source term is included correctly
         let ops = DGOperators2D::new(2);
-        let equation = ShallowWater2D::with_coriolis(G, 1.0e-4);
+        let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(true);
+        let coriolis = CoriolisSource2D::f_plane(1.0e-4);
+        let config = SWE2DRhsConfig::new(&equation, &bc).with_source_terms(&coriolis);
 
         // Use periodic mesh to eliminate surface terms
         let mesh_periodic = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
@@ -3167,7 +2794,7 @@ mod tests {
 
         let rhs_with = compute_rhs_swe_2d(&q, &mesh_periodic, &ops, &geom_periodic, &config, 0.0);
 
-        let config_no_coriolis = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config_no_coriolis = SWE2DRhsConfig::new(&equation, &bc);
         let rhs_without = compute_rhs_swe_2d(
             &q,
             &mesh_periodic,
@@ -3199,7 +2826,7 @@ mod tests {
         let geom = GeometricFactors2D::compute(&mesh, &ops);
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc);
 
         // Smooth initial condition
         let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -3233,361 +2860,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_flux_types() {
-        // Test that different flux types work
-        let mesh = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
-        let ops = DGOperators2D::new(2);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                q.set_state(k, i, SWEState2D::from_primitives(2.0, 0.5, 0.2));
-            }
-        }
-
-        for flux_type in [
-            SWEFluxType2D::Roe,
-            SWEFluxType2D::HLL,
-            SWEFluxType2D::Rusanov,
-        ] {
-            let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_flux_type(flux_type)
-                .with_coriolis(false);
-
-            let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-
-            // For uniform state, all fluxes should give zero RHS
-            let max_rhs = rhs.max_abs();
-            assert!(
-                max_rhs < 1e-10,
-                "Uniform state should give zero RHS for {:?}, got {}",
-                flux_type,
-                max_rhs
-            );
-        }
-    }
-
-    #[test]
-    fn test_trait_based_coriolis() {
-        // Test that trait-based CoriolisSource2D gives same result as legacy Coriolis
-        let ops = DGOperators2D::new(2);
-        let equation = ShallowWater2D::with_coriolis(G, 1.0e-4);
-        let bc = Reflective2D::new();
-
-        // Use periodic mesh to eliminate surface terms
-        let mesh = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                q.set_state(k, i, SWEState2D::new(10.0, 100.0, 50.0));
-            }
-        }
-
-        // Legacy Coriolis
-        let config_legacy = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(true);
-        let rhs_legacy = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config_legacy, 0.0);
-
-        // Trait-based Coriolis
-        let coriolis_source = CoriolisSource2D::f_plane(1.0e-4);
-        let config_trait = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false) // Disable legacy
-            .with_source_terms(&coriolis_source);
-        let rhs_trait = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config_trait, 0.0);
-
-        // Compare results
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let legacy = rhs_legacy.get_state(k, i);
-                let trait_based = rhs_trait.get_state(k, i);
-
-                assert!(
-                    (legacy.h - trait_based.h).abs() < 1e-12,
-                    "h mismatch at ({}, {}): {} vs {}",
-                    k,
-                    i,
-                    legacy.h,
-                    trait_based.h
-                );
-                assert!(
-                    (legacy.hu - trait_based.hu).abs() < 1e-12,
-                    "hu mismatch at ({}, {}): {} vs {}",
-                    k,
-                    i,
-                    legacy.hu,
-                    trait_based.hu
-                );
-                assert!(
-                    (legacy.hv - trait_based.hv).abs() < 1e-12,
-                    "hv mismatch at ({}, {}): {} vs {}",
-                    k,
-                    i,
-                    legacy.hv,
-                    trait_based.hv
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_well_balanced_steep_slope() {
-        // Test lake-at-rest preservation with steep bathymetry gradient
-        // This tests the hydrostatic reconstruction implementation
-        // Note: We need BOTH reconstruction (for surface terms) AND source term (for volume balance)
-        use crate::mesh::Bathymetry2D;
-        use crate::source::BathymetrySource2D;
-
-        let mesh = Mesh2D::uniform_rectangle(0.0, 10.0, 0.0, 10.0, 4, 4);
-        let ops = DGOperators2D::new(3);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        // Steep bathymetry: B = 0.5 * x (Norwegian-like gradient)
-        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _y| 0.5 * x);
-
-        // Lake-at-rest: η = h + B = 10.0
-        let eta_ref = 10.0;
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let b = bathymetry.get(k, i);
-                let h = (eta_ref - b).max(0.0);
-                q.set_state(k, i, SWEState2D::new(h, 0.0, 0.0));
-            }
-        }
-
-        // Config WITH hydrostatic reconstruction AND bathymetry source term
-        // Reconstruction: handles surface flux well-balancing
-        // Source term: balances volume term pressure gradient
-        let bathy_source = BathymetrySource2D::new(G);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-
-        // RHS should be zero to machine precision
-        let max_rhs = rhs.max_abs();
-        assert!(
-            max_rhs < 1e-10,
-            "Lake at rest with hydrostatic reconstruction: max RHS = {:.2e}, expected < 1e-10",
-            max_rhs
-        );
-    }
-
-    #[test]
-    fn test_well_balanced_bilinear_slope() {
-        // Test with bilinear bathymetry (x + y direction slope)
-        // This is still linear within elements, so well-balanced should work perfectly
-        use crate::mesh::Bathymetry2D;
-        use crate::source::BathymetrySource2D;
-
-        let mesh = Mesh2D::uniform_rectangle(0.0, 10.0, 0.0, 10.0, 6, 6);
-        let ops = DGOperators2D::new(3);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        // Bilinear bathymetry: B = 0.3*x + 0.2*y
-        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| 0.3 * x + 0.2 * y);
-
-        // Lake-at-rest: η = 10.0
-        let eta_ref = 10.0;
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let b = bathymetry.get(k, i);
-                let h = (eta_ref - b).max(0.0);
-                q.set_state(k, i, SWEState2D::new(h, 0.0, 0.0));
-            }
-        }
-
-        let bathy_source = BathymetrySource2D::new(G);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-
-        let max_rhs = rhs.max_abs();
-        assert!(
-            max_rhs < 1e-10,
-            "Lake at rest (bilinear slope): max RHS = {:.2e}",
-            max_rhs
-        );
-    }
-
-    #[test]
-    fn test_well_balanced_all_flux_types() {
-        // Verify all flux types work with hydrostatic reconstruction
-        use crate::flux::SWEFluxType2D;
-        use crate::mesh::Bathymetry2D;
-        use crate::source::BathymetrySource2D;
-
-        let mesh = Mesh2D::uniform_rectangle(0.0, 10.0, 0.0, 10.0, 4, 4);
-        let ops = DGOperators2D::new(2);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| 0.3 * x + 0.4 * y);
-
-        let eta_ref = 10.0;
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let b = bathymetry.get(k, i);
-                q.set_state(k, i, SWEState2D::new((eta_ref - b).max(0.0), 0.0, 0.0));
-            }
-        }
-
-        let bathy_source = BathymetrySource2D::new(G);
-        for flux_type in [
-            SWEFluxType2D::Roe,
-            SWEFluxType2D::HLL,
-            SWEFluxType2D::Rusanov,
-        ] {
-            let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_flux_type(flux_type)
-                .with_coriolis(false)
-                .with_bathymetry(&bathymetry)
-                .with_source_terms(&bathy_source)
-                .with_well_balanced(true);
-
-            let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-            let max_rhs = rhs.max_abs();
-
-            assert!(
-                max_rhs < 1e-10,
-                "{:?} flux with well-balanced: max RHS = {:.2e}",
-                flux_type,
-                max_rhs
-            );
-        }
-    }
-
-    #[test]
-    fn test_source_term_alone_well_balanced_linear() {
-        // For LINEAR bathymetry, the standard DG scheme with bathymetry source term
-        // is already well-balanced because the volume gradient and source term
-        // are discretized consistently using the same DG differentiation operators.
-        // This test verifies this property.
-        use crate::mesh::Bathymetry2D;
-        use crate::source::BathymetrySource2D;
-
-        let mesh = Mesh2D::uniform_rectangle(0.0, 10.0, 0.0, 10.0, 4, 4);
-        let ops = DGOperators2D::new(3);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        // Linear bathymetry
-        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _y| 0.5 * x);
-
-        let eta_ref = 10.0;
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let b = bathymetry.get(k, i);
-                q.set_state(k, i, SWEState2D::new((eta_ref - b).max(0.0), 0.0, 0.0));
-            }
-        }
-
-        // Config with source term only (no reconstruction)
-        let bathy_source = BathymetrySource2D::new(G);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(false); // No reconstruction
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-
-        let max_rhs = rhs.max_abs();
-
-        // For linear bathymetry, source term alone should be well-balanced
-        // (DG computes gradients exactly for linear functions)
-        assert!(
-            max_rhs < 1e-10,
-            "Source term alone should be well-balanced for linear bathymetry: {:.2e}",
-            max_rhs
-        );
-    }
-
-    #[test]
-    fn test_reconstruction_improves_accuracy() {
-        // Verify that hydrostatic reconstruction is correctly applied
-        // by checking that reconstructed states match expected values.
-        use crate::mesh::Bathymetry2D;
-        use crate::source::BathymetrySource2D;
-
-        let mesh = Mesh2D::uniform_rectangle(0.0, 10.0, 0.0, 10.0, 4, 4);
-        let ops = DGOperators2D::new(3);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        // Linear bathymetry
-        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _y| 0.5 * x);
-
-        let eta_ref = 10.0;
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let b = bathymetry.get(k, i);
-                q.set_state(k, i, SWEState2D::new((eta_ref - b).max(0.0), 0.0, 0.0));
-            }
-        }
-
-        // Config WITH reconstruction AND source term
-        let bathy_source = BathymetrySource2D::new(G);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-
-        let max_rhs = rhs.max_abs();
-
-        // With reconstruction, should also be well-balanced
-        assert!(
-            max_rhs < 1e-10,
-            "With reconstruction should be well-balanced: {:.2e}",
-            max_rhs
-        );
-    }
-
     /// Periodic 20 km domain with smooth bathymetry of large amplitude.
     ///
-    /// B = −200 + 150·sin(2πx/L)·cos(2πy/L), optionally cell-averaged so that B
-    /// jumps across every element face (as `examples/froya_real_data.rs` does).
+    /// B = −200 + 150·sin(2πx/L)·cos(2πy/L).
     fn sloped_periodic_setup(
         order: usize,
-        cell_average: bool,
     ) -> (Mesh2D, DGOperators2D, GeometricFactors2D, Bathymetry2D) {
         const L: f64 = 20_000.0;
         let mesh = Mesh2D::uniform_periodic(0.0, L, 0.0, L, 12, 12);
         let ops = DGOperators2D::new(order);
         let geom = GeometricFactors2D::compute(&mesh, &ops);
         let tau = 2.0 * std::f64::consts::PI / L;
-        let mut bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
+        let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| {
             -200.0 + 150.0 * (tau * x).sin() * (tau * y).cos()
         });
-        if cell_average {
-            bathymetry.to_cell_average();
-        }
         (mesh, ops, geom, bathymetry)
     }
 
@@ -3615,149 +2901,12 @@ mod tests {
         q
     }
 
-    /// ∫ q_var dA using the GLL quadrature.
-    fn integrate_var(
-        q: &SWESolution2D,
-        mesh: &Mesh2D,
-        ops: &DGOperators2D,
-        geom: &GeometricFactors2D,
-        var: usize,
-    ) -> f64 {
-        let mut integral = 0.0;
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                integral += geom.mass[geom.node_index(k.as_usize(), i)] * q.get_var(k, i, var);
-            }
-        }
-        integral
-    }
-
-    #[test]
-    fn test_mass_conservation_hydrostatic_reconstruction_discontinuous_bathymetry() {
-        // Regression (notes/review-2026-09-25.md §1.3): with cell-averaged B the
-        // reconstruction is active at every face. Evaluating the interior flux on the reconstructed
-        // state broke the SBP telescoping and leaked ≈5e-5 of the total mass per
-        // second on this configuration.
-        use crate::source::BathymetrySource2D;
-
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-        let bathy_source = BathymetrySource2D::new(G);
-
-        for order in 1..=3 {
-            for cell_average in [false, true] {
-                let (mesh, ops, geom, bathymetry) = sloped_periodic_setup(order, cell_average);
-                let q = sloped_state(&mesh, &ops, &bathymetry, 1.0);
-                let config = SWE2DRhsConfig::new(&equation, &bc)
-                    .with_coriolis(false)
-                    .with_bathymetry(&bathymetry)
-                    .with_source_terms(&bathy_source)
-                    .with_well_balanced(true);
-
-                let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-                let mass = integrate_var(&q, &mesh, &ops, &geom, 0);
-                let mass_rate = integrate_var(&rhs, &mesh, &ops, &geom, 0);
-
-                assert!(
-                    mass_rate.abs() / mass < 1e-12,
-                    "p={order}, cell_average={cell_average}: \
-                     d(mass)/dt / mass = {:.3e} (d(mass)/dt = {:.3e} m³/s)",
-                    mass_rate / mass,
-                    mass_rate
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_lake_at_rest_cell_averaged_bathymetry() {
-        // Cell-constant B: zero volume gradient, every bathymetry effect comes from
-        // the hydrostatic interface correction. Must stay balanced to round-off.
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-
-        for order in 1..=3 {
-            let (mesh, ops, geom, bathymetry) = sloped_periodic_setup(order, true);
-            let q = sloped_state(&mesh, &ops, &bathymetry, 0.0);
-            let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
-                .with_bathymetry(&bathymetry)
-                .with_well_balanced(true);
-
-            let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-            let max_rhs = rhs.max_abs();
-            assert!(
-                max_rhs < 1e-10,
-                "p={order}: lake at rest over cell-averaged B, max RHS = {max_rhs:.3e}"
-            );
-
-            #[cfg(all(feature = "parallel", feature = "simd"))]
-            {
-                let rhs_par = compute_rhs_swe_2d_parallel(&q, &mesh, &ops, &geom, &config, 0.0);
-                let max_rhs_par = rhs_par.max_abs();
-                assert!(
-                    max_rhs_par < 1e-10,
-                    "p={order}: parallel lake at rest over cell-averaged B, \
-                     max RHS = {max_rhs_par:.3e}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_lake_at_rest_linearized_bathymetry() {
-        // P0.14: `Bathymetry2D::linearize` used to claim planar B is well-balanced.
-        // With the collocated scheme that holds only for p ≥ 2 (½gh² resolved);
-        // at p = 1 the interpolation of ½gh² leaves g(h̄ − hᵢ)∂B. The split form
-        // is balanced at every order.
-        use crate::source::BathymetrySource2D;
-
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-        let bathy_source = BathymetrySource2D::new(G);
-
-        for order in 1..=3 {
-            let (mesh, ops, geom, mut bathymetry) = sloped_periodic_setup(order, false);
-            bathymetry.linearize(&mesh, &ops, &geom);
-            let q = sloped_state(&mesh, &ops, &bathymetry, 0.0);
-
-            let standard = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
-                .with_bathymetry(&bathymetry)
-                .with_source_terms(&bathy_source)
-                .with_well_balanced(true);
-            let residual = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &standard, 0.0).max_abs();
-            if order == 1 {
-                assert!(
-                    residual > 1e-3,
-                    "p=1: expected an aliasing residual for planar B, got {residual:.3e}"
-                );
-            } else {
-                assert!(
-                    residual < 1e-10,
-                    "p={order}: lake at rest over planar B, max RHS = {residual:.3e}"
-                );
-            }
-
-            let split = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
-                .with_formulation(SWEFormulation2D::EntropyStable)
-                .with_bathymetry(&bathymetry);
-            let residual = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &split, 0.0).max_abs();
-            assert!(
-                residual < 1e-9,
-                "p={order}: split form over planar B, max RHS = {residual:.3e}"
-            );
-        }
-    }
-
     #[test]
     #[cfg(feature = "parallel")]
     fn test_parallel_matches_serial() {
-        use crate::source::BathymetrySource2D;
-
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
+        let coriolis = CoriolisSource2D::f_plane(1.2e-4);
 
         // Case 1: flat bottom, non-uniform flow.
         let mesh = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
@@ -3775,30 +2924,18 @@ mod tests {
                 q.set_state(k, i, SWEState2D::from_primitives(h, u, v));
             }
         }
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc);
         assert_parallel_matches_serial(&q, &mesh, &ops, &geom, &config, "flat bottom");
 
-        // Case 2: cell-averaged (face-discontinuous) bathymetry with hydrostatic
-        // reconstruction active at every face and a slope-correlated flow.
-        let (mesh, ops, geom, bathymetry) = sloped_periodic_setup(3, true);
+        // Case 2: a bed with a slope-correlated flow over it
+        let (mesh, ops, geom, bathymetry) = sloped_periodic_setup(3);
         let q = sloped_state(&mesh, &ops, &bathymetry, 1.0);
-        let bathy_source = BathymetrySource2D::new(G);
         let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
             .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-        assert_parallel_matches_serial(
-            &q,
-            &mesh,
-            &ops,
-            &geom,
-            &config,
-            "cell-averaged bathymetry + reconstruction",
-        );
+            .with_source_terms(&coriolis);
+        assert_parallel_matches_serial(&q, &mesh, &ops, &geom, &config, "sloping bed");
 
-        // Case 3: reflective walls (ghost states), nodal bathymetry, trait sources
-        // including Coriolis, both formulations.
+        // Case 3: reflective walls (ghost states), Coriolis, both formulations
         let mesh = Mesh2D::uniform_rectangle(0.0, 20_000.0, 0.0, 10_000.0, 6, 3);
         let ops = DGOperators2D::new(2);
         let geom = GeometricFactors2D::compute(&mesh, &ops);
@@ -3806,21 +2943,17 @@ mod tests {
             -150.0 + 0.004 * x - 50.0 * (y / 10_000.0).powi(2)
         });
         let q = sloped_state(&mesh, &ops, &bathymetry, 0.8);
-        let coriolis = CoriolisSource2D::f_plane(1.2e-4);
-        let sources = crate::source::CombinedSource2D::new(vec![&coriolis, &bathy_source]);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&sources)
-            .with_well_balanced(true);
-        assert_parallel_matches_serial(&q, &mesh, &ops, &geom, &config, "walls + sources");
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_formulation(SWEFormulation2D::EntropyStable)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&coriolis);
-        assert_parallel_matches_serial(&q, &mesh, &ops, &geom, &config, "walls, split form");
+        for formulation in [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry] {
+            let config = SWE2DRhsConfig::new(&equation, &bc)
+                .with_formulation(formulation)
+                .with_bathymetry(&bathymetry)
+                .with_source_terms(&coriolis);
+            let case = format!("walls, {formulation:?}");
+            assert_parallel_matches_serial(&q, &mesh, &ops, &geom, &config, &case);
+        }
 
         // Case 4: a tidal open boundary (characteristic OBC, exact boundary
-        // flux) on the west side, walls elsewhere, all three formulations
+        // flux) on the west side, walls elsewhere, both formulations
         use crate::boundary::{CharacteristicOBC, HarmonicTide, MultiBoundaryCondition2D};
         use crate::mesh::BoundaryTag;
         let mesh = Mesh2D::uniform_rectangle_with_sides(
@@ -3844,20 +2977,11 @@ mod tests {
         let q = sloped_state(&mesh, &ops, &bathymetry, 0.8);
         let sea = CharacteristicOBC::new(HarmonicTide::m2(0.5, 0.3));
         let open = MultiBoundaryCondition2D::new(&bc).with_open(&sea);
-        for formulation in [
-            SWEFormulation2D::Standard,
-            SWEFormulation2D::EntropyStable,
-            SWEFormulation2D::WetDry,
-        ] {
+        for formulation in [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry] {
             let config = SWE2DRhsConfig::new(&equation, &open)
                 .with_formulation(formulation)
-                .with_bathymetry(&bathymetry);
-            // The split forms carry the bed slope in the operator
-            let config = if formulation == SWEFormulation2D::Standard {
-                config.with_source_terms(&sources).with_well_balanced(true)
-            } else {
-                config.with_source_terms(&coriolis)
-            };
+                .with_bathymetry(&bathymetry)
+                .with_source_terms(&coriolis);
             let serial = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 1000.0);
             let parallel = compute_rhs_swe_2d_parallel(&q, &mesh, &ops, &geom, &config, 1000.0);
             assert!(serial.max_abs() > 0.0);
@@ -3882,55 +3006,6 @@ mod tests {
             rhs_serial.data, rhs_parallel.data,
             "{case}: serial != parallel"
         );
-    }
-
-    #[test]
-    #[cfg(feature = "parallel")]
-    fn test_parallel_with_coriolis() {
-        use super::compute_rhs_swe_2d_parallel;
-
-        let mesh = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
-        let ops = DGOperators2D::new(2);
-        let geom = GeometricFactors2D::compute(&mesh, &ops);
-        let equation = ShallowWater2D::with_coriolis(G, 1.0e-4); // f-plane Coriolis
-        let bc = Reflective2D::new();
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(true);
-
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                q.set_state(k, i, SWEState2D::new(10.0, 100.0, 50.0));
-            }
-        }
-
-        let rhs_serial = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-        let rhs_parallel = compute_rhs_swe_2d_parallel(&q, &mesh, &ops, &geom, &config, 0.0);
-
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let serial = rhs_serial.get_state(k, i);
-                let parallel = rhs_parallel.get_state(k, i);
-
-                assert!(
-                    (serial.h - parallel.h).abs() < 1e-10,
-                    "h mismatch with Coriolis at ({}, {})",
-                    k,
-                    i
-                );
-                assert!(
-                    (serial.hu - parallel.hu).abs() < 1e-10,
-                    "hu mismatch with Coriolis at ({}, {})",
-                    k,
-                    i
-                );
-                assert!(
-                    (serial.hv - parallel.hv).abs() < 1e-10,
-                    "hv mismatch with Coriolis at ({}, {})",
-                    k,
-                    i
-                );
-            }
-        }
     }
 
     /// An element's local time step sees its own nodes and the neighbours'

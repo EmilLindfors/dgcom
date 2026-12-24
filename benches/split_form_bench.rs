@@ -114,7 +114,6 @@ fn bench_split_form(c: &mut Criterion) {
             q,
         } = case(curved, shoreline);
         let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
             .with_formulation(SWEFormulation2D::WetDry)
             .with_bathymetry(&bathymetry)
             .with_dry_threshold(1e-3);
@@ -165,7 +164,6 @@ fn bench_subset(c: &mut Criterion) {
         true,
     );
     let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
         .with_formulation(SWEFormulation2D::WetDry)
         .with_bathymetry(&bathymetry)
         .with_dry_threshold(1e-3);

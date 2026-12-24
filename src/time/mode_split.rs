@@ -271,7 +271,7 @@ pub trait BarotropicPhysics: PhysicsModule<SWESolution2D> {
 ///
 /// The DG divergence is linear in the nodal `(hu, hv)` and the face mass flux
 /// `F*_h`, so both are accumulated ([`Self::divergence_into`]). The identity is
-/// exact to round-off for the collocated and flux-differencing forms. In
+/// exact to round-off for the flux-differencing form. In
 /// `WetDry` elements with a shallow node the volume term is a subcell
 /// finite-volume update; its interface mass fluxes are accumulated too
 /// ([`Self::subcell`]), and where every stage of the pass took the subcells

@@ -29,7 +29,6 @@ use dgcom::boundary::{
     CharacteristicOBC, ElevationOnly, ExternalState, MultiBoundaryCondition2D, ParentTimeSeries,
     Reflective2D, SWEBoundaryCondition2D, StillWater,
 };
-use dgcom::flux::SWEFluxType2D;
 use dgcom::io::{BoundaryTimeSeries, TimeSeriesRecord};
 use dgcom::mesh::{Bathymetry2D, BoundaryTag};
 use dgcom::time::{SSPRK3, TimeIntegrator};
@@ -56,20 +55,7 @@ fn celerity() -> f64 {
     (G * H0).sqrt()
 }
 
-/// A spatial discretization: collocated DG with a Riemann solver, or a split form.
-#[derive(Clone, Copy, Debug)]
-enum Scheme {
-    Flux(SWEFluxType2D),
-    Split(SWEFormulation2D),
-}
-
-const SCHEMES: [Scheme; 5] = [
-    Scheme::Flux(SWEFluxType2D::Roe),
-    Scheme::Flux(SWEFluxType2D::HLL),
-    Scheme::Flux(SWEFluxType2D::Rusanov),
-    Scheme::Split(SWEFormulation2D::EntropyStable),
-    Scheme::Split(SWEFormulation2D::WetDry),
-];
+const SCHEMES: [SWEFormulation2D; 2] = [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry];
 
 /// A mesh with flat bed B = −H0 and the solver pieces.
 struct Domain {
@@ -133,15 +119,11 @@ impl Domain {
     fn config<'a, BC: SWEBoundaryCondition2D>(
         &'a self,
         bc: &'a BC,
-        scheme: Scheme,
+        scheme: SWEFormulation2D,
     ) -> SWE2DRhsConfig<'a, BC> {
-        let config = SWE2DRhsConfig::new(&self.equation, bc)
-            .with_coriolis(false)
-            .with_bathymetry(&self.bathymetry);
-        match scheme {
-            Scheme::Flux(flux) => config.with_flux_type(flux),
-            Scheme::Split(formulation) => config.with_formulation(formulation),
-        }
+        SWE2DRhsConfig::new(&self.equation, bc)
+            .with_bathymetry(&self.bathymetry)
+            .with_formulation(scheme)
     }
 
     /// Advance `q` from t = 0 to `t_end` with SSP-RK3, calling `observe`
@@ -149,7 +131,7 @@ impl Domain {
     fn run<BC: SWEBoundaryCondition2D>(
         &self,
         bc: &BC,
-        scheme: Scheme,
+        scheme: SWEFormulation2D,
         q: &mut SWESolution2D,
         t_end: f64,
         mut observe: impl FnMut(&SWESolution2D, f64),
@@ -204,7 +186,7 @@ const MAX_REFLECTION: f64 = 0.01;
 /// Launch a right-going pulse from mid-channel (both ends open, still water
 /// outside) and return the largest |η| left in the channel, relative to the
 /// pulse, at `PULSE_EXIT_TIME` and over `[PULSE_EXIT_TIME, QUIET_T_END]`.
-fn outgoing_pulse(bc: &dyn SWEBoundaryCondition2D, scheme: Scheme) -> (f64, f64) {
+fn outgoing_pulse(bc: &dyn SWEBoundaryCondition2D, scheme: SWEFormulation2D) -> (f64, f64) {
     let ch = Domain::channel(BoundaryTag::Open, BoundaryTag::Open);
     // Exact right-going simple wave: the left-going invariant
     // u − 2 sqrt(g h) is uniform, so no left-going signal is launched.
@@ -277,7 +259,10 @@ fn eastward_wave_at_west(t: f64) -> (f64, f64) {
 /// interior of the wave amplitude relative to the prescribed one, over the
 /// last period. Reflections at either end would superpose a standing
 /// component whose envelope varies along the channel.
-fn delivered_amplitude(forcing: &dyn SWEBoundaryCondition2D, scheme: Scheme) -> (f64, f64) {
+fn delivered_amplitude(
+    forcing: &dyn SWEBoundaryCondition2D,
+    scheme: SWEFormulation2D,
+) -> (f64, f64) {
     let ch = Domain::channel(BoundaryTag::TidalForcing, BoundaryTag::Open);
     let mut q = ch.state(|_, _| (0.0, 0.0, 0.0));
 
@@ -310,7 +295,7 @@ fn delivered_amplitude(forcing: &dyn SWEBoundaryCondition2D, scheme: Scheme) -> 
     (min / WAVE_AMP, max / WAVE_AMP)
 }
 
-fn assert_amplitude(name: &str, scheme: Scheme, (min, max): (f64, f64), expected: f64) {
+fn assert_amplitude(name: &str, scheme: SWEFormulation2D, (min, max): (f64, f64), expected: f64) {
     println!("{name}, {scheme:?}: delivered amplitude in [{min:.3}, {max:.3}] × prescribed");
     assert!(
         min >= expected - 0.05 && max <= expected + 0.05,
@@ -336,7 +321,7 @@ fn elevation_only_forcing_as_incoming_wave_delivers_the_wave() {
     let forcing =
         CharacteristicOBC::new(|_, _, t| ExternalState::elevation(eastward_wave_at_west(t).0))
             .with_incoming_wave();
-    for scheme in [SCHEMES[0], SCHEMES[2], SCHEMES[4]] {
+    for scheme in SCHEMES {
         assert_amplitude(
             "η, incoming",
             scheme,
@@ -465,9 +450,9 @@ fn oblique_plane_wave_reflects_as_a_1d_characteristic_condition() {
 // ---------------------------------------------------------------------------
 
 /// One element, all faces open: the RHS consists of the volume term and the
-/// boundary flux alone, and must be the same for every Riemann solver.
+/// boundary flux alone, and must be the same whatever the flux between elements.
 #[test]
-fn boundary_flux_does_not_depend_on_the_riemann_solver() {
+fn boundary_flux_does_not_depend_on_the_formulation() {
     let domain = Domain::new(Mesh2D::uniform_rectangle_with_bc(
         0.0,
         100.0,
@@ -488,21 +473,21 @@ fn boundary_flux_does_not_depend_on_the_riemann_solver() {
         ExternalState::new(0.2 * (x / 50.0 + t).cos(), 0.1 * (y / 20.0).sin(), -0.2)
     });
 
-    let rhs = |flux| {
-        let config = domain.config(&obc, Scheme::Flux(flux));
+    let rhs = |formulation| {
+        let config = domain.config(&obc, formulation);
         compute_rhs_swe_2d(&q, &domain.mesh, &domain.ops, &domain.geom, &config, 0.7)
     };
-    let roe = rhs(SWEFluxType2D::Roe);
-    for flux in [SWEFluxType2D::HLL, SWEFluxType2D::Rusanov] {
-        let other = rhs(flux);
+    let conservative = rhs(SWEFormulation2D::EntropyConservative);
+    for formulation in SCHEMES {
+        let other = rhs(formulation);
         let diff = (0..3)
-            .flat_map(|v| roe.data[v].iter().zip(&other.data[v]))
+            .flat_map(|v| conservative.data[v].iter().zip(&other.data[v]))
             .map(|(a, b)| (a - b).abs())
             .fold(0.0, f64::max);
         assert!(
-            diff < 1e-11 * roe.max_abs(),
-            "{flux:?} differs from Roe by {diff:.3e} (|rhs| {:.3e})",
-            roe.max_abs()
+            diff < 1e-11 * conservative.max_abs(),
+            "{formulation:?} differs from EntropyConservative by {diff:.3e} (|rhs| {:.3e})",
+            conservative.max_abs()
         );
     }
 }
@@ -541,10 +526,7 @@ fn lake_at_rest_is_exact_with_open_boundaries() {
         q.set_state(k, i, SWEState2D::new(h, 0.0, 0.0));
     }
     let obc = CharacteristicOBC::new(StillWater::at(eta0));
-    for scheme in [
-        Scheme::Split(SWEFormulation2D::EntropyStable),
-        Scheme::Split(SWEFormulation2D::WetDry),
-    ] {
+    for scheme in SCHEMES {
         let config = domain.config(&obc, scheme);
         let rhs = compute_rhs_swe_2d(&q, &domain.mesh, &domain.ops, &domain.geom, &config, 0.0);
         println!("{scheme:?}: max |rhs| = {:.2e}", rhs.max_abs());
@@ -576,7 +558,7 @@ fn inverse_barometer_at_open_boundaries_keeps_the_sea_at_rest() {
     let rhs_with = |bc: &dyn SWEBoundaryCondition2D| {
         let bc = with_walls(bc);
         let config = domain
-            .config(&bc, Scheme::Split(SWEFormulation2D::EntropyStable))
+            .config(&bc, SWEFormulation2D::EntropyStable)
             .with_source_terms(&pressure);
         compute_rhs_swe_2d(&q, &domain.mesh, &domain.ops, &domain.geom, &config, 0.0).max_abs()
     };

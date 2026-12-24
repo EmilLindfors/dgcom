@@ -61,7 +61,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## Tech debt (P6) — [notes/tech-debt.md](notes/tech-debt.md)
 
-- [ ] **P6** Delete the rest of the legacy 2D path: the `Standard` formulation with its wet/dry cell-average/`linearize` workarounds and `solver/simd/` (its convergence and conservation tests move to `WetDry`), and fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
+- [ ] **P6** Fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
 
 ## GPU (P2.7) — [notes/gpu.md](notes/gpu.md)
 

@@ -800,7 +800,7 @@ mod tests {
         }
 
         fn swe(&self) -> SWEPhysics2D<Reflective2D> {
-            self.swe_with(SWEFormulation2D::Standard)
+            self.swe_with(SWEFormulation2D::default())
         }
 
         fn swe_with(&self, formulation: SWEFormulation2D) -> SWEPhysics2D<Reflective2D> {
@@ -1165,7 +1165,6 @@ mod tests {
             let config = SWE2DRhsConfig::new(&eq, &wall)
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_bathymetry(bed)
-                .with_coriolis(false)
                 .with_subcell_depth(depth)
                 .with_subcell_reconstruction(scheme);
             let r = compute_rhs_swe_2d(&q, mesh, ops, geom, &config, 0.0);
@@ -1883,12 +1882,12 @@ mod tests {
 
     /// TODO P4.1 gate (PR 3): the barotropic transport of each step (DU_avg2)
     /// is exactly the transport that moved the free surface,
-    /// `η̄ − ηⁿ = −Δt ∇·DU_avg2` at every node, for the collocated and the
-    /// entropy-stable split form (nonlinear seiche, walls), with SSP-RK3 and
+    /// `η̄ − ηⁿ = −Δt ∇·DU_avg2` at every node, for the wet/dry and the
+    /// entropy-stable form (nonlinear seiche, walls), with SSP-RK3 and
     /// SSP-RK(4,3) substeps (whose stage weights DU_avg2 takes).
     #[test]
     fn barotropic_transport_moves_the_free_surface() {
-        let cases = [SWEFormulation2D::Standard, SWEFormulation2D::EntropyStable]
+        let cases = [SWEFormulation2D::WetDry, SWEFormulation2D::EntropyStable]
             .into_iter()
             .flat_map(|f| [SspScheme::Rk3, SspScheme::Rk43].map(|s| (f, s)));
         for (formulation, scheme) in cases {
@@ -1981,7 +1980,7 @@ mod tests {
     /// scheme.
     #[test]
     fn barotropic_transport_moves_the_free_surface_on_local_time_steps() {
-        let cases = [SWEFormulation2D::Standard, SWEFormulation2D::EntropyStable]
+        let cases = [SWEFormulation2D::WetDry, SWEFormulation2D::EntropyStable]
             .into_iter()
             .flat_map(|f| [SspScheme::Rk3, SspScheme::Rk43].map(|s| (f, s)));
         for (formulation, scheme) in cases {
@@ -10763,8 +10762,6 @@ mod tests {
                 tide,
             )
             .with_bathymetry(bathymetry.clone())
-            // Balanced over the slope (`Standard` would need a
-            // `BathymetrySource2D`)
             .with_formulation(SWEFormulation2D::EntropyStable)
             .build()
         };

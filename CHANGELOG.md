@@ -415,6 +415,13 @@ All notable changes to this project should be documented in this file.
 
 ### Removed
 
+- **The collocated `Standard` formulation of the 2D equations and everything only it used (P6, `notes/tech-debt.md` "One 2D discretization", 2026-12-24), about 4,000 lines.** Case files do not change: they ran `WetDry` already.
+  - `SWEFormulation2D` is `EntropyConservative`, `EntropyStable` and `WetDry`, and **`WetDry` is the default everywhere** (`SWE2DRhsConfig::new`, `PhysicsBuilder::swe_2d`). It was `Standard` over a flat bed and `EntropyStable` over a sloping one unless wetting and drying was on, so a library user's default run changes; a fully wet element is flux differencing in both.
+  - Its fluxes between elements: `with_flux_type`, `StandardFlux2D`, `SWEFluxType2D`, `NumericalFlux2D`, `roe_flux_swe_2d`, `hll_flux_swe_2d`, `rusanov_flux_swe_2d`, `compute_flux_swe_2d`. A formulation has one flux: the entropy-stable one, or `WetDry`'s HLLC.
+  - Its bed: `BathymetrySource2D`, `SourceTerm2D::includes_bathymetry_slope`, `HydrostaticReconstruction2D`, `with_well_balanced`, `Bathymetry2D::{linearize, to_cell_average}`. `with_bathymetry` is all a bed needs.
+  - The Coriolis term inside the equation: `ShallowWater2D::{with_coriolis, with_beta_plane}` and `SWE2DRhsConfig::with_coriolis`. Use `CoriolisSource2D`. A rotation given to the equation of a `PhysicsBuilder` was ignored without a word.
+  - `solver::simd` (three kernels only `Standard` called), `MetricForm::of`, `benches/flux_bench.rs`, `benches/rhs_swe_2d_bench.rs`.
+
 - **The per-type SSP-RK3 steppers and other legacy 2D code (P6, `notes/tech-debt.md`, 2026-12-24), about 4,000 lines.** No run changes.
   - `ssp_rk3_step`, `ssp_rk3_step_timed`, `ssp_rk3_step_2d*`, `ssp_rk3_swe_step*`, `ssp_rk3_swe_2d_step*`, `run_advection_2d`, `run_swe_simulation`, `run_swe_2d_simulation`, `SWETimeConfig`, `SWE2DTimeConfig`, `SWELimiterType`, the 1D `total_*` functions: step with `SSPRK3` or `SSPRK43` (`TimeIntegrator::step`, `step_with_stage_hook`), run with `Simulation`. `compute_dt` is `MeshCFL::compute_dt`.
   - `Discharge2D`, `ConstantDischarge2D`: rivers are `RiverSources`.

@@ -8,8 +8,7 @@
 use dgcom::time::{SSPRK3, TimeIntegrator};
 use dgcom::{
     DGOperators2D, GeometricFactors2D, HorizontalViscosity2D, Mesh2D, Reflective2D, SWE2DRhsConfig,
-    SWEFluxType2D, SWESolution2D, ShallowWater2D, compute_dt_swe_2d, compute_dt_viscosity,
-    compute_rhs_swe_2d,
+    SWESolution2D, ShallowWater2D, compute_dt_swe_2d, compute_dt_viscosity, compute_rhs_swe_2d,
 };
 use std::f64::consts::PI;
 
@@ -37,10 +36,7 @@ fn test_viscosity_exponential_decay() {
     let bc = Reflective2D::new(); // periodic mesh, BC won't be hit
 
     let visc = HorizontalViscosity2D::constant(nu);
-    let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
-        .with_flux_type(SWEFluxType2D::Roe)
-        .with_viscosity(&visc);
+    let config = SWE2DRhsConfig::new(&equation, &bc).with_viscosity(&visc);
 
     // Initialize: h = 1, hu = ε·sin(x)·sin(y), hv = 0
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -113,9 +109,7 @@ fn test_smagorinsky_smoke() {
     let bc = Reflective2D::new();
 
     let visc = HorizontalViscosity2D::smagorinsky(0.15);
-    let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
-        .with_viscosity(&visc);
+    let config = SWE2DRhsConfig::new(&equation, &bc).with_viscosity(&visc);
 
     // Initialize with a dam-break-like perturbation
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -181,9 +175,7 @@ fn test_viscosity_mass_conservation() {
     let bc = Reflective2D::new();
 
     let visc = HorizontalViscosity2D::constant(1.0);
-    let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
-        .with_viscosity(&visc);
+    let config = SWE2DRhsConfig::new(&equation, &bc).with_viscosity(&visc);
 
     // Initialize with non-trivial velocity
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -254,9 +246,7 @@ fn test_viscosity_parallel_consistency() {
     let bc = Reflective2D::new();
 
     let visc = HorizontalViscosity2D::constant(0.5);
-    let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
-        .with_viscosity(&visc);
+    let config = SWE2DRhsConfig::new(&equation, &bc).with_viscosity(&visc);
 
     // Non-trivial initial condition
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -432,7 +422,6 @@ fn test_viscous_dt_bounds_the_br1_spectral_radius() {
     // Entropy-conservative fluxes: no interface dissipation, so at rest over
     // a flat bed the momentum RHS of a tiny velocity is the viscous term
     let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
         .with_formulation(SWEFormulation2D::EntropyConservative)
         .with_viscosity(&visc);
     for (nx, ny) in [(4, 4), (8, 2)] {

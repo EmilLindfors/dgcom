@@ -9,8 +9,7 @@ use dgcom::mesh::{Bathymetry2D, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::solver::{SWESolution2D, SWEState2D};
 use dgcom::source::{
-    BathymetrySource2D, CombinedSource2D, CoriolisSource2D, ManningFriction2D, SourceContext2D,
-    SourceTerm2D,
+    CombinedSource2D, CoriolisSource2D, ManningFriction2D, SourceContext2D, SourceTerm2D,
 };
 use dgcom::types::ElementIndex;
 
@@ -141,41 +140,6 @@ fn bench_manning_friction(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark bathymetry source term.
-fn bench_bathymetry_source(c: &mut Criterion) {
-    let mut group = c.benchmark_group("bathymetry_source");
-
-    for (nx, ny) in [(8, 8), (16, 16), (32, 32)] {
-        let n_elements = nx * ny;
-        let (_, ops, _, q, bathy) = setup_problem(nx, ny, 3);
-        let bathy_source = BathymetrySource2D::new(G);
-
-        // Pre-allocate source output
-        let mut results = vec![SWEState2D::zero(); q.n_elements * ops.n_nodes];
-
-        group.bench_with_input(
-            BenchmarkId::new("compute", format!("{}_elements", n_elements)),
-            &n_elements,
-            |b, _| {
-                b.iter(|| {
-                    for k in ElementIndex::iter(q.n_elements) {
-                        for i in 0..ops.n_nodes {
-                            let idx = k.as_usize() * ops.n_nodes + i;
-                            let state = q.get_state(k, i);
-                            let bathy_val = bathy.data[idx];
-                            let grad = (bathy.gradient_x[idx], bathy.gradient_y[idx]);
-                            let ctx = make_context(&state, 0.0, 0.0, bathy_val, grad);
-                            results[idx] = bathy_source.evaluate(black_box(&ctx));
-                        }
-                    }
-                });
-            },
-        );
-    }
-
-    group.finish();
-}
-
 /// Benchmark combined source terms.
 fn bench_combined_sources(c: &mut Criterion) {
     let mut group = c.benchmark_group("combined_sources");
@@ -183,7 +147,6 @@ fn bench_combined_sources(c: &mut Criterion) {
     let (mesh, ops, _, q, bathy) = setup_problem(16, 16, 3);
     let coriolis = CoriolisSource2D::f_plane(1.2e-4);
     let friction = ManningFriction2D::new(G, 0.025);
-    let bathy_source = BathymetrySource2D::new(G);
 
     // Pre-allocate source output
     let mut results = vec![SWEState2D::zero(); q.n_elements * ops.n_nodes];
@@ -218,23 +181,8 @@ fn bench_combined_sources(c: &mut Criterion) {
         });
     });
 
-    group.bench_function("bathymetry_only", |b| {
-        b.iter(|| {
-            for k in ElementIndex::iter(q.n_elements) {
-                for i in 0..ops.n_nodes {
-                    let idx = k.as_usize() * ops.n_nodes + i;
-                    let state = q.get_state(k, i);
-                    let bathy_val = bathy.data[idx];
-                    let grad = (bathy.gradient_x[idx], bathy.gradient_y[idx]);
-                    let ctx = make_context(&state, 0.0, 0.0, bathy_val, grad);
-                    results[idx] = bathy_source.evaluate(black_box(&ctx));
-                }
-            }
-        });
-    });
-
     // Combined using CombinedSource2D
-    let combined = CombinedSource2D::new(vec![&coriolis, &friction, &bathy_source]);
+    let combined = CombinedSource2D::new(vec![&coriolis, &friction]);
     group.bench_function("combined_all", |b| {
         b.iter(|| {
             for k in ElementIndex::iter(q.n_elements) {
@@ -339,7 +287,6 @@ criterion_group!(
     benches,
     bench_coriolis,
     bench_manning_friction,
-    bench_bathymetry_source,
     bench_combined_sources,
     bench_source_flow_conditions,
     bench_bathymetry_gradients

@@ -80,8 +80,7 @@ impl<'a> SWEDeviceForm2D<'a> {
 
 impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     /// This module as a device runs it, or what it has that a device does
-    /// not run: a formulation other than the split forms `EntropyStable`
-    /// and `WetDry`, a limiter beyond the wet/dry run's redundant
+    /// not run: the `EntropyConservative` formulation, a limiter beyond the wet/dry run's redundant
     /// positivity pass, horizontal viscosity, net cages, and any friction
     /// law, source term or boundary condition without a device form.
     pub fn device_form(&self) -> Result<SWEDeviceForm2D<'_>, String> {

@@ -7,10 +7,11 @@
 //! - Coriolis effects
 
 use dgcom::mesh::Bathymetry2D;
+use dgcom::source::CoriolisSource2D;
 use dgcom::time::{SSPRK3, TimeIntegrator};
 use dgcom::types::ElementIndex;
 use dgcom::{
-    DGOperators2D, GeometricFactors2D, Mesh2D, Reflective2D, SWE2DRhsConfig, SWEFluxType2D,
+    DGOperators2D, GeometricFactors2D, Mesh2D, Reflective2D, SWE2DRhsConfig, SWEFormulation2D,
     SWESolution2D, SWEState2D, ShallowWater2D, compute_dt_swe_2d, compute_rhs_swe_2d,
 };
 
@@ -24,14 +25,10 @@ const G: f64 = 10.0;
 /// continental-slope profile from 30 m to 400 m over 10 km, plus bumps, so
 /// the bed is far from linear inside the elements. The split forms
 /// (`EntropyStable`, `WetDry`) must keep η = 0, u = 0 to round-off at P1–P4
-/// with walls, serial and parallel. The collocated `Standard` form with
-/// hydrostatic reconstruction is balanced only for beds of degree ≤ p/2 and
-/// serves as the negative control. (This test used a flat bottom.)
+/// with walls, serial and parallel.
 #[test]
 fn test_lake_at_rest() {
     use dgcom::mesh::Bathymetry2D;
-    use dgcom::solver::SWEFormulation2D;
-    use dgcom::source::BathymetrySource2D;
 
     let bed = |x: f64, y: f64| {
         let slope = 0.5 * (1.0 + ((x - 5_000.0) / 1_200.0).tanh()); // 0 → 1 across the slope
@@ -39,7 +36,6 @@ fn test_lake_at_rest() {
     };
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let bathy_source = BathymetrySource2D::new(G);
 
     for order in 1..=4 {
         let mesh = Mesh2D::uniform_rectangle(0.0, 10_000.0, 0.0, 4_000.0, 10, 4);
@@ -77,7 +73,6 @@ fn test_lake_at_rest() {
 
         for formulation in [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry] {
             let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
                 .with_formulation(formulation)
                 .with_bathymetry(&bathymetry);
             let (dh, dm) = rates(&config);
@@ -88,15 +83,6 @@ fn test_lake_at_rest() {
                 "p={order}, {formulation:?}: max |dh/dt| = {dh:.2e}, max |d(hu)/dt| = {dm:.2e}"
             );
         }
-
-        // Negative control: the collocated form is not balanced on this bed
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-        let (_, dm) = rates(&config);
-        assert!(dm > 1e-4, "p={order}, Standard: max |d(hu)/dt| = {dm:.2e}");
     }
 }
 
@@ -110,7 +96,7 @@ fn test_lake_at_rest_perturbation() {
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Initialize: h = 2.0 + perturbation
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -163,7 +149,7 @@ fn test_mass_conservation_smooth() {
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Smooth Gaussian bump initial condition
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -245,7 +231,7 @@ fn test_circular_dam_break() {
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Circular dam: higher water in center
     let cx = 5.0;
@@ -313,7 +299,8 @@ fn test_coriolis_effect() {
 
     // Norwegian coast Coriolis
     let f = 1.2e-4;
-    let equation = ShallowWater2D::with_coriolis(G, f);
+    let equation = ShallowWater2D::new(G);
+    let coriolis = CoriolisSource2D::f_plane(f);
     let bc = Reflective2D::new();
 
     // Uniform flow in x-direction: should be deflected to the right (positive y)
@@ -325,11 +312,11 @@ fn test_coriolis_effect() {
     q.set_from_functions(&mesh, &ops, |_, _| h, |_, _| u, |_, _| v);
 
     // Compute RHS with Coriolis
-    let config_with = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(true);
+    let config_with = SWE2DRhsConfig::new(&equation, &bc).with_source_terms(&coriolis);
     let rhs_with = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config_with, 0.0);
 
     // Compute RHS without Coriolis
-    let config_without = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config_without = SWE2DRhsConfig::new(&equation, &bc);
     let rhs_without = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config_without, 0.0);
 
     // The difference should be the Coriolis source term
@@ -370,9 +357,9 @@ fn test_coriolis_effect() {
     );
 }
 
-/// Test different flux types give similar results for smooth solutions.
+/// The formulations give similar results for smooth solutions.
 #[test]
-fn test_flux_type_comparison() {
+fn the_formulations_agree_on_a_smooth_wave() {
     let mesh = Mesh2D::uniform_periodic(0.0, 10.0, 0.0, 10.0, 4, 4);
     let ops = DGOperators2D::new(2);
     let geom = GeometricFactors2D::compute(&mesh, &ops);
@@ -396,23 +383,21 @@ fn test_flux_type_comparison() {
         q
     };
 
-    let flux_types = [
-        SWEFluxType2D::Roe,
-        SWEFluxType2D::HLL,
-        SWEFluxType2D::Rusanov,
+    let formulations = [
+        SWEFormulation2D::EntropyConservative,
+        SWEFormulation2D::EntropyStable,
+        SWEFormulation2D::WetDry,
     ];
 
-    // Run a few steps with each flux type
+    // Run a few steps with each
     let end_time = 0.1;
     let cfl = 0.2;
     let mut final_masses = Vec::new();
     let mut final_max_h = Vec::new();
 
-    for flux_type in &flux_types {
+    for formulation in formulations {
         let mut q = create_ic();
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_flux_type(*flux_type)
-            .with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc).with_formulation(formulation);
 
         let mut time = 0.0;
         while time < end_time {
@@ -428,14 +413,14 @@ fn test_flux_type_comparison() {
         final_max_h.push(q.max_depth());
     }
 
-    // All flux types should conserve mass
+    // All conserve mass
     let initial_mass = create_ic().integrate_depth(&ops, &geom);
     for (i, &mass) in final_masses.iter().enumerate() {
         let error = ((mass - initial_mass) / initial_mass).abs();
         assert!(
             error < 1e-12,
-            "{:?} flux: mass error = {:.2e}",
-            flux_types[i],
+            "{:?}: mass error = {:.2e}",
+            formulations[i],
             error
         );
     }
@@ -448,7 +433,7 @@ fn test_flux_type_comparison() {
     });
     assert!(
         max_diff < 0.1,
-        "Different flux types should give similar results for smooth solutions: diff = {}",
+        "The formulations should give similar results for smooth solutions: diff = {}",
         max_diff
     );
 }
@@ -461,7 +446,7 @@ fn test_reflective_boundary() {
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Wave hitting wall
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -539,7 +524,6 @@ fn test_multi_day_tidal_run() {
     use dgcom::mesh::BoundaryTag;
     use dgcom::physics::PhysicsBuilder;
     use dgcom::simulation::Simulation;
-    use dgcom::solver::SWEFormulation2D;
     use dgcom::source::{CoriolisSource2D, ManningFriction2D};
 
     let (lx, ly, amplitude) = (40_000.0, 20_000.0, 0.5);

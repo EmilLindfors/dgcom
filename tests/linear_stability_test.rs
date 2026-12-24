@@ -287,14 +287,14 @@ const THETAS: usize = 8;
 /// (N = 4: 0.625, 0.583, 0.568 at 1:1, 3:1, 10:1), SSP-RK(4,3)'s is set by
 /// the squares. A diagonal flow at Froude 0.5, distorted quadrilaterals and
 /// a varying bed raise both (`print_linear_cfl_limits`): the time step's
-/// per-node metric is conservative there. `WetDry` and `Standard` agree at
+/// per-node metric is conservative there. `WetDry` and `EntropyStable` agree at
 /// rest (checked at N = 2).
 #[test]
 fn linear_cfl_limits_are_inside_the_stability_regions() {
     let cases = [(1.0, 1.0), (3.0, 1.0), (10.0, 1.0)]
         .into_iter()
         .flat_map(|size| (1..=4).map(move |order| (SWEFormulation2D::WetDry, order, size)))
-        .chain([(SWEFormulation2D::Standard, 2, (1.0, 1.0))]);
+        .chain([(SWEFormulation2D::EntropyStable, 2, (1.0, 1.0))]);
     for (formulation, order, size) in cases {
         let case = Case::new(order, formulation, size, 0.0);
         let linearised = Linearised::new(&case, 3);

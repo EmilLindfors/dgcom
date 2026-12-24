@@ -11,7 +11,7 @@ use dgcom::{
 };
 // SWE 2D imports
 use dgcom::{
-    Reflective2D, SWE2DRhsConfig, SWEFluxType2D, SWESolution2D, ShallowWater2D, compute_dt_swe_2d,
+    Reflective2D, SWE2DRhsConfig, SWESolution2D, ShallowWater2D, compute_dt_swe_2d,
     compute_rhs_swe_2d,
 };
 // SWE 1D imports
@@ -666,9 +666,7 @@ fn run_swe_2d_convergence(nx: usize, ny: usize, order: usize, t_final: f64, cfl:
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = ShallowWater2D::new(g);
     let bc = Reflective2D::new(); // Never called on periodic mesh
-    let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_flux_type(SWEFluxType2D::Roe)
-        .with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Exact solution (linearized SWE)
     let exact_h = |x: f64, y: f64, t: f64| h0 + eps * (kx * x + ky * y - omega * t).sin();
@@ -1053,7 +1051,6 @@ fn run_swe_2d_split_form_manufactured(
     let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, bed);
     let source = ManufacturedSource;
     let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
         .with_formulation(formulation)
         .with_bathymetry(&bathymetry)
         .with_source_terms(&source)
