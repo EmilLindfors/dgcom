@@ -88,7 +88,7 @@ pub fn weighted_mean(weights: &[f64], values: &[Option<f64>]) -> Option<f64> {
         .zip(values)
         .filter_map(|(&w, v)| v.map(|v| (w * v, w)))
         .fold((0.0, 0.0), |(s, t), (wv, w)| (s + wv, t + w));
-    (total > 0.0).then(|| sum / total)
+    (total > 0.0).then_some(sum / total)
 }
 
 #[cfg(test)]

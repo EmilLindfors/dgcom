@@ -224,7 +224,7 @@ impl<'a, V: Copy + Into<f64>> WaterColumn<'a, V> {
         if every_node {
             Some(value)
         } else {
-            (total > 0.0).then(|| mean / total)
+            (total > 0.0).then_some(mean / total)
         }
     }
 }

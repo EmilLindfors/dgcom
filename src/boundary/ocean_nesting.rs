@@ -668,7 +668,7 @@ impl OceanModelState {
                 let node = self.inner.nodes.get(slot as usize)?;
                 let b = bathymetry.data[flat];
                 (node.on_boundary && node.parent_depth > 0.0 && b < 0.0)
-                    .then(|| node.parent_depth / -b)
+                    .then_some(node.parent_depth / -b)
             })
             .collect();
         ratios.sort_by(f64::total_cmp);
