@@ -69,12 +69,13 @@
 //!
 //!   Subcell `a` has width `w_a` (the GLL weight) and contains node `a`.
 //!   `h`, `η`, `u`, `v` are reconstructed linearly from the node values with a
-//!   monotonized-central limiter (`η` not through a dry node below the
-//!   water beside it: its `η` is its bed, not a water level); end subcells
-//!   take their outer neighbour from the next element. `F̂` is the hydrostatic HLL flux on the
-//!   reconstructed face states `q_a,L`, `q_a,R`, and `S_a` is the Audusse et al.
-//!   (2004) second-order bed term. At the element faces `F̂` is the physical
-//!   flux `F(q)·m` of the node, which the surface term replaces by `F*`.
+//!   monotonized-central limiter (`η` neither at a dry node nor through one
+//!   below the water beside it: its `η` is its bed, not a water level); end
+//!   subcells take their outer neighbour from the next element. `F̂` is the
+//!   hydrostatic HLL flux on the reconstructed face states `q_a,L`, `q_a,R`,
+//!   and `S_a` is the Audusse et al. (2004) second-order bed term. At the
+//!   element faces `F̂` is the physical flux `F(q)·m` of the node, which
+//!   the surface term replaces by `F*`.
 //!
 //!   The subcell fluxes telescope, so the element still exchanges exactly
 //!   `∓F*` with its neighbours (mass conservation, and the Zhang–Shu argument
@@ -285,14 +286,22 @@ impl<T: Copy> From<&SWENodeState2D<T>> for SWESide2D<T> {
 /// tilted subcell pushes the water against it. So `η` is not reconstructed
 /// (zero slope) in a stencil with a dry node below one of its wet surfaces.
 ///
+/// Nor is it at a dry node, whose subcell is flat at its own bed. Beside
+/// lower water the limited slope would set its face bed to that water's very
+/// level (the bound of a face value), however high the node: a ripple then
+/// passes the face, and the water is kept at the node's height. On a rough
+/// coast with a node every 375 m the centimetres that got in stood up to
+/// 1.2 m above the highest tide (`notes/2d-numerics.md`, "Films above the
+/// tide").
+///
 /// Every face value lies between the neighbouring node values, so `h ≥ 0` at
 /// faces, and lake at rest (wet nodes at `η₀`, dry nodes with `B ≥ η₀`, so
 /// every dry node is a bank) stays balanced, also across shorelines:
 /// - at a wet node `η` is constant or has a minimum (a dry neighbour has
 ///   `η = B ≥ η₀`), so its slope is zero and `h + B = η₀` at both faces;
 /// - at a dry node the depth has a minimum, so its face depths are zero, and
-///   its face beds `B = η` lie between `η₀` and neighbouring beds `≥ η₀`, so
-///   the hydrostatic reconstruction closes the interface to a wet side;
+///   its face beds are its own bed `≥ η₀`, so the hydrostatic reconstruction
+///   closes the interface to a wet side;
 /// - each side of an interface then sees the flux `½g h_face² (0, m)`, and
 ///   these balance `S_a`: `½g(h_R² − h_L²) = −½g(h_L + h_R)(B_R − B_L)`.
 #[inline(always)]
@@ -313,14 +322,14 @@ pub fn reconstruct_subcell<T: Lane>(
         let higher = eta.greater_than(wet_surface);
         wet_surface = T::select(h.at_least(h_dry) & higher, eta, wet_surface);
     }
-    // A dry node below it
-    let mut flooding = c.h.none();
+    // Flat: a dry node, and a stencil with a dry node below that surface
+    let mut flat = c.h.less_than(h_dry);
     for (&h, &eta) in h.iter().zip(&eta) {
-        flooding = flooding | (h.less_than(h_dry) & eta.less_than(wet_surface));
+        flat = flat | (h.less_than(h_dry) & eta.less_than(wet_surface));
     }
     let inv = SlopeDistances::new(xi, subcell);
     let s_h = limited_slope(h, &inv);
-    let s_eta = T::select(flooding, zero, limited_slope(eta, &inv));
+    let s_eta = T::select(flat, zero, limited_slope(eta, &inv));
     let s_u = limited_slope([m.u, c.u, p.u], &inv);
     let s_v = limited_slope([m.v, c.v, p.v], &inv);
     #[cfg(test)]
@@ -2737,6 +2746,51 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A dry node above the water beside it takes none of it, also where that
+    /// water stands against the shore and runs at it. Its face bed was the
+    /// neighbour's level, which water sloping up to the shore passes
+    /// (`dh/dt` = 2e-4 m/s, 0.7 m an hour, at a node 1.8 m above it).
+    #[test]
+    fn a_dry_node_above_the_water_beside_it_stays_dry() {
+        let equation = ShallowWater2D::new(G);
+        let bc = Reflective2D::new();
+        let ops = DGOperators2D::new(2);
+        let mesh = Mesh2D::uniform_rectangle(0.0, 1000.0, 0.0, 500.0, 2, 1);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        // (bed, surface) at the GLL nodes along x, uniform in y
+        let nodes = [
+            (-12.0, 0.80),
+            (-9.0, 0.85),
+            (-6.8, 0.95),
+            (2.8, 2.8),
+            (7.2, 7.2),
+        ];
+        let mut bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |_, _| 0.0);
+        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+        let mut dry = Vec::new();
+        for k in ElementIndex::iter(mesh.n_elements) {
+            for i in 0..ops.n_nodes {
+                let [x, _] = mesh.reference_to_physical(k, ops.nodes_r[i], ops.nodes_s[i]);
+                let (b, eta) = nodes[(x / 250.0).round() as usize];
+                bathymetry.data[k.as_usize() * ops.n_nodes + i] = b;
+                q.set_state(k, i, SWEState2D::from_primitives(eta - b, 1.0, 0.0));
+                if eta <= b {
+                    dry.push((k, i));
+                }
+            }
+        }
+        bathymetry.compute_gradients(&ops, &geom);
+        let config = SWE2DRhsConfig::new(&equation, &bc)
+            .with_coriolis(false)
+            .with_formulation(SWEFormulation2D::WetDry)
+            .with_bathymetry(&bathymetry);
+        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
+        assert_eq!(dry.len(), 6);
+        for (k, i) in dry {
+            assert_eq!(rhs.get_var(k, i, 0), 0.0, "node {i} of {k:?}");
         }
     }
 

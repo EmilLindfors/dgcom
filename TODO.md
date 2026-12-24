@@ -64,7 +64,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## 2D numerics (P1.1, P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
 
-- [ ] **P1.2** Films on land that do not drain: on Chiloé 500–1100 nodes carry 1–50 mm of water 1–2 m above the high water through the ebb (one 22 cm on a +2.8 m bed); on the Frøya coastline bed a 0.2 m film on +0.27 m land runs at 0.8 m/s for hours; under viscosity a film node reaches the 20 m/s cap; in 3D a 1 m shore element sets the step (0.24 s). One cause or several: log the face and subcell mass fluxes at one such node first (`notes/2d-numerics.md`, `notes/case-files.md` P8.13; the original lines are folded there and in `notes/geometry-mesh.md`).
+- [ ] **P1.2** Films on land, what is left to rerun on the real beds since the fix of 2026-12-24 (water stood 1–2 m above the tide on dry nodes beside it): on the Frøya coastline bed a 0.2 m film on +0.27 m land ran at 0.8 m/s for hours, and in 3D a 1 m shore element sets the step (0.24 s). If either persists, log the face and subcell mass fluxes at the node first ([notes](notes/2d-numerics.md#films-above-the-tide-found-and-fixed-2026-12-24-p12); the original lines are folded there and in `notes/geometry-mesh.md`).
 
 ## Tech debt (P6) — [notes/tech-debt.md](notes/tech-debt.md)
 

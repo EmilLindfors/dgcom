@@ -239,12 +239,14 @@ fn stream(
 }
 
 /// The largest speed (m/s) in more than 0.5 m of water, and in the films
-/// over the dry depth, of a coast whose skerries flood and fall dry: a
+/// over the dry depth, and how far (m) a film of 5 mm or more has stood above
+/// the highest level of those deeper waters, of a coast whose skerries flood
+/// and fall dry: a
 /// closed basin of 12 × 6 km on 128 P2 elements, 15 m deep on average over a
 /// random bed (its power falls as `k^−3.2` to 1 km waves), rocked by a slope
 /// that moves the water at its ends by ±1.5 m every 3 h, for 6 h.
 /// `subcell_depth` as [`stream`]'s.
-fn drying_coast(subcell_depth: Option<f64>) -> (f64, f64) {
+fn drying_coast(subcell_depth: Option<f64>) -> (f64, f64, f64) {
     use dgcom::source::SourceContext2D;
     use std::f64::consts::TAU;
     struct Rocking;
@@ -314,6 +316,7 @@ fn drying_coast(subcell_depth: Option<f64>) -> (f64, f64) {
         .count();
     assert!(shores > 30, "test regime: {shores} elements on a shoreline");
     let (mut water, mut film) = (0.0_f64, 0.0_f64);
+    let (mut tide, mut highest_film) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
     let result = sim.run_with_callback(&mut q, 0.0, 6.0 * 3600.0, |q, _| {
         for ((h, hu), hv) in q.data[0].iter().zip(&q.data[1]).zip(&q.data[2]) {
@@ -323,11 +326,22 @@ fn drying_coast(subcell_depth: Option<f64>) -> (f64, f64) {
                 *largest = largest.max(speed);
             }
         }
+        for (h, b) in q.data[0].iter().zip(&bathymetry.data) {
+            if *h > 0.5 {
+                tide = tide.max(h + b);
+            } else if *h > 5.0 * h_dry {
+                highest_film = highest_film.max(h + b);
+            }
+        }
     });
     assert!(result.success, "{result:?}");
     assert_eq!(sim.physics().negative_depth_clips(), 0);
-    println!("subcells under {subcell_depth:?} m: {water:.2} m/s, {film:.2} in the films");
-    (water, film)
+    let above = highest_film - tide;
+    println!(
+        "subcells under {subcell_depth:?} m: {water:.2} m/s, {film:.2} in the films, \
+         which reach {above:.2} m above the tide's {tide:.2}"
+    );
+    (water, film, above)
 }
 
 /// [`stream`] on 750 m elements in the 3D model: uniform water on six
@@ -432,15 +446,21 @@ fn a_stream_over_shoals_keeps_its_speed() {
 /// Beside its dry nodes a shore element keeps the flux differencing only on
 /// lines whose nodes hold 50 times the dry depth
 /// (`SHALLOW_LINE_DEPTH_FACTOR`), and a rough coast that floods and dries
-/// keeps its speeds: 1.86 m/s at the most, 0.59 in the films (2026-12-23).
+/// keeps its speeds: 2.00 m/s at the most, 0.89 in the films (2026-12-24;
+/// 1.86 and 0.59 while the subcells tilted a dry node's bed, below).
 /// With every line that has no dry node on the flux differencing, films of
 /// millimetres beside deep water run away with it: 9.8 m/s, and the 20 m/s of
 /// the velocity cap in the films.
+///
+/// And no film stands above the tide. While the subcells tilted a dry node's
+/// bed down to the water beside it, 3 cm stood on a node at +2.83 m, 1.24 m
+/// above the highest tide (until 2026-12-24).
 #[test]
-fn a_drying_coast_keeps_its_films_slow() {
-    let (water, film) = drying_coast(None);
+fn a_drying_coast_keeps_its_films_slow_and_under_the_tide() {
+    let (water, film, above) = drying_coast(None);
     assert!(water < 2.5 && film < 2.0, "{water:.2} m/s, films {film:.2}");
-    let (water, film) = drying_coast(Some(WetDryConfig::DEFAULT_H_DRY));
+    assert!(above < 0.1, "a film {above:.2} m above the tide");
+    let (water, film, _) = drying_coast(Some(WetDryConfig::DEFAULT_H_DRY));
     assert!(
         water > 5.0 && film > 5.0,
         "test regime: the films no longer run away ({water:.2} m/s, films {film:.2})"

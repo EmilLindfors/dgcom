@@ -3814,11 +3814,16 @@ mod tests {
     }
 
     /// TODO P4.5 gate: local time steps of the 3D stages agree with global
-    /// steps at the finest one (5 s) on the beach after 2000 s, and one
-    /// level is the global step bit for bit.
+    /// steps at the finest one (5 s) on the beach after 2000 s, as closely
+    /// as global steps at the coarsest (20 s) do, and one level is the
+    /// global step bit for bit. The velocities are compared as transports
+    /// `h u`: the largest difference is in the 4 cm film at the waterline,
+    /// whose own velocity at a given moment moves with any step. Measured
+    /// (relative to the largest value; local, then 20 s): η 2.6e-3 and
+    /// 2.6e-3, `h u` 7.0e-2 and 7.0e-2, T 3.7e-4 and 3.6e-3.
     #[test]
     fn local_time_steps_of_the_3d_stages_match_global_steps() {
-        let (physics, mut local, _) = beach_3d(0.3);
+        let (physics, mut local, bathymetry) = beach_3d(0.3);
         let element_dt = beach_levels(&physics);
         run_beach_local(&physics, &mut local, &element_dt, 100, |_| {});
         let (physics, mut global, _) = beach_3d(0.3);
@@ -3827,23 +3832,31 @@ mod tests {
             let scale = max_or_nan(b.iter().map(|x| x.abs()));
             max_or_nan(a.iter().zip(b).map(|(x, y)| (x - y).abs())) / scale
         };
+        let transport = |s: &Solution3D| -> Vec<f64> {
+            let depth = |i: usize| s.eta.data[i / s.n_levels] - bathymetry.data[i / s.n_levels];
+            s.u.iter().enumerate().map(|(i, u)| depth(i) * u).collect()
+        };
         let (d_eta, d_u, d_t) = (
             difference(&local.eta.data, &global.eta.data),
-            difference(&local.u, &global.u),
+            difference(&transport(&local), &transport(&global)),
             difference(&local.temp, &global.temp),
         );
-        println!("local against global: η {d_eta:.3e}, u {d_u:.3e}, T {d_t:.3e} (relative)");
+        println!("local against global: η {d_eta:.3e}, hu {d_u:.3e}, T {d_t:.3e} (relative)");
         let (physics, mut coarse, _) = beach_3d(0.3);
         run_beach_with(SspScheme::Rk43, 20.0, &physics, &mut coarse, 100, |_| {});
         let (c_eta, c_u, c_t) = (
             difference(&coarse.eta.data, &global.eta.data),
-            difference(&coarse.u, &global.u),
+            difference(&transport(&coarse), &transport(&global)),
             difference(&coarse.temp, &global.temp),
         );
-        println!("global 20 s against 5 s: η {c_eta:.3e}, u {c_u:.3e}, T {c_t:.3e} (relative)");
+        println!("global 20 s against 5 s: η {c_eta:.3e}, hu {c_u:.3e}, T {c_t:.3e} (relative)");
         assert!(
             d_eta < 1e-2 && d_u < 1e-1 && d_t < 1e-1,
-            "η {d_eta:.3e}, u {d_u:.3e}, T {d_t:.3e}"
+            "η {d_eta:.3e}, hu {d_u:.3e}, T {d_t:.3e}"
+        );
+        assert!(
+            d_eta < 1.1 * c_eta && d_u < 1.1 * c_u && d_t < 1.1 * c_t,
+            "local steps are further off than global ones of 20 s"
         );
 
         // One level (every element at the coarse step): the global step

@@ -155,7 +155,7 @@ The transport gains everywhere; the speed over the shoals themselves hardly does
 
 #324's rule in 2D, and the default there: `SubcellReconstruction::StateOnShallowLines`. In an element with a shallow node, the GLL lines through a shallow node take the subcell finite volumes (with the state's limited slopes, as before) and every other line keeps the split form's flux differencing. Every 2D run with wetting and drying changes. The 3D model keeps its own default (`State` on every line, or `with_shallow_lines`): its layer forces are matched to those.
 
-**How deep is shallow.** One threshold decides both which elements have subcells and which of their lines: `SHALLOW_LINE_DEPTH_FACTOR` = 50 dry depths, 5 cm by default (`SWE2DRhsConfig::subcells`; `subcell_depth` overrides it). At the dry depth itself, films of millimetres sit on lines with deep water and run away. A rough coast that floods and dries (12 × 6 km closed basin, a random bed of 15 m mean depth, 40–50 % of the elements with a shore, rocked ±1.5 m every 3 h for 6 h, Manning 0.025, P2 at 750 m, dry depth 1 mm; `a_drying_coast_keeps_its_films_slow`):
+**How deep is shallow.** One threshold decides both which elements have subcells and which of their lines: `SHALLOW_LINE_DEPTH_FACTOR` = 50 dry depths, 5 cm by default (`SWE2DRhsConfig::subcells`; `subcell_depth` overrides it). At the dry depth itself, films of millimetres sit on lines with deep water and run away. A rough coast that floods and dries (12 × 6 km closed basin, a random bed of 15 m mean depth, 40–50 % of the elements with a shore, rocked ±1.5 m every 3 h for 6 h, Manning 0.025, P2 at 750 m, dry depth 1 mm; `a_drying_coast_keeps_its_films_slow_and_under_the_tide`):
 
 | lines on subcells | largest speed, > 0.5 m of water | in films |
 |---|---:|---:|
@@ -197,6 +197,33 @@ Both go to the same answer. At 2× and 3× the error comes late in the tide (RMS
 **What comes with it.** Horizontal viscosity stops at the subcell depth, so a 2D run with `ν > 0` now leaves out the elements with a node under 5 cm, where it left out those under 1 mm. That should cover the 1.2 cm film node of Kattholmen that ran at the 20 m/s cap at ν = 10 (`TODO.md` P1.2, films on land); not rerun.
 
 **What it costs.** The batched RHS on 9,216 elements of which 46 % have a shallow node (one thread, release, two runs): P2 683 → 759 and 632 → 662 ns an element, P3 1,081 → 1,223 and 1,001 → 1,131; four threads P2 212 → 231, P3 290 → 309. A batch whose lanes differ on a line evaluates that line both ways.
+
+### Films above the tide (found and fixed 2026-12-24; P1.2)
+
+The Chiloé run held 1–50 mm of water on 500–1100 nodes with beds of +1 to +4 m, 1–2 m above its highest tide, through the ebb. The rough drying coast of `tests/shoal_stream_test.rs` does the same without any data: within 6 h a node at +2.83 m held 3 cm, 1.24 m above the highest level any deep water had reached, and the water beside it had never passed +0.98 m.
+
+**The cause.** The subcells reconstructed `η` at a dry node, where `η` is the bed. Beside lower water the limited slope then takes the bound of a face value, the neighbour's level: the dry subcell's bed sloped down to exactly the water beside it, however high the node. At rest that is balanced (the sill is at the level); any ripple or onshore flow passes the sill, and the water that got in is booked at the node's own height. It ran out again at a film's pace, `h √(gh)`: hours on a 750 m element.
+
+**The fix.** A dry node's subcell is flat at its own bed (`reconstruct_subcell`), as the bed-only reconstruction had it already. A node floods once the water beside it reaches its bed. It changes every 2D run with wetting and drying, and the barotropic pass of 3D runs with the default subcells (`State`). `a_dry_node_above_the_water_beside_it_stays_dry` and the coast's gate hold it.
+
+**Measured** on 12 random coasts (steep, 15 m of relief about −15 m, and low, 5 m about −4 m; 750 m P2, rocked ±1.5 m every 3 h for 6 h), nodes that held over 5 mm more than 5 cm above the highest deep water:
+
+| | steep, six coasts | low, six coasts |
+|---|---|---|
+| before | 3, 9, 4, 8, 7, 8 | 5, 10, 4, 7, 9, 7 |
+| now | 0, 1, 0, 1, 0, 1 | 0 on all |
+
+The three that are left hold 0.36–0.45 m, the top of a surge and no film. The highest level and the largest speed of the deep water stay within 0.02 m and 0.05 m/s, but for coast 1, which goes from 1.86 to 2.00 m/s; the films there run at 0.89 m/s for 0.59. The tide does not notice: the water that crosses the middle of the basin is 7.99 → 8.04, 5.54 → 5.60 and 2.43 → 2.42 % off a 250 m mesh on three steep coasts and 24.8 → 24.5 % on a low one, and the wet area changes by 0.1 to 0.4 %.
+
+What it costs is the second order at the shoreline: Thacker P2, L1 of the depth, 5.20 → 5.37 % at 16² and 1.78 → 1.81 % at 32²; Ritter's dam break 1.524 → 1.520 %.
+
+On a uniform beach (−4 to +2 m over 1 km, a 0.3 m seiche, 4000 s, Manning 0.025) neither rule is closer to 320 elements: the depth at the shore is off by 24.5 → 24.3 % on 10 elements, 8.2 → 8.2 % on 20 and 2.5 → 2.4 % on 40, and the same at −2 to +1 m. The film at the waterline is not the same film, though: `local_time_steps_of_the_3d_stages_match_global_steps` compared its velocity between step lengths, as a share of a largest speed that had halved, and went from 0.092 to 0.212 against its bar of 0.1. Global steps of 20 s against 5 s gave the same figures, so it was the step length and not the local steps. The gate now compares transports, 0.046 → 0.070 under the same bar, and holds the local steps to what global ones at the coarse length give.
+
+**Tried and dropped:** flat also at a *wet* node whose bed is above a neighbour's water, which would keep a film that is running off from taking water back. It removes no more films, and Thacker goes to 8.7 and 2.7 %.
+
+**Not the cause.** Ponds and slow draining: two coasts (steep at 750 m, and 4 m of relief about −3 m at 375 m) filled to +1.5 m and drained to −1.5 m over 3 h, every node's level compared with its spill level to the sea over the graph of the nodes. No water stood in ponds more than 0.3 m above the sea. On the steep coast every film had run off 1.5 h later, on the other all but 63 m³ of 3,400 m³ after 3 h. A pump: with the rocking stopped after 3 h the films fall below 2 cm/s within 9 h, and the kinetic energy to a hundredth in 12 h.
+
+**Left of P1.2's films**, all from before the 2026-12-23 and -24 changes and all needing the real beds: the 0.2 m film on +0.27 m land at (13.228, −4.318) km of the Frøya coastline bed, 0.8 m/s for hours; and the 1 m shore element that sets the 3D step. The centimetre film at the speed cap at ν = 10 should be gone since viscosity stops at 5 cm (above). Rerun them before anything else is done here.
 
 ### Order N on a generated mesh (found 2026-12-24; P1.7)
 
