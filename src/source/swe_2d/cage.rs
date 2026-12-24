@@ -172,6 +172,13 @@ impl NetCage {
         self
     }
 
+    /// The same cage with `share` of its drag (0: none).
+    pub fn with_drag_share(mut self, share: f64) -> Self {
+        self.drag_per_length *= share;
+        self.normal_drag_per_length *= share;
+        self
+    }
+
     /// Circular cage of radius `radius` (m) and net depth `net_depth` (m)
     /// with netting of solidity `solidity`.
     ///

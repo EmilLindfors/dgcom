@@ -62,6 +62,8 @@
 #   dgcom run cases/froya/kattholmen_pen_3d.toml --set farm.drag_share=0.0 \
 #       --set 'boundary.0.run.file="output/kattholmen_parent_3d_open/kattholmen_parent_3d_pen.dgsnap"' \
 #       --set 'output.directory="output/kattholmen_pen_3d_open"'
+#   dgcom farm cases/froya/kattholmen_pen_3d.toml \
+#       --set 'farm.report={ open="output/kattholmen_pen_3d_open", window_m=600, spacing_m=5 }'
 #   cargo run --release --example nest_check -- cases/froya/output/kattholmen_pen_3d \
 #       cases/froya/output/kattholmen_parent_3d/kattholmen_parent_3d_pen.dgsnap   # the box against its parent
 #   cargo run --release --example pen_exchange -- cases/froya/output/kattholmen_pen_3d \

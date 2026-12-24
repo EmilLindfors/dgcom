@@ -8,6 +8,7 @@
 //! dgcom mesh  <case.toml> [--set key.path=value]...
 //! dgcom score <case.toml> [--set key.path=value]...
 //! dgcom track <case.toml> [--set key.path=value]...
+//! dgcom farm  <case.toml> [--set key.path=value]...
 //! dgcom --version
 //! ```
 //!
@@ -24,7 +25,10 @@
 //! model there too, and the parent against the gauge. `track` tracks the case's
 //! particles in the finished run's snapshots again (`CaseFile::track`), e.g.
 //! with another diffusivity (`--set particles.diffusivity_m2_s=1`), in place
-//! of the run's.
+//! of the run's. `farm` reports on the case's fish farm from the finished
+//! run's snapshots (`CaseFile::farm_report`): the current there and the drag
+//! on the farm, and against the same case run without the cages
+//! (`farm.report.open`) its wake.
 //! `--set` overrides a key of the case file, e.g. `--set numerics.cfl=0.5`.
 //! `--resume` continues a run from one of its restarts (`[restart]`): it
 //! sets `restart.from` to the file, relative to the working directory.
@@ -32,8 +36,14 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use super::{CaseDevice, CaseFile, ComputeDevice, Domain, Progress, StationSeries, TrackReport};
-use crate::analysis::{AnalysisError, DailySkill, ParentComparison, ParentSurface, SkillScore};
+use super::{
+    CaseDevice, CaseFile, ComputeDevice, Domain, FarmReport, FarmRun, Progress, StationSeries,
+    TrackReport,
+};
+use crate::analysis::{
+    AnalysisError, DailySkill, FarmWake, NEAR_M, ParentComparison, ParentSurface, RAY_M,
+    SLACK_SPEED, SkillScore, WAKE_LEVELS, heading,
+};
 
 const USAGE: &str = "\
 dgcom: the Discontinuous Galerkin Coastal Ocean Model
@@ -45,6 +55,7 @@ usage:
   dgcom mesh  <case.toml> [--set key.path=value]...   write the mesh and bed to inspect (Gmsh, VTK)
   dgcom score <case.toml> [--set key.path=value]...   score its finished run against the gauges (and its parent) again
   dgcom track <case.toml> [--set key.path=value]...   track its particles in its finished run again
+  dgcom farm  <case.toml> [--set key.path=value]...   report on its fish farm from its finished run(s): current, drag, wake
   dgcom --version                                    the build: version and git commit
 
 A case file is TOML (or JSON, by its .json extension); see
@@ -101,6 +112,7 @@ fn cli(args: Vec<String>, device: Option<&dyn CaseDevice>) -> Result<(), String>
         "run" => run(&file, device),
         "score" => score(&file),
         "track" => track(&file),
+        "farm" => farm(&file),
         other => Err(format!("unknown command {other}\n\n{USAGE}")),
     }
 }
@@ -341,6 +353,232 @@ fn print_particles(file: &CaseFile, p: &TrackReport) {
     for (name, cells) in rows {
         let cells: String = cells.iter().map(|c| format!("  {c:>width$}")).collect();
         println!("    {name:width$}{cells}");
+    }
+}
+
+fn farm(file: &CaseFile) -> Result<(), String> {
+    println!("{}", crate::provenance::describe());
+    let report = file.farm_report().map_err(|e| e.to_string())?;
+    print_farm(&report);
+    Ok(())
+}
+
+/// The farm's report; its maps and series are in `farm_wake.csv` and
+/// `farm_series.csv`.
+fn print_farm(r: &FarmReport) {
+    for line in &r.notes {
+        println!("  {line}");
+    }
+    let hours = |t: f64| t / 3600.0;
+    let [from, to] = r.window_s;
+    let m2 = crate::tides::constituent_period("M2").expect("M2 is known");
+    println!(
+        "farm over {:.2} to {:.2} h ({:.2} M2 periods), read in {:.1} s:",
+        hours(from),
+        hours(to),
+        (to - from) / m2,
+        r.wall_time_s
+    );
+    let toward = |u: [f64; 2]| format!("{:.4} m/s toward {:.0}°", u[0].hypot(u[1]), heading(u));
+    let named = |name: &str, run: &FarmRun| match name {
+        "open" => "without the cages".to_string(),
+        "control" => format!("control, {:.2} of the drag", run.drag_share),
+        _ => "with the cages".to_string(),
+    };
+    println!("  current at the farm's centre (depth mean):");
+    for (name, run) in r.runs() {
+        let c = &run.current;
+        println!(
+            "    {}: mean speed {:.3} m/s, largest {:.3}; residual {}",
+            named(name, run),
+            c.mean_speed,
+            c.max_speed,
+            toward(c.residual)
+        );
+    }
+    let axis = r.tide.axis;
+    println!(
+        "    principal axis {:.0}°/{:.0}°, standard deviation {:.3} m/s along it and {:.3} across",
+        heading(axis),
+        heading(axis.map(|a| -a)),
+        r.tide.deviation[0],
+        r.tide.deviation[1]
+    );
+    for (name, run) in r.runs().filter(|(_, run)| run.drag_share > 0.0) {
+        let c = &run.current;
+        println!(
+            "  drag on the farm, {}: mean {:.1} kN, largest {:.1} kN at {:.2} h",
+            named(name, run),
+            c.mean_drag / 1e3,
+            c.max_drag.0 / 1e3,
+            hours(c.max_drag.1)
+        );
+    }
+    let Some(open) = &r.open else {
+        if r.cages.current.layers.len() > 1 {
+            print_farm_layers(r);
+        }
+        println!("  no wake: farm.report.open names no run without the cages");
+        return;
+    };
+    for (name, run) in r.runs().filter(|(_, run)| run.wake.is_some()) {
+        let (with, without) = (&run.current.cage_speeds, &open.current.cage_speeds);
+        let ratios: Vec<String> = with
+            .iter()
+            .zip(without)
+            .map(|(a, b)| format!("{:.2}", a / b))
+            .collect();
+        println!(
+            "  mean speed at the cages' centres, {}: {:.2} of that without them ({})",
+            named(name, run),
+            with.iter().sum::<f64>() / without.iter().sum::<f64>(),
+            ratios.join(", ")
+        );
+    }
+    if r.cages.current.layers.len() > 1 {
+        print_farm_layers(r);
+    }
+    print_farm_wake(r);
+}
+
+/// A 3D run's layers at the cages' centres, and the speeds within the nets'
+/// depth and below it.
+fn print_farm_layers(r: &FarmReport) {
+    println!("  layers at the cages' centres, mean speed (m/s) by the depth of their centre:");
+    for l in (0..r.cages.current.layers.len()).rev() {
+        let cells: Vec<String> = r
+            .runs()
+            .map(|(name, run)| format!("{name} {:.3}", run.current.layers[l][1]))
+            .collect();
+        println!(
+            "    {:6.1} m   {}",
+            r.cages.current.layers[l][0],
+            cells.join("   ")
+        );
+    }
+    for (name, run) in r.runs() {
+        let [inside, below] = run.current.net_speeds;
+        let over = |speed: f64, part: usize| match &r.open {
+            Some(open) if run.wake.is_some() => {
+                format!(
+                    " ({:.2} of the open)",
+                    speed / open.current.net_speeds[part]
+                )
+            }
+            _ => String::new(),
+        };
+        println!(
+            "    {name}: {inside:.3} within the nets' depth{}, {}",
+            over(inside, 0),
+            if below.is_nan() {
+                "which reaches the bed".to_string()
+            } else {
+                format!("{below:.3} below it{}", over(below, 1))
+            }
+        );
+    }
+}
+
+/// What the cages change of the current, with the control's numbers beside
+/// them.
+fn print_farm_wake(r: &FarmReport) {
+    let wakes: Vec<(&str, &FarmWake)> = r
+        .runs()
+        .filter_map(|(name, run)| Some((name, run.wake.as_ref()?)))
+        .collect();
+    let floor = if r.control.is_some() {
+        " (the control's is the noise floor)"
+    } else {
+        ""
+    };
+
+    println!(
+        "  departure from the run without the cages: RMS |u − u_open| over the window's RMS \
+         |u_open|, within {NEAR_M:.0} m of the centre and beyond{floor}:"
+    );
+    // About ten rows, evenly over the frames
+    let times = r.cages.record.times();
+    let every = times.len().div_ceil(10).max(1);
+    for k in (0..times.len())
+        .rev()
+        .step_by(every)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        let cells: Vec<String> = wakes
+            .iter()
+            .map(|(name, w)| format!("{name} {:.3} {:.3}", w.departure[k][0], w.departure[k][1]))
+            .collect();
+        println!("    {:7.2} h   {}", times[k] / 3600.0, cells.join("   "));
+    }
+
+    println!(
+        "  wake: the deficit 1 − ⟨|u|⟩/⟨|u_open|⟩ (%) along the current through the farm's \
+         centre, when it has {SLACK_SPEED} m/s or more there{floor}:"
+    );
+    let directions: Vec<usize> = (0..2).filter(|&d| r.tide.share[d] > 0.0).collect();
+    if directions.is_empty() {
+        println!("    none: slack water throughout");
+    }
+    for &d in &directions {
+        println!(
+            "    toward {:.0}°: {:.0} % of the time; the farm reaches {:.0} m down-current",
+            r.tide.headings[d],
+            100.0 * r.tide.share[d],
+            r.tide.edge[d]
+        );
+    }
+    let columns = || {
+        directions
+            .iter()
+            .flat_map(|&d| wakes.iter().map(move |w| (d, w)))
+    };
+    let head: String = columns()
+        .map(|(d, (name, _))| format!("{:>14}", format!("{name} {:.0}°", r.tide.headings[d])))
+        .collect();
+    if !directions.is_empty() {
+        println!("    {:>8}{head}", "m");
+    }
+    for (j, distance) in RAY_M.iter().enumerate() {
+        let deficits: Vec<f64> = columns().map(|(d, (_, w))| w.along[d][j]).collect();
+        // Beyond the grid or on land
+        if deficits.iter().all(|x| x.is_nan()) {
+            continue;
+        }
+        let cells: String = deficits
+            .iter()
+            .map(|x| {
+                if x.is_nan() {
+                    format!("{:>14}", "-")
+                } else {
+                    format!("{:14.1}", 100.0 * x)
+                }
+            })
+            .collect();
+        println!("    {distance:8.0}{cells}");
+    }
+    let levels = WAKE_LEVELS.map(|l| format!("{:.0}", 100.0 * l)).join(" / ");
+    for &d in &directions {
+        for (name, w) in &wakes {
+            println!(
+                "    toward {:.0}°, {name}: mean area with a deficit over {levels} %: {} ha",
+                r.tide.headings[d],
+                w.area[d].map(|a| format!("{:.1}", a / 1e4)).join(" / ")
+            );
+        }
+    }
+
+    println!("  the residual current's change:");
+    for (name, w) in &wakes {
+        for c in &w.residual {
+            let (largest, [x, y]) = c.largest;
+            println!(
+                "    {name}, within {:.0} m: {:.4} m/s on average, largest {largest:.4} at \
+                 ({x:+.0}, {y:+.0}) m, of a residual of {:.4}",
+                c.radius, c.mean, c.open
+            );
+        }
     }
 }
 

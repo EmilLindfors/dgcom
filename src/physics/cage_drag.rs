@@ -37,8 +37,11 @@
 //!
 //! The rear net sees the local velocity, so the reduction of the current
 //! inside and behind the cage is left to the resolved flow, as in 2D.
+//!
+//! What the netting takes from the water loads the farm: [`force_on_cages`].
 
-use crate::source::{CageDrag2D, CageNode};
+use crate::operators::GeometricFactors2D;
+use crate::source::{CageDrag2D, CageNode, RHO_WATER};
 use crate::vertical::SigmaGrid;
 
 /// Fraction of σ-layer `level` that lies above the bottom of a net hanging
@@ -143,6 +146,44 @@ pub fn cage_rates(
     }
 }
 
+/// The force of the water on the cages (N, in the mesh axes), all of them
+/// together: the momentum their drag takes from the flow,
+///
+/// ```text
+///     F = ρ₀ ∫ Σ_l H_l λ_l u_l dA,
+/// ```
+///
+/// by the nodes' quadrature (`geom.mass`), with `λ_l` as [`layer_rate`], the
+/// column's `depth(node)` and each layer's `velocity(node, level)` on the
+/// σ-levels `sigma`. A 2D run is one layer ([`SigmaGrid::uniform`]`(1)`) of
+/// its depth mean: `χ = min(d, D)/D`, [`CageDrag2D::damping_rate`]'s. Columns
+/// no deeper than `h_dry` carry none.
+pub fn force_on_cages(
+    cages: &CageDrag2D,
+    geom: &GeometricFactors2D,
+    sigma: &SigmaGrid,
+    h_dry: f64,
+    depth: impl Fn(usize) -> f64,
+    velocity: impl Fn(usize, usize) -> [f64; 2],
+) -> [f64; 2] {
+    let mut force = [0.0; 2];
+    for entries in cages.nodes().chunk_by(|a, b| a.node == b.node) {
+        let node = entries[0].node;
+        let depth = depth(node);
+        if depth <= h_dry {
+            continue;
+        }
+        for (l, &ds) in sigma.d_sigma().iter().enumerate() {
+            let u = velocity(node, l);
+            let rate = layer_rate(entries, sigma, l, depth, u);
+            let weight = RHO_WATER * geom.mass[node] * ds * depth * rate;
+            force[0] += weight * u[0];
+            force[1] += weight * u[1];
+        }
+    }
+    force
+}
+
 /// The cage entries of every node of element `k` (`n_nodes` nodes), in
 /// order: call `f(i, entries)` for each node `i` that has any.
 pub fn for_each_caged_node(
@@ -165,7 +206,49 @@ pub fn for_each_caged_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::{Footprint, Mesh2D};
+    use crate::operators::DGOperators2D;
+    use crate::source::NetCage;
     use crate::vertical::{SigmaGrid, UniformStretching};
+
+    /// In a uniform current `U` the force on a cage over its footprint is
+    /// `½ ρ₀ C_d a A min(d, D) U²` along it, whatever the elements and the
+    /// levels, in 2D as in 3D; with a sheared current it is the layers', and
+    /// a dry column carries none.
+    #[test]
+    fn the_force_on_a_cage_is_its_drag_in_the_current() {
+        let mesh = Mesh2D::uniform_rectangle(0.0, 300.0, 0.0, 200.0, 7, 5);
+        let ops = DGOperators2D::new(2);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        let (radius, drag, net) = (25.0, 0.02, 12.0);
+        let center = [140.0, 90.0];
+        let cage = NetCage::new(Footprint::Circle { center, radius }, net, drag);
+        let cages = CageDrag2D::new(&mesh, &ops, &[cage]);
+        let area = std::f64::consts::PI * radius * radius;
+        let u = [0.3, -0.4];
+        for (levels, depth) in [(1, 20.0), (8, 20.0), (1, 9.0), (8, 9.0)] {
+            let sigma = SigmaGrid::uniform(levels);
+            let f = force_on_cages(&cages, &geom, &sigma, 1e-3, |_| depth, |_, _| u);
+            let size = 0.5 * RHO_WATER * drag * area * f64::min(net, depth) * 0.25;
+            // The footprint's area on the nodes is exact to the bisection's
+            // tolerance
+            for (f, u) in f.iter().zip(u) {
+                let expect = size * u / 0.5;
+                assert!(
+                    (f / expect - 1.0).abs() < 1e-3,
+                    "{levels} levels of {depth} m: {f} against {expect}"
+                );
+            }
+        }
+        // u in the upper half of 20 m alone: 10 of the net's 12 m
+        let sigma = SigmaGrid::uniform(2);
+        let upper = |_, l| if l == 1 { u } else { [0.0; 2] };
+        let f = force_on_cages(&cages, &geom, &sigma, 1e-3, |_| 20.0, upper);
+        let size = 0.5 * RHO_WATER * drag * area * 10.0 * 0.25;
+        assert!((f[0].hypot(f[1]) / size - 1.0).abs() < 1e-3, "{f:?}");
+        let f = force_on_cages(&cages, &geom, &sigma, 1e-3, |_| 1e-4, |_, _| u);
+        assert_eq!(f, [0.0; 2]);
+    }
 
     #[test]
     fn layers_above_the_net_bottom_are_inside() {

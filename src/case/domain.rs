@@ -31,7 +31,7 @@ use crate::boundary::{
     ParentSeries2D, RunChild, RunNestOptions, RunParent, SameMesh, TidalAtlas,
 };
 use crate::io::{
-    AtmosphereReader, BedRaster, CoastlineData, CoordinateProjection, GeoBoundingBox,
+    AtmosphereReader, BedRaster, CoastlineData, CoordinateProjection, FarmSite, GeoBoundingBox,
     GeoTiffBathymetry, LocalProjection, OceanModelReader, SoundingCorrection, read_farm_site_file,
     read_soundings_file, read_tide_gauge_file,
 };
@@ -679,7 +679,31 @@ impl CaseFile {
         Ok(sources)
     }
 
-    /// `[farm]`: the site's cages, their drag scaled by `drag_share`.
+    /// The site of `[farm]` and its cages laid out through `projection`, their
+    /// drag scaled by `drag_share`.
+    pub(super) fn farm_cages(
+        &self,
+        farm: &FarmSection,
+        projection: &LocalProjection,
+    ) -> Result<(FarmSite, Vec<NetCage>), CaseError> {
+        let path = self.resolve(&farm.site);
+        let site = read_farm_site_file(&path)
+            .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
+        let cages: Vec<NetCage> = site
+            .cage_layout(projection, &farm.grid())
+            .into_iter()
+            .map(|c| c.with_drag_share(farm.drag_share))
+            .collect();
+        if cages.is_empty() {
+            return Err(CaseError::Invalid(format!(
+                "{}: no cages (no `cage` lines and no frame)",
+                path.display()
+            )));
+        }
+        Ok((site, cages))
+    }
+
+    /// `[farm]`: the site's cages ([`Self::farm_cages`]), each on the mesh.
     fn cages(
         &self,
         farm: &FarmSection,
@@ -688,17 +712,9 @@ impl CaseFile {
         notes: &mut Vec<String>,
     ) -> Result<Vec<NetCage>, CaseError> {
         let path = self.resolve(&farm.site);
-        let site = read_farm_site_file(&path)
-            .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
-        let cages = site.cage_layout(projection, &farm.grid());
+        let (site, cages) = self.farm_cages(farm, projection)?;
         let circles: Vec<([f64; 2], f64)> =
             cages.iter().filter_map(|c| c.footprint.circle()).collect();
-        if circles.is_empty() {
-            return Err(CaseError::Invalid(format!(
-                "{}: no cages (no `cage` lines and no frame)",
-                path.display()
-            )));
-        }
         let locator = PointLocator2D::new(&domain.mesh);
         if let Some((c, _)) = circles.iter().find(|(c, _)| locator.locate(*c).is_none()) {
             return Err(CaseError::Invalid(format!(
@@ -720,8 +736,8 @@ impl CaseFile {
             _ => format!("C_d·a {:.4} 1/m", cages[0].drag_per_length),
         };
         notes.push(format!(
-            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {} \
-             ({drag}), centred at {lat:.5}°N {lon:.5}°E; drag share {}",
+            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {}, drag \
+             share {} ({drag}), centred at {lat:.5}°N {lon:.5}°E",
             site.number,
             site.name,
             cages.len(),
@@ -730,14 +746,7 @@ impl CaseFile {
             farm.solidity,
             farm.drag_share
         ));
-        Ok(cages
-            .into_iter()
-            .map(|c| NetCage {
-                drag_per_length: farm.drag_share * c.drag_per_length,
-                normal_drag_per_length: farm.drag_share * c.normal_drag_per_length,
-                ..c
-            })
-            .collect())
+        Ok(cages)
     }
 
     /// `[waves]`: the waves' mesh (their own or the run's), the parent's

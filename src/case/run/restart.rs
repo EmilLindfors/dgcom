@@ -27,7 +27,8 @@ use crate::io::{DriverData, RestartError};
 
 /// The keys any resume may change, each with the keys under it: when the run
 /// stops, what it writes and how often, its time stepping, its restarts, and
-/// the particles (tracked in its snapshots at the end, not by the run).
+/// what is made of its snapshots afterwards (the particles, the farm's
+/// report).
 /// The stations may not (their records continue).
 pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "run.duration_hours",
@@ -48,6 +49,7 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "three_d.barotropic_cfl",
     "three_d.barotropic_levels",
     "particles",
+    "farm.report",
     "restart",
 ];
 
@@ -232,6 +234,68 @@ pub(super) fn flatten(value: &toml::Value) -> BTreeMap<String, toml::Value> {
     let mut out = BTreeMap::new();
     walk("", value, &mut out);
     out
+}
+
+/// The case a finished run ran, from its output directory.
+pub(super) struct RunCase {
+    /// `key.path → value` ([`flatten`]), as this build resolves it, or as
+    /// written if it no longer reads in this build
+    pub keys: BTreeMap<String, toml::Value>,
+    /// Why it does not read, if so: it is compared in the keys it has, for a
+    /// key new in this build is a default it did not know
+    pub unread: Option<String>,
+    /// The build that ran it
+    pub build: String,
+}
+
+impl RunCase {
+    /// The case of the run in `dir` (its `case.resolved.toml`).
+    pub fn read(dir: &Path) -> Result<Self, CaseError> {
+        let path = dir.join("case.resolved.toml");
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            CaseError::Io(format!(
+                "{}: {e} (a case run's output directory holds the case it ran)",
+                path.display()
+            ))
+        })?;
+        let build = text.lines().next().and_then(|l| l.strip_prefix("# "));
+        let build = build.unwrap_or("an unknown build").to_string();
+        let (keys, unread) = match Case::parse(&text, false, &[]) {
+            Ok(case) => (flatten_resolved(&case), None),
+            Err(e) => {
+                let value: toml::Value = toml::from_str(&text)
+                    .map_err(|e| CaseError::Parse(format!("{}: {e}", path.display())))?;
+                let why = e.lines().next().unwrap_or_default().to_string();
+                (flatten(&value), Some(why))
+            }
+        };
+        Ok(Self {
+            keys,
+            unread,
+            build,
+        })
+    }
+
+    /// The text at `key`.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.keys.get(key)?.as_str()
+    }
+
+    /// Where `ours` differs from this run's case in the keys `considered`
+    /// ([`differences`]).
+    pub fn differences(
+        &self,
+        ours: &BTreeMap<String, toml::Value>,
+        considered: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let known = |key: &str| self.unread.is_none() || self.keys.contains_key(key);
+        differences(
+            ours,
+            &self.keys,
+            |key| considered(key) && known(key),
+            "that run's",
+        )
+    }
 }
 
 /// The driver's data of a case run's restart (see the module docs).

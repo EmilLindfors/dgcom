@@ -11,12 +11,14 @@ use crate::analysis::{
 };
 use crate::waves::{CoupledWaves2D, SeaStateFields, SeaStateFrames};
 
+mod farm;
 mod mesh;
 mod restart;
 mod score;
 mod three_d;
 mod waves;
 
+pub use farm::{FarmReport, FarmRun};
 pub use mesh::MeshReport;
 pub use score::ScoreReport;
 use std::io::{BufWriter, Write};

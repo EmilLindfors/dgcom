@@ -36,7 +36,9 @@
 //! - spectral waves coupled to the 2D run (`[waves]`), on its mesh or their
 //!   own, from a JONSWAP sea or a parent wave model's spectra;
 //! - a fish farm's net cages dragging on the flow (`[farm]`), over each
-//!   cage's footprint or, at pen scale, on a band astride its net;
+//!   cage's footprint or, at pen scale, on a band astride its net; and from
+//!   finished runs with and without them the farm's current, the drag on it
+//!   and its wake (`dgcom farm`, [`CaseFile::farm_report`]);
 //! - restarts, and runs resumed from them bit for bit (`[restart]`), the
 //!   resumed case checked against the restart's;
 //! - a run on a cut-out of the mesh (`[mesh.patch]`, [`Patch`]): around an
@@ -47,8 +49,7 @@
 //!   [`ParticlesSection`]; again without the run by `dgcom track`,
 //!   [`CaseFile::track`]).
 //!
-//! Next: the farm's analysis (TODO F.1), and retiring `froya_real_data`'s
-//! moved modes (`notes/case-files.md`).
+//! Next: retiring `froya_real_data`'s moved modes (`notes/case-files.md`).
 
 pub mod cli;
 mod domain;
@@ -67,7 +68,7 @@ pub use particles::{TrackReport, TrackedZone};
 pub use patch::DomainPatch;
 pub use run::{
     CaseDevice, DeviceCallback3D, DeviceRun, DeviceRun3D, DeviceRunReport, DeviceRunReport3D,
-    MeshReport, Progress, RunReport, ScoreReport, StateView3D, StationSeries,
+    FarmReport, FarmRun, MeshReport, Progress, RunReport, ScoreReport, StateView3D, StationSeries,
 };
 pub use schema::*;
 pub use station_gauge::StationGauge;

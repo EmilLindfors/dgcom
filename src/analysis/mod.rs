@@ -5,6 +5,8 @@
 //! - Comparing model results against observations
 //! - Validating model output against tide gauge observations
 //! - A net pen's exchange with the water around it in a 3D run ([`NetExchange`])
+//! - A fish farm's current, the drag on it and its wake against the same run
+//!   without it ([`FarmWake`])
 //!
 //! # Harmonic analysis
 //!
@@ -52,6 +54,7 @@
 mod adcp;
 mod ellipse;
 mod error;
+mod farm_wake;
 mod harmonic;
 mod metrics;
 mod net_exchange;
@@ -65,6 +68,10 @@ pub use adcp::{
 };
 pub use ellipse::{EllipseFit, TidalEllipse};
 pub use error::AnalysisError;
+pub use farm_wake::{
+    FarmCurrent, FarmFrame, FarmGrid, FarmRecord, FarmTide, FarmWake, NEAR_M, RAY_M,
+    RESIDUAL_RADII_M, ResidualChange, SLACK_SPEED, WAKE_LEVELS, heading, mean_weights,
+};
 pub use harmonic::{HarmonicAnalysis, Inference, InferenceSource, ReferenceConstant, ReferenceFit};
 pub use metrics::{
     ComparisonMetrics, ConstituentComparison, ConstituentComparisonSummary, compare_harmonics,

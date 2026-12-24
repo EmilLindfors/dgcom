@@ -14,9 +14,10 @@
 use std::fs;
 use std::path::Path;
 
-use super::{StationSeries, restart, score_gauges, write_gauge_scores};
+use super::restart::{self, RunCase};
+use super::{StationSeries, score_gauges, write_gauge_scores};
 use crate::case::station_gauge::ParentFiles;
-use crate::case::{Case, CaseError, CaseFile};
+use crate::case::{CaseError, CaseFile};
 
 /// The keys of a case that the score reads from the run's case, beside the
 /// records: the clock of the records (`run.start`), what the boundaries
@@ -112,39 +113,17 @@ impl CaseFile {
     /// Refuse to score the run in `dir` if its case differs from this one in
     /// what the score reads of it ([`READS`]); note the build that ran it.
     fn check_scored_run(&self, dir: &Path, notes: &mut Vec<String>) -> Result<(), CaseError> {
-        let path = dir.join("case.resolved.toml");
-        let text = fs::read_to_string(&path).map_err(|e| {
-            CaseError::Io(format!(
-                "{}: {e} (a case run's output directory holds the case it ran)",
-                path.display()
-            ))
-        })?;
-        if let Some(build) = text.lines().next().and_then(|l| l.strip_prefix("# ")) {
-            notes.push(format!("the run in {}: {build}", dir.display()));
+        let theirs = RunCase::read(dir)?;
+        notes.push(format!("the run in {}: {}", dir.display(), theirs.build));
+        if let Some(why) = &theirs.unread {
+            notes.push(format!(
+                "the run's case does not read in this build ({why}); its stations, boundaries \
+                 and start compared as written"
+            ));
         }
-        // As this build resolves it; a case from another build that no longer
-        // reads is compared as written, in the keys it has (a key new in this
-        // build is a default it did not know)
-        let (theirs, as_written) = match Case::parse(&text, false, &[]) {
-            Ok(case) => (restart::flatten_resolved(&case), false),
-            Err(e) => {
-                let value: toml::Value = toml::from_str(&text)
-                    .map_err(|e| CaseError::Parse(format!("{}: {e}", path.display())))?;
-                notes.push(format!(
-                    "the run's case does not read in this build ({}); its stations, \
-                     boundaries and start compared as written",
-                    e.lines().next().unwrap_or_default()
-                ));
-                (restart::flatten(&value), true)
-            }
-        };
-        let reads = |key: &str| {
-            READS.iter().any(|p| restart::covers(p, key))
-                && !is_scored_against(key)
-                && (!as_written || theirs.contains_key(key))
-        };
-        let ours = restart::flatten_resolved(&self.case);
-        let differ = restart::differences(&ours, &theirs, reads, "the run's");
+        let differ = theirs.differences(&restart::flatten_resolved(&self.case), |key| {
+            READS.iter().any(|p| restart::covers(p, key)) && !is_scored_against(key)
+        });
         if differ.is_empty() {
             return Ok(());
         }

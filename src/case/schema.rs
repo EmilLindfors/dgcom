@@ -1561,10 +1561,10 @@ impl RiversSection {
 /// cells of `cage_spacing_m` with a cage in each) and dragging on the flow
 /// through their nets (`CageDrag2D`; needs a placed mesh): on the depth mean
 /// in 2D, on the layers the nets reach in 3D. The defaults are a 160 m ring
-/// frame's (`CageGrid::RING_160M`), `examples/froya_real_data.rs site=`'s.
+/// frame's (`CageGrid::RING_160M`).
 ///
 /// `drag_share` scales the drag: 0 runs the same case without the cages,
-/// a small share (0.1) the example's control run, so a farm's effect is the
+/// a small share (0.1) a control run, so a farm's effect is the
 /// difference between runs of one case (`--set farm.drag_share=0`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1593,6 +1593,103 @@ pub struct FarmSection {
     /// (default: none, the footprint form).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net_band_m: Option<f64>,
+    /// `[farm.report]`: what `dgcom farm` compares the finished run with,
+    /// and where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<FarmReportSection>,
+}
+
+/// `[farm.report]`: the farm's report (`dgcom farm`, `CaseFile::farm_report`),
+/// from finished runs' snapshots, in seconds to minutes and without a run
+/// (TODO F.1). The run itself does not read it.
+///
+/// Of the case's run alone the report has the current at the farm (its speed,
+/// principal axis and residual), each layer's speed at the cages and the drag
+/// on the farm. With `open`, the same case run without the cages, it has what
+/// they change: the wake along the current and over the area around, the
+/// residual current, and how far the two runs have parted. Where the flow
+/// sheds eddies they part whatever the farm does; `control`, the same case
+/// with a small share of the drag, shows how much of the numbers is that.
+///
+/// ```text
+/// dgcom run  farm.toml --set farm.drag_share=0   --set output.directory=out/open
+/// dgcom run  farm.toml --set farm.drag_share=0.1 --set output.directory=out/control
+/// dgcom run  farm.toml
+/// dgcom farm farm.toml
+/// ```
+///
+/// The means are over the last whole M2 periods after `output.spinup_hours`,
+/// linear between the frames; frames 10 minutes apart (`interval_minutes`, or
+/// a region's) follow a tide and the nets' drag well, hourly ones roughly. The
+/// outputs, in the run's directory:
+/// - `farm_wake.csv`: per point of the grid each run's residual current and
+///   mean speed, and the speed's deficit in either direction of the tide
+///   (`scripts/farm_wake_map.py` draws it);
+/// - `farm_series.csv`: per frame the current at the farm's centre, the force
+///   on the farm and the runs' departure from the open one;
+/// - `farm_cages.csv`: the cages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarmReportSection {
+    /// The output directory of the run without the cages
+    /// (`farm.drag_share = 0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<PathBuf>,
+    /// The output directory of the run with a share of their drag
+    /// (`farm.drag_share = 0.1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<PathBuf>,
+    /// Read the runs' `[[output.region]]` of this name in place of their
+    /// whole state: its frames are often closer in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// The current is sampled this far east, west, north and south of the
+    /// farm's centre (m, default 1500) ...
+    #[serde(default = "default_farm_window")]
+    pub window_m: f64,
+    /// ... every so far (m, default 20).
+    #[serde(default = "default_farm_grid_spacing")]
+    pub spacing_m: f64,
+}
+
+impl Default for FarmReportSection {
+    fn default() -> Self {
+        Self {
+            open: None,
+            control: None,
+            region: None,
+            window_m: default_farm_window(),
+            spacing_m: default_farm_grid_spacing(),
+        }
+    }
+}
+
+impl FarmReportSection {
+    fn validate(&self, regions: &[OutputRegion]) -> Result<(), CaseError> {
+        let invalid = |m: String| Err(CaseError::Invalid(format!("farm.report.{m}")));
+        let (window, spacing) = (self.window_m, self.spacing_m);
+        if !(positive(spacing) && window >= spacing && window.is_finite()) {
+            return invalid(format!(
+                "spacing_m must be positive and at most window_m, not {spacing} and {window}"
+            ));
+        }
+        // The grid is held for every frame of every run
+        if window / spacing > 300.0 {
+            return invalid(format!(
+                "spacing_m: {spacing} m is more than 300 points to {window} m; take a smaller \
+                 window_m, or a wider spacing"
+            ));
+        }
+        if self.control.is_some() && self.open.is_none() {
+            return invalid("control is compared with the run without the cages: give open".into());
+        }
+        if let Some(name) = &self.region
+            && !regions.iter().any(|r| &r.name == name)
+        {
+            return invalid(format!("region: no [[output.region]] is named {name:?}"));
+        }
+        Ok(())
+    }
 }
 
 impl FarmSection {
@@ -1607,8 +1704,11 @@ impl FarmSection {
         }
     }
 
-    fn validate(&self, placed: bool) -> Result<(), CaseError> {
+    fn validate(&self, placed: bool, regions: &[OutputRegion]) -> Result<(), CaseError> {
         let invalid = |m: String| Err(CaseError::Invalid(format!("farm.{m}")));
+        if let Some(report) = &self.report {
+            report.validate(regions)?;
+        }
         if !placed {
             return invalid(
                 "site: a site file is on the Earth, which needs a placed mesh: mesh.geographic, \
@@ -2648,6 +2748,12 @@ fn default_solidity() -> f64 {
 fn default_drag_share() -> f64 {
     1.0
 }
+fn default_farm_window() -> f64 {
+    1500.0
+}
+fn default_farm_grid_spacing() -> f64 {
+    20.0
+}
 fn default_particles_per_zone() -> usize {
     200
 }
@@ -3354,7 +3460,7 @@ impl Case {
             }
         }
         if let Some(f) = &self.farm {
-            f.validate(self.placed())?;
+            f.validate(self.placed(), &o.regions)?;
         }
         if let Some(r) = &self.rivers {
             r.validate(self)?;

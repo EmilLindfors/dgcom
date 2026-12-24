@@ -43,8 +43,8 @@ impl Arguments {
     }
 
     /// Refuse the options no `get` asked for, once the parser is done; an
-    /// option that only counts with another (the farm's without `site=`) is
-    /// one of them.
+    /// option that only counts with another is one of them if its parser
+    /// reads it only then.
     pub fn refuse_unread(&self) -> Result<(), String> {
         let read = self.read.borrow();
         let mut unread: Vec<&str> = self
