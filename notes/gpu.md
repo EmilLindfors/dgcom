@@ -1346,6 +1346,18 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 - `dgcom-gpu shore`: the first mutant ("the subcells' reconstruction of the state ...") should no longer be caught. The default's subcells hold at rest on the 2926 patch now, on the CPU for 36 h. Make it a judge that they do.
 - `dgcom-gpu heights`: the mutant without the mass flux's head falls through 192 h on the CPU's gate, with rises of 1.6e-5 over a step for a bar of 1e-4. If it is not caught, compare the two runs' samples as `the_mass_fluxs_head_holds_the_routes_at_rest_over_a_cliff` does now.
 
+## A 2D run's shallow lines: not run on a device yet (P1.2, 2026-12-23)
+
+2D runs keep the flux differencing on the lines without a shallow node (`SubcellReconstruction::StateOnShallowLines`, `notes/2d-numerics.md` "Flux differencing beside dry nodes"). The kernels have had the rule since "Shallow lines on the device": `GpuSWE2D` now passes `line_depth` for any reconstruction that is `on_shallow_lines()`, with the state's slopes when it is not `bed_alone()`. Written without a device or the toolchain: **not compiled**. New in `dgcom-gpu phase0`: "films, jittered, a 2D run's shallow lines" bit for bit against the CPU, and a mutant with the subcells on every line. The CPU's side of the shallow-line gates is the SIMD batch now, no longer the scalar kernel.
+
+## A dry node's subcell flat at its bed: not run on a device yet (P1.2, 2026-12-24)
+
+`reconstruct_subcell` no longer tilts a dry node's bed (`notes/2d-numerics.md`, "Films above the tide"). `gpu/src/swe2d.rs` calls the function with the same arguments, so nothing in `gpu/` changed. To rerun: `dgcom-gpu phase0` (the drying fixtures, bit for bit without contraction) and the judges.
+
+## Every shore hop limited: not run on a device yet (P1.3, 2026-12-24)
+
+`transport_3d::shore_hop_value` limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. To rerun: `dgcom-gpu transport3d` (the fixtures against the CPU, bit for bit without contraction) and the judges.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:

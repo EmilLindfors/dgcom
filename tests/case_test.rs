@@ -2944,7 +2944,8 @@ fn a_device_run_is_handed_the_cases_physics_as_data() {
         Some(dgcom::solver::SWEFormulation2D::WetDry)
     );
     let h_dry = dgcom::solver::WetDryConfig::DEFAULT_H_DRY;
-    assert_eq!(seen.subcells, Some((h_dry, h_dry)));
+    let subcell_depth = dgcom::solver::SHALLOW_LINE_DEPTH_FACTOR * h_dry;
+    assert_eq!(seen.subcells, Some((subcell_depth, h_dry)));
     assert!(seen.wet_dry);
     assert_eq!(seen.manning_n, Some(0.025));
     assert_eq!(
@@ -2961,7 +2962,7 @@ fn a_device_run_is_handed_the_cases_physics_as_data() {
     assert_eq!(seen.span, (0.0, 3600.0));
     // Global steps; the wet/dry run's line-local depth and positivity bound
     assert_eq!(seen.levels, 0);
-    assert_eq!(seen.line_local_depth, Some(h_dry));
+    assert_eq!(seen.line_local_depth, Some(subcell_depth));
     assert_eq!(seen.positivity_h_dry, Some(h_dry));
 
     // Local time stepping: handed its levels

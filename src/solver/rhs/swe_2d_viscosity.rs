@@ -46,7 +46,7 @@ use crate::types::ElementIndex;
 use super::diffusion_2d::{
     DiffusionScratch, ScalarGradient2D, br1_diffusion_element, br1_gradient_element,
 };
-use super::swe_2d::{SWE2DRhsConfig, SWEFormulation2D, boundary_state};
+use super::swe_2d::{SWE2DRhsConfig, boundary_state};
 
 /// Per-element scratch of the viscous term (part of the RHS kernel's
 /// per-thread element workspace).
@@ -139,10 +139,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> ViscousTerm<'a, 'c, BC> {
         config: &'a SWE2DRhsConfig<'c, BC>,
     ) -> Option<Self> {
         let visc = config.viscosity?;
-        let subcell_depth = match config.formulation {
-            SWEFormulation2D::WetDry => config.subcell_depth.unwrap_or(config.h_dry),
-            _ => 0.0,
-        };
+        let subcell_depth = config.subcells().map_or(0.0, |(depth, _)| depth);
         Some(Self {
             q,
             mesh,

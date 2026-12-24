@@ -2442,18 +2442,18 @@ both, its loss per period 0.1317 % and 0.1334 %; the estuary's surface
 current 0.1819 / 0.1981 / 0.2239 m/s with both; the seamount at rest for
 36 h 2.0e-11 and 1.2e-11 m/s.
 
-**A shore route leaving the bed or surface (2026-12-17).** For a hop
+**A shore route into another level (2026-12-17; every cell's hops since
+2026-12-24).** For a hop
 carrying volume per time `Q > 0` from D to R, let `C*` be its tracer value.
 Subtract `C_D` times the water equation from the inventory equation. The
 hop's contribution to `V_D dC_D/dt` is `−Q (C* − C_D)`. With the centred
 value a cold donor cools faster as the receiver gets warmer, even when
 the inflows are all warmer than the donor. A smaller step retains this
 term. If the hop crosses levels it also changes the inventory of the
-donor's entire σ-layer, which its horizontal limiter must keep. At an end
-of the column there is no further layer on that side to reconstruct from.
+donor's entire σ-layer, which its horizontal limiter must keep.
 
-On a subcell interface **only for a hop out of an end cell into a
-different level**, `transport_3d::shore_hop_value` on both backends uses
+On a subcell interface, for a **hop into a different level**,
+`transport_3d::shore_hop_value` on both backends uses
 
 ```text
 δ = C_R − C_D                       r = Cref_R − Cref_D
@@ -2463,8 +2463,13 @@ m = minmod(δ, r)                    C* = C_D + m/2
 Here `minmod` keeps the smaller magnitude with the common sign, or zero
 for opposite signs. Without a reference set `r = 0`. Use the actual hop
 ends, including the bracket indices. The reference part stays centred
-as in the vertical scheme and the rest travels at the donor value. The
-same flux leaves D and enters R. At fixed water flux the change from
+as in the vertical scheme and the rest travels at the donor value. Until
+2026-12-24 only the hops out of a column's end cells took it. An interior
+cell runs away too where most of its water crosses to a much shallower
+column: 0.10 °C under its start's range in the stratified channel on the
+shallow lines, 0.77 °C over it on the mesh refined twice
+([measurements](../notes/geometry-mesh.md#every-hop-limited-done-2026-12-24-p13)).
+The same flux leaves D and enters R. At fixed water flux the change from
 centred contributes `−Q δ (δ − m)/2 ≤ 0` to the rate of the sum of
 `V C²/2`. It vanishes for `C = a + b Cref`, `0 ≤ b ≤ 1`, preserving both
 uniform water and the reference exchange with the pressure force. No

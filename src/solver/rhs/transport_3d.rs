@@ -79,7 +79,7 @@
 //! ([`advective_divergence_element`], which the 3D model's energy balance
 //! over sloping σ-levels needs; on the subcell interfaces of a subcell
 //! element central between two columns that are not thin, with the
-//! cross-level outflows of end cells limited by [`shore_hop_value`], and
+//! hops of its routes into another level limited by [`shore_hop_value`], and
 //! the donor's value beside a thin one), upwind in `C` on the face fluxes, and on `Ω`
 //! by one of the [`VerticalAdvection`] schemes (by default fourth-order
 //! Akima under a TVD limiter, [`VerticalAdvection::LimitedAkima`]).
@@ -870,21 +870,6 @@ fn subtract_face_lift_levels(
             }
         }
     }
-}
-
-/// Probe (P1.3): a shore route's hop into another level keeps only the part
-/// of its jump that the reference supports out of every cell
-/// ([`shore_hop_value`]), not out of the end cells alone.
-#[cfg(test)]
-pub(crate) static PROBE_EVERY_HOP_LIMITED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[inline]
-fn every_hop_limited() -> bool {
-    #[cfg(test)]
-    return PROBE_EVERY_HOP_LIMITED.load(std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(test))]
-    false
 }
 
 /// Probe (P1.3): the layers of a subcell element take their shares of the
@@ -3474,14 +3459,17 @@ fn shore_routed(transport: &ElementTransport) -> bool {
 /// positive `flux`, the reverse for negative. Both fields are column major
 /// with `nl` layers per column. An empty `reference` means no stratification.
 ///
-/// A hop out of an end cell into another level can export a tracer anomaly
-/// from the whole end layer. The layer limiter conserves that inventory,
-/// and there is no cell beyond the end to support a centred reconstruction.
-/// With donor D and receiver R, a centred outflow Q > 0 alone contributes
-/// `−Q (C_R − C_D) / 2` to the donor's inventory relative to its water.
-/// It cools a cold donor even if every inflow is warmer.
+/// A hop into another level can export a tracer anomaly from the whole
+/// layer. The layer limiter conserves that inventory, and cannot take the
+/// anomaly back. With donor D and receiver R, a centred outflow Q > 0 alone
+/// contributes `−Q (C_R − C_D) / 2` to the donor's inventory relative to its
+/// water. It cools a cold donor even if every inflow is warmer. An end cell
+/// has no cell beyond it to support a centred reconstruction either, but an
+/// interior one runs away as well where most of its water crosses to a much
+/// shallower column (0.77 °C past the start's range beside a shoal of the
+/// stratified channel, `notes/geometry-mesh.md`, "Every hop limited").
 ///
-/// On those hops retain only the part of the jump supported by the
+/// On these hops retain only the part of the jump supported by the
 /// reference at the two actual heights, as on the vertical edges:
 /// `C* = C_D + minmod(C_R − C_D, ref_R − ref_D) / 2`. The remainder is
 /// upwind. Thus a mixed tracer and any offset or weaker copy of the
@@ -3499,10 +3487,10 @@ pub fn shore_hop_value(
 ) -> f64 {
     let (p, q) = (a * nl + ta, b * nl + tb);
     let centred = 0.5 * (tracer[p] + tracer[q]);
-    let (donor, receiver, level) = if flux >= 0.0 { (p, q, ta) } else { (q, p, tb) };
-    if ta == tb || (level != 0 && level + 1 != nl && !every_hop_limited()) {
+    if ta == tb {
         return centred;
     }
+    let (donor, receiver) = if flux >= 0.0 { (p, q) } else { (q, p) };
     let own = tracer[donor];
     if reference.is_empty() {
         return own;
@@ -4758,23 +4746,26 @@ mod tests {
     }
 
     #[test]
-    fn shore_hops_centre_only_the_supported_end_layer_jump() {
-        let reference = [7.0, 8.0, 10.0, 5.0, 9.0, 11.0];
-        for level in [0, 2] {
-            let chord = reference[4] - reference[level];
+    fn shore_hops_centre_only_the_supported_jump() {
+        // Out of the bed, an interior and the surface cell of column 0
+        let reference = [7.0, 8.0, 9.5, 10.0, 5.0, 9.0, 8.5, 11.0];
+        for (level, into) in [(0, 1), (1, 2), (2, 1), (3, 1)] {
+            let chord = reference[4 + into] - reference[level];
             for fraction in [-1.0, 0.0, 0.5, 1.0, 2.0] {
-                let mut tracer = [8.0; 6];
-                tracer[4] += fraction * chord;
+                let mut tracer = [8.0; 8];
+                tracer[4 + into] += fraction * chord;
                 let hop = |flux, columns, levels| {
-                    shore_hop_value(flux, 3, columns, levels, &tracer, &reference)
+                    shore_hop_value(flux, 4, columns, levels, &tracer, &reference)
                 };
-                let expected = 8.0 + 0.5 * fraction.clamp(0.0, 1.0) * chord;
-                assert_eq!(hop(1.0, [0, 1], [level, 1]), expected);
-                assert_eq!(hop(-1.0, [1, 0], [1, level]), expected);
-                // An interior donor, or a transfer within a layer.
-                let centred = 0.5 * (8.0 + tracer[4]);
-                assert_eq!(hop(-1.0, [0, 1], [level, 1]), centred);
-                assert_eq!(hop(1.0, [0, 1], [1, 1]), centred);
+                let kept = 0.5 * fraction.clamp(0.0, 1.0) * chord;
+                assert_eq!(hop(1.0, [0, 1], [level, into]), 8.0 + kept);
+                assert_eq!(hop(-1.0, [1, 0], [into, level]), 8.0 + kept);
+                // The same water back: the other cell is the donor
+                let back = hop(-1.0, [0, 1], [level, into]);
+                assert!((back - (tracer[4 + into] - kept)).abs() < 1e-14);
+                // A transfer within a layer
+                let centred = 0.5 * (8.0 + tracer[4 + into]);
+                assert_eq!(hop(1.0, [0, 1], [into, into]), centred);
             }
         }
     }
@@ -4811,11 +4802,12 @@ mod tests {
 
     /// A shallow subcell drains past its bed into the interior of a deeper
     /// column. A centred hop takes half the receiving column's anomaly out
-    /// of the donor, driving its minimum down (or its maximum up). Compare
+    /// of the donor, driving its minimum down (or its maximum up): out of
+    /// the bed cell, and out of the interior cell above it. Compare
     /// inventories with the same flow carrying a uniform tracer, so a change
     /// of volume cannot count as a change of concentration.
     #[test]
-    fn a_routed_bed_outflow_cannot_export_the_receivers_anomaly() {
+    fn a_routed_outflow_cannot_export_the_receivers_anomaly() {
         let mut case = Case::closed();
         let (nl, n1) = (case.sigma.n_levels(), case.ops.n_1d);
         case.state.eta.data.fill(0.0);
@@ -4831,17 +4823,22 @@ mod tests {
                 t.net_vertical_flux = true;
             });
             assert!(transport.subcell_elements[0]);
-            let rate =
-                |c: &[f64]| case.tracer_rhs(&transport, c, &ExtrapolationTracerBC3D)[donor * nl];
-            let expected = rate(&uniform);
+            let rates = |c: &[f64]| {
+                let rhs = case.tracer_rhs(&transport, c, &ExtrapolationTracerBC3D);
+                [rhs[donor * nl], rhs[donor * nl + 1]]
+            };
+            assert!(nl > 2, "the second cell is an end cell");
+            let expected = rates(&uniform);
             for receiving in [7.0, 9.0] {
                 let mut tracer = uniform.clone();
                 tracer[receiver * nl..][..nl].fill(receiving);
-                let difference = rate(&tracer) - expected;
-                assert!(
-                    difference.abs() < 1e-13,
-                    "flux {flux}, receiver {receiving}, change {difference}"
-                );
+                for (level, (rate, expected)) in rates(&tracer).iter().zip(expected).enumerate() {
+                    assert!(
+                        (rate - expected).abs() < 1e-13,
+                        "flux {flux}, receiver {receiving}, level {level}: change {}",
+                        rate - expected
+                    );
+                }
             }
         }
     }

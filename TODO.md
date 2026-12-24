@@ -10,13 +10,9 @@ Direction (from the 2026-09-25 review, `notes/review-2026-09-25.md`): the salmon
 
 ## Top priority for the next dedicated session
 
-- [ ] **F.5 / P1.3 / P3.1** A shore element's lines without a shallow node keep DG, beside dry nodes too, with their stratified force and step bound (`[three_d] shallow_lines`, off by default, scalar CPU and GPU). The 12.42 h tide across a shoal goes from 84% to 8–10% off (stratified 63–67% to 14–21%, past an island 98% to 17%), rest holds round 2926 and 9092, and on the 8462 patch the shoals go from 0.53 to 0.76 of 2D's speed with the 1.5× excess gone. Three things before `slopes_3d` can go: (1) limit every cross-level hop of the shore routes as the end cells are (`shore_hop_value`): in the stratified channel T leaves its range by up to 0.77 °C with the lines (0.05 without) and by 0.03 °C with that limit, which a test switch has and which leaves rest unchanged; it changes every run with the routes, the device's too; (2) the SIMD batch, long GPU rest checks and the Frøya day; (3) a reference for the skerries: 2D on the same mesh carries a fifth of the tide past an island ([notes](notes/geometry-mesh.md#under-stratification-and-beside-dry-nodes); the whole list to the default is GitHub issue #323).
+- [ ] **F.5 / P1.3 / P3.1** A shore element's lines without a shallow node keep DG, beside dry nodes too, with their stratified force and step bound (`[three_d] shallow_lines`, off by default, CPU and GPU). The 12.42 h tide across a shoal goes from 84% to 8–10% off (stratified 63–67% to 14–21%, past an island 98% to 17%), rest holds round 2926 and 9092, and on the 8462 patch the shoals go from 0.53 to 0.76 of 2D's speed with the 1.5× excess gone. What is left before `slopes_3d` can go is on the device and the real mesh: (1) rerun `dgcom-gpu transport3d` and the judges (every shore hop into another level is limited since 2026-12-24, which took the channel's worst T excursion from 0.52 to 0.04 °C) and replay the 8462 patch; (2) the long rest checks on the device; (3) the Frøya day, with a 2D run on the same mesh as the skerries' reference (2D has the lines too since 2026-12-23). The CPU's SIMD batch runs the lines ([notes](notes/geometry-mesh.md#every-hop-limited-done-2026-12-24-p13); the whole list to the default is GitHub issue #323).
 
 The nested gauge tracks the parent closely (P3.4). The farm current still needs an independent measurement. None of the three runs compared (the day run, `3d_thin`, `p45`) used the chart datum's offset or the farm soundings (2026-12-15): their beds are the raster's, tens of metres too shallow under Kattholmen and Olausskjæret.
-
-## The 2D model at islands (P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
-
-- [ ] **P1.2** Keep the DG volume term on the lines without a dry node in 2D runs too. Today one dry node puts a whole element on subcells, and past an unresolved island the 2D model carries 0.17 of the resolved tide; with the line rule of `SubcellReconstruction::BedOnShallowLines` (#324) it carries 0.90 (error 93 % → 27 %, a probe of 2026-12-23). It beats the lines below: every 2D run among skerries has the defect, and 2D on the same mesh is the yardstick of the 3D shore work. The rule with the state's limited slopes, the SIMD batch, Thacker and the subcell convergence gates (`notes/2d-numerics.md`, "The shear at the element faces").
 
 ## Pen scale (F.5) — [notes/farm.md](notes/farm.md)
 
@@ -66,10 +62,9 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 - [ ] **P4.6** The model starts 0.2–0.25 °C colder than NorKyst at the farms (0 and 3 m, from day 0, inside the mesh): find which start-up step cools the coastal columns (initial T/S at the 1442 nodes on NorKyst's mean profile, the bed blending, the cliffs and ponds).
 
-## 2D numerics (P1.1, P1.2, P1.7) — [notes/2d-numerics.md](notes/2d-numerics.md)
+## 2D numerics (P1.1, P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
 
-- [ ] **P1.7** Nonlinear SWE convergence with bathymetry on curved and jittered meshes, `EntropyStable` and `WetDry` included, asserting N+1 in `tests/convergence_test.rs` (thresholds 1.5/2.5 today; the averaged metric loses an order pointwise on jittered meshes, `notes/geometry-mesh.md`).
-- [ ] **P1.2** Films on land that do not drain: on Chiloé 500–1100 nodes carry 1–50 mm of water 1–2 m above the high water through the ebb (one 22 cm on a +2.8 m bed); on the Frøya coastline bed a 0.2 m film on +0.27 m land runs at 0.8 m/s for hours; under viscosity a film node reaches the 20 m/s cap; in 3D a 1 m shore element sets the step (0.24 s). One cause or several: log the face and subcell mass fluxes at one such node first (`notes/2d-numerics.md`, `notes/case-files.md` P8.13; the original lines are folded there and in `notes/geometry-mesh.md`).
+- [ ] **P1.2** Films on land, what is left to rerun on the real beds since the fix of 2026-12-24 (water stood 1–2 m above the tide on dry nodes beside it): on the Frøya coastline bed a 0.2 m film on +0.27 m land ran at 0.8 m/s for hours, and in 3D a 1 m shore element sets the step (0.24 s). If either persists, log the face and subcell mass fluxes at the node first ([notes](notes/2d-numerics.md#films-above-the-tide-found-and-fixed-2026-12-24-p12); the original lines are folded there and in `notes/geometry-mesh.md`).
 
 ## Tech debt (P6) — [notes/tech-debt.md](notes/tech-debt.md)
 

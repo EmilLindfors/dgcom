@@ -57,8 +57,8 @@
 //!   pressure (Brufau et al. 2002), unless its velocity head reaches over
 //!   the bank (see [`wall_ram_pressure`]): without it a node walled in by
 //!   higher dry nodes kept its velocity forever;
-//! - replaces the volume term of every element that has a node shallower than
-//!   `h_dry` by a second-order finite-volume update on the GLL subcells
+//! - replaces the volume term at the shallow nodes of an element, line by
+//!   line, by a second-order finite-volume update on the GLL subcells
 //!   (Hennemann et al. 2021; Rueda-Ramírez et al. 2021 for the reconstruction),
 //!   per GLL line and in both directions:
 //!
@@ -69,12 +69,13 @@
 //!
 //!   Subcell `a` has width `w_a` (the GLL weight) and contains node `a`.
 //!   `h`, `η`, `u`, `v` are reconstructed linearly from the node values with a
-//!   monotonized-central limiter (`η` not through a dry node below the
-//!   water beside it: its `η` is its bed, not a water level); end subcells
-//!   take their outer neighbour from the next element. `F̂` is the hydrostatic HLL flux on the
-//!   reconstructed face states `q_a,L`, `q_a,R`, and `S_a` is the Audusse et al.
-//!   (2004) second-order bed term. At the element faces `F̂` is the physical
-//!   flux `F(q)·m` of the node, which the surface term replaces by `F*`.
+//!   monotonized-central limiter (`η` neither at a dry node nor through one
+//!   below the water beside it: its `η` is its bed, not a water level); end
+//!   subcells take their outer neighbour from the next element. `F̂` is the
+//!   hydrostatic HLL flux on the reconstructed face states `q_a,L`, `q_a,R`,
+//!   and `S_a` is the Audusse et al. (2004) second-order bed term. At the
+//!   element faces `F̂` is the physical flux `F(q)·m` of the node, which
+//!   the surface term replaces by `F*`.
 //!
 //!   The subcell fluxes telescope, so the element still exchanges exactly
 //!   `∓F*` with its neighbours (mass conservation, and the Zhang–Shu argument
@@ -85,8 +86,17 @@
 //!   made `WetDry` about 3× less accurate than `Standard` on Thacker's
 //!   paraboloid at P2).
 //!
-//!   What the subcells reconstruct is [`SubcellReconstruction`]'s: the state
-//!   as above by default, or the bed alone ([`reconstruct_subcell_bed`]:
+//!   In an element with a shallow node (under
+//!   [`SHALLOW_LINE_DEPTH_FACTOR`] times `h_dry`) only the lines through
+//!   shallow nodes are on the subcells; the others keep the flux
+//!   differencing, by default
+//!   ([`SubcellReconstruction::StateOnShallowLines`]). Both telescope to the
+//!   same end fluxes, line by line, so the element's exchange with its
+//!   neighbours is as above, and at lake at rest both leave the same metric
+//!   term, which cancels between a node's two lines whatever their kinds.
+//!
+//!   What the subcells reconstruct is [`SubcellReconstruction`]'s too: the
+//!   state as above, or the bed alone ([`reconstruct_subcell_bed`]:
 //!   first order in the departure from rest, with a mass flux that is the
 //!   adjoint of the pressure force about rest), which the barotropic pass of
 //!   a 3D model takes where the stratification's exchange with the
@@ -276,14 +286,22 @@ impl<T: Copy> From<&SWENodeState2D<T>> for SWESide2D<T> {
 /// tilted subcell pushes the water against it. So `η` is not reconstructed
 /// (zero slope) in a stencil with a dry node below one of its wet surfaces.
 ///
+/// Nor is it at a dry node, whose subcell is flat at its own bed. Beside
+/// lower water the limited slope would set its face bed to that water's very
+/// level (the bound of a face value), however high the node: a ripple then
+/// passes the face, and the water is kept at the node's height. On a rough
+/// coast with a node every 375 m the centimetres that got in stood up to
+/// 1.2 m above the highest tide (`notes/2d-numerics.md`, "Films above the
+/// tide").
+///
 /// Every face value lies between the neighbouring node values, so `h ≥ 0` at
 /// faces, and lake at rest (wet nodes at `η₀`, dry nodes with `B ≥ η₀`, so
 /// every dry node is a bank) stays balanced, also across shorelines:
 /// - at a wet node `η` is constant or has a minimum (a dry neighbour has
 ///   `η = B ≥ η₀`), so its slope is zero and `h + B = η₀` at both faces;
 /// - at a dry node the depth has a minimum, so its face depths are zero, and
-///   its face beds `B = η` lie between `η₀` and neighbouring beds `≥ η₀`, so
-///   the hydrostatic reconstruction closes the interface to a wet side;
+///   its face beds are its own bed `≥ η₀`, so the hydrostatic reconstruction
+///   closes the interface to a wet side;
 /// - each side of an interface then sees the flux `½g h_face² (0, m)`, and
 ///   these balance `S_a`: `½g(h_R² − h_L²) = −½g(h_L + h_R)(B_R − B_L)`.
 #[inline(always)]
@@ -304,14 +322,14 @@ pub fn reconstruct_subcell<T: Lane>(
         let higher = eta.greater_than(wet_surface);
         wet_surface = T::select(h.at_least(h_dry) & higher, eta, wet_surface);
     }
-    // A dry node below it
-    let mut flooding = c.h.none();
+    // Flat: a dry node, and a stencil with a dry node below that surface
+    let mut flat = c.h.less_than(h_dry);
     for (&h, &eta) in h.iter().zip(&eta) {
-        flooding = flooding | (h.less_than(h_dry) & eta.less_than(wet_surface));
+        flat = flat | (h.less_than(h_dry) & eta.less_than(wet_surface));
     }
     let inv = SlopeDistances::new(xi, subcell);
     let s_h = limited_slope(h, &inv);
-    let s_eta = T::select(flooding, zero, limited_slope(eta, &inv));
+    let s_eta = T::select(flat, zero, limited_slope(eta, &inv));
     let s_u = limited_slope([m.u, c.u, p.u], &inv);
     let s_v = limited_slope([m.v, c.v, p.v], &inv);
     #[cfg(test)]
@@ -344,9 +362,23 @@ pub fn reconstruct_subcell<T: Lane>(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubcellReconstruction {
     /// The depth, the free surface and the velocity, each with its limited
-    /// slope ([`reconstruct_subcell`]): second order on smooth flow.
-    #[default]
+    /// slope ([`reconstruct_subcell`]): second order on smooth flow. Every
+    /// line of the element is on the subcells. The barotropic pass of a 3D
+    /// model takes it by default.
     State,
+    /// [`Self::State`] on the lines with a shallow node alone: the default
+    /// of a 2D run. A line whose nodes all reach the subcell depth keeps the
+    /// flux differencing ([`crate::solver::rhs::subcells::deep_lines`]),
+    /// beside a dry node too. One dry corner of a P2 element then costs two
+    /// of its six lines their order, not all six, which had choked the tide
+    /// past every island the mesh does not resolve (`notes/2d-numerics.md`,
+    /// "Flux differencing beside dry nodes").
+    ///
+    /// The subcell depth is [`SHALLOW_LINE_DEPTH_FACTOR`] times the dry
+    /// depth unless the run sets it: flux differencing through a film of a
+    /// centimetre beside deep water drove 8 m/s through the film.
+    #[default]
+    StateOnShallowLines,
     /// The bed alone ([`reconstruct_subcell_bed`]): first order in the
     /// departure from rest, with a mass flux that is the adjoint of the
     /// pressure force about rest. In fully wet elements the flux scales
@@ -360,13 +392,34 @@ pub enum SubcellReconstruction {
     /// beside a dry node too: one shallow corner of a P2 element then costs
     /// two of its six lines their order, not all six. Use it with a subcell
     /// depth well above the dry depth (a 3D model's is twice its thin
-    /// depth): that depth is what keeps the flux differencing's nodes wet.
+    /// depth): that depth keeps the flux differencing off the films.
     /// The pairs' water is passed on as fluxes through the cuts between
     /// adjacent nodes, so a 3D model's layers move as on any subcell element
     /// ([`crate::physics::Hydrostatic3D::with_shallow_lines`], which gives
-    /// the stratification's force the adjoint of those fluxes). Available
-    /// in the scalar CPU kernel and on the GPU.
+    /// the stratification's force the adjoint of those fluxes).
     BedOnShallowLines,
+}
+
+/// The subcell depth over the dry depth of a run on the shallow lines alone
+/// ([`SubcellReconstruction::StateOnShallowLines`]) that sets none: 5 cm at
+/// the default dry depth of 1 mm. On rough drying coasts anything from 5 to
+/// 50 cm gave the same tide. Half of
+/// [`crate::solver::rhs::swe_2d::SUBCELL_CAP_DEPTH_FACTOR`], so that an
+/// element's step has the subcells' limit before a node of it gets there.
+pub const SHALLOW_LINE_DEPTH_FACTOR: f64 = 50.0;
+
+impl SubcellReconstruction {
+    /// Whether the subcells reconstruct the bed alone.
+    #[inline(always)]
+    pub fn bed_alone(self) -> bool {
+        matches!(self, Self::Bed | Self::BedOnShallowLines)
+    }
+
+    /// Whether the lines without a shallow node keep the flux differencing.
+    #[inline(always)]
+    pub fn on_shallow_lines(self) -> bool {
+        matches!(self, Self::StateOnShallowLines | Self::BedOnShallowLines)
+    }
 }
 
 /// The limited slope of the depth under the centre node's free surface,
@@ -1068,7 +1121,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             .subcells
             .is_some_and(|(depth, _)| ws.nodes.iter().any(|n| n.h < depth));
         let low_froude = subcells
-            && self.subcell_reconstruction != SubcellReconstruction::State
+            && self.subcell_reconstruction.bed_alone()
             && self
                 .subcells
                 .is_some_and(|(_, dry)| ws.nodes.iter().all(|n| n.h >= dry));
@@ -1079,10 +1132,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         }
         // The lines of a subcell element that keep the flux differencing
         let deep = match self.subcells {
-            Some((depth, _))
-                if subcells
-                    && self.subcell_reconstruction == SubcellReconstruction::BedOnShallowLines =>
-            {
+            Some((depth, _)) if subcells && self.subcell_reconstruction.on_shallow_lines() => {
                 deep_lines(n1, |i| ws.nodes[i].h, depth)
             }
             _ => 0,
@@ -1375,13 +1425,10 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             ws.faces[a] = match (left, right) {
                 (Some((l, x_l)), Some((r, x_r))) => {
                     let (nodes, at, faces) = ([l, q, r], [x_l, xi[a], x_r], (x_left, x_right));
-                    match self.subcell_reconstruction {
-                        SubcellReconstruction::State => {
-                            reconstruct_subcell(nodes, at, faces, h_dry)
-                        }
-                        SubcellReconstruction::Bed | SubcellReconstruction::BedOnShallowLines => {
-                            reconstruct_subcell_bed(nodes, at, faces)
-                        }
+                    if self.subcell_reconstruction.bed_alone() {
+                        reconstruct_subcell_bed(nodes, at, faces)
+                    } else {
+                        reconstruct_subcell(nodes, at, faces, h_dry)
                     }
                 }
                 _ => (q, q),
@@ -1410,7 +1457,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
                 let (n_a, n_b) = (&ws.nodes[ia], &ws.nodes[ib]);
                 let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
-                if self.subcell_reconstruction == SubcellReconstruction::State {
+                if !self.subcell_reconstruction.bed_alone() {
                     (f_a, f_b) =
                         probe::node_velocities((f_a, f_b), (q_a, q_b), velocities, m, g, h_min);
                 }
@@ -2189,10 +2236,20 @@ mod tests {
     /// free surface at 0.3 m: the lake at rest, and the cuts' water against
     /// the nodes' depth rates under flow.
     fn shallow_lines_on_distorted_quads(crest: f64) {
+        use crate::solver::SubcellReconstruction;
+        for scheme in [
+            SubcellReconstruction::BedOnShallowLines,
+            SubcellReconstruction::StateOnShallowLines,
+        ] {
+            shallow_lines_of(scheme, crest);
+        }
+    }
+
+    fn shallow_lines_of(scheme: crate::solver::SubcellReconstruction, crest: f64) {
         use crate::solver::rhs::subcells::deep_lines;
         use crate::solver::rhs::{
-            SubcellReconstruction, compute_rhs_swe_2d_mass_fluxes_into, face_mass_len,
-            subcell_divergence_element, subcell_mass_len,
+            compute_rhs_swe_2d_mass_fluxes_into, face_mass_len, subcell_divergence_element,
+            subcell_mass_len,
         };
         let mut mesh = Mesh2D::uniform_rectangle(0.0, L, 0.0, L, 2, 2);
         let centre = [0.56 * L, 0.42 * L];
@@ -2226,7 +2283,7 @@ mod tests {
                 .with_coriolis(false)
                 .with_bathymetry(&bed)
                 .with_subcell_depth(2.0)
-                .with_subcell_reconstruction(SubcellReconstruction::BedOnShallowLines);
+                .with_subcell_reconstruction(scheme);
             let rest = state(&mesh, &ops, &bed, 0.0);
             // Every element has lines of both kinds
             let nn = ops.n_nodes;
@@ -2692,6 +2749,51 @@ mod tests {
         }
     }
 
+    /// A dry node above the water beside it takes none of it, also where that
+    /// water stands against the shore and runs at it. Its face bed was the
+    /// neighbour's level, which water sloping up to the shore passes
+    /// (`dh/dt` = 2e-4 m/s, 0.7 m an hour, at a node 1.8 m above it).
+    #[test]
+    fn a_dry_node_above_the_water_beside_it_stays_dry() {
+        let equation = ShallowWater2D::new(G);
+        let bc = Reflective2D::new();
+        let ops = DGOperators2D::new(2);
+        let mesh = Mesh2D::uniform_rectangle(0.0, 1000.0, 0.0, 500.0, 2, 1);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        // (bed, surface) at the GLL nodes along x, uniform in y
+        let nodes = [
+            (-12.0, 0.80),
+            (-9.0, 0.85),
+            (-6.8, 0.95),
+            (2.8, 2.8),
+            (7.2, 7.2),
+        ];
+        let mut bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |_, _| 0.0);
+        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+        let mut dry = Vec::new();
+        for k in ElementIndex::iter(mesh.n_elements) {
+            for i in 0..ops.n_nodes {
+                let [x, _] = mesh.reference_to_physical(k, ops.nodes_r[i], ops.nodes_s[i]);
+                let (b, eta) = nodes[(x / 250.0).round() as usize];
+                bathymetry.data[k.as_usize() * ops.n_nodes + i] = b;
+                q.set_state(k, i, SWEState2D::from_primitives(eta - b, 1.0, 0.0));
+                if eta <= b {
+                    dry.push((k, i));
+                }
+            }
+        }
+        bathymetry.compute_gradients(&ops, &geom);
+        let config = SWE2DRhsConfig::new(&equation, &bc)
+            .with_coriolis(false)
+            .with_formulation(SWEFormulation2D::WetDry)
+            .with_bathymetry(&bathymetry);
+        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
+        assert_eq!(dry.len(), 6);
+        for (k, i) in dry {
+            assert_eq!(rhs.get_var(k, i, 0), 0.0, "node {i} of {k:?}");
+        }
+    }
+
     #[test]
     fn test_uniform_flow_flat_bottom_is_steady() {
         let equation = ShallowWater2D::new(G);
@@ -2847,10 +2949,12 @@ mod tests {
                 let q = shoreline_state(&mesh, &ops, &bathymetry, 1.0);
                 let deep = state(&mesh, &ops, &bathymetry, 1.0);
 
-                use crate::solver::rhs::SubcellReconstruction::{Bed, State};
+                use crate::solver::rhs::SubcellReconstruction::*;
                 for (formulation, q, with_bed, subcells) in [
                     (SWEFormulation2D::WetDry, &q, true, State),
                     (SWEFormulation2D::WetDry, &q, true, Bed),
+                    (SWEFormulation2D::WetDry, &q, true, StateOnShallowLines),
+                    (SWEFormulation2D::WetDry, &q, true, BedOnShallowLines),
                     (SWEFormulation2D::EntropyStable, &deep, true, State),
                     (SWEFormulation2D::EntropyConservative, &deep, false, State),
                 ] {
@@ -2858,8 +2962,11 @@ mod tests {
                         .with_coriolis(false)
                         .with_formulation(formulation)
                         .with_subcell_reconstruction(subcells);
-                    if subcells == Bed {
+                    if subcells.bed_alone() {
                         config = config.with_subcell_depth(1.0);
+                    }
+                    if subcells == StateOnShallowLines {
+                        config = config.with_subcell_depth(0.3);
                     }
                     if with_bed {
                         config = config.with_bathymetry(&bathymetry);

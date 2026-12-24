@@ -60,7 +60,7 @@
 - [x] Mass conservation with discontinuous B and slope-correlated flow: split forms `test_mass_conservation`, `WetDry` with dry regions `test_wet_dry_mass_conservation_with_dry_regions`; `Standard` covered by the P0.13 tests.
 - [x] Thacker parabolic bowl (dynamic wet/dry), planar SWASHES case: `thacker_planar_oscillation_converges_{standard,wet_dry}`. Both converge at ≈ 2nd order. Also the Ritter dry dam break, for both formulations.
 - [x] Outgoing-pulse reflection < 1 %; delivered tidal amplitude: `tests/open_boundary_flather_test.rs` for all three fluxes and both split forms, plus oblique incidence and elevation-only forcing (P1.4).
-- [ ] Nonlinear SWE convergence with bathymetry on curved meshes. Assert N+1: current thresholds 1.5/2.5 are below it (`tests/convergence_test.rs`).
+- [x] Nonlinear SWE convergence with bathymetry on curved meshes, asserting N+1 (2026-12-24): `test_convergence_swe_2d_split_forms` and `_split_form_distorted_mesh`, P1 to P3, depth and momentum, both split forms, N + 0.75 or better. On jittered meshes the order is N: "Order N on a generated mesh" below.
 - [x] Fix vacuous tests (2026-09-28):
   - `test_geostrophic_balance` passed with Coriolis removed: it put a linear η on a periodic mesh, whose 0.1 m seam swamped the 1e-3 Coriolis term. Now a periodic geostrophic jet (an exact nonlinear steady state): residual 3e-6 against the Coriolis term 6e-3, converging at 2.9 (P3); 6 h drift 1.1e-4 of the jet speed. Both checks have a no-Coriolis negative control (residual = the Coriolis term, drift 5e-2).
   - `tests/swe_2d_test.rs::test_lake_at_rest` used a flat bottom: now the steep-bed gate above.
@@ -149,7 +149,106 @@ The transport gains everywhere; the speed over the shoals themselves hardly does
 
   On #324's lines the subcells' flux no longer matters, so it was taken out again. #322's rule for elements with a dry node was set against 2D on the same mesh, which is itself 93 % off at the island (next).
 
-**The 2D model past an island (open, `TODO.md` P1.2).** In the same channel the plain 2D model carries 0.17 of the resolved tide past the island: one dry node puts all six GLL lines of a P2 element on subcells. With #324's rule in 2D (only the lines with a dry node, `SubcellReconstruction::BedOnShallowLines` at the default subcell depth) it carries 0.90, its error 93 % → 27 %. In the sea of islands over 12.42 h the RMS transport goes from 0.068 to 0.094 m/s, 0.102 with HLLC at the faces, for 0.103 at half the mesh size.
+**The 2D model past an island.** In the same channel the plain 2D model carried 0.17 of the resolved tide past the island: one dry node put all six GLL lines of a P2 element on subcells. Done the same day, next section.
+
+### Flux differencing beside dry nodes (done 2026-12-23; P1.2)
+
+#324's rule in 2D, and the default there: `SubcellReconstruction::StateOnShallowLines`. In an element with a shallow node, the GLL lines through a shallow node take the subcell finite volumes (with the state's limited slopes, as before) and every other line keeps the split form's flux differencing. Every 2D run with wetting and drying changes. The 3D model keeps its own default (`State` on every line, or `with_shallow_lines`): its layer forces are matched to those.
+
+**How deep is shallow.** One threshold decides both which elements have subcells and which of their lines: `SHALLOW_LINE_DEPTH_FACTOR` = 50 dry depths, 5 cm by default (`SWE2DRhsConfig::subcells`; `subcell_depth` overrides it). At the dry depth itself, films of millimetres sit on lines with deep water and run away. A rough coast that floods and dries (12 × 6 km closed basin, a random bed of 15 m mean depth, 40–50 % of the elements with a shore, rocked ±1.5 m every 3 h for 6 h, Manning 0.025, P2 at 750 m, dry depth 1 mm; `a_drying_coast_keeps_its_films_slow_and_under_the_tide`):
+
+| lines on subcells | largest speed, > 0.5 m of water | in films |
+|---|---:|---:|
+| all (before) | 1.83 m/s | – |
+| with a node under 5 cm (now) | 1.86 | 0.59 |
+| with a node under 1 mm | 9.8 | 20 (the cap) |
+
+5, 10 and 50 cm give the same speeds over six coasts. Per coast, before → now: 1.83 → 1.86, 1.75 → 2.16, 1.17 → 1.99, 2.64 → 2.95, 0.93 → 0.90, 3.62 → 3.46: no spikes, but on three of the six the largest speed rises. On a seventh, 1.60 → 1.53 at 750 m where 188 m elements give 2.0–2.5. No negative depth and no clip anywhere, mass to 1e-14. The factor is half `SUBCELL_CAP_DEPTH_FACTOR`, so the step already allows for subcells before a node gets there; elements with both kinds of line are stable at the tabulated subcell limits (P1–P4, squares to 10:1, `lines_of_both_kinds_are_stable_at_the_subcell_limit`).
+
+**What it gains.**
+
+| | subcells on every line | on the shallow lines |
+|---|---:|---:|
+| channel past a 1 m island, 1 h tide, error against the mesh refined 3× | 45 % | **2.1 %** |
+| ... 12.42 h tide, against 8× | 92 % | **33 %** |
+| sea of islands with friction, 750 m, transport / speed over the islands, m/s (resolved 0.123 / 0.170) | 0.096 / 0.091 | **0.112 / 0.136** |
+| ... 375 m | 0.114 / 0.136 | **0.123 / 0.173** |
+| ... 750 m, tops under the surface | 0.120 / 0.149 | the same |
+| transport of a rough coast, error against 188 m elements: 750 m | 26–28 % | **14–17 %** |
+| ... 375 m | 16–19 % | **5–9 %** |
+| Thacker P2, L1 of the depth, 16² / 32² | 5.7 / 1.7 % | 5.2 / 1.8 % |
+
+At 750 m the sea of islands does as well as 375 m elements did before, and at 375 m it is resolved. (The rough coast's two figures are against the 188 m run of either scheme, which differ by 3.5 %; dry depth 1 cm.)
+
+**Where it does not gain.** The channel's 12.42 h tide has no friction, and refined 2× and 3× the lines are further off than the whole elements were. Error against 8× (the lines' run):
+
+| refined | every line | shallow lines |
+|---|---:|---:|
+| 1× | 92 % | 33 % |
+| 2× | 23 % | 27 % |
+| 3× | 12 % | 27 % |
+| 4× | 6.0 % | 6.3 % |
+| 6× | 4.8 % | 6.1 % |
+
+Both go to the same answer. At 2× and 3× the error comes late in the tide (RMS transport 1.01 and 1.08 of the answer's, 0.80 and 0.90 before); over the first half the two are alike (7.7 and 5.7 % at 3×). With friction (the sea of islands, the rough coasts) nothing like it shows, but no real coast has been run: the first scored 2D run of Frøya says whether it matters.
+
+**In the code.** The SIMD batch evaluates both kinds of line and selects per lane, bit for bit the scalar kernel (`test_batched_kernels_are_bit_for_bit`), so #324's 3D switch no longer drops to the scalar kernel. Rest with a dry vertex on distorted quads, P1–P4: `shallow_lines_balance_beside_a_dry_vertex`. The GPU's kernels took the rule already (`subcell_terms`' `line_depth`); its wiring and gates are edited and not compiled (`notes/gpu.md`).
+
+**What comes with it.** Horizontal viscosity stops at the subcell depth, so a 2D run with `ν > 0` now leaves out the elements with a node under 5 cm, where it left out those under 1 mm. That should cover the 1.2 cm film node of Kattholmen that ran at the 20 m/s cap at ν = 10 (`TODO.md` P1.2, films on land); not rerun.
+
+**What it costs.** The batched RHS on 9,216 elements of which 46 % have a shallow node (one thread, release, two runs): P2 683 → 759 and 632 → 662 ns an element, P3 1,081 → 1,223 and 1,001 → 1,131; four threads P2 212 → 231, P3 290 → 309. A batch whose lanes differ on a line evaluates that line both ways.
+
+### Films above the tide (found and fixed 2026-12-24; P1.2)
+
+The Chiloé run held 1–50 mm of water on 500–1100 nodes with beds of +1 to +4 m, 1–2 m above its highest tide, through the ebb. The rough drying coast of `tests/shoal_stream_test.rs` does the same without any data: within 6 h a node at +2.83 m held 3 cm, 1.24 m above the highest level any deep water had reached, and the water beside it had never passed +0.98 m.
+
+**The cause.** The subcells reconstructed `η` at a dry node, where `η` is the bed. Beside lower water the limited slope then takes the bound of a face value, the neighbour's level: the dry subcell's bed sloped down to exactly the water beside it, however high the node. At rest that is balanced (the sill is at the level); any ripple or onshore flow passes the sill, and the water that got in is booked at the node's own height. It ran out again at a film's pace, `h √(gh)`: hours on a 750 m element.
+
+**The fix.** A dry node's subcell is flat at its own bed (`reconstruct_subcell`), as the bed-only reconstruction had it already. A node floods once the water beside it reaches its bed. It changes every 2D run with wetting and drying, and the barotropic pass of 3D runs with the default subcells (`State`). `a_dry_node_above_the_water_beside_it_stays_dry` and the coast's gate hold it.
+
+**Measured** on 12 random coasts (steep, 15 m of relief about −15 m, and low, 5 m about −4 m; 750 m P2, rocked ±1.5 m every 3 h for 6 h), nodes that held over 5 mm more than 5 cm above the highest deep water:
+
+| | steep, six coasts | low, six coasts |
+|---|---|---|
+| before | 3, 9, 4, 8, 7, 8 | 5, 10, 4, 7, 9, 7 |
+| now | 0, 1, 0, 1, 0, 1 | 0 on all |
+
+The three that are left hold 0.36–0.45 m, the top of a surge and no film. The highest level and the largest speed of the deep water stay within 0.02 m and 0.05 m/s, but for coast 1, which goes from 1.86 to 2.00 m/s; the films there run at 0.89 m/s for 0.59. The tide does not notice: the water that crosses the middle of the basin is 7.99 → 8.04, 5.54 → 5.60 and 2.43 → 2.42 % off a 250 m mesh on three steep coasts and 24.8 → 24.5 % on a low one, and the wet area changes by 0.1 to 0.4 %.
+
+What it costs is the second order at the shoreline: Thacker P2, L1 of the depth, 5.20 → 5.37 % at 16² and 1.78 → 1.81 % at 32²; Ritter's dam break 1.524 → 1.520 %.
+
+On a uniform beach (−4 to +2 m over 1 km, a 0.3 m seiche, 4000 s, Manning 0.025) neither rule is closer to 320 elements: the depth at the shore is off by 24.5 → 24.3 % on 10 elements, 8.2 → 8.2 % on 20 and 2.5 → 2.4 % on 40, and the same at −2 to +1 m. The film at the waterline is not the same film, though: `local_time_steps_of_the_3d_stages_match_global_steps` compared its velocity between step lengths, as a share of a largest speed that had halved, and went from 0.092 to 0.212 against its bar of 0.1. Global steps of 20 s against 5 s gave the same figures, so it was the step length and not the local steps. The gate now compares transports, 0.046 → 0.070 under the same bar, and holds the local steps to what global ones at the coarse length give.
+
+**Tried and dropped:** flat also at a *wet* node whose bed is above a neighbour's water, which would keep a film that is running off from taking water back. It removes no more films, and Thacker goes to 8.7 and 2.7 %.
+
+**Not the cause.** Ponds and slow draining: two coasts (steep at 750 m, and 4 m of relief about −3 m at 375 m) filled to +1.5 m and drained to −1.5 m over 3 h, every node's level compared with its spill level to the sea over the graph of the nodes. No water stood in ponds more than 0.3 m above the sea. On the steep coast every film had run off 1.5 h later, on the other all but 63 m³ of 3,400 m³ after 3 h. A pump: with the rocking stopped after 3 h the films fall below 2 cm/s within 9 h, and the kinetic energy to a hundredth in 12 h.
+
+**Left of P1.2's films**, all from before the 2026-12-23 and -24 changes and all needing the real beds: the 0.2 m film on +0.27 m land at (13.228, −4.318) km of the Frøya coastline bed, 0.8 m/s for hours; and the 1 m shore element that sets the 3D step. The centimetre film at the speed cap at ν = 10 should be gone since viscosity stops at 5 cm (above). Rerun them before anything else is done here.
+
+### Order N on a generated mesh (found 2026-12-24; P1.7)
+
+The convergence gates distorted their meshes by a smooth field, whose elements become parallelograms under refinement. A Gmsh mesh is a new mesh at every resolution, as distorted at each. With every vertex moved at random by up to 0.15 of an element's side, afresh on each mesh, the 2D solution converges at order N, not N + 1 (`test_convergence_on_jittered_elements`; L2 errors, orders 4 → 8 → 16 → 32 elements a side):
+
+| | squares | smooth distortion | jittered |
+|---|---|---|---|
+| advection P1 | 1.36, 1.62, 1.83 | 1.27, 1.55, 1.78 | 1.17, 1.20, **1.08** |
+| advection P2 | 2.54, 2.94, 3.06 | 2.31, 2.87, 3.00 | 2.35, 2.28, **2.07** |
+| `EntropyStable` P2, depth | 2.74, 3.06, 2.99 | 2.65, 2.95, 2.95 | 2.77, 2.94, **2.75** |
+| ... momentum | 3.73, 3.48, 3.25 | 3.35, 3.24, 2.53 | 3.45, 2.96, **2.32** |
+| `WetDry` P2, depth | 2.71, 2.96, – | 2.66, 2.86, 2.99 | 2.79, 2.85, **2.71** |
+| ... momentum | 3.53, 3.65, – | 3.22, 3.41, 3.10 | 3.30, 3.03, **2.50** |
+
+**The cause is the GLL quadrature.** The advection is the plain conservative form, with each node's own metric, so it is not the split forms' averaged metric. On a general quadrilateral `J∇r` is linear along a line: the volume integrand `J∇r · F ∂φ` has degree 2N along its derivative and the mass `J u φ` 2N + 1, and N + 1 GLL points are exact to 2N − 1. On a parallelogram the volume term is exact along its derivative, and on a smooth distortion the metric's slope is O(Δx) smaller. A prototype (nodal advection in numpy, the same jitter, 4 to 64 elements a side) confirms it, orders from 16 → 32 and 32 → 64:
+
+| | P1 | P2 |
+|---|---|---|
+| GLL collocation (ours) | 1.12, 1.01 | 1.90, 1.86 |
+| volume and faces exact, GLL-lumped mass | 1.48, 1.13 | 2.20, 1.73 |
+| volume, faces and mass exact | 2.00, 2.00 | 2.95, 2.99 |
+
+So the volume term alone is not enough; the lumped mass loses the order as well.
+
+**What it means for the runs.** On P2 with 16 elements to a wavelength the exact scheme's error is a fifth of ours in the advection prototype. The split forms' depth error on the jittered mesh is only 1.2–1.5 times the squares' at 16 and 32 elements, their momentum error 1.8–3.5 times. At 8 elements to a wavelength the jittered and the square meshes are closer still (depth 1.16 times), and a coast's features are resolved with fewer. No coast run has been checked for it. A claim of third order at P2 on a Gmsh mesh would be wrong: a study that generates a new mesh at each resolution should expect N, one that splits a mesh's elements N + 1, since a split quadrilateral's parts approach parallelograms. Parked below.
 
 ### Mixed polynomial order (#231): the measurement says no (2026-11-12)
 
@@ -215,7 +314,9 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.1** Specialise hot paths through the kernel split: a `const N` kernel for fixed-size products; skip `reference_to_physical` + `SourceContext2D` for sources that need neither (P2.2).
 - **P1.2** `EntropyStable`'s Lax–Friedrichs dissipation (`flux::entropy_stable_dissipation_2d`) damps the shear at `|uₙ| + √(gh)`, as HLL did at the faces of `WetDry` (2026-12-23, "The shear at the element faces"). `u_t D_h − ½ |F_h| Δu_t` for its tangential part would carry it with the water and stay entropy stable. No run takes this formulation where it wets and dries, so nothing measured waits on it.
 - **P1.2** The normal velocity's jump at the faces: HLL's damping of it costs a further 8–10 % of the transport on the shoal fixture, but P3's order needs some of it (2026-12-23, same section). A damping scaled by how well the element resolves the jump, not by the Froude number alone, is untried.
-- **P1.2** Lower priority: convex DG/FV blending (Hennemann–Gassner) so one node below `h_dry` doesn't switch a whole element to subcells.
+- **P1.2** Lower priority: convex DG/FV blending (Hennemann–Gassner) so one shallow node doesn't switch a whole line to subcells (a whole element until 2026-12-23, "Flux differencing beside dry nodes").
+- **P1.7** Order N + 1 on generated meshes (2026-12-24, "Order N on a generated mesh"). Exact mass and volume integrals would give up the diagonal mass, the positivity bound and the split form's entropy balance; N + 1 Gauss points keep a diagonal mass and are exact for both terms, but have no nodes on the faces, which the GLL subcells, the lines' cuts and the 3D interfaces are built on. Only if a run is shown to be limited by it.
+- **P1.2** The late error of the transport past the frictionless island with the shallow lines at 2× and 3× refinement (27 % off for the whole elements' 12–23 %, 2026-12-23, "Flux differencing beside dry nodes"): where the two schemes part, from the second half of the 12.42 h tide on (`shoal_tide(-1.0, 44712.0, 2, None)`, `State` for the other).
 
 ### Dropped
 

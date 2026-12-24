@@ -27,8 +27,8 @@ use dgcom::mesh::{Bathymetry2D, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{PhysicsBuilder, PhysicsModule, SWEPhysics2D};
 use dgcom::solver::{
-    SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig,
-    linear_cfl_subcells_swe_2d, linear_cfl_swe_2d, positivity_cfl_swe_2d,
+    SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, SubcellReconstruction,
+    WetDryConfig, linear_cfl_subcells_swe_2d, linear_cfl_swe_2d, positivity_cfl_swe_2d,
 };
 use dgcom::time::SspScheme;
 use dgcom::types::{Depth, ElementIndex};
@@ -527,6 +527,56 @@ fn subcell_reconstruction_is_stable_at_the_tabulated_limit() {
         1.25,
         1000
     ));
+}
+
+/// An element with subcells on some lines and flux differencing on the
+/// others (`SubcellReconstruction::StateOnShallowLines`) is stable at the
+/// tabulated subcell limit, which `PositivityBound` caps it with: every
+/// element has one shallow vertex, so that two of its `2(N + 1)` lines are on
+/// the subcells.
+#[test]
+fn lines_of_both_kinds_are_stable_at_the_subcell_limit() {
+    let mut checked = 0;
+    for size in [(1.0, 1.0), (3.0, 1.0), (10.0, 1.0)] {
+        for order in 1..=4 {
+            let case = Case::new(order, SWEFormulation2D::WetDry, size, 0.0);
+            let mut mixed = Linearised::new(&case, 4);
+            let ops = DGOperators2D::new(order);
+            let geom = GeometricFactors2D::compute(&mixed.mesh, &ops);
+            // The vertices at even multiples of the element's sides
+            let bed = |x: f64, y: f64| {
+                let even = |x: f64, l: f64| {
+                    let at = x / (2.0 * l);
+                    (at - at.round()).abs() < 1e-9
+                };
+                let shallow = even(x, size.0) && even(y, size.1);
+                if shallow { -0.9 * DEPTH } else { -DEPTH }
+            };
+            let bathymetry = Bathymetry2D::from_function(&mixed.mesh, &ops, &geom, bed);
+            for (h, b) in mixed.q0.data[0].iter_mut().zip(&bathymetry.data) {
+                *h = -b;
+            }
+            let subcell_depth = 0.95 * DEPTH;
+            for h in mixed.q0.data[0].chunks_exact(ops.n_nodes) {
+                assert_eq!(h.iter().filter(|&&h| h < subcell_depth).count(), 1);
+            }
+            mixed.physics.bathymetry = Some(Arc::new(bathymetry));
+            mixed.physics.subcell_depth = Some(subcell_depth);
+            assert_eq!(
+                mixed.physics.subcell_reconstruction,
+                SubcellReconstruction::StateOnShallowLines
+            );
+            for (scheme, _) in SCHEMES {
+                let table = linear_cfl_subcells_swe_2d(order, scheme).unwrap();
+                assert!(
+                    perturbation_stays_bounded(&mixed, scheme, table, 1000),
+                    "{case:?}: {scheme:?} at {table}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 24);
 }
 
 /// Both measurements over square to 30:1 rectangles, at rest and with a

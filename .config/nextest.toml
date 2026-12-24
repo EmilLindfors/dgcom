@@ -18,6 +18,7 @@
 default-filter = '''
 not (
     test(=test_convergence_swe_2d_split_form_distorted_mesh)
+  | test(=test_convergence_on_jittered_elements)
   | test(=a_stratified_seamount_at_rest_stays_at_rest_on_distorted_elements)
   | test(=simulation::simulation_3d::tests::a_pycnocline_over_a_smoothed_cliff_stays_at_rest)
   | test(=simulation::simulation_3d::tests::a_river_drives_an_estuarine_circulation_in_a_fjord)

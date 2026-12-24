@@ -1435,12 +1435,14 @@ mod tests {
     /// (`Hydrostatic3D::with_shallow_lines`). The four elements round the
     /// crest have one corner of `crest_depth` and their other nodes from 23
     /// to 40 m: σ-levels across the pycnocline inside one element (from 5 m
-    /// on the mesh refined three times, `refinement`).
+    /// on the mesh refined three times, `refinement`). The run stops after
+    /// `eighths` of the period (8: the whole of it).
     fn stratified_shoal_tide(
         crest_depth: f64,
         period: f64,
         refinement: usize,
         lines: bool,
+        eighths: usize,
     ) -> StratifiedTide {
         use crate::vertical::SongHaidvogelStretching;
         let ShoalChannel {
@@ -1514,7 +1516,7 @@ mod tests {
         };
         let interval = period / 8.0;
         let (mut n_steps, mut last) = (0_usize, 0.0);
-        for j in 0..8 {
+        for j in 0..eighths {
             let t0 = j as f64 * interval;
             let result = sim.run_with_callback(&mut state, t0, t0 + interval, |_, time| {
                 if time > last {
@@ -1568,7 +1570,7 @@ mod tests {
                 );
             }
         }
-        measured.steps.1 = period / n_steps as f64;
+        measured.steps.1 = eighths as f64 * interval / n_steps as f64;
         println!(
             "stratified, crest {crest_depth} m, refined {refinement}, lines {lines}: T outside \
              its range by {:.2e} °C, largest layer speed {:.3} m/s, steps of {:.2} s at least \
@@ -1626,9 +1628,7 @@ mod tests {
                 "crest {depth} m"
             );
             let lines = shoal_tide(depth, period, 1, Some(BedOnShallowLines));
-            // The coarse 2D solution itself reverses early at 0.5 m, and
-            // carries a fifth of the tide past the exposed crest (every
-            // line of its four elements there is on its own subcells).
+            // The coarse 2D solution itself reverses early at 0.5 m.
             // Compare against an independently refined 2D grid.
             let fine = shoal_tide(depth, period, 3, None);
             let (_, old) = shoal_error(whole, fine);
@@ -1640,13 +1640,13 @@ mod tests {
 
     /// The tide past a crest a metre above the water: its four elements
     /// have a dry corner, and every line of theirs was on the subcells (the
-    /// 2D model's too, which carries the hour's tide 45 % off the answer of
-    /// the mesh refined three times, and a fifth of the 12.42 h tide). With
-    /// the lines with a shallow node alone, the four lines of each element
-    /// that do not pass through the corner keep the flux differencing
-    /// beside it. Measured against the refined 2D model over the hour: 74 %
-    /// off with the whole elements on the subcells, 2.3 % with the lines
-    /// (98 % and 17 % over 12.42 h, `probe_shoal_transport`).
+    /// 2D model's too until 2026-12-23: 45 % off the answer of the mesh
+    /// refined three times over the hour, and a fifth of the 12.42 h tide).
+    /// With the lines with a shallow node alone, the four lines of each
+    /// element that do not pass through the corner keep the flux
+    /// differencing beside it. Measured against the refined 2D model over
+    /// the hour: 75 % off in 3D with the whole elements on the subcells,
+    /// 2.4 % with the lines, and 2.1 % in 2D.
     #[test]
     fn tidal_transport_past_an_exposed_crest() {
         use SubcellReconstruction::{Bed, BedOnShallowLines};
@@ -1656,10 +1656,10 @@ mod tests {
         let (ratio, lines) =
             shoal_error(shoal_tide(-1.0, 3600.0, 1, Some(BedOnShallowLines)), fine);
         assert!(
-            same_mesh > 0.3 && whole > 0.5,
-            "test regime: the subcells no longer choke the tide past the crest \
-             ({same_mesh}, {whole})"
+            whole > 0.5,
+            "test regime: the subcells no longer choke the tide past the crest ({whole})"
         );
+        assert!(same_mesh < 0.05, "2D: relative error {same_mesh}");
         assert!(
             lines < 0.05 && (ratio - 1.0).abs() < 0.05,
             "relative error {lines}, RMS ratio {ratio}"
@@ -1678,7 +1678,7 @@ mod tests {
     #[test]
     fn a_stratified_tide_across_a_shoal_keeps_its_transport_on_the_shallow_lines() {
         let reference = shoal_tide(1.5, 3600.0, 1, None);
-        let lines = stratified_shoal_tide(1.5, 3600.0, 1, true);
+        let lines = stratified_shoal_tide(1.5, 3600.0, 1, true, 8);
         let (ratio, error) = shoal_error(lines.transport, reference);
         assert!(
             error < 0.04 && (ratio - 1.0).abs() < 0.04,
@@ -1692,6 +1692,29 @@ mod tests {
         assert!(lines.steps.0 > 5.0, "steps of {:.2} s", lines.steps.0);
     }
 
+    /// The 12.42 h tide's first flood over the same shoal keeps T in its
+    /// start's range. The lines that keep the flux differencing move most of
+    /// their water between the 38.6 m column and the crest, 1.5 m deep, along
+    /// the shore routes: out of interior cells, in hops into other levels.
+    /// With the centred value on those hops (until 2026-12-24) the cells
+    /// near the 38.6 m column's bed fell 0.100 °C below the coldest water of
+    /// the start; [`crate::solver::rhs::transport_3d::shore_hop_value`]
+    /// limits every such hop now, and 0.021 °C is left.
+    #[test]
+    fn the_first_flood_over_a_shoal_keeps_the_stratifications_range() {
+        let flood = stratified_shoal_tide(1.5, 44_712.0, 1, true, 2);
+        assert!(
+            flood.transport[1] > 10_000.0,
+            "test regime: {:.0} m³/s at the flood's peak",
+            flood.transport[1]
+        );
+        assert!(
+            flood.out_of_range < 0.04,
+            "T left its range by {:.2e} °C",
+            flood.out_of_range
+        );
+    }
+
     /// Probe (P1.3): [`stratified_shoal_tide`] over `DGRS_PERIOD` (3600 s)
     /// with the whole shore elements on the subcells and with the lines
     /// with a shallow node alone, against the 2D model on the same mesh and
@@ -1699,16 +1722,10 @@ mod tests {
     /// `DGRS_REFINE` (1) refines the 3D runs' mesh, `DGRS_CREST` takes one
     /// crest depth (else 0.5 and 1.5 m; −1: a metre above the water),
     /// `DGRS_WHERE=1` prints where T is furthest outside its start's range
-    /// at each eighth of the period, `DGRS_EVERY_HOP=1` limits the shore
-    /// routes' hops into another level out of every cell
-    /// (`transport_3d::PROBE_EVERY_HOP_LIMITED`).
+    /// at each eighth of the period.
     #[test]
     #[ignore = "P1.3 probe: the stratified tide across a shoal"]
     fn probe_stratified_shoal() {
-        use crate::solver::rhs::transport_3d::PROBE_EVERY_HOP_LIMITED;
-        if env_or("DGRS_EVERY_HOP", 0.0) != 0.0 {
-            PROBE_EVERY_HOP_LIMITED.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
         let period = env_or("DGRS_PERIOD", 3600.0);
         let refinement = env_or("DGRS_REFINE", 1.0) as usize;
         let crest = env_or("DGRS_CREST", f64::NAN);
@@ -1727,7 +1744,7 @@ mod tests {
                     SubcellReconstruction::Bed
                 };
                 let mixed = shoal_tide(depth, period, refinement, Some(scheme));
-                let tide = stratified_shoal_tide(depth, period, refinement, lines);
+                let tide = stratified_shoal_tide(depth, period, refinement, lines, 8);
                 println!("crest {depth} m, lines {lines}, stratified against the same mesh's 2D:");
                 shoal_error(tide.transport, coarse);
                 println!("  ... against the refined 2D:");
@@ -3797,11 +3814,16 @@ mod tests {
     }
 
     /// TODO P4.5 gate: local time steps of the 3D stages agree with global
-    /// steps at the finest one (5 s) on the beach after 2000 s, and one
-    /// level is the global step bit for bit.
+    /// steps at the finest one (5 s) on the beach after 2000 s, as closely
+    /// as global steps at the coarsest (20 s) do, and one level is the
+    /// global step bit for bit. The velocities are compared as transports
+    /// `h u`: the largest difference is in the 4 cm film at the waterline,
+    /// whose own velocity at a given moment moves with any step. Measured
+    /// (relative to the largest value; local, then 20 s): η 2.6e-3 and
+    /// 2.6e-3, `h u` 7.0e-2 and 7.0e-2, T 3.7e-4 and 3.6e-3.
     #[test]
     fn local_time_steps_of_the_3d_stages_match_global_steps() {
-        let (physics, mut local, _) = beach_3d(0.3);
+        let (physics, mut local, bathymetry) = beach_3d(0.3);
         let element_dt = beach_levels(&physics);
         run_beach_local(&physics, &mut local, &element_dt, 100, |_| {});
         let (physics, mut global, _) = beach_3d(0.3);
@@ -3810,23 +3832,31 @@ mod tests {
             let scale = max_or_nan(b.iter().map(|x| x.abs()));
             max_or_nan(a.iter().zip(b).map(|(x, y)| (x - y).abs())) / scale
         };
+        let transport = |s: &Solution3D| -> Vec<f64> {
+            let depth = |i: usize| s.eta.data[i / s.n_levels] - bathymetry.data[i / s.n_levels];
+            s.u.iter().enumerate().map(|(i, u)| depth(i) * u).collect()
+        };
         let (d_eta, d_u, d_t) = (
             difference(&local.eta.data, &global.eta.data),
-            difference(&local.u, &global.u),
+            difference(&transport(&local), &transport(&global)),
             difference(&local.temp, &global.temp),
         );
-        println!("local against global: η {d_eta:.3e}, u {d_u:.3e}, T {d_t:.3e} (relative)");
+        println!("local against global: η {d_eta:.3e}, hu {d_u:.3e}, T {d_t:.3e} (relative)");
         let (physics, mut coarse, _) = beach_3d(0.3);
         run_beach_with(SspScheme::Rk43, 20.0, &physics, &mut coarse, 100, |_| {});
         let (c_eta, c_u, c_t) = (
             difference(&coarse.eta.data, &global.eta.data),
-            difference(&coarse.u, &global.u),
+            difference(&transport(&coarse), &transport(&global)),
             difference(&coarse.temp, &global.temp),
         );
-        println!("global 20 s against 5 s: η {c_eta:.3e}, u {c_u:.3e}, T {c_t:.3e} (relative)");
+        println!("global 20 s against 5 s: η {c_eta:.3e}, hu {c_u:.3e}, T {c_t:.3e} (relative)");
         assert!(
             d_eta < 1e-2 && d_u < 1e-1 && d_t < 1e-1,
-            "η {d_eta:.3e}, u {d_u:.3e}, T {d_t:.3e}"
+            "η {d_eta:.3e}, hu {d_u:.3e}, T {d_t:.3e}"
+        );
+        assert!(
+            d_eta < 1.1 * c_eta && d_u < 1.1 * c_u && d_t < 1.1 * c_t,
+            "local steps are further off than global ones of 20 s"
         );
 
         // One level (every element at the coarse step): the global step
@@ -6336,13 +6366,11 @@ mod tests {
     /// - `DGRS_IMPLICIT=1`: the adaptive implicit vertical advection of the
     ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`);
     /// - `DGRS_LINES=1`: the first-order shore flux on the lines with a
-    ///   shallow node alone (`Hydrostatic3D::with_shallow_lines`);
-    /// - `DGRS_EVERY_HOP=1`: a shore route's hop into another level limited
-    ///   out of every cell (`transport_3d::PROBE_EVERY_HOP_LIMITED`).
+    ///   shallow node alone (`Hydrostatic3D::with_shallow_lines`).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
-        use crate::solver::rhs::transport_3d::{PROBE_CENTRAL_SHARES, PROBE_EVERY_HOP_LIMITED};
+        use crate::solver::rhs::transport_3d::PROBE_CENTRAL_SHARES;
         use std::sync::atomic::Ordering::Relaxed;
         // (the kernels' statics are the process's: written only for a
         // variable that is set, so the gates that share this fixture, run
@@ -6366,7 +6394,6 @@ mod tests {
             ("DGRS_MOMENTUM_SLOPES", &probe_2d::MOMENTUM_VELOCITY_SLOPES),
             ("DGRS_SURFACE_SLOPES", &probe_2d::SURFACE_SLOPES),
             ("DGRS_CENTRAL_SHARES", &PROBE_CENTRAL_SHARES),
-            ("DGRS_EVERY_HOP", &PROBE_EVERY_HOP_LIMITED),
         ] {
             if let Some(value) = asked(key) {
                 switch.store(value != 0.0, Relaxed);

@@ -57,6 +57,7 @@ pub use rhs::{
     PeriodicBC2D,
     PositivityBound,
     Rhs3DConfig,
+    SHALLOW_LINE_DEPTH_FACTOR,
     SUBCELL_CAP_DEPTH_FACTOR,
     // 2D SWE
     SWE2DRhsConfig,

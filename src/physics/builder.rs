@@ -106,13 +106,15 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     /// Wetting/drying treatment, if enabled
     pub wet_dry: Option<WetDryConfig>,
     /// `WetDry` only: elements with a node shallower than this (m) take the
-    /// subcell finite volumes (default `h_dry`). The 3D model sets it to its
-    /// thin-column depth, so that its layers move through the same subcells
-    /// ([`crate::physics::Hydrostatic3D::with_min_column_depth`]).
+    /// subcell finite volumes (the default is
+    /// [`crate::solver::SWE2DRhsConfig::subcells`]'s). The 3D model sets it
+    /// from its thin-column depth, so that its layers move through the same
+    /// subcells ([`crate::physics::Hydrostatic3D::with_min_column_depth`]).
     pub subcell_depth: Option<f64>,
-    /// `WetDry` only: what the subcells reconstruct between the nodes (the
-    /// state by default; the bed alone in the barotropic pass of a 3D model
-    /// with
+    /// `WetDry` only: what the subcells reconstruct between the nodes, and
+    /// on which lines (the state on the lines with a shallow node by
+    /// default; on every line in the barotropic pass of a 3D model, where it
+    /// is the bed alone with
     /// [`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
     pub subcell_reconstruction: crate::solver::SubcellReconstruction,
     /// `WetDry` only: the head of the mass flux at the interior faces and
@@ -193,16 +195,15 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     }
 
     /// The positivity bound of a wet/dry run under the SSP scheme `scheme`,
-    /// capped at the subcells' stability limit in elements with a node at or
-    /// below the RHS's subcell threshold (`WetDryConfig::h_dry`, else its
-    /// default).
+    /// capped at the subcells' stability limit in elements with a node within
+    /// [`SUBCELL_CAP_DEPTH_FACTOR`] times the dry depth
+    /// (`WetDryConfig::h_dry`, else its default).
     pub(super) fn positivity_bound(&self, scheme: Option<SspScheme>) -> Option<PositivityBound> {
         let h_dry = self
             .wet_dry
             .as_ref()
             .map_or(WetDryConfig::DEFAULT_H_DRY, |config| config.h_dry.meters());
-        // (Its subcell cap takes elements with a node within 100 h_dry, 0.1 m
-        // by default: a 3D model's subcell depth, see `subcell_depth`)
+        // (0.1 m by default: twice a 2D run's subcell depth)
         self.has_wetting_drying()
             .then(|| PositivityBound::new(self.order, scheme, h_dry))
     }
@@ -320,11 +321,10 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
         if !split_form || !node_local_sources || self.viscosity.is_some() || self.ops.n_1d < 2 {
             return None;
         }
-        let config = self.rhs_config();
-        let subcells = match self.formulation {
-            SWEFormulation2D::WetDry => config.subcell_depth.unwrap_or(config.h_dry),
-            _ => f64::NEG_INFINITY,
-        };
+        let subcells = self
+            .rhs_config()
+            .subcells()
+            .map_or(f64::NEG_INFINITY, |(depth, _)| depth);
         let wet_dry = self
             .wet_dry
             .as_ref()
@@ -1190,7 +1190,7 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
             formulation,
             wet_dry: self.wet_dry,
             subcell_depth: None,
-            subcell_reconstruction: crate::solver::SubcellReconstruction::State,
+            subcell_reconstruction: crate::solver::SubcellReconstruction::default(),
             mass_flux_head: None,
             friction: self.friction,
             cages: self.cages,
