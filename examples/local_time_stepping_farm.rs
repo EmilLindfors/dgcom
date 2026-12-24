@@ -41,14 +41,14 @@ use std::time::Instant;
 
 use dgcom::boundary::{CharacteristicOBC, HarmonicTide, MultiBoundaryCondition2D, Reflective2D};
 use dgcom::equations::ShallowWater2D;
-use dgcom::mesh::{Bathymetry2D, read_gmsh_mesh};
+use dgcom::mesh::{Bathymetry2D, Footprint, read_gmsh_mesh};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::particles::{Particle2D, ParticleStatus, ParticleTracker2D, SWEVelocity2D};
 use dgcom::physics::PhysicsBuilder;
 use dgcom::simulation::{Simulation, SimulationResult};
 use dgcom::solver::{SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig};
 use dgcom::source::{
-    CageDrag2D, CageFootprint, CoriolisSource2D, HorizontalViscosity2D, ManningFriction2D, NetCage,
+    CageDrag2D, CoriolisSource2D, HorizontalViscosity2D, ManningFriction2D, NetCage,
 };
 use dgcom::time::{MultirateSSPRK3, SSPRK3};
 use dgcom::types::ElementIndex;
@@ -259,7 +259,7 @@ impl<'a> FarmParticles<'a> {
         let mut particles = Vec::new();
         let mut origins = Vec::new();
         for (c, cage) in cages.iter().enumerate() {
-            let CageFootprint::Circle { center, radius } = cage.footprint else {
+            let Footprint::Circle { center, radius } = cage.footprint else {
                 panic!("the farm's cages are circles");
             };
             for i in 0..n {

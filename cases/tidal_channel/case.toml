@@ -77,3 +77,22 @@ y_m = 2000.0
 # element; its current where the bed is that deep (`station_points.csv` lists
 # both points). The head is 2.8 m deep and stays wet through the tide.
 open_water_depth_m = 1.0
+
+# Particles, tracked in the run's snapshots at its end: uncomment for two
+# sites, the shares of whose particles that reach each other (and come back)
+# are printed and go to connectivity.csv. `dgcom track` tracks them again
+# without the run, e.g. with `--set particles.diffusivity_m2_s=10.0`.
+#[particles]
+#diffusivity_m2_s = 1.0
+#start_hours = 6.0
+#step_seconds = 60.0             # 12 m at 0.2 m/s, in sites 800 m and more across
+#
+#[[particles.zone]]
+#name = "lower"
+#x_m = 12000.0
+#y_m = 2000.0
+#radius_m = 400.0
+#
+#[[particles.zone]]
+#name = "upper"
+#polygon_m = [[15000.0, 1500.0], [16000.0, 1500.0], [16000.0, 2500.0], [15000.0, 2500.0]]

@@ -54,6 +54,10 @@ pub struct Case {
     /// Rivers flowing into a 3D run (default: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rivers: Option<RiversSection>,
+    /// Particles released in the finished run's current, and which zones they
+    /// reach (default: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<ParticlesSection>,
     /// Time stepping.
     #[serde(default)]
     pub numerics: NumericsSection,
@@ -1641,6 +1645,241 @@ impl FarmSection {
     }
 }
 
+/// `[particles]`: particles released in zones (the farm's cages, sites' areas)
+/// and moved by the run's current, and which zones they come into contact
+/// with (TODO F.2).
+///
+/// They are tracked at the end of the run in its own snapshot file, and again
+/// from it by `dgcom track` (`CaseFile::track`), with another diffusivity,
+/// release or zone (`--set particles.diffusivity_m2_s=1`), in seconds to
+/// minutes and without the run. The current is linear in time between the
+/// file's frames (`output.interval_minutes`): the depth mean, or a 3D run's
+/// at `depth_m` below the surface (`SnapshotVelocity2D`). On it comes a random
+/// walk of the horizontal diffusivity, with the drift that keeps a tracer
+/// mixed through the depth mixed (`ParticleTracker2D`). Coasts reflect, the
+/// open boundary lets particles out, and water shallower than
+/// `stranding_depth_m` holds them until it deepens.
+///
+/// Every releasing zone releases `per_zone` particles at each release and in
+/// each seed, spread evenly over its water; the seeds differ in the walk and
+/// in where the particles start, so their spread is the numbers' sampling
+/// error in the one flow. The outputs, in the run's directory:
+/// - `connectivity.csv`: per seed, release and pair of zones the share of the
+///   source's particles that came into contact with the receiver, their mean
+///   exposure and the median age at first contact;
+/// - `<run.name>.dgpart`: the first seed's particles at every frame, which
+///   the viewer replays with the snapshots.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticlesSection {
+    /// Horizontal diffusivity K of the random walk (m²/s). It has no default:
+    /// it moves the connectivity of neighbouring sites more than the layout
+    /// does (`notes/particles.md`), so it is the case's to choose. Okubo's
+    /// (1971) diagram gives 0.01 m²/s at 30 m and 0.04 at 100 m.
+    pub diffusivity_m2_s: f64,
+    /// Move with the current this far below the surface (m; a 3D run's), as a
+    /// drogued drifter or a larva that keeps its depth does (default: the
+    /// depth-mean current).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_m: Option<f64>,
+    /// Particles per releasing zone, release and seed (default 200).
+    #[serde(default = "default_particles_per_zone")]
+    pub per_zone: usize,
+    /// Time of the first release (h, default `output.spinup_hours`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_hours: Option<f64>,
+    /// Number of releases (default 4).
+    #[serde(default = "default_particle_releases")]
+    pub releases: usize,
+    /// Time between releases (h, default a quarter of M2's period, 3.105: four
+    /// releases cover the tide's phases).
+    #[serde(default = "default_release_every")]
+    pub release_every_hours: f64,
+    /// Independent repetitions of every release (default 4).
+    #[serde(default = "default_particle_seeds")]
+    pub seeds: usize,
+    /// Longest tracking step (s, default 10). In a step a particle must move
+    /// much less than a zone's width, or it passes zones unseen.
+    #[serde(default = "default_particle_step")]
+    pub step_seconds: f64,
+    /// Particles in water shallower than this (m, default 0.05) strand, and
+    /// float again when it is deeper; 0: never.
+    #[serde(default = "default_particle_stranding")]
+    pub stranding_depth_m: f64,
+    /// Whether each of `[farm]`'s cages is a zone, `cage 1`, `cage 2`, …
+    /// (default true): its circle, down to the net's depth where the
+    /// particles have one.
+    #[serde(default = "default_true")]
+    pub cages: bool,
+    /// Further zones.
+    #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<ParticleZone>,
+}
+
+/// `[[particles.zone]]`: a circle (`radius_m` about `x_m` and `y_m`, or `lon`
+/// and `lat` on a placed mesh) or a polygon (`polygon_m` or `polygon_lonlat`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleZone {
+    /// Its name in `connectivity.csv`.
+    pub name: String,
+    /// The circle's centre, x (m), with `y_m`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_m: Option<f64>,
+    /// y (m)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_m: Option<f64>,
+    /// The circle's centre, longitude (degrees east), with `lat`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    /// Latitude (degrees north)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    /// The circle's radius (m)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_m: Option<f64>,
+    /// The polygon's vertices `[x, y]` (m), in either order
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon_m: Option<Vec<[f64; 2]>>,
+    /// The polygon's vertices `[lon, lat]` (degrees), on a placed mesh
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon_lonlat: Option<Vec<[f64; 2]>>,
+    /// Whether it releases particles (default true); if not it only receives.
+    #[serde(default = "default_true")]
+    pub release: bool,
+    /// How far beyond the zone (m) a particle released inside it must have
+    /// been before being in it again counts as contact (default: the radius
+    /// of a circle of its area, as for the cages), so that the walk stepping
+    /// out and back in at its edge does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_distance_m: Option<f64>,
+}
+
+impl ParticlesSection {
+    /// The times of the releases (s), the first at `start_hours`, else at
+    /// `spinup_hours`.
+    pub fn release_times(&self, spinup_hours: f64) -> Vec<f64> {
+        let start = self.start_hours.unwrap_or(spinup_hours);
+        (0..self.releases)
+            .map(|i| 3600.0 * (start + i as f64 * self.release_every_hours))
+            .collect()
+    }
+
+    fn validate(&self, case: &Case) -> Result<(), CaseError> {
+        let invalid = |m: String| Err(CaseError::Invalid(format!("particles.{m}")));
+        for (key, value) in [
+            ("diffusivity_m2_s", self.diffusivity_m2_s),
+            ("stranding_depth_m", self.stranding_depth_m),
+            ("depth_m", self.depth_m.unwrap_or(0.0)),
+            ("start_hours", self.start_hours.unwrap_or(0.0)),
+        ] {
+            if !(non_negative(value) && value.is_finite()) {
+                return invalid(format!("{key} must be ≥ 0, not {value}"));
+            }
+        }
+        for (key, value) in [
+            ("release_every_hours", self.release_every_hours),
+            ("step_seconds", self.step_seconds),
+            ("per_zone", self.per_zone as f64),
+            ("releases", self.releases as f64),
+            ("seeds", self.seeds as f64),
+        ] {
+            if !(positive(value) && value.is_finite()) {
+                return invalid(format!("{key} must be positive, not {value}"));
+            }
+        }
+        if self.depth_m.is_some() && case.three_d.is_none() {
+            return invalid(
+                "depth_m: a 2D run has the depth-mean current only (a 3D run is [three_d])".into(),
+            );
+        }
+        if !case.output.snapshot {
+            return invalid(
+                "the particles are tracked in the run's snapshots, which output.snapshot = false \
+                 leaves out"
+                    .into(),
+            );
+        }
+        let last = self.release_times(case.spinup_hours()).pop().unwrap_or(0.0) / 3600.0;
+        if last >= case.run.duration_hours {
+            return invalid(format!(
+                "the last of {} releases is at {last:.2} h, not before the run's end ({} h)",
+                self.releases, case.run.duration_hours
+            ));
+        }
+        let cages = self.cages && case.farm.is_some();
+        if !cages && !self.zones.iter().any(|z| z.release) {
+            return invalid(
+                "zone: nothing releases particles: a [[particles.zone]], or [farm]'s cages".into(),
+            );
+        }
+        for (i, zone) in self.zones.iter().enumerate() {
+            zone.validate(case.placed())?;
+            if self.zones[..i].iter().any(|z| z.name == zone.name) {
+                return invalid(format!("zone: two zones named {:?}", zone.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ParticleZone {
+    fn validate(&self, placed: bool) -> Result<(), CaseError> {
+        let invalid = |m: String| {
+            Err(CaseError::Invalid(format!(
+                "particles.zone {:?}: {m}",
+                self.name
+            )))
+        };
+        if self.name.trim().is_empty() || self.name.contains([',', '"', '\n']) {
+            return invalid("a name without commas, quotes or line breaks".into());
+        }
+        let on_mesh = self.x_m.is_some() || self.y_m.is_some();
+        let on_earth = self.lon.is_some() || self.lat.is_some();
+        let circle = on_mesh || on_earth || self.radius_m.is_some();
+        let shapes = [
+            circle,
+            self.polygon_m.is_some(),
+            self.polygon_lonlat.is_some(),
+        ];
+        if shapes.into_iter().filter(|&s| s).count() != 1 {
+            return invalid(
+                "either a circle (radius_m about x_m and y_m, or lon and lat) or a polygon \
+                 (polygon_m, or polygon_lonlat)"
+                    .into(),
+            );
+        }
+        if circle {
+            let whole = matches!((self.x_m, self.y_m), (Some(_), Some(_))) && !on_earth
+                || matches!((self.lon, self.lat), (Some(_), Some(_))) && !on_mesh;
+            if !whole {
+                return invalid("a circle's centre is x_m and y_m, or lon and lat".into());
+            }
+            if !self.radius_m.is_some_and(|r| positive(r) && r.is_finite()) {
+                return invalid("a circle needs a positive radius_m".into());
+            }
+        }
+        if (on_earth || self.polygon_lonlat.is_some()) && !placed {
+            return invalid(
+                "longitudes and latitudes need a placed mesh: mesh.geographic, or mesh.origin"
+                    .into(),
+            );
+        }
+        if let Some(vertices) = self.polygon_m.as_ref().or(self.polygon_lonlat.as_ref()) {
+            let area = crate::mesh::Footprint::Polygon(vertices.clone()).area();
+            if vertices.len() < 3 || !(positive(area) && area.is_finite()) {
+                return invalid("a polygon needs three vertices and an area".into());
+            }
+        }
+        if let Some(d) = self.return_distance_m
+            && !(non_negative(d) && d.is_finite())
+        {
+            return invalid(format!("return_distance_m must be ≥ 0, not {d}"));
+        }
+        Ok(())
+    }
+}
+
 /// `[boundary.nesting]`: one-way nesting in a parent ocean model
 /// ([`crate::boundary::OceanModelState`]). The boundary takes the parent's
 /// ζ, ū and v̄ (its tides, coastal current and wind-driven flow), interpolated
@@ -2409,6 +2648,24 @@ fn default_solidity() -> f64 {
 fn default_drag_share() -> f64 {
     1.0
 }
+fn default_particles_per_zone() -> usize {
+    200
+}
+fn default_particle_releases() -> usize {
+    4
+}
+fn default_release_every() -> f64 {
+    crate::boundary::TidalConstituent::m2(1.0, 0.0).period / 4.0 / 3600.0
+}
+fn default_particle_seeds() -> usize {
+    4
+}
+fn default_particle_step() -> f64 {
+    10.0
+}
+fn default_particle_stranding() -> f64 {
+    0.05
+}
 fn default_wave_frequencies() -> usize {
     25
 }
@@ -3101,6 +3358,9 @@ impl Case {
         }
         if let Some(r) = &self.rivers {
             r.validate(self)?;
+        }
+        if let Some(p) = &self.particles {
+            p.validate(self)?;
         }
         if let Some(r) = &self.restart {
             if let Some(h) = r.interval_hours

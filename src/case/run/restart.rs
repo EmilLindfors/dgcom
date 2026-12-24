@@ -26,7 +26,8 @@ use crate::case::{Case, CaseError, CaseFile};
 use crate::io::{DriverData, RestartError};
 
 /// The keys any resume may change, each with the keys under it: when the run
-/// stops, what it writes and how often, its time stepping, its restarts.
+/// stops, what it writes and how often, its time stepping, its restarts, and
+/// the particles (tracked in its snapshots at the end, not by the run).
 /// The stations may not (their records continue).
 pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "run.duration_hours",
@@ -46,6 +47,7 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "three_d.barotropic_scheme",
     "three_d.barotropic_cfl",
     "three_d.barotropic_levels",
+    "particles",
     "restart",
 ];
 

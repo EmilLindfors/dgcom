@@ -36,7 +36,7 @@ use dgcom::mesh::{Bathymetry2D, BoundaryTag, ElementSlopeBound, Mesh2D, read_gms
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::particles::ClearSkyLight;
 use dgcom::solver::{SWESolution2D, SWEState2D};
-use dgcom::source::{CageFootprint, NetCage};
+use dgcom::source::NetCage;
 use dgcom::time::ModelClock;
 use dgcom::types::ElementIndex;
 use dgcom::vertical::{SigmaGrid, SongHaidvogelStretching, UniformStretching};
@@ -476,22 +476,7 @@ impl Scenario {
         let numbers = |s: &str| -> Option<Vec<f64>> {
             s.split(',').map(|c| c.trim().parse::<f64>().ok()).collect()
         };
-        let cages = header
-            .metadata
-            .iter()
-            .filter(|(k, _)| k == "cage")
-            .filter_map(|(_, v)| match numbers(v)?.as_slice() {
-                &[x, y, radius, depth, drag] => Some(NetCage::new(
-                    CageFootprint::Circle {
-                        center: [x, y],
-                        radius,
-                    },
-                    depth,
-                    drag,
-                )),
-                _ => None,
-            })
-            .collect();
+        let cages = header.cages();
         let projection = header.metadata("projection").and_then(parse_projection);
         let periodic = header
             .metadata("periodic")

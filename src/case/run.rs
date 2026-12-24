@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::domain::Domain;
 use super::schema::{BoundaryVelocity, ComputeDevice, Friction, SideTag};
-use super::{CaseError, CaseFile, StationGauge};
+use super::{CaseError, CaseFile, StationGauge, TrackReport};
 use crate::boundary::{
     CharacteristicOBC, ExternalStateProvider, HarmonicTide, InverseBarometer,
     MultiBoundaryCondition2D, ParentTimeSeries, Reflective2D, SWEBoundaryCondition2D, StillWater,
@@ -317,6 +317,10 @@ pub struct RunReport {
     pub volume_m3: (f64, f64),
     /// The stations' records
     pub stations: Vec<StationSeries>,
+    /// The case's particles, tracked in the run's snapshots; `None` without
+    /// `[particles]`, or if they could not be (`notes` says why:
+    /// [`CaseFile::track`] tracks them again)
+    pub particles: Option<TrackReport>,
     /// What the run set up and did beyond the domain's notes, line by line
     /// (a 3D run's start and open faces)
     pub notes: Vec<String>,
@@ -349,12 +353,6 @@ impl CaseFile {
         progress: &mut dyn FnMut(&Progress),
     ) -> Result<RunReport, CaseError> {
         let on = self.case.compute.device;
-        let refuse = |what: &str| {
-            Err(CaseError::Invalid(format!(
-                "compute.device = \"{on}\" does not run {what} yet; run the case with \
-                 --set compute.device=cpu"
-            )))
-        };
         let device = match (on, device) {
             (ComputeDevice::Cpu, _) => None,
             (ComputeDevice::Cuda(ordinal), Some(device)) => Some((ordinal, device)),
@@ -366,9 +364,39 @@ impl CaseFile {
                 )));
             }
         };
-        if self.case.three_d.is_some() {
-            return self.run_3d(domain, device, progress);
+        let mut report = if self.case.three_d.is_some() {
+            self.run_3d(domain, device, progress)?
+        } else {
+            self.run_2d(domain, device, progress)?
+        };
+        if self.case.particles.is_some() {
+            // The run is done and written: what fails here costs only itself
+            match self.track() {
+                Ok(particles) => report.particles = Some(particles),
+                Err(e) => report.notes.push(format!(
+                    "the particles were not tracked ({e}); `dgcom track` tracks them in the \
+                     run's snapshots"
+                )),
+            }
         }
+        Ok(report)
+    }
+
+    /// Run the 2D case on `domain`, on `device` (its ordinal and backend) if
+    /// given.
+    fn run_2d(
+        &self,
+        domain: &Domain,
+        device: Option<(usize, &dyn CaseDevice)>,
+        progress: &mut dyn FnMut(&Progress),
+    ) -> Result<RunReport, CaseError> {
+        let on = self.case.compute.device;
+        let refuse = |what: &str| {
+            Err(CaseError::Invalid(format!(
+                "compute.device = \"{on}\" does not run {what} yet; run the case with \
+                 --set compute.device=cpu"
+            )))
+        };
         if device.is_some() && self.case.waves.is_some() {
             return refuse("waves");
         }
@@ -648,6 +676,7 @@ impl CaseFile {
             wall_time_s: result.wall_time,
             volume_m3: (volume_start, volume(&q)),
             stations,
+            particles: None,
             notes,
         })
     }

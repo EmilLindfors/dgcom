@@ -689,7 +689,7 @@ mod tests {
     use crate::equations::ShallowWater2D;
     use crate::mesh::data::BoundaryTag;
     use crate::mesh::data::{Bathymetry2D, ElementSlopeBound};
-    use crate::mesh::{Mesh2D, Mesh2DBuilder};
+    use crate::mesh::{Footprint, Mesh2D, Mesh2DBuilder};
     use crate::operators::{DGOperators2D, GeometricFactors2D};
     use crate::physics::air_sea::{FRESH_WATER_DENSITY, SEAWATER_HEAT_CAPACITY};
     use crate::physics::vertical_mixing::{ConstantMixing, Forcing};
@@ -703,8 +703,8 @@ mod tests {
     use crate::solver::{DGSolution2D, SWEFormulation2D, SWESolution2D, SWEState2D};
     use crate::solver::{TracerLimiter3DConfig, TracerLimiterType3D, TracerReferenceProfile};
     use crate::source::{
-        CageDrag2D, CageFootprint, CoriolisSource2D, NetCage, River, RiverProfile, RiverSeries,
-        RiverSources, SourceContext2D, SourceTerm2D,
+        CageDrag2D, CoriolisSource2D, NetCage, River, RiverProfile, RiverSeries, RiverSources,
+        SourceContext2D, SourceTerm2D,
     };
     use crate::time::{ModeSplitIntegrator, SSPRK3, SspScheme};
     use crate::types::ElementIndex;
@@ -10314,7 +10314,7 @@ mod tests {
     /// A cage over the whole of `physics`' periodic 40 km square, net depth
     /// `net_depth` (m) and `½C_d a = c` (1/m): every node at φ = 1.
     fn domain_wide_cage(physics: &Physics, net_depth: f64, c: f64) -> CageDrag2D {
-        let footprint = CageFootprint::Polygon(vec![
+        let footprint = Footprint::Polygon(vec![
             [-1.0, -1.0],
             [40e3 + 1.0, -1.0],
             [40e3 + 1.0, 40e3 + 1.0],

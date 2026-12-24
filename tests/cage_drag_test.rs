@@ -17,14 +17,12 @@ use std::sync::Arc;
 
 use dgcom::boundary::Reflective2D;
 use dgcom::equations::ShallowWater2D;
-use dgcom::mesh::{Bathymetry2D, Mesh2D};
+use dgcom::mesh::{Bathymetry2D, Footprint, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{PhysicsBuilder, SWEPhysics2DBuilder};
 use dgcom::simulation::Simulation;
 use dgcom::solver::{SWESolution2D, SWEState2D, WetDryConfig};
-use dgcom::source::{
-    CageDrag2D, CageFootprint, NetCage, SourceContext2D, SourceTerm2D, loland_drag_coefficient,
-};
+use dgcom::source::{CageDrag2D, NetCage, SourceContext2D, SourceTerm2D, loland_drag_coefficient};
 use dgcom::time::SSPRK3;
 use dgcom::types::{Depth, ElementIndex};
 
@@ -158,7 +156,7 @@ fn distorted_mesh(l: f64, n: usize) -> Mesh2D {
 fn footprint_weights_integrate_to_the_cage_area() {
     let radius = 25.0;
     let area = PI * radius * radius;
-    let square = CageFootprint::Polygon(vec![
+    let square = Footprint::Polygon(vec![
         [310.0, 120.0],
         [350.0, 150.0],
         [320.0, 190.0],
@@ -192,7 +190,7 @@ fn footprint_weights_integrate_to_the_cage_area() {
     }
 }
 
-/// Pen scale: the net's band (`CageFootprint::Ring`) is weighted onto the
+/// Pen scale: the net's band (`Footprint::Ring`) is weighted onto the
 /// nodes with its exact area on fine and coarse meshes, and in a uniform
 /// current the ring drags with Løland's angle-resolved total over the
 /// cylinder, ½U²Rd(2π·0.04 + 4c) (each node at its own angle to the net:
@@ -281,7 +279,7 @@ fn body_force_balanced_by_cage_drag_gives_the_analytic_speed() {
         Mesh2D::uniform_periodic(0.0, 10_000.0, 0.0, 10_000.0, 2, 2),
         2,
     );
-    let everywhere = CageFootprint::Polygon(vec![
+    let everywhere = Footprint::Polygon(vec![
         [-1.0, -1.0],
         [10_001.0, -1.0],
         [10_001.0, 10_001.0],
@@ -319,7 +317,7 @@ fn decay_of_uniform_flow_through_a_cage_converges_to_exact() {
     let k = 0.5 * cd_a * net_depth / h;
     let exact = u0 / (1.0 + k * u0 * t_end);
     let setup = Setup::new(Mesh2D::uniform_periodic(0.0, 1000.0, 0.0, 1000.0, 2, 2), 1);
-    let everywhere = CageFootprint::Polygon(vec![
+    let everywhere = Footprint::Polygon(vec![
         [-1.0, -1.0],
         [1001.0, -1.0],
         [1001.0, 1001.0],
@@ -356,7 +354,7 @@ fn drag_of_a_porous_band_equals_the_momentum_flux_and_pressure_loss() {
     let (x_in, x_out) = (4000.0, 6000.0);
     let order = 2;
     let setup = Setup::new(Mesh2D::uniform_periodic(0.0, l, 0.0, width, 20, 2), order);
-    let band = CageFootprint::Polygon(vec![
+    let band = Footprint::Polygon(vec![
         [x_in, -1.0],
         [x_out, -1.0],
         [x_out, width + 1.0],
@@ -477,7 +475,7 @@ fn cages_conserve_mass_and_only_remove_momentum() {
     let cages = [
         NetCage::circular([200.0, 200.0], 25.0, 10.0, 0.3),
         NetCage::new(
-            CageFootprint::Polygon(vec![
+            Footprint::Polygon(vec![
                 [190.0, 190.0],
                 [240.0, 190.0],
                 [240.0, 230.0],

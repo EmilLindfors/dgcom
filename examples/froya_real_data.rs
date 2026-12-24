@@ -461,26 +461,23 @@
 //! `<output>/no_cages`; `farm_runs=cages` skips it). It reports the current
 //! at the farm, the wake along the current, the residual current with and
 //! without the cages and the drag on the farm over the last whole M2 periods
-//! after `spinup_hours`, and with `particles=N` the pen-to-pen connectivity
-//! of particles released in the cages, tracked online with and without the
-//! random walk's depth drift (`walks=depth,surface`, `kh=`, `seeds=`).
+//! after `spinup_hours`. Particles released in the cages are a case file's
+//! (`[particles]`, `dgcom track`).
 //! `farm_control=F` adds a control run at F times the cages' drag (in
 //! `<output>/control`), whose departure from the open run is the wake's
 //! noise floor where the flow sheds eddies (0.1 at Kattholmen).
 //! Options: `[farm_runs=both] [farm_control=0] [cage_spacing=90] [cage_radius=25.5]
-//! [net_depth=20] [solidity=0.25] [farm_window=1500] [farm_grid=20]
-//! [farm_return=500] [particles=0] [release=<spinup_hours>] [releases=4]
-//! [release_every=3.105] [particle_seconds=20] [kh=0.1] [seeds=4]
-//! [walks=depth,surface]`. The Kattholmen case (`data/mausund_kattholmen.msh`
-//! is the Mausund box's coastline mesh refined at the farm, 275 elements
-//! of 11–29 m edges within 170 m of its centre):
+//! [net_depth=20] [solidity=0.25] [farm_window=1500] [farm_grid=20]`. The
+//! Kattholmen case (`data/mausund_kattholmen.msh` is the Mausund box's
+//! coastline mesh refined at the farm, 275 elements of 11–29 m edges within
+//! 170 m of its centre):
 //!
 //! ```bash
 //! froya_real_data mesh=data/mausund_kattholmen.msh bbox=8.45,63.78,8.90,63.95 \
 //!     tides=data/mausund_boundary_tides.txt norkyst=data/froya_norkyst.nc \
 //!     slopes3d=on debug_3d=thin=1 lts=8 hours=31 ramp_hours=3 spinup_hours=6 \
 //!     rest_hours=0 cs=0.1 nu=0.1 site=data/sites/14042.txt farm_control=0.1 \
-//!     particles=200 seeds=4 kh=0.1,1 particle_seconds=10 output=output/kattholmen_farm
+//!     output=output/kattholmen_farm
 //! ```
 //!
 //! With `levels=N tide3d=1` the farm is in the 3D tide: the cages drag on
@@ -488,8 +485,7 @@
 //! and the residual are those of the depth mean, the drag on the farm is the
 //! layers' (`F = ρ₀ ∫ Σ_l H_l λ_l |u_l| u_l dA`), and the report adds each
 //! layer's mean speed at the cage centres with and without the cages, inside
-//! and below the nets. The particles are the 2D tide's only (`particles=`
-//! is refused). A branch run (`resume=`, below) works in 3D as in 2D.
+//! and below the nets. A branch run (`resume=`, below) works in 3D as in 2D.
 //!
 //! The 2D tide stops and resumes too (`Restart2D`): `restart_hours=H`
 //! writes `<output>/<domain>.restart` at the first callback at or after
@@ -1245,7 +1241,7 @@ impl Options {
             cs: get("cs", 0.0)?,
             farm: None,
         };
-        opts.farm = FarmOptions::parse(&args, opts.spinup_hours)?;
+        opts.farm = FarmOptions::parse(&args)?;
         // SSP-RK(4,3)'s stages hold twice SSP-RK3's step where a forward-Euler
         // bound sets it (the shoreline elements' subcells)
         opts.cfl_3d = get(
@@ -2314,13 +2310,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wave_cost(wave_domain.as_ref().unwrap_or(&domain), &domain, &opts);
         return Ok(());
     }
-    if let Some(farm) = opts.farm.as_ref().filter(|_| opts.levels > 0) {
-        if !opts.tide_3d {
-            return Err("site= in 3D is for the 3D tide (tide3d=1)".into());
-        }
-        if farm.particles() > 0 {
-            return Err("particles= is for the 2D tide's farm".into());
-        }
+    if opts.farm.is_some() && opts.levels > 0 && !opts.tide_3d {
+        return Err("site= in 3D is for the 3D tide (tide3d=1)".into());
     }
     // A fish farm: its cages, and the same tide without them first
     let farm = match &opts.farm {

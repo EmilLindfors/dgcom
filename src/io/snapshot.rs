@@ -55,10 +55,11 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::io::LocalProjection;
-use crate::mesh::{BoundaryTag, ElementFace, Mesh2D, QuadMeshError};
+use crate::mesh::{BoundaryTag, ElementFace, Footprint, Mesh2D, QuadMeshError};
 use crate::operators::DGOperators2D;
 use crate::solver::state::Solution3D;
 use crate::solver::{SWESolution2D, SWEState2D};
+use crate::source::NetCage;
 use crate::time::ModelClock;
 use crate::types::Depth;
 use crate::vertical::SigmaGrid;
@@ -144,6 +145,31 @@ impl SnapshotHeader {
             lat.trim().parse().ok()?,
             lon.trim().parse().ok()?,
         ))
+    }
+
+    /// The net cages in the run, from its
+    /// `cage=<x>,<y>,<radius>,<net depth>,<drag per length>` metadata, as
+    /// circles.
+    pub fn cages(&self) -> Vec<NetCage> {
+        self.metadata
+            .iter()
+            .filter(|(key, _)| key == "cage")
+            .filter_map(|(_, value)| {
+                let numbers: Vec<f64> = value
+                    .split(',')
+                    .map(|v| v.trim().parse().ok())
+                    .collect::<Option<_>>()?;
+                let &[x, y, radius, net_depth, drag_per_length] = numbers.as_slice() else {
+                    return None;
+                };
+                let center = [x, y];
+                Some(NetCage::new(
+                    Footprint::Circle { center, radius },
+                    net_depth,
+                    drag_per_length,
+                ))
+            })
+            .collect()
     }
 
     /// Nodes in a frame.
@@ -1094,9 +1120,9 @@ mod tests {
                 *x = value(f, i);
             }
         }
+        let cages = [("cage", "1,2,3"), ("cage", "10.5,-20,25,15,0.3")];
         let mut writer =
-            SnapshotWriter::create_3d(&path, &mesh, &ops, &bed, &sigma, None, &[("cage", "1,2,3")])
-                .unwrap();
+            SnapshotWriter::create_3d(&path, &mesh, &ops, &bed, &sigma, None, &cages).unwrap();
         writer.write_solution_3d(0.0, &state).unwrap();
         writer.write_solution_3d(60.0, &state).unwrap();
         let mut reader = SnapshotReader::open(&path).unwrap();
@@ -1110,6 +1136,12 @@ mod tests {
         assert_eq!(levels.fields, SOLUTION_3D_FIELDS);
         assert_eq!(levels.field("temp"), Some(2));
         assert_eq!(header.metadata("cage"), Some("1,2,3"));
+        // ... which is no cage; the second is one
+        let circle = Footprint::Circle {
+            center: [10.5, -20.0],
+            radius: 25.0,
+        };
+        assert_eq!(header.cages(), [NetCage::new(circle, 15.0, 0.3)]);
 
         let frame = reader.read_frame(1).unwrap();
         assert_eq!(frame.t, 60.0);

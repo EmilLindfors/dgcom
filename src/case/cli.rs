@@ -7,6 +7,7 @@
 //! dgcom check <case.toml> [--set key.path=value]...
 //! dgcom mesh  <case.toml> [--set key.path=value]...
 //! dgcom score <case.toml> [--set key.path=value]...
+//! dgcom track <case.toml> [--set key.path=value]...
 //! dgcom --version
 //! ```
 //!
@@ -20,7 +21,10 @@
 //! its `stations.csv`, without the mesh or the run (`CaseFile::score`): after
 //! a change to the harmonic fit, or over another window
 //! (`--set output.spinup_hours=…`). A nested run is scored against its parent
-//! model there too, and the parent against the gauge.
+//! model there too, and the parent against the gauge. `track` tracks the case's
+//! particles in the finished run's snapshots again (`CaseFile::track`), e.g.
+//! with another diffusivity (`--set particles.diffusivity_m2_s=1`), in place
+//! of the run's.
 //! `--set` overrides a key of the case file, e.g. `--set numerics.cfl=0.5`.
 //! `--resume` continues a run from one of its restarts (`[restart]`): it
 //! sets `restart.from` to the file, relative to the working directory.
@@ -28,7 +32,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use super::{CaseDevice, CaseFile, ComputeDevice, Domain, Progress, StationSeries};
+use super::{CaseDevice, CaseFile, ComputeDevice, Domain, Progress, StationSeries, TrackReport};
 use crate::analysis::{AnalysisError, DailySkill, ParentComparison, ParentSurface, SkillScore};
 
 const USAGE: &str = "\
@@ -40,6 +44,7 @@ usage:
   dgcom check <case.toml> [--set key.path=value]...   validate a case and print it resolved
   dgcom mesh  <case.toml> [--set key.path=value]...   write the mesh and bed to inspect (Gmsh, VTK)
   dgcom score <case.toml> [--set key.path=value]...   score its finished run against the gauges (and its parent) again
+  dgcom track <case.toml> [--set key.path=value]...   track its particles in its finished run again
   dgcom --version                                    the build: version and git commit
 
 A case file is TOML (or JSON, by its .json extension); see
@@ -95,6 +100,7 @@ fn cli(args: Vec<String>, device: Option<&dyn CaseDevice>) -> Result<(), String>
         "mesh" => mesh(&file),
         "run" => run(&file, device),
         "score" => score(&file),
+        "track" => track(&file),
         other => Err(format!("unknown command {other}\n\n{USAGE}")),
     }
 }
@@ -261,7 +267,81 @@ fn run(file: &CaseFile, device: Option<&dyn CaseDevice>) -> Result<(), String> {
         print!("{}", crate::profiling::report());
     }
     print_gauge_scores(&done.stations, case.spinup_hours());
+    if let Some(particles) = &done.particles {
+        print_particles(file, particles);
+    }
     Ok(())
+}
+
+fn track(file: &CaseFile) -> Result<(), String> {
+    println!("{}", crate::provenance::describe());
+    let report = file.track().map_err(|e| e.to_string())?;
+    print_particles(file, &report);
+    Ok(())
+}
+
+/// The largest number of zones whose connectivity is printed.
+const PRINTED_ZONES: usize = 12;
+
+/// The particles' fates and the zones' connectivity over all the releases,
+/// as written to `connectivity.csv`.
+fn print_particles(file: &CaseFile, p: &TrackReport) {
+    println!(
+        "particles ({} in {} releases of {} seeds; connectivity.csv, {}.dgpart), tracked in {:.1} s:",
+        p.particles.len(),
+        p.released_s.len(),
+        p.seeds,
+        file.case.run.name,
+        p.wall_time_s
+    );
+    for line in &p.notes {
+        println!("  {line}");
+    }
+    let [active, stranded, out] = p.fates().map(|share| 100.0 * share);
+    println!(
+        "  at {:.2} h: {active:.1} % in the water, {stranded:.1} % stranded, {out:.1} % out \
+         through an open boundary",
+        p.end_s / 3600.0
+    );
+    if p.zones.len() > PRINTED_ZONES {
+        println!(
+            "  {} zones: their connectivity is in connectivity.csv",
+            p.zones.len()
+        );
+        return;
+    }
+    // Beside the zones, any other one that releases particles (a cage's
+    // larvae at another cage)
+    let several = p.zones.iter().filter(|z| z.release).count() > 1;
+    let ensemble = p.ensemble(None);
+    println!(
+        "  % of each zone's particles that came into contact with each zone (its own: came \
+         back){}, mean ± spread over the seeds:",
+        if several {
+            ", and with any other that releases them"
+        } else {
+            ""
+        }
+    );
+    let percent =
+        |(mean, spread): (f64, f64)| format!("{:.1} ± {:.1}", 100.0 * mean, 100.0 * spread);
+    let names = p.zones.iter().map(|z| z.name.clone());
+    let head = names.chain(several.then(|| "any other".to_string()));
+    let mut rows = vec![("from \\ to".to_string(), head.collect::<Vec<_>>())];
+    for (i, zone) in p.zones.iter().enumerate().filter(|(_, z)| z.release) {
+        let shares = (0..p.zones.len()).map(|j| (ensemble.mean(i, j), ensemble.spread(i, j)));
+        let other = several.then(|| p.reached_another(i));
+        rows.push((
+            zone.name.clone(),
+            shares.chain(other).map(percent).collect(),
+        ));
+    }
+    let width = p.zones.iter().map(|z| z.name.chars().count()).max();
+    let width = width.unwrap_or(0).max(12);
+    for (name, cells) in rows {
+        let cells: String = cells.iter().map(|c| format!("  {c:>width$}")).collect();
+        println!("    {name:width$}{cells}");
+    }
 }
 
 fn score(file: &CaseFile) -> Result<(), String> {

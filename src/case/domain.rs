@@ -24,7 +24,7 @@ use super::schema::{
     Sampling, SideTag, Slopes3D,
 };
 use super::station_gauge::{ParentFiles, StationGauge};
-use super::{CaseError, CaseFile};
+use super::{CaseError, CaseFile, mesh_position};
 use crate::analysis::HarmonicAnalysis;
 use crate::boundary::{
     BoundaryCoverage, GaugeAdjustment, NestingOptions, OceanModelState, ParentDatum,
@@ -35,12 +35,12 @@ use crate::io::{
     GeoTiffBathymetry, LocalProjection, OceanModelReader, SoundingCorrection, read_farm_site_file,
     read_soundings_file, read_tide_gauge_file,
 };
-use crate::mesh::{Bathymetry2D, BoundaryTag, Mesh2D, PointLocator2D, read_gmsh_mesh};
+use crate::mesh::{Bathymetry2D, BoundaryTag, Footprint, Mesh2D, PointLocator2D, read_gmsh_mesh};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
-use crate::source::{CageFootprint, NetCage, RiverSources, SpongeProfile};
 use crate::source::{GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress};
+use crate::source::{NetCage, RiverSources, SpongeProfile};
 use crate::tides::canonical_name;
 use crate::types::ElementIndex;
 use crate::waves::{PointSpectra, WindSeries};
@@ -531,6 +531,19 @@ impl CaseFile {
             domain.cages = self.cages(farm, &domain, projection, &mut notes)?;
             domain.notes.extend(notes);
         }
+        if let Some(spec) = &case.particles {
+            let zones = self.check_particle_zones(
+                spec,
+                &domain.mesh,
+                &domain.ops,
+                &domain.bathymetry,
+                projection.as_ref(),
+                &domain.cages,
+            )?;
+            domain
+                .notes
+                .push(spec.describe(&zones, case.spinup_hours()));
+        }
         if case.waves.is_some() {
             let mut notes = Vec::new();
             domain.waves = Some(self.wave_domain(&domain, projection.as_ref(), &mut notes)?);
@@ -699,7 +712,7 @@ impl CaseFile {
         let centre = [0, 1].map(|d| circles.iter().map(|(c, _)| c[d]).sum::<f64>() / n);
         let (lat, lon) = projection.xy_to_geo(centre[0], centre[1]);
         let drag = match cages[0].footprint {
-            CageFootprint::Ring { width, .. } => format!(
+            Footprint::Ring { width, .. } => format!(
                 "the drag on a {width} m band astride each net, a·(0.04 + c |cos θ|) = \
                  {:.4} + {:.4} |cos θ| 1/m",
                 cages[0].drag_per_length, cages[0].normal_drag_per_length
@@ -851,13 +864,7 @@ impl CaseFile {
         let locator = PointLocator2D::new(mesh);
         let mut stations = Vec::new();
         for s in &case.output.stations {
-            let (x, y) = match (s.x_m, s.y_m, s.lon, s.lat) {
-                (Some(x), Some(y), _, _) => (x, y),
-                (_, _, Some(lon), Some(lat)) => {
-                    projection.expect("validated: placed").geo_to_xy(lat, lon)
-                }
-                _ => unreachable!("validated"),
-            };
+            let [x, y] = mesh_position(projection, s.x_m, s.y_m, s.lon, s.lat);
             let (depth, reach) = (s.open_water_depth_m, s.max_offset_m);
             let at = Probe2D::at(&locator, ops, [x, y]);
             let found = if depth > 0.0 {

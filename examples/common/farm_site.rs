@@ -1,8 +1,8 @@
 //! A real fish farm in `froya_real_data`'s 2D or 3D tide (TODO F.1): the
 //! cages of a Fiskeridirektoratet site file (`site=`, `io::farm_site`), their
-//! wake and their effect on the residual current, the drag on the farm, and
-//! in 2D the pen-to-pen connectivity of particles released in the cages,
-//! with and without the random walk's depth drift (TODO F.2).
+//! wake and their effect on the residual current, and the drag on the farm.
+//! Particles released in the cages are a case file's (`[particles]`,
+//! `dgcom track`).
 //!
 //! The site's cages ([`FarmSite::cage_layout`], [`CageGrid::RING_160M`]
 //! unless `cage_spacing= cage_radius= net_depth= solidity=` say otherwise)
@@ -38,56 +38,24 @@
 //! `<output>/farm_wake.csv` has the grid's fields for maps (with a control,
 //! its `floor_` columns), and `farm_cages.csv` the cages
 //! (`scripts/farm_wake_map.py` draws them).
-//!
-//! With `particles=N`, the run with cages releases N particles in each cage
-//! (a sunflower pattern over its footprint) at `release` hours (default
-//! `spinup_hours`) and every `release_every` hours (default a quarter M2
-//! period) for `releases` batches (default 4), at the first callback at or
-//! after each time, and tracks them online between the callbacks' states in
-//! steps of at most `particle_seconds` (default 20), with a random walk of
-//! each `kh` (m²/s, default 0.1; a list tracks each) in `seeds` seeds
-//! (default 4) and for each walk tracer of `walks` (default
-//! `depth,surface`): `depth` is a tracer mixed through the water column
-//! (`WalkTracer::DepthIntegrated`, the drift `K∇h/h`), `surface` one per
-//! unit area (`WalkTracer::Surface`, no depth drift). All walks see the same
-//! flow and the same seeds, so their difference is the drift's. Particles
-//! strand in water under 5 cm and leave through the open boundary.
-//!
-//! Connectivity (`particles::connectivity`): each cage's footprint is a
-//! contact zone, and the farm as a whole (a disc round the cages) another,
-//! which a particle reaches again only after it has been `farm_return` m
-//! (default 500) beyond it. Per walk, over all batches and per batch: the
-//! share returning to their own cage (after a cage radius beyond it), the
-//! share reaching another cage, the exposure to the other cages per
-//! particle, the share back at the farm, the median age at first contact
-//! with another cage; the particles' fates and the depth they are in at the
-//! end. Means over the seeds with their standard errors, and the difference
-//! depth − surface in standard errors (`z`; the walks share their seeds, so
-//! the independent errors overstate the difference's). The cage-by-cage
-//! matrix of the first walk, and `<output>/connectivity.csv` with every
-//! seed's matrix per batch.
 
 use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use dgcom::io::{CageGrid, CoordinateProjection, FarmSite, read_farm_site_file};
 use dgcom::mesh::data::Bathymetry2D;
-use dgcom::mesh::{Mesh2D, PointLocator2D};
+use dgcom::mesh::{Footprint, Mesh2D, PointLocator2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
-use dgcom::particles::{
-    ConnectivityMatrix, ConnectivityRecorder, ContactZone, Particle2D, ParticleStatus,
-    ParticleTracker2D, SWEVelocity2D, WalkTracer,
-};
 use dgcom::physics::cage_drag::{for_each_caged_node, layer_rate};
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{Probe2D, SWESolution2D, WetDryConfig};
-use dgcom::source::{CageDrag2D, CageFootprint, NetCage};
+use dgcom::source::{CageDrag2D, NetCage};
 use dgcom::time::ModelClock;
 use dgcom::types::ElementIndex;
 use dgcom::vertical::SigmaGrid;
 
+use crate::M2_PERIOD;
 use crate::arguments::Arguments;
 
 const RHO0: f64 = 1025.0;
@@ -107,10 +75,6 @@ const RAY: [f64; 15] = [
 /// over records of up to 12 h, such as a branch run's)
 const DIVERGENCE_RADIUS: f64 = 500.0;
 const DIVERGENCE_EVERY: f64 = 3.0 * 3600.0;
-/// Particles strand in water shallower than this (m)
-const STRANDING_DEPTH: f64 = 0.05;
-const M2_PERIOD: f64 = 12.420_601 * 3600.0;
-
 /// What `site=` and its companions ask for (see the module docs).
 #[derive(Clone, Debug)]
 pub struct FarmOptions {
@@ -123,17 +87,6 @@ pub struct FarmOptions {
     /// Half-width (m) and spacing (m) of the sampled window
     window: f64,
     spacing: f64,
-    farm_return: f64,
-    particles: usize,
-    /// Release of the first batch (s), the interval between batches (s) and
-    /// their number
-    release: f64,
-    release_every: f64,
-    releases: usize,
-    particle_seconds: f64,
-    kh: Vec<f64>,
-    seeds: usize,
-    tracers: Vec<WalkTracer>,
 }
 
 impl FarmOptions {
@@ -145,25 +98,14 @@ impl FarmOptions {
         "cage_radius",
         "net_depth",
         "solidity",
-        "kh",
-        "walks",
         "farm_runs",
         "farm_control",
         "farm_window",
         "farm_grid",
-        "farm_return",
-        "particles",
-        "release",
-        "release_every",
-        "releases",
-        "particle_seconds",
-        "seeds",
     ];
 
-    /// The farm options of the command line, if it has `site=`; the first
-    /// batch of particles is released at `spinup_hours` unless `release=`
-    /// says otherwise.
-    pub fn parse(args: &Arguments, spinup_hours: f64) -> Result<Option<Self>, String> {
+    /// The farm options of the command line, if it has `site=`.
+    pub fn parse(args: &Arguments) -> Result<Option<Self>, String> {
         let Some(site) = args.get("site") else {
             return Ok(None);
         };
@@ -179,26 +121,6 @@ impl FarmOptions {
             get("net_depth", ring.net_depth)?,
         )
         .with_solidity(get("solidity", ring.solidity)?);
-        let list = |key: &str, default: &str| -> Vec<String> {
-            args.get(key)
-                .map_or(default, String::as_str)
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect()
-        };
-        let kh = list("kh", "0.1")
-            .iter()
-            .map(|v| v.parse().map_err(|_| format!("bad kh={v}")))
-            .collect::<Result<Vec<f64>, _>>()?;
-        let tracers = list("walks", "depth,surface")
-            .iter()
-            .map(|w| match w.as_str() {
-                "depth" => Ok(WalkTracer::DepthIntegrated),
-                "surface" => Ok(WalkTracer::Surface),
-                other => Err(format!("bad walks={other}: depth and/or surface")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let options = Self {
             site: PathBuf::from(site),
             reference: match args.get("farm_runs").map_or("both", String::as_str) {
@@ -210,19 +132,7 @@ impl FarmOptions {
             grid,
             window: get("farm_window", 1500.0)?,
             spacing: get("farm_grid", 20.0)?,
-            farm_return: get("farm_return", 500.0)?,
-            particles: get("particles", 0.0)? as usize,
-            release: 3600.0 * get("release", spinup_hours)?,
-            release_every: 3600.0 * get("release_every", M2_PERIOD / 4.0 / 3600.0)?,
-            releases: get("releases", 4.0)? as usize,
-            particle_seconds: get("particle_seconds", 20.0)?,
-            kh,
-            seeds: (get("seeds", 4.0)? as usize).max(1),
-            tracers,
         };
-        if options.kh.is_empty() || options.tracers.is_empty() {
-            return Err("kh= and walks= need at least one value".into());
-        }
         if !(options.spacing > 0.0 && options.window > options.spacing) {
             return Err("farm_grid= must be positive and below farm_window=".into());
         }
@@ -233,11 +143,6 @@ impl FarmOptions {
             return Err("farm_control= needs the run without the cages (farm_runs=both)".into());
         }
         Ok(Some(options))
-    }
-
-    /// Particles released in each cage per batch.
-    pub fn particles(&self) -> usize {
-        self.particles
     }
 
     /// Whether the tide runs without the cages first.
@@ -303,7 +208,7 @@ impl FarmCase {
         let circles: Vec<([f64; 2], f64)> = cages
             .iter()
             .map(|c| match c.footprint {
-                CageFootprint::Circle { center, radius } => (center, radius),
+                Footprint::Circle { center, radius } => (center, radius),
                 _ => unreachable!("cage_layout gives circular cages"),
             })
             .collect();
@@ -432,7 +337,7 @@ impl FarmCase {
         );
     }
 
-    /// What `run` records at the farm (the particles with the cages only).
+    /// What `run` records at the farm.
     pub fn record<'a>(
         &'a self,
         mesh: &'a Mesh2D,
@@ -440,8 +345,6 @@ impl FarmCase {
         geom: &'a GeometricFactors2D,
         run: FarmRun,
     ) -> FarmRecord<'a> {
-        let particles = (run == FarmRun::Cages && self.options.particles > 0)
-            .then(|| FarmParticles::new(self, mesh, ops));
         FarmRecord {
             case: self,
             run,
@@ -453,7 +356,6 @@ impl FarmCase {
             cage_speed: Vec::new(),
             force: Vec::new(),
             layers: None,
-            particles,
         }
     }
 
@@ -510,7 +412,6 @@ pub struct FarmRecord<'a> {
     force: Vec<[f64; 2]>,
     /// A 3D run's layers at the cages
     layers: Option<Layers>,
-    particles: Option<FarmParticles<'a>>,
 }
 
 /// What a 3D run records of its layers at the farm's centre and each cage
@@ -525,7 +426,7 @@ struct Layers {
 }
 
 impl FarmRecord<'_> {
-    /// Sample the state `q` at `t` (and move the particles to it).
+    /// Sample the state `q` at `t`.
     pub fn sample(&mut self, q: &SWESolution2D, t: f64) {
         self.sample_depth_mean(q, t);
         if let Some((drag, geom)) = &self.drag {
@@ -547,16 +448,13 @@ impl FarmRecord<'_> {
             }
             self.force.push(force);
         }
-        if let Some(particles) = self.particles.as_mut() {
-            particles.advance(q, t);
-        }
     }
 
     /// [`Self::sample`] of a 3D run at `t`: `q` is the depth mean of its
     /// state `s` on σ-levels `sigma` over the bed `bed`. The drag on the
     /// farm is the layers', `F = ρ₀ ∫ Σ_l H_l λ_l |u_l| u_l dA` over the
     /// layers each net reaches, and every layer's speed at the cages is
-    /// recorded (the particles are the 2D run's only).
+    /// recorded.
     pub fn sample_3d(
         &mut self,
         q: &SWESolution2D,
@@ -565,10 +463,6 @@ impl FarmRecord<'_> {
         bed: &[f64],
         t: f64,
     ) {
-        assert!(
-            self.particles.is_none(),
-            "the farm's particles are tracked in 2D only"
-        );
         self.sample_depth_mean(q, t);
         let (nn, nl) = (self.n_nodes, sigma.n_levels());
         let h_dry = WetDryConfig::DEFAULT_H_DRY;
@@ -682,25 +576,6 @@ fn heading([u, v]: [f64; 2]) -> f64 {
 
 fn speed([u, v]: [f64; 2]) -> f64 {
     u.hypot(v)
-}
-
-/// Mean and standard error of `values` (NaN error for one value).
-fn mean_error(values: &[f64]) -> (f64, f64) {
-    let n = values.len() as f64;
-    let mean = values.iter().sum::<f64>() / n;
-    if values.len() < 2 {
-        return (mean, f64::NAN);
-    }
-    let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
-    (mean, (var / n).sqrt())
-}
-
-fn median(values: &mut [f64]) -> f64 {
-    if values.is_empty() {
-        return f64::NAN;
-    }
-    values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
 }
 
 impl FarmCase {
@@ -870,10 +745,6 @@ impl FarmCase {
             "  Maps: {} (cages: farm_cages.csv; `scripts/farm_wake_map.py`)",
             output.join("farm_wake.csv").display()
         );
-
-        if let Some(particles) = &caged.particles {
-            particles.report(self, caged, clock, output)?;
-        }
         Ok(())
     }
 
@@ -1337,491 +1208,3 @@ impl Wake {
         }
     }
 }
-
-/// One random walk of the particles: its tracer, `K` and seed, and its
-/// particles' contacts with the cages and with the farm.
-struct Walk<'a> {
-    tracer: WalkTracer,
-    kh: f64,
-    tracker: ParticleTracker2D<'a>,
-    particles: Vec<Particle2D>,
-    cages: ConnectivityRecorder,
-    farm: ConnectivityRecorder,
-}
-
-fn tracer_name(tracer: WalkTracer) -> &'static str {
-    match tracer {
-        WalkTracer::DepthIntegrated => "depth",
-        WalkTracer::Surface => "surface",
-    }
-}
-
-/// The farm's particles, tracked online in every walk (see the module docs).
-struct FarmParticles<'a> {
-    ops: &'a DGOperators2D,
-    walks: Vec<Walk<'a>>,
-    seeds: usize,
-    /// Particles per cage and batch, and the cages they are released in
-    n: usize,
-    circles: Vec<([f64; 2], f64)>,
-    /// The longest tracking step (s)
-    step: f64,
-    /// When the batches are due, and when each was released
-    due: Vec<f64>,
-    released: Vec<f64>,
-    previous: Option<(f64, SWESolution2D)>,
-    steps: usize,
-    seconds: f64,
-}
-
-impl<'a> FarmParticles<'a> {
-    fn new(case: &FarmCase, mesh: &'a Mesh2D, ops: &'a DGOperators2D) -> Self {
-        let options = &case.options;
-        let zones: Vec<ContactZone> = case
-            .circles
-            .iter()
-            .map(|&(c, r)| ContactZone::circular(c, r, [0.0, f64::INFINITY]))
-            .collect();
-        // A return to its own cage only after a cage radius beyond it
-        let cages = ConnectivityRecorder::new(zones).with_return_distance(case.circles[0].1);
-        let farm = ConnectivityRecorder::new(vec![ContactZone::circular(
-            case.centre,
-            case.farm_radius,
-            [0.0, f64::INFINITY],
-        )])
-        .with_return_distance(options.farm_return);
-        let mut walks = Vec::new();
-        for &tracer in &options.tracers {
-            for &kh in &options.kh {
-                for seed in 0..options.seeds as u64 {
-                    walks.push(Walk {
-                        tracer,
-                        kh,
-                        tracker: ParticleTracker2D::new(mesh, ops)
-                            .with_diffusivity(kh)
-                            .with_walk_tracer(tracer)
-                            .with_stranding_depth(STRANDING_DEPTH)
-                            .with_seed(seed),
-                        particles: Vec::new(),
-                        cages: cages.clone(),
-                        farm: farm.clone(),
-                    });
-                }
-            }
-        }
-        Self {
-            ops,
-            walks,
-            seeds: options.seeds,
-            n: options.particles,
-            circles: case.circles.clone(),
-            step: options.particle_seconds,
-            due: (0..options.releases)
-                .map(|b| options.release + b as f64 * options.release_every)
-                .collect(),
-            released: Vec::new(),
-            previous: None,
-            steps: 0,
-            seconds: 0.0,
-        }
-    }
-
-    /// Move every walk's particles from the previous state to `q` at `t`
-    /// (linear in time between the two), then release the batches due.
-    fn advance(&mut self, q: &SWESolution2D, t: f64) {
-        let start = Instant::now();
-        if let Some((t0, q0)) = &self.previous
-            && !self.released.is_empty()
-        {
-            let field = SWEVelocity2D::between(*t0, q0, t, q, WetDryConfig::DEFAULT_H_DRY);
-            let n = ((t - t0) / self.step).ceil().max(1.0) as usize;
-            let dt = (t - t0) / n as f64;
-            for s in 0..n {
-                let ts = t0 + s as f64 * dt;
-                for walk in &mut self.walks {
-                    walk.tracker.step(&mut walk.particles, &field, ts, dt);
-                    for (i, p) in walk.particles.iter().enumerate() {
-                        if p.status() != ParticleStatus::Active {
-                            continue;
-                        }
-                        walk.cages.record(i, ts + dt, dt, p.position(), || 0.0, 1.0);
-                        walk.farm.record(i, ts + dt, dt, p.position(), || 0.0, 1.0);
-                    }
-                }
-            }
-            self.steps += n;
-        }
-        while self
-            .due
-            .get(self.released.len())
-            .is_some_and(|&due| due <= t + 1e-6)
-        {
-            self.release(t);
-        }
-        match &mut self.previous {
-            Some((tp, qp)) => {
-                *tp = t;
-                qp.clone_from(q);
-            }
-            None => self.previous = Some((t, q.clone())),
-        }
-        self.seconds += start.elapsed().as_secs_f64();
-    }
-
-    /// The next batch at `t`, in every walk: the same points in each.
-    fn release(&mut self, t: f64) {
-        let batch = self.released.len();
-        let golden_angle = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
-        for walk in &mut self.walks {
-            for (c, &(centre, radius)) in self.circles.iter().enumerate() {
-                for i in 0..self.n {
-                    let r = radius * ((i as f64 + 0.5) / self.n as f64).sqrt();
-                    let angle = i as f64 * golden_angle;
-                    let p = [centre[0] + r * angle.cos(), centre[1] + r * angle.sin()];
-                    let id = walk.particles.len() as u64;
-                    let particle = walk
-                        .tracker
-                        .release(id, p)
-                        .expect("the cages are in the mesh");
-                    walk.particles.push(particle);
-                    walk.cages.add(c, batch, t);
-                    walk.farm.add(0, batch, t);
-                }
-            }
-        }
-        self.released.push(t);
-    }
-
-    /// The water depth at `p` in the last state.
-    fn depth_at(&self, p: &Particle2D, weights: &mut [f64]) -> f64 {
-        let Some((_, q)) = &self.previous else {
-            return f64::NAN;
-        };
-        let point = p.point();
-        self.ops
-            .interpolation_weights_into(point.r, point.s, weights);
-        weights
-            .iter()
-            .zip(q.element_h(point.element))
-            .map(|(w, h)| w * h)
-            .sum()
-    }
-}
-
-/// One walk's connectivity over the batches a filter passes.
-#[derive(Clone, Copy, Default)]
-struct Shares {
-    /// Returned to their own cage
-    own: f64,
-    /// Reached another cage
-    other: f64,
-    /// Exposure to the other cages per released particle (s)
-    exposure: f64,
-    /// Back at the farm from `farm_return` m beyond it
-    farm: f64,
-    /// Median age at the first contact with another cage (s)
-    first: f64,
-}
-
-impl Shares {
-    fn of(walk: &Walk, groups: impl Fn(usize) -> bool + Copy) -> Self {
-        let matrix = walk.cages.matrix(0.0, groups);
-        let n = matrix.n_zones();
-        let released: usize = (0..n).map(|i| matrix.released(i)).sum();
-        if released == 0 {
-            return Self::default();
-        }
-        let total = released as f64;
-        let own = (0..n).map(|i| matrix.reached(i, i)).sum::<usize>() as f64 / total;
-        let exposure = (0..n)
-            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
-            .map(|(i, j)| matrix.mean_exposure(i, j) * matrix.released(i) as f64)
-            .sum::<f64>()
-            / total;
-        let mut firsts = Vec::new();
-        for index in 0..walk.cages.len() {
-            let (source, group, _) = walk.cages.particle(index);
-            if !groups(group) {
-                continue;
-            }
-            let first = walk
-                .cages
-                .particle_contacts(index)
-                .iter()
-                .filter(|c| c.zone != source)
-                .map(|c| c.first)
-                .fold(f64::INFINITY, f64::min);
-            if first.is_finite() {
-                firsts.push(first);
-            }
-        }
-        Self {
-            own,
-            other: firsts.len() as f64 / total,
-            exposure,
-            farm: walk.farm.matrix(0.0, groups).share(0, 0),
-            first: median(&mut firsts),
-        }
-    }
-}
-
-/// Where one walk's particles are at the end.
-#[derive(Clone, Copy, Default)]
-struct Fates {
-    active: f64,
-    stranded: f64,
-    exited: f64,
-    /// Of those in the domain: mean distance from the farm's centre (m), the
-    /// share within 1 km of it, and the mean depth of the active ones (m)
-    distance: f64,
-    near: f64,
-    depth: f64,
-}
-
-impl FarmParticles<'_> {
-    fn fates(&self, walk: &Walk, centre: [f64; 2]) -> Fates {
-        let total = walk.particles.len().max(1) as f64;
-        let mut weights = vec![0.0; self.ops.n_nodes];
-        let (mut fates, mut inside, mut active) = (Fates::default(), 0usize, 0usize);
-        for p in &walk.particles {
-            match p.status() {
-                ParticleStatus::Active => fates.active += 1.0 / total,
-                ParticleStatus::Stranded => fates.stranded += 1.0 / total,
-                _ => {}
-            }
-            if !p.in_domain() {
-                fates.exited += 1.0 / total;
-                continue;
-            }
-            let [x, y] = p.position();
-            let distance = (x - centre[0]).hypot(y - centre[1]);
-            fates.distance += distance;
-            fates.near += f64::from(distance <= 1000.0);
-            inside += 1;
-            if p.status() == ParticleStatus::Active {
-                fates.depth += self.depth_at(p, &mut weights);
-                active += 1;
-            }
-        }
-        fates.distance /= inside.max(1) as f64;
-        fates.near /= total;
-        fates.depth /= active.max(1) as f64;
-        fates
-    }
-
-    /// The connectivity and the particles' fates (see the module docs).
-    fn report(
-        &self,
-        case: &FarmCase,
-        caged: &FarmRecord,
-        clock: &ModelClock,
-        output: &Path,
-    ) -> std::io::Result<()> {
-        let per_walk = self.walks.first().map_or(0, |w| w.particles.len());
-        println!(
-            "\n  Particles: {} per cage in each of {} batches ({} per walk), {} walks \
-             ({} seeds each); {} tracking steps (≤ {} s), {:.1} s tracking",
-            self.n,
-            self.released.len(),
-            per_walk,
-            self.walks.len(),
-            self.seeds,
-            self.steps,
-            self.step,
-            self.seconds
-        );
-        if self.released.is_empty() {
-            println!("    none released");
-            return Ok(());
-        }
-        for (b, &t) in self.released.iter().enumerate() {
-            let k = caged.times.partition_point(|&s| s < t - 1e-6);
-            let u = caged.centre.get(k).copied().unwrap_or([0.0; 2]);
-            println!(
-                "    batch {b}: released at {:.2} h ({} UTC), {:.3} m/s toward {:.0}° at the farm, tracked {:.1} h",
-                t / 3600.0,
-                clock.format(t),
-                speed(u),
-                heading(u),
-                (caged.times.last().copied().unwrap_or(t) - t) / 3600.0
-            );
-        }
-        // The walks by tracer and K, `seeds` each
-        let groups: Vec<&[Walk]> = self.walks.chunks(self.seeds).collect();
-        let n_batches = self.released.len();
-        let all = |_: usize| true;
-        println!(
-            "    over all batches, mean ± standard error of {} seeds: own cage again | another \
-             cage | exposure to the other cages per particle | back at the farm (from {:.0} m) \
-             | median age at the first contact with another cage",
-            self.seeds, case.options.farm_return
-        );
-        let summary =
-            |walks: &[Walk], f: &dyn Fn(&Shares) -> f64, groups: &dyn Fn(usize) -> bool| {
-                let values: Vec<f64> = walks.iter().map(|w| f(&Shares::of(w, groups))).collect();
-                mean_error(&values)
-            };
-        let fields: [ShareField; 4] = [
-            ("own", &|s| 100.0 * s.own),
-            ("other", &|s| 100.0 * s.other),
-            ("exposure", &|s| s.exposure),
-            ("farm", &|s| 100.0 * s.farm),
-        ];
-        let pm = |(m, e): (f64, f64), unit: &str| {
-            if e.is_nan() {
-                format!("{m:.2}{unit}")
-            } else {
-                format!("{m:.2} ± {e:.2}{unit}")
-            }
-        };
-        for walks in &groups {
-            let walk = &walks[0];
-            let s: Vec<(f64, f64)> = fields
-                .iter()
-                .map(|(_, f)| summary(walks, *f, &all))
-                .collect();
-            let first = summary(walks, &|s| s.first / 3600.0, &all);
-            println!(
-                "    {:>7} K = {}: {} | {} | {} | {} | {:.2} h",
-                tracer_name(walk.tracer),
-                walk.kh,
-                pm(s[0], " %"),
-                pm(s[1], " %"),
-                pm(s[2], " s"),
-                pm(s[3], " %"),
-                first.0
-            );
-            for b in 0..n_batches {
-                let batch = move |g: usize| g == b;
-                let own = summary(walks, fields[0].1, &batch);
-                let other = summary(walks, fields[1].1, &batch);
-                let farm = summary(walks, fields[3].1, &batch);
-                println!(
-                    "            batch {b}: own {} | another {} | farm {}",
-                    pm(own, " %"),
-                    pm(other, " %"),
-                    pm(farm, " %")
-                );
-            }
-            let fates: Vec<Fates> = walks.iter().map(|w| self.fates(w, case.centre)).collect();
-            let fate =
-                |f: &dyn Fn(&Fates) -> f64| mean_error(&fates.iter().map(f).collect::<Vec<_>>());
-            println!(
-                "            at the end: {} active, {} stranded, {} out; {} within 1 km of the \
-                 farm, mean distance {}; mean depth of the active ones {}",
-                pm(fate(&|f| 100.0 * f.active), " %"),
-                pm(fate(&|f| 100.0 * f.stranded), " %"),
-                pm(fate(&|f| 100.0 * f.exited), " %"),
-                pm(fate(&|f| 100.0 * f.near), " %"),
-                pm(fate(&|f| f.distance), " m"),
-                pm(fate(&|f| f.depth), " m")
-            );
-        }
-        // The depth drift: each `K`'s depth walk against its surface walk
-        for depth in groups
-            .iter()
-            .filter(|w| w[0].tracer == WalkTracer::DepthIntegrated)
-        {
-            let Some(surface) = groups
-                .iter()
-                .find(|w| w[0].tracer == WalkTracer::Surface && w[0].kh == depth[0].kh)
-            else {
-                continue;
-            };
-            let difference = |a: (f64, f64), b: (f64, f64)| {
-                let error = a.1.hypot(b.1);
-                if error > 0.0 {
-                    format!("{:+.2} (z {:+.1})", a.0 - b.0, (a.0 - b.0) / error)
-                } else {
-                    format!("{:+.2}", a.0 - b.0)
-                }
-            };
-            let mut parts = Vec::new();
-            for (name, f) in fields {
-                let (a, b) = (summary(depth, f, &all), summary(surface, f, &all));
-                parts.push(format!("{name} {}", difference(a, b)));
-            }
-            let fate = |walks: &[Walk], f: &dyn Fn(&Fates) -> f64| {
-                mean_error(
-                    &walks
-                        .iter()
-                        .map(|w| f(&self.fates(w, case.centre)))
-                        .collect::<Vec<_>>(),
-                )
-            };
-            for (name, f) in [
-                (
-                    "stranded %",
-                    &(|f: &Fates| 100.0 * f.stranded) as &dyn Fn(&Fates) -> f64,
-                ),
-                ("depth m", &|f: &Fates| f.depth),
-                ("distance m", &|f: &Fates| f.distance),
-            ] {
-                let (a, b) = (fate(depth, f), fate(surface, f));
-                parts.push(format!("{name} {}", difference(a, b)));
-            }
-            println!(
-                "    depth − surface walk, K = {}: {}",
-                depth[0].kh,
-                parts.join(", ")
-            );
-        }
-        // The cage-by-cage matrix of the first walk, mean over its seeds
-        let first = groups[0];
-        let matrices: Vec<ConnectivityMatrix> =
-            first.iter().map(|w| w.cages.matrix(0.0, all)).collect();
-        let n = case.circles.len();
-        println!(
-            "    {} walk, K = {}: share (%) from each cage (rows) to each cage (columns), mean of the seeds",
-            tracer_name(first[0].tracer),
-            first[0].kh
-        );
-        println!(
-            "      {}",
-            (0..n).map(|j| format!("{j:>6}")).collect::<String>()
-        );
-        for i in 0..n {
-            let row: String = (0..n)
-                .map(|j| {
-                    let share =
-                        matrices.iter().map(|m| m.share(i, j)).sum::<f64>() / matrices.len() as f64;
-                    format!("{:6.1}", 100.0 * share)
-                })
-                .collect();
-            println!("    {i:>2}{row}");
-        }
-
-        let path = output.join("connectivity.csv");
-        let mut csv = BufWriter::new(File::create(&path)?);
-        writeln!(
-            csv,
-            "walk,kh,seed,batch,source,receiver,released,reached,mean_exposure_s"
-        )?;
-        for walks in &groups {
-            for (seed, walk) in walks.iter().enumerate() {
-                for b in 0..n_batches {
-                    let m = walk.cages.matrix(0.0, |g| g == b);
-                    for i in 0..n {
-                        for j in 0..n {
-                            writeln!(
-                                csv,
-                                "{},{},{seed},{b},{i},{j},{},{},{:.1}",
-                                tracer_name(walk.tracer),
-                                walk.kh,
-                                m.released(i),
-                                m.reached(i, j),
-                                m.mean_exposure(i, j)
-                            )?;
-                        }
-                    }
-                }
-            }
-        }
-        csv.flush()?;
-        println!("    Connectivity per seed and batch: {}", path.display());
-        Ok(())
-    }
-}
-
-/// A connectivity statistic by name.
-type ShareField<'f> = (&'static str, &'f dyn Fn(&Shares) -> f64);

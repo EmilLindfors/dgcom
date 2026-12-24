@@ -6,8 +6,10 @@
 //! so a DG field is sampled as its own polynomial, not at the nearest node.
 //!
 //! - [`SWEVelocity2D`]: the depth-averaged velocity of shallow-water
-//!   solutions, steady or linear in time between two snapshots (output
-//!   files, or the previous and current state of a running model).
+//!   solutions, steady or linear in time between two of them (the previous
+//!   and current state of a running model).
+//! - [`super::SnapshotVelocity2D`]: the depth-mean current of a run's
+//!   snapshot file, or a 3D run's at a depth.
 //! - [`NodalVelocity2D`]: a steady nodal velocity field.
 
 use crate::solver::{SWESolution2D, transport_mean};
@@ -86,6 +88,17 @@ impl ParticleVelocity2D for NodalVelocity2D<'_> {
     }
 }
 
+/// Weight at time `t` of the later of two states at `t0 ≤ t1`, held outside
+/// them (0 if they are one).
+#[inline]
+pub(super) fn time_fraction(t0: f64, t1: f64, t: f64) -> f64 {
+    if t1 > t0 {
+        ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// The depth-averaged velocity of shallow-water solutions, linear in time
 /// between two snapshots.
 ///
@@ -130,12 +143,7 @@ impl<'a> SWEVelocity2D<'a> {
 
     /// Weight of the later snapshot at time `t`.
     fn fraction(&self, t: f64) -> f64 {
-        let (t0, t1) = (self.before.0, self.after.0);
-        if t1 > t0 {
-            ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+        time_fraction(self.before.0, self.after.0, t)
     }
 
     /// Depth and velocity of one snapshot at the point.

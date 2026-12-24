@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::domain::{read_atlas, read_parent};
 use super::schema::{Nesting, Station};
-use super::{CaseError, CaseFile};
+use super::{CaseError, CaseFile, mesh_position};
 use crate::analysis::{GaugeRecord, ParentRecord, ParentSurface, TideGaugeStation};
 use crate::io::{
     CoordinateProjection, OceanModelReader, TideGaugeFile, TimeStencil, read_tide_gauge_file,
@@ -253,13 +253,14 @@ impl CaseFile {
     /// position on the mesh.
     fn station_position(&self, s: &Station) -> ([f64; 2], (f64, f64)) {
         let projection = self.case.projection().expect("validated: placed");
-        match (s.lon, s.lat, s.x_m, s.y_m) {
-            (Some(lon), Some(lat), _, _) => ([lon, lat], projection.geo_to_xy(lat, lon)),
-            (_, _, Some(x), Some(y)) => {
+        let [x, y] = mesh_position(Some(&projection), s.x_m, s.y_m, s.lon, s.lat);
+        let geographic = match (s.lon, s.lat) {
+            (Some(lon), Some(lat)) => [lon, lat],
+            _ => {
                 let (lat, lon) = projection.xy_to_geo(x, y);
-                ([lon, lat], (x, y))
+                [lon, lat]
             }
-            _ => unreachable!("validated"),
-        }
+        };
+        (geographic, (x, y))
     }
 }

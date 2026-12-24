@@ -15,6 +15,15 @@
 #   ./scripts/fiskeridir_site.sh 14042                  # → data/sites/14042.txt
 #   dgcom run cases/froya/kattholmen_farm.toml
 #
+# The larvae's connectivity between the cages is tracked in the run's
+# snapshots, which must be closer in time than this case's hourly ones; then
+# again, with another diffusivity, without the run:
+#
+#   dgcom run   cases/froya/kattholmen_farm.toml --set output.interval_minutes=10 \
+#       --set "particles={ diffusivity_m2_s = 0.1, start_hours = 6.0 }"
+#   dgcom track cases/froya/kattholmen_farm.toml \
+#       --set "particles={ diffusivity_m2_s = 1.0, start_hours = 6.0 }"
+#
 # The mesh is `scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95`
 # refined round the site (`farm=lon,lat farm_size= farm_radius=`,
 # `docs/gmsh-meshes.md`).

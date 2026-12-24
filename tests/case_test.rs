@@ -1082,7 +1082,9 @@ fn a_swell_through_a_deep_channel_keeps_its_height() {
 /// of a placed 10 km channel, 20 m deep, with an M2 tide coming in at one
 /// end and running out through still water at the other. Their drag slows
 /// the current through the farm, and with `drag_share = 0` the run is the
-/// channel's without a farm, value for value.
+/// channel's without a farm, value for value. The cages, from the run's
+/// snapshot file, are zones of its particles beside one given by its
+/// position on the globe.
 #[test]
 fn a_farms_cages_slow_the_current_through_it() {
     use dgcom::io::{CoordinateProjection, LocalProjection};
@@ -1144,29 +1146,45 @@ fn a_farms_cages_slow_the_current_through_it() {
         let file = CaseFile::read(&path, &[]).unwrap();
         let domain = file.build_domain().unwrap();
         let report = file.run_on(&domain, &mut |_| {}).unwrap();
-        (domain.notes, report.stations.into_iter().next().unwrap())
+        let particles = report.particles;
+        let station = report.stations.into_iter().next().unwrap();
+        (domain, station, particles)
     };
-    let (_, open) = case("");
-    let (_, none) = case("[farm]\nsite = \"site.txt\"\ndrag_share = 0.0");
-    let (notes, caged) = case("[farm]\nsite = \"site.txt\"");
+    let (_, open, _) = case("");
+    let (_, none, _) = case("[farm]\nsite = \"site.txt\"\ndrag_share = 0.0");
+    let (lat, lon) = projection.xy_to_geo(5500.0, 1000.0);
+    let (domain, caged, particles) = case(&format!(
+        "[farm]\nsite = \"site.txt\"\n\
+         [particles]\ndiffusivity_m2_s = 0.1\nper_zone = 10\nstart_hours = 1.0\n\
+         releases = 1\nseeds = 2\n\
+         [[particles.zone]]\nname = \"neighbour\"\nlat = {lat}\nlon = {lon}\n\
+         radius_m = 50.0\nrelease = false"
+    ));
+    let notes = &domain.notes;
     assert!(notes.iter().any(|n| n.contains("3 cages")), "{notes:?}");
     // The snapshot carries the cages, the station and the projection for the viewer
     let snapshot =
         dgcom::io::SnapshotReader::open(dir.path().join("out").join("case.dgsnap")).unwrap();
     let header = snapshot.header();
-    let cages: Vec<Vec<f64>> = header
-        .metadata
-        .iter()
-        .filter(|(k, _)| k == "cage")
-        .map(|(_, v)| v.split(',').map(|c| c.parse().unwrap()).collect())
-        .collect();
+    let cages = header.cages();
+    assert_eq!(cages, domain.cages);
     assert_eq!(cages.len(), 3);
-    for (cage, y) in cages.iter().zip([600.0, 1000.0, 1400.0]) {
+    let particles = particles.expect("the case has particles");
+    let names: Vec<&str> = particles.zones.iter().map(|z| z.name.as_str()).collect();
+    assert_eq!(names, ["cage 1", "cage 2", "cage 3", "neighbour"]);
+    assert_eq!(particles.particles.len(), 3 * 10 * 2);
+    let at = [
+        ([5000.0, 600.0], 25.0),
+        ([5000.0, 1000.0], 25.0),
+        ([5000.0, 1400.0], 25.0),
+        ([5500.0, 1000.0], 50.0),
+    ];
+    for (zone, ([x, y], r)) in particles.zones.iter().zip(at) {
+        let (center, radius) = zone.zone.footprint.circle().unwrap();
         assert!(
-            (cage[0] - 5000.0).abs() < 1.0 && (cage[1] - y).abs() < 1.0,
-            "{cage:?}"
+            (center[0] - x).hypot(center[1] - y) < 1.0 && radius == r,
+            "{zone:?}"
         );
-        assert_eq!(cage[2], 25.0);
     }
     assert_eq!(header.metadata("station"), Some("farm,5000.0,1000.0"));
     assert_eq!(

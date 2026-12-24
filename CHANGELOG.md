@@ -17,6 +17,9 @@ All notable changes to this project should be documented in this file.
 
 ### Added
 
+- **Particles in case files: `[particles]` and `dgcom track` (F.2, 2026-12-24; `notes/particles.md`).** Particles released in the farm's cages and in `[[particles.zone]]` circles and polygons move with the run's current, the depth mean or a 3D run's at `depth_m` below the surface, and a random walk of `diffusivity_m2_s`. `dgcom run` tracks them at its end in its own snapshot file, and `dgcom track` again from any finished run without it: another diffusivity, release or zone in seconds to minutes.
+  - `connectivity.csv` has, per seed, release and pair of zones, the share that came into contact, their exposure and the median age at first contact; `<run.name>.dgpart` the first seed's particles for the viewer.
+  - Library: `particles::SnapshotVelocity2D` (the current between two snapshot frames), `particles::release_points` (even points over any footprint, new in every seed), `SnapshotHeader::cages`, `CaseFile::track` and `RunReport::particles`.
 - **A nested run is scored against its parent as well as its gauge (`analysis::ParentComparison`, P8.1, 2026-12-24; `notes/case-files.md` "The parent beside the gauge").** `dgcom run` and `dgcom score` split a station's error into the run's own and the parent's: the parent's ζ at the gauge, by itself and as the run was given it (on the run's datum, its tide corrected as the nesting corrects it), against the observations, and the run against each. A run that leaves its parent shows there whatever its gauge score. The parent is scored day by day over its record too, with the run's day ranked in it.
   - `[[output.station]] gauge_parent` names the parent's own series at the gauge over a longer time (`scripts/norkyst_gauge_series.py`), for a nesting file cut to the run or a run forced by the parent's atlas.
   - `gauge_skill.csv` and `gauge_daily.csv` have a new column, `series` (`run`, `parent`, `parent_as_forced`), and the parent's rows; the run's figures are unchanged. Without the parent's file a finished run is still scored against its gauge, and the log says so.
@@ -126,6 +129,9 @@ All notable changes to this project should be documented in this file.
   - Gates: `tests/case_patch_test.rs` (the cut, the stations and boundaries left out, the first record from a whole run's 2D and 3D restart bit for bit, the walled patch's volume, a restart of another case refused); `connected_elements_stop_at_the_regions_gaps`, `a_cut_keeps_the_rivers_in_its_elements_as_they_were`, `a_patch_needs_one_region_and_lon_lat_a_placed_mesh`.
 
 ### Changed
+
+- **Contact zones take any footprint (F.2, 2026-12-24).** `source::CageFootprint` is `mesh::Footprint` (circle, polygon, ring), and `ContactZone` holds one: `ContactZone::circular` where it had a centre and a radius. The distance a particle must have been beyond the zone it was released in is the zone's (`ContactZone::with_return_distance`, not `ConnectivityRecorder`'s) and holds for every zone around the release, so `ConnectivityRecorder::add` takes the release's position.
+- **`froya_real_data` no longer tracks particles (F.2, 2026-12-24):** `particles=` and its options are `[particles]` in a case file.
 
 - **Tracer outflow over steep shore beds (P1.3, 2026-12-17).** With `[three_d] equal_heights`, the CPU and GPU now limit the temperature and salinity carried out of a bed or surface cell to another level on a shore route. The part of the jump supported by the reference stratification stays centred. The rest uses the donor value. This stopped an isolated bed cell cooling below all its inflows: over hours 17–21 of the 24-hour Frøya GPU day its lowest temperature rose from 7.22 to 8.29 °C (8.47 without the shoal damping below), with the stream north-east of Mausund and Mausund's gauge score unchanged. The water flux and the horizontal limiter are unchanged.
 

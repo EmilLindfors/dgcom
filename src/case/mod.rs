@@ -41,13 +41,18 @@
 //!   resumed case checked against the restart's;
 //! - a run on a cut-out of the mesh (`[mesh.patch]`, [`Patch`]): around an
 //!   element or a point, or a longitude/latitude box, its cut walled or
-//!   open, started from rest or from the whole run's restart.
+//!   open, started from rest or from the whole run's restart;
+//! - particles released in the farm's cages or other zones, tracked in the
+//!   finished run's snapshots, and the zones' connectivity (`[particles]`,
+//!   [`ParticlesSection`]; again without the run by `dgcom track`,
+//!   [`CaseFile::track`]).
 //!
-//! Next: the farm's analysis and particles (TODO F.1, F.2), and retiring
-//! `froya_real_data`'s moved modes (`notes/case-files.md`).
+//! Next: the farm's analysis (TODO F.1), and retiring `froya_real_data`'s
+//! moved modes (`notes/case-files.md`).
 
 pub mod cli;
 mod domain;
+mod particles;
 mod patch;
 mod run;
 pub mod schema;
@@ -55,7 +60,10 @@ mod station_gauge;
 
 use std::path::{Path, PathBuf};
 
+use crate::io::{CoordinateProjection, LocalProjection};
+
 pub use domain::{Domain, ParentWavePoints, StationProbe, WaveDomain};
+pub use particles::{TrackReport, TrackedZone};
 pub use patch::DomainPatch;
 pub use run::{
     CaseDevice, DeviceCallback3D, DeviceRun, DeviceRun3D, DeviceRunReport, DeviceRunReport3D,
@@ -63,6 +71,25 @@ pub use run::{
 };
 pub use schema::*;
 pub use station_gauge::StationGauge;
+
+/// The mesh position of a validated case's point: `x` and `y` (m), or
+/// longitude and latitude through the placed mesh's `projection`.
+fn mesh_position(
+    projection: Option<&LocalProjection>,
+    x: Option<f64>,
+    y: Option<f64>,
+    lon: Option<f64>,
+    lat: Option<f64>,
+) -> [f64; 2] {
+    match (x, y, lon, lat) {
+        (Some(x), Some(y), _, _) => [x, y],
+        (_, _, Some(lon), Some(lat)) => {
+            let (x, y) = projection.expect("validated: placed").geo_to_xy(lat, lon);
+            [x, y]
+        }
+        _ => unreachable!("validated"),
+    }
+}
 
 /// What can go wrong with a case.
 #[derive(Debug, thiserror::Error)]

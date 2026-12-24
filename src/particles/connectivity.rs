@@ -4,11 +4,11 @@
 //!
 //! # Contact and exposure
 //!
-//! A site is a [`ContactZone`]: a circular footprint (a net cage, a farm) and
-//! a depth range below the surface (the net's depth, or the top few metres
-//! where lice larvae meet the fish). A particle is in contact with a zone
-//! while it is inside the footprint and within the depth range. Its exposure
-//! to the zone is the weighted time it spends there,
+//! A site is a [`ContactZone`]: a footprint (a net cage's circle, a farm's
+//! polygon) and a depth range below the surface (the net's depth, or the top
+//! few metres where lice larvae meet the fish). A particle is in contact with
+//! a zone while it is inside the footprint and within the depth range. Its
+//! exposure to the zone is the weighted time it spends there,
 //!
 //! ```text
 //! E_j = ∫ w(t) 1[x(t) ∈ Z_j] dt ≈ Σ_n w_n Δt_n 1[xⁿ ∈ Z_j],
@@ -21,13 +21,13 @@
 //! first order in the step: a passage through a footprint of width `L` at
 //! speed `U` is counted to within one step, `|ΔE| ≤ Δt`, so keep `UΔt ≪ L`.
 //!
-//! A particle released inside its own zone (larvae from a cage) is not in
-//! contact with it until it has once been outside the footprint: the
-//! diagonal of the matrix counts returns (self-infection), not the release.
-//! A random walk near the edge of the footprint steps out and back in within
-//! a step or two, which is not a return. With
-//! [`ConnectivityRecorder::with_return_distance`] the particle must first
-//! get that far beyond the footprint.
+//! A particle released inside a zone (larvae from a cage, itself in its
+//! farm's area) is not in contact with it until it has once been outside the
+//! footprint: the diagonal of the matrix counts returns (self-infection), not
+//! the release. A random walk near the edge of the footprint steps out and
+//! back in within a step or two, which is not a return. With
+//! [`ContactZone::with_return_distance`] the particle must first get that far
+//! beyond the footprint.
 //!
 //! # The matrix
 //!
@@ -52,46 +52,60 @@
 //! a binomial spread `√(C(1 − C)/N)` ([`ConnectivityMatrix::binomial_error`]);
 //! particles released at fixed points in one flow spread less.
 
-/// A site particles can come into contact with: a circular footprint and a
-/// depth range below the surface.
-#[derive(Clone, Copy, Debug, PartialEq)]
+use crate::mesh::Footprint;
+
+/// A site particles can come into contact with: a footprint and a depth range
+/// below the surface.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContactZone {
-    /// Centre of the footprint (mesh coordinates, m).
-    pub center: [f64; 2],
-    /// Radius of the footprint (m).
-    pub radius: f64,
+    /// The footprint (mesh coordinates, m).
+    pub footprint: Footprint,
     /// Depth range below the surface, `[top, bottom]` (m, positive down).
     pub depth: [f64; 2],
+    /// How far beyond the footprint (m) a particle released inside it must
+    /// have been before being in it again counts as contact.
+    pub return_distance: f64,
 }
 
 impl ContactZone {
-    /// A circular footprint of `radius` around `center` over `depth`
-    /// (`[top, bottom]` below the surface, m).
-    pub fn circular(center: [f64; 2], radius: f64, depth: [f64; 2]) -> Self {
-        assert!(radius > 0.0, "a zone needs a positive radius");
+    /// A zone of `footprint` over `depth` (`[top, bottom]` below the surface,
+    /// m), with no return distance: any step outside is a departure.
+    pub fn new(footprint: Footprint, depth: [f64; 2]) -> Self {
+        assert!(footprint.area() > 0.0, "a zone needs a positive area");
         assert!(
             depth[0] <= depth[1],
             "the depth range is [top, bottom], top first"
         );
         Self {
-            center,
-            radius,
+            footprint,
             depth,
+            return_distance: 0.0,
         }
+    }
+
+    /// A circular footprint of `radius` around `center` over `depth`.
+    pub fn circular(center: [f64; 2], radius: f64, depth: [f64; 2]) -> Self {
+        assert!(radius > 0.0, "a zone needs a positive radius");
+        Self::new(Footprint::Circle { center, radius }, depth)
+    }
+
+    /// The zone with a return distance (m).
+    pub fn with_return_distance(mut self, distance: f64) -> Self {
+        assert!(distance >= 0.0, "the return distance is a distance");
+        self.return_distance = distance;
+        self
     }
 
     /// Whether `position` is inside the footprint.
     #[inline]
     pub fn covers(&self, position: [f64; 2]) -> bool {
-        self.within(position, 0.0)
+        self.footprint.contains(position)
     }
 
-    /// Whether `position` is no further than `margin` outside the footprint.
+    /// Whether `position` is beyond the return distance from the footprint.
     #[inline]
-    pub fn within(&self, position: [f64; 2], margin: f64) -> bool {
-        let (dx, dy) = (position[0] - self.center[0], position[1] - self.center[1]);
-        let r = self.radius + margin;
-        dx * dx + dy * dy <= r * r
+    fn left_behind(&self, position: [f64; 2]) -> bool {
+        !self.covers(position) && self.footprint.signed_distance(position) > self.return_distance
     }
 
     /// Whether `depth` (below the surface, m) is within the depth range.
@@ -119,9 +133,8 @@ struct Track {
     source: u32,
     group: u32,
     released: f64,
-    /// Whether it has been the return distance outside its source's
-    /// footprint
-    left_source: bool,
+    /// The zones it was released in and has not left by their return distance
+    not_left: Vec<u32>,
     /// Its contacts, at most one per zone, in the order they began
     contacts: Vec<Contact>,
 }
@@ -131,7 +144,6 @@ struct Track {
 #[derive(Clone, Debug)]
 pub struct ConnectivityRecorder {
     zones: Vec<ContactZone>,
-    return_distance: f64,
     tracks: Vec<Track>,
 }
 
@@ -141,18 +153,8 @@ impl ConnectivityRecorder {
         assert!(!zones.is_empty(), "connectivity needs at least one zone");
         Self {
             zones,
-            return_distance: 0.0,
             tracks: Vec::new(),
         }
-    }
-
-    /// How far beyond its source's footprint (m) a particle must have been
-    /// before contact with the source counts as a return (default 0: any
-    /// step outside).
-    pub fn with_return_distance(mut self, distance: f64) -> Self {
-        assert!(distance >= 0.0, "the return distance is a distance");
-        self.return_distance = distance;
-        self
     }
 
     /// The zones, in index order.
@@ -170,16 +172,20 @@ impl ConnectivityRecorder {
         self.tracks.is_empty()
     }
 
-    /// A particle released at time `released` from zone `source`, in
-    /// `group`. Returns its index for [`Self::record`] (particles are
-    /// numbered in the order they are added).
-    pub fn add(&mut self, source: usize, group: usize, released: f64) -> usize {
+    /// A particle released at `position` at time `released` from zone
+    /// `source`, in `group`. Returns its index for [`Self::record`]
+    /// (particles are numbered in the order they are added).
+    pub fn add(&mut self, source: usize, group: usize, released: f64, position: [f64; 2]) -> usize {
         assert!(source < self.zones.len(), "source {source} is not a zone");
+        let not_left = (0..self.zones.len())
+            .filter(|&j| j == source || self.zones[j].covers(position))
+            .map(|j| j as u32)
+            .collect();
         self.tracks.push(Track {
             source: source as u32,
             group: group as u32,
             released,
-            left_source: false,
+            not_left,
             contacts: Vec::new(),
         });
         self.tracks.len() - 1
@@ -198,17 +204,16 @@ impl ConnectivityRecorder {
         weight: f64,
     ) {
         let track = &mut self.tracks[index];
-        let source = track.source as usize;
-        if !track.left_source && !self.zones[source].within(position, self.return_distance) {
-            track.left_source = true;
-        }
+        track
+            .not_left
+            .retain(|&j| !self.zones[j as usize].left_behind(position));
         if weight <= 0.0 {
             return;
         }
         let mut depth = Some(depth);
         let mut below = f64::NAN;
         for (j, zone) in self.zones.iter().enumerate() {
-            if !zone.covers(position) || (j == source && !track.left_source) {
+            if !zone.covers(position) || track.not_left.contains(&(j as u32)) {
                 continue;
             }
             if let Some(depth) = depth.take() {
@@ -447,7 +452,7 @@ mod tests {
     #[test]
     fn own_cage_counts_only_returns() {
         let mut rec = two_cages();
-        let p = rec.add(0, 0, 0.0);
+        let p = rec.add(0, 0, 0.0, [0.0, 0.0]);
         rec.record(p, 10.0, 10.0, [1.0, 0.0], || 1.0, 1.0);
         assert!(rec.particle_contacts(p).is_empty());
         // Below the zone but outside the footprint: it has left
@@ -462,8 +467,14 @@ mod tests {
             }]
         );
         // With a return distance, a step just outside and back is no return
-        let mut rec = two_cages().with_return_distance(10.0);
-        let p = rec.add(0, 0, 0.0);
+        let mut rec = ConnectivityRecorder::new(
+            two_cages()
+                .zones()
+                .iter()
+                .map(|z| z.clone().with_return_distance(10.0))
+                .collect(),
+        );
+        let p = rec.add(0, 0, 0.0, [0.0, 0.0]);
         rec.record(p, 10.0, 10.0, [15.0, 0.0], || 1.0, 1.0);
         rec.record(p, 20.0, 10.0, [5.0, 0.0], || 1.0, 1.0);
         assert!(rec.particle_contacts(p).is_empty());
@@ -472,12 +483,47 @@ mod tests {
         assert_eq!(rec.particle_contacts(p)[0].first, 40.0);
     }
 
+    /// A particle from a cage inside its farm's area is at the farm again only
+    /// once it has been the farm's return distance beyond it; another farm's
+    /// polygon counts at once.
+    #[test]
+    fn a_zone_around_the_source_counts_only_returns_too() {
+        let area = |x: f64| {
+            Footprint::Polygon(vec![
+                [x - 50.0, -50.0],
+                [x + 50.0, -50.0],
+                [x + 50.0, 50.0],
+                [x - 50.0, 50.0],
+            ])
+        };
+        let mut rec = ConnectivityRecorder::new(vec![
+            ContactZone::circular([0.0, 0.0], 10.0, [0.0, 5.0]),
+            ContactZone::new(area(0.0), [0.0, 5.0]).with_return_distance(100.0),
+            ContactZone::new(area(300.0), [0.0, 5.0]),
+        ]);
+        let p = rec.add(0, 0, 0.0, [3.0, 0.0]);
+        let mut at = |t: f64, x: f64| {
+            rec.record(p, t, 10.0, [x, 0.0], || 1.0, 1.0);
+            let mut zones: Vec<usize> = rec.particle_contacts(p).iter().map(|c| c.zone).collect();
+            zones.sort_unstable();
+            zones
+        };
+        assert_eq!(at(10.0, 40.0), [0usize; 0]); // out of the cage, in its farm
+        assert_eq!(at(20.0, 140.0), [0usize; 0]); // 90 m beyond the farm
+        assert_eq!(at(30.0, 40.0), [0usize; 0]);
+        assert_eq!(at(40.0, 160.0), [0usize; 0]); // 110 m beyond it
+        assert_eq!(at(50.0, 260.0), [2]);
+        assert_eq!(at(60.0, 40.0), [1, 2]);
+        assert_eq!(at(70.0, 5.0), [0, 1, 2]);
+        assert_eq!(rec.particle_contacts(p)[1].exposure, 20.0);
+    }
+
     /// Exposure is weighted time inside the footprint and the depth range;
     /// the depth is sampled only inside a footprint.
     #[test]
     fn exposure_is_weighted_time_in_the_zone() {
         let mut rec = two_cages();
-        let p = rec.add(0, 3, 100.0);
+        let p = rec.add(0, 3, 100.0, [0.0, 0.0]);
         let far = || -> f64 { panic!("depth sampled outside every footprint") };
         rec.record(p, 110.0, 10.0, [50.0, 0.0], far, 1.0);
         rec.record(p, 120.0, 10.0, [95.0, 0.0], || 2.0, 0.5);
@@ -506,7 +552,7 @@ mod tests {
         for reached in [3, 5] {
             let mut rec = two_cages();
             for i in 0..10 {
-                let p = rec.add(0, 0, 0.0);
+                let p = rec.add(0, 0, 0.0, [0.0, 0.0]);
                 if i < reached {
                     rec.record(p, 1.0, 1.0, [100.0, 0.0], || 1.0, 1.0);
                 }

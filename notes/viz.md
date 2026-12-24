@@ -181,7 +181,7 @@ Not ported from the page: the tracers it advected in the sampled field (the view
 
 A static page beside the Bevy viewer for one pen of a pen-scale 3D run (`notes/farm.md`, "Pen scale"): three.js (r128 from cdnjs) on `pen_fields.json` and `pen_fields.bin` (or `.bin.gz`) that `examples/pen_fields.rs` writes. Serve the folder (`python3 -m http.server`) and open `index.html`. It draws the pen and its neighbours (or `pen.glb`, a modelled pen, when it lies beside the page), the bed, tracers advected in the sampled u, v, w (20× the water's speed), a horizontal slice at a chosen depth and a section along the flow's NW–SE axis coloured by speed, the exchange (inflow, flushing time, speeds inside, around and offshore) over the run, the speed with depth inside and around the net, and the farm's currents at two depths from above. Checked headless (Playwright, SwiftShader WebGL) on the 4-core run's first 2.5 h.
 
-- The Bevy viewer replays the same run's `.dgsnap` with its cages (`CageFootprint::Ring` drawn as the circle; `viz` checked with rustc 1.97.1 after `apt-get install pkg-config libwayland-dev libasound2-dev libudev-dev libxkbcommon-dev`; one older unused import, `EquationOfState` in `viz/src/solver.rs`).
+- The Bevy viewer replays the same run's `.dgsnap` with its cages (`Footprint::Ring` drawn as the circle; `viz` checked with rustc 1.97.1 after `apt-get install pkg-config libwayland-dev libasound2-dev libudev-dev libxkbcommon-dev`; one older unused import, `EquationOfState` in `viz/src/solver.rs`).
 
 ### The mesh in the viewer, X (2026-12-01, asked during F.5's nesting)
 
