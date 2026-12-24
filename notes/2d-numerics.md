@@ -60,7 +60,7 @@
 - [x] Mass conservation with discontinuous B and slope-correlated flow: split forms `test_mass_conservation`, `WetDry` with dry regions `test_wet_dry_mass_conservation_with_dry_regions`; `Standard` covered by the P0.13 tests.
 - [x] Thacker parabolic bowl (dynamic wet/dry), planar SWASHES case: `thacker_planar_oscillation_converges_{standard,wet_dry}`. Both converge at ≈ 2nd order. Also the Ritter dry dam break, for both formulations.
 - [x] Outgoing-pulse reflection < 1 %; delivered tidal amplitude: `tests/open_boundary_flather_test.rs` for all three fluxes and both split forms, plus oblique incidence and elevation-only forcing (P1.4).
-- [ ] Nonlinear SWE convergence with bathymetry on curved meshes. Assert N+1: current thresholds 1.5/2.5 are below it (`tests/convergence_test.rs`).
+- [x] Nonlinear SWE convergence with bathymetry on curved meshes, asserting N+1 (2026-12-24): `test_convergence_swe_2d_split_forms` and `_split_form_distorted_mesh`, P1 to P3, depth and momentum, both split forms, N + 0.75 or better. On jittered meshes the order is N: "Order N on a generated mesh" below.
 - [x] Fix vacuous tests (2026-09-28):
   - `test_geostrophic_balance` passed with Coriolis removed: it put a linear η on a periodic mesh, whose 0.1 m seam swamped the 1e-3 Coriolis term. Now a periodic geostrophic jet (an exact nonlinear steady state): residual 3e-6 against the Coriolis term 6e-3, converging at 2.9 (P3); 6 h drift 1.1e-4 of the jet speed. Both checks have a no-Coriolis negative control (residual = the Coriolis term, drift 5e-2).
   - `tests/swe_2d_test.rs::test_lake_at_rest` used a flat bottom: now the steep-bed gate above.
@@ -198,6 +198,31 @@ Both go to the same answer. At 2× and 3× the error comes late in the tide (RMS
 
 **What it costs.** The batched RHS on 9,216 elements of which 46 % have a shallow node (one thread, release, two runs): P2 683 → 759 and 632 → 662 ns an element, P3 1,081 → 1,223 and 1,001 → 1,131; four threads P2 212 → 231, P3 290 → 309. A batch whose lanes differ on a line evaluates that line both ways.
 
+### Order N on a generated mesh (found 2026-12-24; P1.7)
+
+The convergence gates distorted their meshes by a smooth field, whose elements become parallelograms under refinement. A Gmsh mesh is a new mesh at every resolution, as distorted at each. With every vertex moved at random by up to 0.15 of an element's side, afresh on each mesh, the 2D solution converges at order N, not N + 1 (`test_convergence_on_jittered_elements`; L2 errors, orders 4 → 8 → 16 → 32 elements a side):
+
+| | squares | smooth distortion | jittered |
+|---|---|---|---|
+| advection P1 | 1.36, 1.62, 1.83 | 1.27, 1.55, 1.78 | 1.17, 1.20, **1.08** |
+| advection P2 | 2.54, 2.94, 3.06 | 2.31, 2.87, 3.00 | 2.35, 2.28, **2.07** |
+| `EntropyStable` P2, depth | 2.74, 3.06, 2.99 | 2.65, 2.95, 2.95 | 2.77, 2.94, **2.75** |
+| ... momentum | 3.73, 3.48, 3.25 | 3.35, 3.24, 2.53 | 3.45, 2.96, **2.32** |
+| `WetDry` P2, depth | 2.71, 2.96, – | 2.66, 2.86, 2.99 | 2.79, 2.85, **2.71** |
+| ... momentum | 3.53, 3.65, – | 3.22, 3.41, 3.10 | 3.30, 3.03, **2.50** |
+
+**The cause is the GLL quadrature.** The advection is the plain conservative form, with each node's own metric, so it is not the split forms' averaged metric. On a general quadrilateral `J∇r` is linear along a line: the volume integrand `J∇r · F ∂φ` has degree 2N along its derivative and the mass `J u φ` 2N + 1, and N + 1 GLL points are exact to 2N − 1. On a parallelogram the volume term is exact along its derivative, and on a smooth distortion the metric's slope is O(Δx) smaller. A prototype (nodal advection in numpy, the same jitter, 4 to 64 elements a side) confirms it, orders from 16 → 32 and 32 → 64:
+
+| | P1 | P2 |
+|---|---|---|
+| GLL collocation (ours) | 1.12, 1.01 | 1.90, 1.86 |
+| volume and faces exact, GLL-lumped mass | 1.48, 1.13 | 2.20, 1.73 |
+| volume, faces and mass exact | 2.00, 2.00 | 2.95, 2.99 |
+
+So the volume term alone is not enough; the lumped mass loses the order as well.
+
+**What it means for the runs.** On P2 with 16 elements to a wavelength the exact scheme's error is a fifth of ours in the advection prototype. The split forms' depth error on the jittered mesh is only 1.2–1.5 times the squares' at 16 and 32 elements, their momentum error 1.8–3.5 times. At 8 elements to a wavelength the jittered and the square meshes are closer still (depth 1.16 times), and a coast's features are resolved with fewer. No coast run has been checked for it. A claim of third order at P2 on a Gmsh mesh would be wrong: a study that generates a new mesh at each resolution should expect N, one that splits a mesh's elements N + 1, since a split quadrilateral's parts approach parallelograms. Parked below.
+
 ### Mixed polynomial order (#231): the measurement says no (2026-11-12)
 
 The first step of #231: uniform P1–P4 at about equal unknowns on the Mausund sub-domain and on Chiloé, at the gauges and by wall time (24 threads, commit `eb3cf06`, 8 local-time-stepping levels, SSP-RK(4,3)). The scripts and logs are in the git-ignored `output/p231/` (`run.sh`, `score.py`, `dry.py`, `mausund.toml`, `walls.txt`).
@@ -263,6 +288,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.2** `EntropyStable`'s Lax–Friedrichs dissipation (`flux::entropy_stable_dissipation_2d`) damps the shear at `|uₙ| + √(gh)`, as HLL did at the faces of `WetDry` (2026-12-23, "The shear at the element faces"). `u_t D_h − ½ |F_h| Δu_t` for its tangential part would carry it with the water and stay entropy stable. No run takes this formulation where it wets and dries, so nothing measured waits on it.
 - **P1.2** The normal velocity's jump at the faces: HLL's damping of it costs a further 8–10 % of the transport on the shoal fixture, but P3's order needs some of it (2026-12-23, same section). A damping scaled by how well the element resolves the jump, not by the Froude number alone, is untried.
 - **P1.2** Lower priority: convex DG/FV blending (Hennemann–Gassner) so one shallow node doesn't switch a whole line to subcells (a whole element until 2026-12-23, "Flux differencing beside dry nodes").
+- **P1.7** Order N + 1 on generated meshes (2026-12-24, "Order N on a generated mesh"). Exact mass and volume integrals would give up the diagonal mass, the positivity bound and the split form's entropy balance; N + 1 Gauss points keep a diagonal mass and are exact for both terms, but have no nodes on the faces, which the GLL subcells, the lines' cuts and the 3D interfaces are built on. Only if a run is shown to be limited by it.
 - **P1.2** The late error of the transport past the frictionless island with the shallow lines at 2× and 3× refinement (27 % off for the whole elements' 12–23 %, 2026-12-23, "Flux differencing beside dry nodes"): where the two schemes part, from the second half of the 12.42 h tide on (`shoal_tide(-1.0, 44712.0, 2, None)`, `State` for the other).
 
 ### Dropped

@@ -407,13 +407,13 @@ fn test_conservation_nonzero_integral() {
 /// Run a 2D advection simulation with periodic BCs and return L2 error.
 fn run_advection_2d(
     n: usize,
-    distorted: bool,
+    elements: Elements,
     order: usize,
     t_final: f64,
     a: (f64, f64),
     cfl: f64,
 ) -> f64 {
-    let mesh = periodic_mesh(2.0, n, distorted);
+    let mesh = periodic_mesh(2.0, n, elements);
     let ops = DGOperators2D::new(order);
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = Advection2D::new(a.0, a.1);
@@ -471,7 +471,7 @@ fn test_convergence_2d_p2() {
     let resolutions = [4, 8, 16];
     let errors: Vec<f64> = resolutions
         .iter()
-        .map(|&n| run_advection_2d(n, false, order, t_final, a, cfl))
+        .map(|&n| run_advection_2d(n, Elements::Uniform, order, t_final, a, cfl))
         .collect();
 
     println!("\n2D P2 convergence:");
@@ -510,7 +510,7 @@ fn test_convergence_2d_p3() {
     let resolutions = [4, 8, 16];
     let errors: Vec<f64> = resolutions
         .iter()
-        .map(|&n| run_advection_2d(n, false, order, t_final, a, cfl))
+        .map(|&n| run_advection_2d(n, Elements::Uniform, order, t_final, a, cfl))
         .collect();
 
     println!("\n2D P3 convergence:");
@@ -1019,41 +1019,71 @@ impl dgcom::SourceTerm2D for ManufacturedSource {
     }
 }
 
-/// An n×n periodic mesh of [0, l]², uniform or with its vertices moved by a
-/// smooth periodic field (general quadrilaterals, TODO P1.3).
-fn periodic_mesh(l: f64, n: usize, distorted: bool) -> Mesh2D {
+/// The elements of a periodic mesh's refinement sequence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Elements {
+    /// Squares
+    Uniform,
+    /// The vertices moved by a smooth periodic field: general
+    /// quadrilaterals that approach parallelograms under refinement
+    Smooth,
+    /// Every vertex moved at random by up to 0.15 of an element's side each
+    /// way, afresh on every mesh: as distorted at every resolution, as the
+    /// meshes of a mesh generator are
+    Jittered,
+}
+
+/// An n×n periodic mesh of [0, l]².
+fn periodic_mesh(l: f64, n: usize, elements: Elements) -> Mesh2D {
     let mut mesh = Mesh2D::uniform_periodic(0.0, l, 0.0, l, n, n);
-    if distorted {
-        let tau = 2.0 * PI / l;
-        let a = 0.04 * l;
-        for v in &mut mesh.vertices {
-            let [x, y] = *v;
-            let (sx, sy) = ((tau * x).sin(), (tau * y).sin());
-            *v = [
-                x + a * sx * sy + 0.5 * a * (tau * y).sin(),
-                y - 0.7 * a * sx * sy + 0.4 * a * (tau * x).sin(),
-            ];
-        }
+    let tau = 2.0 * PI / l;
+    let dx = l / n as f64;
+    for v in &mut mesh.vertices {
+        let [x, y] = *v;
+        *v = match elements {
+            Elements::Uniform => [x, y],
+            Elements::Smooth => {
+                let a = 0.04 * l;
+                let (sx, sy) = ((tau * x).sin(), (tau * y).sin());
+                [
+                    x + a * sx * sy + 0.5 * a * (tau * y).sin(),
+                    y - 0.7 * a * sx * sy + 0.4 * a * (tau * x).sin(),
+                ]
+            }
+            Elements::Jittered => {
+                // (the vertices the periodic sides share move alike)
+                let index = |x: f64| (x / dx).round() as u64 % n as u64;
+                let random = |which: u64| {
+                    let key = (index(y) * n as u64 + index(x)) * 2 + which + n as u64;
+                    let mut z = key << 32;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    (z ^ (z >> 31)) as f64 / u64::MAX as f64 - 0.5
+                };
+                [x + 0.3 * dx * random(0), y + 0.3 * dx * random(1)]
+            }
+        };
     }
     mesh
 }
 
-/// L2 depth error of a split form on an n×n periodic mesh (`WetDry`: subcell
-/// finite volumes in elements with a node shallower than `subcell_depth`).
+/// L2 errors of depth and momentum of a split form on an n×n periodic mesh
+/// (`WetDry`: subcell finite volumes in elements with a node shallower than
+/// `subcell_depth`).
 fn run_swe_2d_split_form_manufactured(
     formulation: dgcom::SWEFormulation2D,
     subcell_depth: f64,
-    distorted: bool,
+    elements: Elements,
     n: usize,
     order: usize,
     t_final: f64,
     cfl: f64,
-) -> f64 {
+) -> [f64; 2] {
     use dgcom::mesh::Bathymetry2D;
     use manufactured::{G, U, V, bed, depth};
 
     let l = std::f64::consts::SQRT_2;
-    let mesh = periodic_mesh(l, n, distorted);
+    let mesh = periodic_mesh(l, n, elements);
     let ops = DGOperators2D::new(order);
     let geom = GeometricFactors2D::compute(&mesh, &ops);
     let equation = ShallowWater2D::new(G);
@@ -1095,35 +1125,59 @@ fn run_swe_2d_split_form_manufactured(
         t += dt;
     }
 
-    q.l2_error_depth(&mesh, &ops, &geom, |x, y| depth(x, y, t_final))
+    let mut momentum = 0.0;
+    for k in dgcom::types::ElementIndex::iter(mesh.n_elements) {
+        for i in 0..ops.n_nodes {
+            let [x, y] = mesh.reference_to_physical(k, ops.nodes_r[i], ops.nodes_s[i]);
+            let h = depth(x, y, t_final);
+            let (hu, hv) = (q.get_var(k, i, 1) - h * U, q.get_var(k, i, 2) - h * V);
+            momentum += geom.node_mass(k.as_usize(), i) * (hu * hu + hv * hv);
+        }
+    }
+    [
+        q.l2_error_depth(&mesh, &ops, &geom, |x, y| depth(x, y, t_final)),
+        momentum.sqrt(),
+    ]
 }
 
-fn check_split_form_convergence(
-    formulation: dgcom::SWEFormulation2D,
-    order: usize,
-    cfl: f64,
-    min_order: f64,
-) {
-    check_split_form_convergence_with(formulation, 0.0, false, &[4, 8, 16], order, cfl, min_order);
+/// Order N + 1 less `spare` in depth and momentum, for both split forms at P1
+/// to P3 from 8 to 16 elements a side (every node is wet, so `WetDry` is on
+/// the flux differencing everywhere).
+fn check_split_forms(elements: Elements, spare: f64) {
+    use dgcom::SWEFormulation2D::{EntropyStable, WetDry};
+    for (order, cfl) in [(1, 0.2), (2, 0.1), (3, 0.05)] {
+        for formulation in [EntropyStable, WetDry] {
+            check_split_form_convergence_with(
+                formulation,
+                0.0,
+                elements,
+                &[4, 8, 16],
+                order,
+                cfl,
+                [order as f64 + 1.0 - spare; 2],
+            );
+        }
+    }
 }
 
 fn check_split_form_convergence_with(
     formulation: dgcom::SWEFormulation2D,
     subcell_depth: f64,
-    distorted: bool,
+    elements: Elements,
     resolutions: &[usize],
     order: usize,
     cfl: f64,
-    min_order: f64,
+    // of the depth and of the momentum
+    min_order: [f64; 2],
 ) {
     let t_final = 0.1;
-    let errors: Vec<f64> = resolutions
+    let errors: Vec<[f64; 2]> = resolutions
         .iter()
         .map(|&n| {
             run_swe_2d_split_form_manufactured(
                 formulation,
                 subcell_depth,
-                distorted,
+                elements,
                 n,
                 order,
                 t_final,
@@ -1133,60 +1187,49 @@ fn check_split_form_convergence_with(
         .collect();
 
     println!(
-        "\nSWE 2D split form {formulation:?} P{order}, subcell depth {subcell_depth:e}, distorted = {distorted} \
+        "\nSWE 2D split form {formulation:?} P{order}, subcell depth {subcell_depth:e}, {elements:?} elements \
          (manufactured, bathymetry):"
     );
-    for (i, (&n, &err)) in resolutions.iter().zip(errors.iter()).enumerate() {
+    let mut observed = [f64::NAN; 2];
+    for (i, (n, err)) in resolutions.iter().zip(&errors).enumerate() {
         if i > 0 {
-            let observed = (errors[i - 1] / err).log2();
-            println!("  n={n:3}: error={err:.4e}, order={observed:.2}");
-        } else {
-            println!("  n={n:3}: error={err:.4e}");
+            observed = [0, 1].map(|v| (errors[i - 1][v] / err[v]).log2());
         }
+        println!(
+            "  n={n:3}: depth {:.4e} (order {:.2}), momentum {:.4e} (order {:.2})",
+            err[0], observed[0], err[1], observed[1]
+        );
     }
-
-    let observed = (errors[errors.len() - 2] / errors[errors.len() - 1]).log2();
     assert!(
-        observed > min_order,
-        "Split-form SWE 2D {formulation:?} P{order} should converge at order > {min_order}, observed {observed:.2}"
+        observed[0] > min_order[0] && observed[1] > min_order[1],
+        "Split-form SWE 2D {formulation:?} P{order}, {elements:?} elements: orders of depth and \
+         momentum {observed:.2?}, expected above {min_order:?}"
     );
 }
 
 #[test]
-fn test_convergence_swe_2d_split_form_p2() {
-    // P2 → 3rd order expected
-    check_split_form_convergence(dgcom::SWEFormulation2D::EntropyStable, 2, 0.1, 2.5);
-}
-
-#[test]
-fn test_convergence_swe_2d_split_form_p3() {
-    // P3 → 4th order expected
-    check_split_form_convergence(dgcom::SWEFormulation2D::EntropyStable, 3, 0.05, 3.5);
-}
-
-#[test]
-fn test_convergence_swe_2d_wet_dry_split_form() {
-    // Fully wet: flux differencing with hydrostatic-HLL faces keeps N+1
-    check_split_form_convergence(dgcom::SWEFormulation2D::WetDry, 2, 0.1, 2.5);
-    check_split_form_convergence(dgcom::SWEFormulation2D::WetDry, 3, 0.05, 3.5);
+fn test_convergence_swe_2d_split_forms() {
+    // Measured 8 → 16, depth (momentum): EntropyStable P1 2.22 (1.90), P2 3.06
+    // (3.48), P3 4.00 (4.15); WetDry 2.22 (2.15), 2.96 (3.65), 4.02 (4.33)
+    check_split_forms(Elements::Uniform, 0.2);
 }
 
 #[test]
 fn test_convergence_swe_2d_wet_dry_subcells() {
     // Subcell finite volumes forced in every element (an infinite subcell
-    // depth; the nodes are wet, so the surface is reconstructed): the limited linear reconstruction on the
-    // GLL subcells converges at second order for any N. Measured 8 → 16:
+    // depth; the nodes are wet, so the surface is reconstructed): the limited
+    // linear reconstruction on the GLL subcells converges at second order for any N. Measured 8 → 16:
     // P1 1.90, P2 1.87, P3 1.92 (1.96 / 1.90 / 2.04 from 16 → 32). Without the
     // reconstruction: P2 1.37, then 0.68 from 16 → 32.
     for order in 1..=3 {
         check_split_form_convergence_with(
             dgcom::SWEFormulation2D::WetDry,
             f64::INFINITY,
-            false,
+            Elements::Uniform,
             &[4, 8, 16],
             order,
             0.2,
-            1.7,
+            [1.7, 1.6],
         );
     }
 }
@@ -1198,22 +1241,39 @@ fn test_convergence_swe_2d_wet_dry_subcells() {
 #[test]
 fn test_convergence_swe_2d_split_form_distorted_mesh() {
     // Metric at every node, curvilinear split form (Wintermeyer et al. 2017):
-    // N+1 on distorted periodic meshes as on uniform ones. Measured 8 → 16:
-    // EntropyStable P2 2.95, P3 3.88; WetDry (fully wet) P2 2.95, P3 3.89
-    for (formulation, order, cfl, min_order) in [
-        (dgcom::SWEFormulation2D::EntropyStable, 2, 0.1, 2.5),
-        (dgcom::SWEFormulation2D::EntropyStable, 3, 0.05, 3.5),
-        (dgcom::SWEFormulation2D::WetDry, 2, 0.1, 2.5),
-        (dgcom::SWEFormulation2D::WetDry, 3, 0.05, 3.5),
-    ] {
-        check_split_form_convergence_with(
-            formulation,
-            0.0,
-            true,
-            &[4, 8, 16],
-            order,
-            cfl,
-            min_order,
+    // N+1 on smoothly distorted periodic meshes as on uniform ones. Measured
+    // 8 → 16, depth (momentum): EntropyStable P1 2.24 (1.92), P2 2.95 (3.24),
+    // P3 3.88 (3.78); WetDry 2.19 (2.09), 2.86 (3.41), 3.91 (3.93)
+    check_split_forms(Elements::Smooth, 0.25);
+}
+
+/// On elements that stay as distorted as they are under refinement, what a
+/// mesh generator gives, the collocated DGSEM converges at order N, not
+/// N + 1. The metric term of a general quadrilateral is linear along a line,
+/// so the volume integrand `J∇r · F ∂φ` has degree 2N along its derivative,
+/// and the mass `J u φ` 2N + 1, where N + 1 GLL points are exact to 2N − 1. On a smooth
+/// distortion the elements approach parallelograms and the metric's slope
+/// brings the lost power of h back. Advection shows it at these resolutions
+/// (the split forms' orders fall at the next: P2 to 2.7 in depth and 2.3 to
+/// 2.5 in momentum from 16 to 32), and the same elements with exact
+/// quadrature of volume, faces and mass give 2.0 and 3.0 at P1 and P2
+/// (`notes/2d-numerics.md`, "Order N on a generated mesh").
+#[test]
+fn test_convergence_on_jittered_elements() {
+    // Split forms, 8 → 16, depth (momentum): EntropyStable P1 2.03 (1.62), P2
+    // 2.94 (2.96), P3 3.63 (3.48); WetDry 2.01 (1.70), 2.85 (3.03), 3.70
+    // (3.73). Advection P1 and P2 16 → 32: 1.08, 2.07; P3 8 → 16: 3.19
+    check_split_forms(Elements::Jittered, 0.6);
+    for (order, n) in [(1, 32), (2, 32), (3, 16)] {
+        let error = |n| run_advection_2d(n, Elements::Jittered, order, 0.2, (1.0, 0.5), 0.1);
+        let observed = (error(n / 2) / error(n)).log2();
+        println!(
+            "2D advection P{order}, jittered, {} → {n}: order {observed:.2}",
+            n / 2
+        );
+        assert!(
+            observed > order as f64 - 0.1,
+            "2D advection P{order} on jittered elements: order {observed:.2}"
         );
     }
 }
@@ -1227,11 +1287,11 @@ fn test_convergence_swe_2d_wet_dry_subcells_distorted_mesh() {
         check_split_form_convergence_with(
             dgcom::SWEFormulation2D::WetDry,
             f64::INFINITY,
-            true,
+            Elements::Smooth,
             &[4, 8, 16],
             order,
             0.2,
-            1.7,
+            [1.7, 1.6],
         );
     }
 }
@@ -1244,7 +1304,7 @@ fn test_convergence_advection_2d_distorted_mesh() {
         let resolutions = [4, 8, 16];
         let errors: Vec<f64> = resolutions
             .iter()
-            .map(|&n| run_advection_2d(n, true, order, t_final, (1.0, 0.5), cfl))
+            .map(|&n| run_advection_2d(n, Elements::Smooth, order, t_final, (1.0, 0.5), cfl))
             .collect();
         println!("\n2D advection P{order}, distorted mesh:");
         for (i, (&n, &err)) in resolutions.iter().zip(errors.iter()).enumerate() {
