@@ -69,8 +69,7 @@ n= 24: error=6.52e-10, ratio=59.18, order=5.89
 - Mitigation: Use smaller CFL or shorter integration times for P5+ tests
 
 ### Boundary Conditions
-- Time-dependent BCs require `ssp_rk3_step_timed` for high-order accuracy
-- Using `ssp_rk3_step` (time-unaware) degrades convergence to ~1st order
+- Time-dependent BCs keep the order only at the stages' own times, which `TimeIntegrator::step` passes to the RHS; an RHS that evaluates them at the step's start degrades convergence to ~1st order
 
 ## Running Convergence Tests
 

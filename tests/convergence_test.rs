@@ -3,14 +3,11 @@
 //! Verifies that the solver achieves the expected order of accuracy (N+1)
 //! for smooth solutions, where N is the polynomial order.
 
-use dgcom::{
-    BoundaryCondition, DGOperators1D, DGSolution1D, Mesh1D, compute_dt, compute_rhs, ssp_rk3_step,
-    ssp_rk3_step_timed,
-};
+use dgcom::{BoundaryCondition, DGOperators1D, DGSolution1D, Mesh1D, compute_rhs};
 // 2D imports
 use dgcom::{
     Advection2D, AdvectionFluxType, DGOperators2D, DGSolution2D, GeometricFactors2D, Mesh2D,
-    PeriodicBC2D, compute_dt_advection_2d, compute_rhs_advection_2d, ssp_rk3_step_2d_timed,
+    PeriodicBC2D, compute_dt_advection_2d, compute_rhs_advection_2d,
 };
 // SWE 2D imports
 use dgcom::{
@@ -19,6 +16,7 @@ use dgcom::{
 };
 // SWE 1D imports
 use dgcom::boundary::ReflectiveBC;
+use dgcom::mesh::MeshCFL;
 use dgcom::source::SourceTerm;
 use dgcom::time::{SSPRK3, TimeIntegrator};
 use dgcom::{
@@ -42,25 +40,20 @@ fn run_advection(n_elements: usize, order: usize, t_final: f64, a: f64, cfl: f64
     let exact_solution = |t: f64| move |x: f64| (PI * (x - a * t)).sin();
 
     // Time stepping
-    let dt = compute_dt(&mesh, a, order, cfl);
+    let dt = mesh.compute_dt(a.abs(), order, cfl);
     let n_steps = (t_final / dt).ceil() as usize;
     let dt = t_final / n_steps as f64;
 
     let mut t = 0.0;
     for _ in 0..n_steps {
         // Use time-aware RK3 with BCs evaluated at correct stage times
-        ssp_rk3_step_timed(
-            &mut u,
-            |u_, stage_time| {
-                let bc = BoundaryCondition {
-                    left: exact_solution(stage_time)(0.0),
-                    right: 0.0,
-                };
-                compute_rhs(u_, &mesh, &ops, a, &bc)
-            },
-            t,
-            dt,
-        );
+        SSPRK3.step(&mut u, dt, t, |u_, stage_time| {
+            let bc = BoundaryCondition {
+                left: exact_solution(stage_time)(0.0),
+                right: 0.0,
+            };
+            compute_rhs(u_, &mesh, &ops, a, &bc)
+        });
         t += dt;
     }
 
@@ -205,26 +198,20 @@ fn test_negative_velocity() {
 
             let exact_solution = |t: f64| move |x: f64| (PI * (x - a * t)).sin();
 
-            let dt = compute_dt(&mesh, a, order, cfl);
+            let dt = mesh.compute_dt(a.abs(), order, cfl);
             let n_steps = (t_final / dt).ceil() as usize;
             let dt = t_final / n_steps as f64;
 
             let mut t = 0.0;
             for _ in 0..n_steps {
                 // Use time-aware RK3 with BCs evaluated at correct stage times
-                ssp_rk3_step_timed(
-                    &mut u,
-                    |u_, stage_time| {
-                        // For a < 0, inflow is at right boundary
-                        let bc = BoundaryCondition {
-                            left: 0.0,                              // Not used (outflow)
-                            right: exact_solution(stage_time)(2.0), // Dirichlet at inflow
-                        };
-                        compute_rhs(u_, &mesh, &ops, a, &bc)
-                    },
-                    t,
-                    dt,
-                );
+                SSPRK3.step(&mut u, dt, t, |u_, stage_time| {
+                    let bc = BoundaryCondition {
+                        left: 0.0,                              // outflow: not used
+                        right: exact_solution(stage_time)(2.0), // inflow (a < 0)
+                    };
+                    compute_rhs(u_, &mesh, &ops, a, &bc)
+                });
                 t += dt;
             }
 
@@ -270,7 +257,7 @@ fn test_convergence_periodic() {
             // Exact solution at time t (same as initial after t=2 with a=1)
             let exact_solution = |t: f64| move |x: f64| (PI * (x - a * t)).sin();
 
-            let dt = compute_dt(&mesh, a, order, cfl);
+            let dt = mesh.compute_dt(a.abs(), order, cfl);
             let n_steps = (t_final / dt).ceil() as usize;
             let dt = t_final / n_steps as f64;
 
@@ -278,8 +265,9 @@ fn test_convergence_periodic() {
             let bc = BoundaryCondition::default();
 
             for _ in 0..n_steps {
-                // Can use simple ssp_rk3_step since there's no time-dependent BC
-                ssp_rk3_step(&mut u, |u_| compute_rhs(u_, &mesh, &ops, a, &bc), dt);
+                SSPRK3.step(&mut u, dt, 0.0, |u_, _| {
+                    compute_rhs(u_, &mesh, &ops, a, &bc)
+                });
             }
 
             u.l2_error(&mesh, &ops, exact_solution(t_final))
@@ -331,14 +319,16 @@ fn test_conservation_periodic() {
     println!("Initial integral: {:.6e}", initial_integral);
 
     // Time stepping
-    let dt = compute_dt(&mesh, a, order, cfl);
+    let dt = mesh.compute_dt(a, order, cfl);
     let n_steps = (t_final / dt).ceil() as usize;
     let dt = t_final / n_steps as f64;
 
     let bc = BoundaryCondition::default();
 
     for _ in 0..n_steps {
-        ssp_rk3_step(&mut u, |u_| compute_rhs(u_, &mesh, &ops, a, &bc), dt);
+        SSPRK3.step(&mut u, dt, 0.0, |u_, _| {
+            compute_rhs(u_, &mesh, &ops, a, &bc)
+        });
     }
 
     let final_integral = u.integrate(&mesh, &ops);
@@ -378,14 +368,16 @@ fn test_conservation_nonzero_integral() {
     println!("Initial integral (should be ~2): {:.6e}", initial_integral);
 
     // Time stepping
-    let dt = compute_dt(&mesh, a, order, cfl);
+    let dt = mesh.compute_dt(a, order, cfl);
     let n_steps = (t_final / dt).ceil() as usize;
     let dt = t_final / n_steps as f64;
 
     let bc = BoundaryCondition::default();
 
     for _ in 0..n_steps {
-        ssp_rk3_step(&mut u, |u_| compute_rhs(u_, &mesh, &ops, a, &bc), dt);
+        SSPRK3.step(&mut u, dt, 0.0, |u_, _| {
+            compute_rhs(u_, &mesh, &ops, a, &bc)
+        });
     }
 
     let final_integral = u.integrate(&mesh, &ops);
@@ -437,23 +429,18 @@ fn run_advection_2d(
 
     let mut t = 0.0;
     for _ in 0..n_steps {
-        ssp_rk3_step_2d_timed(
-            &mut u,
-            |u_, stage_time| {
-                compute_rhs_advection_2d(
-                    u_,
-                    &mesh,
-                    &ops,
-                    &geom,
-                    &equation,
-                    &bc,
-                    AdvectionFluxType::Upwind,
-                    stage_time,
-                )
-            },
-            t,
-            dt,
-        );
+        SSPRK3.step(&mut u, dt, t, |u_, stage_time| {
+            compute_rhs_advection_2d(
+                u_,
+                &mesh,
+                &ops,
+                &geom,
+                &equation,
+                &bc,
+                AdvectionFluxType::Upwind,
+                stage_time,
+            )
+        });
         t += dt;
     }
 
@@ -570,23 +557,18 @@ fn test_conservation_2d_periodic() {
     let bc = PeriodicBC2D;
 
     for _ in 0..n_steps {
-        ssp_rk3_step_2d_timed(
-            &mut u,
-            |u_, t| {
-                compute_rhs_advection_2d(
-                    u_,
-                    &mesh,
-                    &ops,
-                    &geom,
-                    &equation,
-                    &bc,
-                    AdvectionFluxType::Upwind,
-                    t,
-                )
-            },
-            0.0, // Time doesn't matter for periodic BC
-            dt,
-        );
+        SSPRK3.step(&mut u, dt, 0.0, |u_, t| {
+            compute_rhs_advection_2d(
+                u_,
+                &mesh,
+                &ops,
+                &geom,
+                &equation,
+                &bc,
+                AdvectionFluxType::Upwind,
+                t,
+            )
+        });
     }
 
     let final_integral = u.integrate(&ops, &geom);
@@ -634,23 +616,18 @@ fn test_advection_2d_x_direction_only() {
     let bc = PeriodicBC2D;
 
     for _ in 0..n_steps {
-        ssp_rk3_step_2d_timed(
-            &mut u,
-            |u_, t| {
-                compute_rhs_advection_2d(
-                    u_,
-                    &mesh,
-                    &ops,
-                    &geom,
-                    &equation,
-                    &bc,
-                    AdvectionFluxType::Upwind,
-                    t,
-                )
-            },
-            0.0,
-            dt,
-        );
+        SSPRK3.step(&mut u, dt, 0.0, |u_, t| {
+            compute_rhs_advection_2d(
+                u_,
+                &mesh,
+                &ops,
+                &geom,
+                &equation,
+                &bc,
+                AdvectionFluxType::Upwind,
+                t,
+            )
+        });
     }
 
     let error = u.l2_error(&mesh, &ops, &geom, exact);
@@ -715,25 +692,10 @@ fn run_swe_2d_convergence(nx: usize, ny: usize, order: usize, t_final: f64, cfl:
     let n_steps = (t_final / dt_init).ceil() as usize;
     let dt = t_final / n_steps as f64;
 
-    // SSP-RK3 time integration (manual, no limiters for smooth solution)
     for _ in 0..n_steps {
-        let q0 = q.clone();
-
-        // Stage 1: q = q + dt * L(q)
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-        q.axpy(dt, &rhs);
-
-        // Stage 2: q = 3/4*q0 + 1/4*(q + dt*L(q))
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-        q.axpy(dt, &rhs);
-        q.scale(0.25);
-        q.axpy(0.75, &q0);
-
-        // Stage 3: q = 1/3*q0 + 2/3*(q + dt*L(q))
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-        q.axpy(dt, &rhs);
-        q.scale(2.0 / 3.0);
-        q.axpy(1.0 / 3.0, &q0);
+        SSPRK3.step(&mut q, dt, 0.0, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
     }
 
     // Compute L2 error in depth
@@ -1107,20 +1069,9 @@ fn run_swe_2d_split_form_manufactured(
     // SSP-RK3 with the correct stage times for the time-dependent source
     let mut t = 0.0;
     for _ in 0..n_steps {
-        let q0 = q.clone();
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, t);
-        q.axpy(dt, &rhs);
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, t + dt);
-        q.axpy(dt, &rhs);
-        q.scale(0.25);
-        q.axpy(0.75, &q0);
-
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, t + 0.5 * dt);
-        q.axpy(dt, &rhs);
-        q.scale(2.0 / 3.0);
-        q.axpy(1.0 / 3.0, &q0);
+        SSPRK3.step(&mut q, dt, t, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
 
         t += dt;
     }

@@ -8,7 +8,6 @@
 //! Available boundary conditions:
 //! - Reflective (wall): no-flux through boundary, tangential velocity preserved
 //! - Tidal / harmonic tidal: prescribed (clamped) water surface elevation
-//! - Discharge: prescribed normal flow rate
 //! - Extrapolation and fixed state
 //!
 //! Open boundaries (radiation, tides, nesting) are
@@ -356,88 +355,6 @@ where
     }
 }
 
-/// Discharge (river inflow) boundary condition for 2D.
-///
-/// Prescribes normal flow rate per unit width Q = h * u_n.
-/// The depth is either prescribed or taken from interior.
-#[derive(Clone, Debug)]
-pub struct Discharge2D<F>
-where
-    F: Fn(f64, f64, f64) -> f64 + Send + Sync,
-{
-    /// Function returning discharge per unit width Q(x, y, t)
-    pub discharge: F,
-    /// Optional prescribed depth (if None, use interior depth)
-    pub prescribed_depth: Option<f64>,
-    /// Minimum depth
-    pub h_min: f64,
-}
-
-impl<F> Discharge2D<F>
-where
-    F: Fn(f64, f64, f64) -> f64 + Send + Sync,
-{
-    /// Create a new discharge BC with interior depth.
-    pub fn new(discharge: F) -> Self {
-        Self {
-            discharge,
-            prescribed_depth: None,
-            h_min: 1e-6,
-        }
-    }
-
-    /// Create with prescribed depth.
-    pub fn with_depth(discharge: F, depth: f64) -> Self {
-        Self {
-            discharge,
-            prescribed_depth: Some(depth),
-            h_min: 1e-6,
-        }
-    }
-}
-
-impl<F> SWEBoundaryCondition2D for Discharge2D<F>
-where
-    F: Fn(f64, f64, f64) -> f64 + Send + Sync,
-{
-    fn is_wall(&self, _tag: Option<BoundaryTag>) -> Option<bool> {
-        Some(false)
-    }
-
-    fn ghost_state(&self, ctx: &BCContext2D) -> SWEState2D {
-        let (x, y) = ctx.position;
-        let t = ctx.time;
-        let (nx, ny) = ctx.normal;
-
-        // Get depth
-        let h = self
-            .prescribed_depth
-            .unwrap_or(ctx.interior_state.h)
-            .max(self.h_min);
-
-        // Prescribed discharge gives normal velocity
-        let q = (self.discharge)(x, y, t);
-        let un = -q / h; // Negative because discharge flows into domain (against outward normal)
-
-        // Zero tangential velocity for river inflow
-        let ut = 0.0;
-
-        // Convert to (u, v)
-        let u = un * nx - ut * ny;
-        let v = un * ny + ut * nx;
-
-        SWEState2D::from_primitives(h, u, v)
-    }
-
-    fn name(&self) -> &'static str {
-        "discharge_2d"
-    }
-
-    fn allows_outflow(&self) -> bool {
-        false
-    }
-}
-
 /// Extrapolation (zero-gradient) boundary condition.
 ///
 /// Simply copies the interior state to the exterior.
@@ -593,73 +510,6 @@ impl SWEBoundaryCondition2D for HarmonicTidal2D {
     }
 }
 
-/// Constant discharge BC (non-generic convenience).
-///
-/// Prescribes a constant flow rate per unit width.
-#[derive(Clone, Debug)]
-pub struct ConstantDischarge2D {
-    /// Discharge per unit width (m²/s)
-    pub discharge: f64,
-    /// Optional prescribed depth
-    pub prescribed_depth: Option<f64>,
-    /// Minimum depth
-    pub h_min: f64,
-}
-
-impl ConstantDischarge2D {
-    /// Create with given discharge.
-    ///
-    /// # Arguments
-    /// * `discharge` - Flow rate per unit width (m²/s), positive = into domain
-    pub fn new(discharge: f64) -> Self {
-        Self {
-            discharge,
-            prescribed_depth: None,
-            h_min: 1e-6,
-        }
-    }
-
-    /// Create with prescribed depth.
-    pub fn with_depth(discharge: f64, depth: f64) -> Self {
-        Self {
-            discharge,
-            prescribed_depth: Some(depth),
-            h_min: 1e-6,
-        }
-    }
-}
-
-impl SWEBoundaryCondition2D for ConstantDischarge2D {
-    fn is_wall(&self, _tag: Option<BoundaryTag>) -> Option<bool> {
-        Some(false)
-    }
-
-    fn ghost_state(&self, ctx: &BCContext2D) -> SWEState2D {
-        let (nx, ny) = ctx.normal;
-        let h = self
-            .prescribed_depth
-            .unwrap_or(ctx.interior_state.h)
-            .max(self.h_min);
-
-        // Normal velocity from discharge (negative = inflow)
-        let un = -self.discharge / h;
-        let ut = 0.0;
-
-        let u = un * nx - ut * ny;
-        let v = un * ny + ut * nx;
-
-        SWEState2D::from_primitives(h, u, v)
-    }
-
-    fn name(&self) -> &'static str {
-        "constant_discharge_2d"
-    }
-
-    fn allows_outflow(&self) -> bool {
-        self.discharge < 0.0 // Negative discharge means outflow
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,22 +659,6 @@ mod tests {
         // Velocity extrapolated from interior
         assert!((ghost.hu / ghost.h - 1.0).abs() < TOL);
         assert!((ghost.hv / ghost.h - 0.5).abs() < TOL);
-    }
-
-    #[test]
-    fn test_discharge() {
-        // Constant discharge of 5 m²/s
-        let bc = Discharge2D::with_depth(|_x, _y, _t| 5.0, 2.0);
-        let ctx = make_context(2.0, 0.0, 0.0, (1.0, 0.0));
-
-        let ghost = bc.ghost_state(&ctx);
-
-        // h = 2.0 (prescribed)
-        assert!((ghost.h - 2.0).abs() < TOL);
-        // u_n = -Q/h = -5/2 = -2.5 (flowing into domain)
-        assert!((ghost.hu / ghost.h - (-2.5)).abs() < TOL);
-        // v = 0
-        assert!(ghost.hv.abs() < TOL);
     }
 
     #[test]

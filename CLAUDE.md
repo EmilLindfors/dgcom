@@ -88,8 +88,7 @@ src/
 - `Mesh1D` / `Mesh2D`: physical mesh with neighbor/face connectivity
 - `DGSolution2D` / `SWESolution2D`: SoA nodal storage `[n_elements × n_nodes]` per variable
 - `Solution3D`: 3D state, `[element × node × level]` columns over a `SigmaGrid`
-- `Integrable` + `SSPRK3`: the generic time-integration path (prefer over the
-  legacy per-type `ssp_rk3_*` free functions, which are slated for deletion)
+- `Integrable` + `SSPRK3`/`SSPRK43` (`TimeIntegrator`): the time-integration path of every state type
 - `MultirateSSPRK3`: local time stepping for `Simulation` (every element at a power-of-two fraction of the step; conservative and SSP, second order across levels); physics modules opt in with `PhysicsModule::local_time_stepping`
 - `MultiBoundaryCondition2D`: per-tag dispatch of open/closed boundary conditions
 - `CharacteristicOBC<P>`: every open boundary (radiation, tides, nesting); the external data comes from an `ExternalStateProvider` (`StillWater`, `HarmonicTide`, `BoundaryTides` from a `TidalAtlas`, `OceanModelState` nesting in an `OceanModelReader` parent, with its `NestingRelaxation2D` band)
@@ -106,7 +105,7 @@ src/
 
 ### Adding a New Time Integrator
 1. Add to `src/time/` module
-2. For time-dependent BCs, pass time to RHS function (see `ssp_rk3_step_timed`)
+2. For time-dependent BCs, pass the stage times to the RHS function (see `SSPRK3` in `src/time/integrator.rs`)
 3. Verify order of accuracy with ODE test (exponential growth)
 4. Document stability region if relevant
 

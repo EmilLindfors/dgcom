@@ -396,6 +396,12 @@ All notable changes to this project should be documented in this file.
 
 ### Removed
 
+- **The per-type SSP-RK3 steppers and other legacy 2D code (P6, `notes/tech-debt.md`, 2026-12-24), about 4,000 lines.** No run changes.
+  - `ssp_rk3_step`, `ssp_rk3_step_timed`, `ssp_rk3_step_2d*`, `ssp_rk3_swe_step*`, `ssp_rk3_swe_2d_step*`, `run_advection_2d`, `run_swe_simulation`, `run_swe_2d_simulation`, `SWETimeConfig`, `SWE2DTimeConfig`, `SWELimiterType`, the 1D `total_*` functions: step with `SSPRK3` or `SSPRK43` (`TimeIntegrator::step`, `step_with_stage_hook`), run with `Simulation`. `compute_dt` is `MeshCFL::compute_dt`.
+  - `Discharge2D`, `ConstantDischarge2D`: rivers are `RiverSources`.
+  - `SWESoABuffer`, `SIMDWorkspace`, `FaceWorkspace`, `BatchedVolumeWorkspace`, `combine_derivatives*`, `manning_friction_scalar`: kernels without a caller.
+  - `examples/profile_cpu.rs`, `quick_profile.rs`, `high_res_benchmark.rs`: `examples/profile_2d.rs` times the step of a case's 2D physics at several orders of one resolution.
+
 - **The code without callers (P6, `notes/tech-debt.md`, 2026-11-16), 2,201 lines.** `LandMask2D`, `LandMaskStatistics`; `SillOverflow2D`, `SillWithFriction`, `SillDetector`; `StraitFriction2D`, `rectangular_strait`, `tapered_strait`, `bathymetry_based_width`; `TidalPotential`, `TidalPotentialConstituent`; `ManningFriction2D::fjord`; `TidalConstituent::with_nodal_correction` and `tides::correct_amplitude_phase` (a correction held constant; the forcing paths take `f` and `u` from `NodalDrift` as they drift).
 
 - **The Burn GPU prototype (P0.11, P2.7; `notes/gpu.md`, 2026-11-15).** It computed the HLL flux and discarded it (no surface term), and ran f64 with Burn's fusion off. The GPU port starts again: CUDA first, kernels in Rust with NVIDIA's cuda-oxide, calling the same pointwise physics as the CPU kernels (a spike ran `wintermeyer_flux_2d` and `entropy_stable_dissipation_2d` unchanged on the GPU, bit for bit against the CPU over 2²⁰ face nodes without FMA contraction).

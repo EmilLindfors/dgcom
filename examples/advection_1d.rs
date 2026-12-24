@@ -7,10 +7,9 @@
 //!
 //! After time t, exact solution is u(x, t) = sin(pi * (x - a*t))
 
-use dgcom::{
-    BoundaryCondition, DGOperators1D, DGSolution1D, Mesh1D, compute_dt, compute_rhs,
-    ssp_rk3_step_timed,
-};
+use dgcom::mesh::MeshCFL;
+use dgcom::time::{SSPRK3, TimeIntegrator};
+use dgcom::{BoundaryCondition, DGOperators1D, DGSolution1D, Mesh1D, compute_rhs};
 use std::f64::consts::PI;
 
 fn main() {
@@ -54,7 +53,7 @@ fn main() {
     println!("Initial L2 error: {:.2e}", error_0);
 
     // Time stepping
-    let dt = compute_dt(&mesh, a, order, cfl);
+    let dt = mesh.compute_dt(a, order, cfl);
     let n_steps = (t_final / dt).ceil() as usize;
     let dt = t_final / n_steps as f64; // Adjust to hit t_final exactly
 
@@ -68,18 +67,13 @@ fn main() {
 
     for step in 0..n_steps {
         // SSP-RK3 step with BCs evaluated at correct stage times
-        ssp_rk3_step_timed(
-            &mut u,
-            |u_, stage_time| {
-                let bc = BoundaryCondition {
-                    left: exact_solution(stage_time)(x_min), // Dirichlet at inflow
-                    right: 0.0,                              // Not used (outflow)
-                };
-                compute_rhs(u_, &mesh, &ops, a, &bc)
-            },
-            t,
-            dt,
-        );
+        SSPRK3.step(&mut u, dt, t, |u_, stage_time| {
+            let bc = BoundaryCondition {
+                left: exact_solution(stage_time)(x_min), // inflow
+                right: 0.0,                              // outflow: not used
+            };
+            compute_rhs(u_, &mesh, &ops, a, &bc)
+        });
 
         t += dt;
 

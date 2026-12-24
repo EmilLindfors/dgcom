@@ -5,50 +5,13 @@
 //! 2. Smagorinsky smoke test: short simulation doesn't blow up
 //! 3. Parallel consistency: parallel RHS matches sequential
 
+use dgcom::time::{SSPRK3, TimeIntegrator};
 use dgcom::{
     DGOperators2D, GeometricFactors2D, HorizontalViscosity2D, Mesh2D, Reflective2D, SWE2DRhsConfig,
     SWEFluxType2D, SWESolution2D, ShallowWater2D, compute_dt_swe_2d, compute_dt_viscosity,
     compute_rhs_swe_2d,
 };
 use std::f64::consts::PI;
-
-/// SSP-RK3 step for SWE with viscosity.
-fn ssp_rk3_step<BC: dgcom::SWEBoundaryCondition2D>(
-    q: &mut SWESolution2D,
-    mesh: &Mesh2D,
-    ops: &DGOperators2D,
-    geom: &GeometricFactors2D,
-    config: &SWE2DRhsConfig<BC>,
-    dt: f64,
-    time: f64,
-) {
-    let n = q.data[0].len(); // total nodes per variable (SoA layout)
-
-    // Stage 1
-    let rhs1 = compute_rhs_swe_2d(q, mesh, ops, geom, config, time);
-    let mut u1 = SWESolution2D::new(q.n_elements, q.n_nodes);
-    u1.copy_from(q);
-    u1.axpy(dt, &rhs1);
-
-    // Stage 2
-    let rhs2 = compute_rhs_swe_2d(&u1, mesh, ops, geom, config, time + dt);
-    u1.axpy(dt, &rhs2);
-    let mut u2 = SWESolution2D::new(q.n_elements, q.n_nodes);
-    for var in 0..3 {
-        for i in 0..n {
-            u2.data[var][i] = 0.75 * q.data[var][i] + 0.25 * u1.data[var][i];
-        }
-    }
-
-    // Stage 3
-    let rhs3 = compute_rhs_swe_2d(&u2, mesh, ops, geom, config, time + 0.5 * dt);
-    u2.axpy(dt, &rhs3);
-    for var in 0..3 {
-        for i in 0..n {
-            q.data[var][i] = (1.0 / 3.0) * q.data[var][i] + (2.0 / 3.0) * u2.data[var][i];
-        }
-    }
-}
 
 /// Exponential decay test: a sinusoidal velocity perturbation on constant depth
 /// with constant viscosity should decay as exp(-ν·k²·t).
@@ -106,7 +69,9 @@ fn test_viscosity_exponential_decay() {
         let dt_adv = compute_dt_swe_2d(&q, &mesh, &geom, &equation, order, cfl_adv);
         let dt_visc = compute_dt_viscosity(nu, min_h_elem, order, cfl_visc);
         let dt = dt_adv.min(dt_visc).min(t_final - time);
-        ssp_rk3_step(&mut q, &mesh, &ops, &geom, &config, dt, time);
+        SSPRK3.step(&mut q, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
         time += dt;
     }
 
@@ -182,7 +147,9 @@ fn test_smagorinsky_smoke() {
         // Use a generous viscosity estimate for dt
         let dt_visc = compute_dt_viscosity(10.0, min_h_elem, ops.order, 0.1);
         let dt = dt_adv.min(dt_visc);
-        ssp_rk3_step(&mut q, &mesh, &ops, &geom, &config, dt, time);
+        SSPRK3.step(&mut q, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
         time += dt;
     }
 
@@ -240,7 +207,9 @@ fn test_viscosity_mass_conservation() {
         let dt_adv = compute_dt_swe_2d(&q, &mesh, &geom, &equation, ops.order, 0.2);
         let dt_visc = compute_dt_viscosity(1.0, min_h_elem, ops.order, 0.1);
         let dt = dt_adv.min(dt_visc);
-        ssp_rk3_step(&mut q, &mesh, &ops, &geom, &config, dt, time);
+        SSPRK3.step(&mut q, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
         time += dt;
     }
 
@@ -327,7 +296,7 @@ fn test_viscosity_parallel_consistency() {
 fn test_physics_builder_viscosity_decays_shear_flow() {
     use dgcom::Simulation;
     use dgcom::physics::PhysicsBuilder;
-    use dgcom::time::SSPRK3;
+
     use std::sync::Arc;
 
     let (nu, eps, t_end) = (0.1, 0.01, 1.0);
@@ -373,7 +342,7 @@ fn test_physics_builder_viscosity_decays_shear_flow() {
 fn simulated_shear_decay(nu: f64, t_end: f64, local: bool, grade: f64) -> f64 {
     use dgcom::Simulation;
     use dgcom::physics::PhysicsBuilder;
-    use dgcom::time::{MultirateSSPRK3, SSPRK3};
+    use dgcom::time::MultirateSSPRK3;
     use std::sync::Arc;
 
     let eps = 0.01;
@@ -519,7 +488,7 @@ fn test_viscous_dt_bounds_the_br1_spectral_radius() {
 fn smagorinsky_viscosity_bounds_the_time_step() {
     use dgcom::Simulation;
     use dgcom::physics::{PhysicsBuilder, PhysicsModule};
-    use dgcom::time::SSPRK3;
+
     use std::sync::Arc;
 
     let mesh = Arc::new(Mesh2D::uniform_periodic(0.0, 2.0 * PI, 0.0, 2.0 * PI, 8, 8));

@@ -77,20 +77,17 @@ pub use solver::{
 
 #[cfg(feature = "parallel")]
 pub use solver::compute_rhs_parallel;
-pub use time::{
-    ModelClock, SWETimeConfig, compute_dt, run_swe_simulation, ssp_rk3_step, ssp_rk3_step_timed,
-    ssp_rk3_swe_step, ssp_rk3_swe_step_timed, total_energy, total_mass, total_momentum,
-};
+pub use time::ModelClock;
 
 // 2D types
 pub use basis::Vandermonde2D;
 pub use boundary::{
     BCContext2D, BathymetryValidationConfig, BathymetryValidationResult, BoundaryState,
-    BoundaryTides, CharacteristicOBC, ConstantDischarge2D, Discharge2D, ElevationOnly,
-    ExternalState, ExternalStateProvider, Extrapolation2D, FixedState2D, HarmonicTidal2D,
-    HarmonicTide, ParentTimeSeries, Reflective2D, SWEBoundaryCondition2D, SpongeConfig, StillWater,
-    Tidal2D, TidalAtlas, TidalBCType, TidalConstituent, TidalSimulationBuilder,
-    format_bathymetry_warning, validate_bathymetry_convention,
+    BoundaryTides, CharacteristicOBC, ElevationOnly, ExternalState, ExternalStateProvider,
+    Extrapolation2D, FixedState2D, HarmonicTidal2D, HarmonicTide, ParentTimeSeries, Reflective2D,
+    SWEBoundaryCondition2D, SpongeConfig, StillWater, Tidal2D, TidalAtlas, TidalBCType,
+    TidalConstituent, TidalSimulationBuilder, format_bathymetry_warning,
+    validate_bathymetry_convention,
 };
 pub use boundary::{NestingOptions, NestingRelaxation2D, OceanModelState, ParentDatum};
 pub use equations::Advection2D;
@@ -152,12 +149,6 @@ pub use source::{
     GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress, HorizontalViscosity2D,
     HydrostaticReconstruction2D, P_STANDARD, RectangularBoundary, SourceContext2D, SourceTerm2D,
     SpongeLayer2D, SpongeProfile, WindStress2D,
-};
-pub use time::{
-    // Coupled SWE + tracer integration
-    run_advection_2d,
-    ssp_rk3_step_2d,
-    ssp_rk3_step_2d_timed,
 };
 
 // Analysis types

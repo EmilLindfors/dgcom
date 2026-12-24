@@ -68,7 +68,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## Tech debt (P6) — [notes/tech-debt.md](notes/tech-debt.md)
 
-- [ ] **P6** Delete the legacy 2D paths in one go: move `profile_cpu`, `quick_profile` and `high_res_benchmark` onto `Simulation` + `SWEPhysics2D`, then delete the `ssp_rk3*` steppers and `SWE2DTimeConfig`, the `Standard` wet/dry path with the cell-average/`linearize` workarounds and its kernels, `solver/simd/`, and `Discharge2D`/`ConstantDischarge2D`. Merge the three legacy conservation tests into one on `Simulation`, and fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
+- [ ] **P6** Delete the rest of the legacy 2D path: the `Standard` formulation with its wet/dry cell-average/`linearize` workarounds and `solver/simd/` (its convergence and conservation tests move to `WetDry`), and fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
 
 ## GPU (P2.7) — [notes/gpu.md](notes/gpu.md)
 

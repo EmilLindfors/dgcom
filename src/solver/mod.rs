@@ -149,15 +149,11 @@ pub use diagnostics::{
     current_cfl_2d, total_energy_2d, total_mass_2d, total_momentum_2d,
 };
 
-// Re-export SIMD types
-pub use simd::{FaceWorkspace, SIMDWorkspace, SWESoABuffer};
-pub use simd::{
-    apply_diff_matrix_scalar, apply_lift_scalar, combine_derivatives_scalar,
-    coriolis_source_scalar, manning_friction_scalar,
-};
+// Re-export the collocated form's kernels
+pub use simd::{apply_diff_matrix_scalar, apply_lift_scalar, coriolis_source_scalar};
 
 #[cfg(feature = "simd")]
-pub use simd::{apply_diff_matrix, apply_lift, combine_derivatives, coriolis_source};
+pub use simd::{apply_diff_matrix, apply_lift, coriolis_source};
 
 #[cfg(feature = "parallel")]
 pub use rhs::compute_rhs_parallel;

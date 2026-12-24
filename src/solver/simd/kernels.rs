@@ -5,7 +5,7 @@
 //!
 //! - **Volume term**: Matrix-vector multiplication with Dr/Ds differentiation matrices
 //! - **LIFT application**: Surface integral contribution via LIFT matrix
-//! - **Source terms**: Coriolis and friction computations
+//! - **Source terms**: Coriolis
 //!
 //! The SIMD kernels use `fearless_simd` with runtime feature detection
 //! ([`fearless_simd::Level::new`]): AVX-512, AVX2, SSE4.2 or NEON at the
@@ -131,92 +131,6 @@ pub fn coriolis_source_scalar(
     }
 }
 
-/// Scalar implementation of Manning friction source term.
-///
-/// Computes: S_hu += -C_f * |u| * u, S_hv += -C_f * |u| * v
-/// where C_f = g * n² / h^(1/3), and u = hu/h, v = hv/h
-///
-/// # Arguments
-/// * `h`, `hu`, `hv` - State variables, length n_nodes
-/// * `out_hu`, `out_hv` - Output arrays (accumulated), length n_nodes
-/// * `g_n2` - g * manning_n², precomputed constant
-/// * `h_min` - Minimum depth for dry cell protection
-/// * `n_nodes` - Number of nodes
-pub fn manning_friction_scalar(
-    h: &[f64],
-    hu: &[f64],
-    hv: &[f64],
-    out_hu: &mut [f64],
-    out_hv: &mut [f64],
-    g_n2: f64,
-    h_min: f64,
-    n_nodes: usize,
-) {
-    debug_assert_eq!(h.len(), n_nodes);
-    debug_assert_eq!(out_hu.len(), n_nodes);
-
-    for i in 0..n_nodes {
-        let h_val = h[i].max(h_min);
-        let h_inv = 1.0 / h_val;
-
-        // Velocity components
-        let u = hu[i] * h_inv;
-        let v = hv[i] * h_inv;
-
-        // Velocity magnitude
-        let u_mag = (u * u + v * v).sqrt();
-
-        // Friction coefficient: C_f = g * n² / h^(1/3)
-        let c_f = g_n2 * h_val.cbrt().recip();
-
-        // Source: S = -C_f * |u| * velocity
-        let factor = -c_f * u_mag;
-        out_hu[i] += factor * u;
-        out_hv[i] += factor * v;
-    }
-}
-
-/// Combine volume derivatives with geometric factors (scalar).
-///
-/// Computes: out = -(dfx_dr * rx + dfx_ds * sx + dfy_dr * ry + dfy_ds * sy)
-///
-/// This is the divergence in physical coordinates from reference derivatives.
-pub fn combine_derivatives_scalar(
-    dfx_dr_h: &[f64],
-    dfx_dr_hu: &[f64],
-    dfx_dr_hv: &[f64],
-    dfx_ds_h: &[f64],
-    dfx_ds_hu: &[f64],
-    dfx_ds_hv: &[f64],
-    dfy_dr_h: &[f64],
-    dfy_dr_hu: &[f64],
-    dfy_dr_hv: &[f64],
-    dfy_ds_h: &[f64],
-    dfy_ds_hu: &[f64],
-    dfy_ds_hv: &[f64],
-    out_h: &mut [f64],
-    out_hu: &mut [f64],
-    out_hv: &mut [f64],
-    rx: f64,
-    sx: f64,
-    ry: f64,
-    sy: f64,
-    n_nodes: usize,
-) {
-    for i in 0..n_nodes {
-        // div_flux = dF/dx + dG/dy
-        // where dF/dx = dfx_dr * rx + dfx_ds * sx (chain rule)
-        let div_h = dfx_dr_h[i] * rx + dfx_ds_h[i] * sx + dfy_dr_h[i] * ry + dfy_ds_h[i] * sy;
-        let div_hu = dfx_dr_hu[i] * rx + dfx_ds_hu[i] * sx + dfy_dr_hu[i] * ry + dfy_ds_hu[i] * sy;
-        let div_hv = dfx_dr_hv[i] * rx + dfx_ds_hv[i] * sx + dfy_dr_hv[i] * ry + dfy_ds_hv[i] * sy;
-
-        // RHS = -div(F)
-        out_h[i] = -div_h;
-        out_hu[i] = -div_hu;
-        out_hv[i] = -div_hv;
-    }
-}
-
 // ============================================================================
 // SIMD implementations (feature-gated)
 // ============================================================================
@@ -255,36 +169,6 @@ mod simd_impl {
         for i in head..n {
             out_hu[i] += f * hv[i];
             out_hv[i] += -f * hu[i];
-        }
-    }
-
-    /// `out = −(dfx_dr rx + dfx_ds sx + dfy_dr ry + dfy_ds sy)` for one
-    /// variable at the native width.
-    #[inline(always)]
-    pub fn combine_derivatives_simd<S: Simd>(
-        simd: S,
-        dfx_dr: &[f64],
-        dfx_ds: &[f64],
-        dfy_dr: &[f64],
-        dfy_ds: &[f64],
-        out: &mut [f64],
-        (rx, sx, ry, sy): (f64, f64, f64, f64),
-    ) {
-        let lanes = S::f64s::LEN;
-        let (rx_v, sx_v) = (S::f64s::splat(simd, rx), S::f64s::splat(simd, sx));
-        let (ry_v, sy_v) = (S::f64s::splat(simd, ry), S::f64s::splat(simd, sy));
-        let n = out.len();
-        let head = n - n % lanes;
-        for i in (0..head).step_by(lanes) {
-            let load = |a: &[f64]| S::f64s::from_slice(simd, &a[i..i + lanes]);
-            let mut div = load(dfx_dr) * rx_v;
-            div = load(dfx_ds).mul_add(sx_v, div);
-            div = load(dfy_dr).mul_add(ry_v, div);
-            div = load(dfy_ds).mul_add(sy_v, div);
-            (-div).store_slice(&mut out[i..i + lanes]);
-        }
-        for i in head..n {
-            out[i] = -(dfx_dr[i] * rx + dfx_ds[i] * sx + dfy_dr[i] * ry + dfy_ds[i] * sy);
         }
     }
 }
@@ -400,39 +284,6 @@ pub fn coriolis_source(
     dispatch!(Level::new(), simd => simd_impl::coriolis_source_simd(simd, hu, hv, out_hu, out_hv, f));
 }
 
-/// Combine derivatives with geometric factors using automatic SIMD dispatch.
-#[cfg(feature = "simd")]
-pub fn combine_derivatives(
-    dfx_dr_h: &[f64],
-    dfx_dr_hu: &[f64],
-    dfx_dr_hv: &[f64],
-    dfx_ds_h: &[f64],
-    dfx_ds_hu: &[f64],
-    dfx_ds_hv: &[f64],
-    dfy_dr_h: &[f64],
-    dfy_dr_hu: &[f64],
-    dfy_dr_hv: &[f64],
-    dfy_ds_h: &[f64],
-    dfy_ds_hu: &[f64],
-    dfy_ds_hv: &[f64],
-    out_h: &mut [f64],
-    out_hu: &mut [f64],
-    out_hv: &mut [f64],
-    rx: f64,
-    sx: f64,
-    ry: f64,
-    sy: f64,
-    n_nodes: usize,
-) {
-    let _ = n_nodes; // Used for consistency with scalar API
-    let metric = (rx, sx, ry, sy);
-    dispatch!(Level::new(), simd => {
-        simd_impl::combine_derivatives_simd(simd, dfx_dr_h, dfx_ds_h, dfy_dr_h, dfy_ds_h, out_h, metric);
-        simd_impl::combine_derivatives_simd(simd, dfx_dr_hu, dfx_ds_hu, dfy_dr_hu, dfy_ds_hu, out_hu, metric);
-        simd_impl::combine_derivatives_simd(simd, dfx_dr_hv, dfx_ds_hv, dfy_dr_hv, dfy_ds_hv, out_hv, metric);
-    });
-}
-
 // ============================================================================
 // Tests
 // ============================================================================
@@ -534,29 +385,6 @@ mod tests {
         assert_relative_eq!(out_hv[0], -1.2e-4, epsilon = 1e-10);
     }
 
-    #[test]
-    fn test_manning_friction_scalar() {
-        let n = 4;
-        let h = vec![10.0; n]; // 10m depth
-        let hu = vec![10.0; n]; // velocity 1 m/s in x
-        let hv = vec![0.0; n];
-        let mut out_hu = vec![0.0; n];
-        let mut out_hv = vec![0.0; n];
-
-        let g = 9.81;
-        let manning_n = 0.025;
-        let g_n2 = g * manning_n * manning_n;
-        let h_min = 0.01;
-
-        manning_friction_scalar(&h, &hu, &hv, &mut out_hu, &mut out_hv, g_n2, h_min, n);
-
-        // C_f = g * n² / h^(1/3) = 9.81 * 0.000625 / 10^(1/3) ≈ 0.00285
-        // |u| = 1.0, u = 1.0
-        // S_hu = -0.00285 * 1.0 * 1.0 ≈ -0.00285
-        assert!(out_hu[0] < 0.0); // Should be negative (friction opposes motion)
-        assert!(out_hu[0] > -0.01); // Should be small for typical values
-    }
-
     #[cfg(feature = "simd")]
     #[test]
     fn test_coriolis_source_simd_matches_scalar() {
@@ -597,87 +425,6 @@ mod tests {
         coriolis_source(&hu, &hv, &mut out_hu_simd, &mut out_hv_simd, f, n);
 
         for i in 0..n {
-            assert_relative_eq!(out_hu_simd[i], out_hu_scalar[i], epsilon = 1e-12);
-            assert_relative_eq!(out_hv_simd[i], out_hv_scalar[i], epsilon = 1e-12);
-        }
-    }
-
-    #[cfg(feature = "simd")]
-    #[test]
-    fn test_combine_derivatives_simd_matches_scalar() {
-        let n = 16;
-        let dfx_dr_h = random_vec(n, 1);
-        let dfx_dr_hu = random_vec(n, 2);
-        let dfx_dr_hv = random_vec(n, 3);
-        let dfx_ds_h = random_vec(n, 4);
-        let dfx_ds_hu = random_vec(n, 5);
-        let dfx_ds_hv = random_vec(n, 6);
-        let dfy_dr_h = random_vec(n, 7);
-        let dfy_dr_hu = random_vec(n, 8);
-        let dfy_dr_hv = random_vec(n, 9);
-        let dfy_ds_h = random_vec(n, 10);
-        let dfy_ds_hu = random_vec(n, 11);
-        let dfy_ds_hv = random_vec(n, 12);
-
-        let rx = 0.5;
-        let sx = 0.3;
-        let ry = -0.2;
-        let sy = 0.4;
-
-        let mut out_h_scalar = vec![0.0; n];
-        let mut out_hu_scalar = vec![0.0; n];
-        let mut out_hv_scalar = vec![0.0; n];
-        combine_derivatives_scalar(
-            &dfx_dr_h,
-            &dfx_dr_hu,
-            &dfx_dr_hv,
-            &dfx_ds_h,
-            &dfx_ds_hu,
-            &dfx_ds_hv,
-            &dfy_dr_h,
-            &dfy_dr_hu,
-            &dfy_dr_hv,
-            &dfy_ds_h,
-            &dfy_ds_hu,
-            &dfy_ds_hv,
-            &mut out_h_scalar,
-            &mut out_hu_scalar,
-            &mut out_hv_scalar,
-            rx,
-            sx,
-            ry,
-            sy,
-            n,
-        );
-
-        let mut out_h_simd = vec![0.0; n];
-        let mut out_hu_simd = vec![0.0; n];
-        let mut out_hv_simd = vec![0.0; n];
-        combine_derivatives(
-            &dfx_dr_h,
-            &dfx_dr_hu,
-            &dfx_dr_hv,
-            &dfx_ds_h,
-            &dfx_ds_hu,
-            &dfx_ds_hv,
-            &dfy_dr_h,
-            &dfy_dr_hu,
-            &dfy_dr_hv,
-            &dfy_ds_h,
-            &dfy_ds_hu,
-            &dfy_ds_hv,
-            &mut out_h_simd,
-            &mut out_hu_simd,
-            &mut out_hv_simd,
-            rx,
-            sx,
-            ry,
-            sy,
-            n,
-        );
-
-        for i in 0..n {
-            assert_relative_eq!(out_h_simd[i], out_h_scalar[i], epsilon = 1e-12);
             assert_relative_eq!(out_hu_simd[i], out_hu_scalar[i], epsilon = 1e-12);
             assert_relative_eq!(out_hv_simd[i], out_hv_scalar[i], epsilon = 1e-12);
         }

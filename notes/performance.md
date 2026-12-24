@@ -98,7 +98,8 @@
 
 ### P2.6 Benchmarks (was P1.6)
 - Measured 2026-09-26: Frøya, 9,653 P2 elements (87k nodes), dt ≈ 0.65 s: 8.2 ms/step on 24 threads, so a 30-day validation run takes ≈ 9 h. Scaling stops at ≈ 8 threads (44.6 → 9 ms from 1 to 8–24 threads): the laptop's 4 Zen 5 + 8 Zen 5c cores and its power limit, not serial code. `froya_real_data profile=N` times each phase (RHS, post-processing, damping, dt) at 1 and all threads; single-thread RHS ≈ 85 % of the step.
-- [ ] Full-RHS and full-step throughput vs mesh size at realistic size (≥ 100k elements, bathymetry, limiter, open BCs), not cache-resident micro-cases.
+- [x] Full-step throughput against mesh size (bathymetry with a beach, limiter, wetting and drying, an open tide, rotation, friction). Done 2026-12-24: `examples/profile_2d.rs`, on the runs' path (`Simulation` + `SWEPhysics2D` + SSP-RK(4,3)). On this session's sandbox (4 vCPUs of a 2.3 GHz Xeon), P2, 25 m between nodes, ns per node and stage: 63 / 37 / 29 / 24 / 23 at 400 / 1,600 / 6,400 / 25,600 / 102,400 elements. So nothing is lost when the state leaves the cache (up to 0.9M nodes), and small meshes pay the threads' overhead. 25,600 elements on 1 / 2 / 4 threads: 74 / 46 / 24.
+  - **The orders at one resolution** (10 km box, 50 m between nodes, 4 threads), model seconds per wall second: P1 50, P2 137, P3 147, P4 148. P1 stores 4 nodes per distinct one and costs 1.4 times P2's time per node; from P2 up there is little left to gain. The step is about the same (1.1, 1.2, 1.0, 0.8 s).
   - [x] No criterion bench covered the production kernel: `rhs_swe_2d_bench` times the `Standard` kernel's helpers, and `profile_cpu`/`quick_profile` run the legacy RHS. Done 2026-10-08: `benches/split_form_bench.rs` (`WetDry`, 128² P2, parallelograms and general quadrilaterals, serial and parallel).
     - [ ] A wave-step bench before the F.4 SIMD port. (The `WetDry` bench has a shoreline-heavy case since 2026-10-08: 33 % subcells, against 38.5 % on the coastline mesh.)
     - Note: `froya_real_data profile=N` spends almost all of its wall time on the 900 s spin-up (`profile_phases`), ≈ 10 min on the coastline mesh. Iterate on the bench and check Frøya once per change.
@@ -304,7 +305,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P2.5** Lag the viscous flux across LTS interfaces where ν is small (2.60× → 2.44× on the farm).
 - **P2.1** Measure linear stability limits for curved elements and N ≥ 5 (`PositivityBound` does not relax without a table entry).
 - **P2.6** A wave-step bench before the F.4 SIMD port.
-- **P2.6** Full-RHS and full-step throughput at realistic size (≥ 100k elements, bathymetry, limiter, open BCs); DOFs/s, scaling over 1–16 cores, bandwidth; allocation counting in CI.
+- **P2.6** ~~Full-step throughput at realistic size~~ (2026-12-24: `profile_2d`); DOFs/s, scaling over 1–16 cores, bandwidth; allocation counting in CI.
 - **P2.6** Ten tests in the PR tier take over the slow tier's 15 s bar in CI (PR #183's run, 2026-11-05; `notes/performance.md` P2.6): make each cheaper, or move it to `.config/nextest.toml`'s slow gates.
 - **P2.6** Audit the slow test tier (`.config/nextest.toml`, 25 gates, 28 test-minutes): spread-sea ladders, 3D rest gates' model hours, particle counts.
 - **P2.4** Limit only troubled cells.
