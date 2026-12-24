@@ -145,7 +145,7 @@
       | k-ε | +0.01 | +0.03 | +0.12 | +0.27 | +0.34 | +0.11 | +0.03 | +0.16 |
 
       The model has NorKyst's daily mean, but its afternoon peak is about 0.13 °C lower and the layer forms earlier and lasts longer into the evening. That reads as a thicker, weaker warm layer: diffused over the top levels rather than held at the surface.
-    - Level at the farms: the model is 0.2–0.25 °C colder than NorKyst at both 0 and 3 m. The offset is already there on day 0, so it is set during the start-up (the initial state, the bed changes near the shore), not a drift. *(Read with a sampler that mixed dry nodes into the water, and scored from hour 6: "The water column at a point" below, 2026-12-24.)* With the farms' weekly offset against NorKyst (−0.78 and −0.54 °C in weeks 23 and 24), that puts the model about 0.3–0.6 °C warmer than the farms, against NorKyst's 0.5–0.8.
+    - Level at the farms: the model is 0.2–0.25 °C colder than NorKyst at both 0 and 3 m. The offset is already there on day 0, so it is set during the start-up (the initial state, the bed changes near the shore), not a drift. *(Read with a sampler that mixed dry nodes into the water, and scored from hour 6: "The water column at a point" below, 2026-12-24. The tide's own mixing near land can make it: "The tide's mixing on a synthetic coast".)* With the farms' weekly offset against NorKyst (−0.78 and −0.54 °C in weeks 23 and 24), that puts the model about 0.3–0.6 °C warmer than the farms, against NorKyst's 0.5–0.8.
     - At the satellite pixels, night by night (model at 0 m − satellite):
 
       | night | n | satellite | NorKyst | k-ε | generic | model 0–3 m |
@@ -189,6 +189,38 @@ In elements without land the speed reads within 1 % of before (quartiles).
 
 **To read again from existing snapshots** (P3.1): the M2 current at the NorKyst point and Kattholmen, 0.18–0.19 m/s in 2D and 0.12 in 3D on 22 m of water (`notes/validation.md`). The 3D figure is from `norkyst_profiles_3d`'s nodal mean, the 2D one from `hu/h`. It matters only if the point's element holds land: of the synthetic coast's 300 farm points the speed changed by more than 10 % at 3–6 %, and the quartiles by 1 %.
 
+### The tide's mixing on a synthetic coast (2026-12-24; P4.6)
+
+**The question.** On the synthetic coast above the tide alone (no wind, no heat flux) cools the upper water near land and not the open surface, the farms' pattern: is it the closure's mixing or the scheme's?
+
+**The scheme's, almost all of it, and no single term's.** Mean change of T over hours 12–24 (°C; 12 km box, 600 m P2 elements, 20 levels, M2 of 0.4 m through both ends, 11 °C at the surface to 7.8 °C at 80 m):
+
+| Distance to land | Run | 0.5 m | 3 m | 6 m | 10 m | 20 m |
+|---|---|---|---|---|---|---|
+| < 0.5 km | GLS k-ε | −0.06 | −0.14 | −0.17 | −0.13 | +0.13 |
+| | no vertical diffusion of T, S | −0.05 | −0.14 | −0.17 | −0.13 | +0.11 |
+| > 2.5 km | GLS k-ε | −0.00 | −0.07 | −0.16 | −0.17 | −0.03 |
+| | no vertical diffusion of T, S | +0.00 | −0.08 | −0.16 | −0.16 | −0.03 |
+
+How much is mixed, by carrying `S = 30 + (T − 9.4)²` as a passive tracer (β = 0, α raised to give the column the same stratification): `S − 30 − (T − 9.4)²` starts at 0, advection keeps it there and mixing raises it by the variance T loses (Burchard & Rennau 2008). At 8–25 m of depth, in the middle half of the box, all without vertical diffusion but the first:
+
+| Run | Variance lost by hour 12 (°C²) | As a vertical diffusivity (10⁻⁴ m²/s) |
+|---|---|---|
+| GLS k-ε | 0.188 | 3.0 |
+| no vertical diffusion | 0.186 | 2.9 |
+| ... and `equal_heights`, `first_order_shore_flux` | 0.227 | 3.9 |
+| ... and `shear_smagorinsky = 0.5` (0.1 by default) | 0.150 | 2.3 |
+| ... and no Kuzmin limiter | 0.188 | 2.8 |
+| ... and no land (bed at most −8 m) | 0.171 | 2.8 |
+| ... and no land, a quarter of the upwind faces' dissipation of T, S | 0.167 | 2.7 |
+| ... and no land, none of it | 0.173 | 2.8 |
+
+- With 40 levels it is 15 % less (0.107 against 0.126 °C² by hour 9). On 300 m elements the upper water cools more, not less (3 m, hours 6–12: −0.13 to −0.17 °C against −0.03 to −0.05).
+- So the resolved flow sets it: the tide over a rough bed makes steep density fronts at the grid's scale, and whichever term is there takes their variance. That is the grid Reynolds number's mixing of `notes/3d-numerics.md` ("The spurious mixing is set by the grid Reynolds number"), on a coast. Shore elements, subcells, the limiter and the levels are not where to look; only the shear's viscosity moved it down.
+- The closure adds nothing one can see. Comparing closures (k-ε, generic) on such a run compares little of its mixing.
+
+**For the farms.** The run mixes 11 °C surface water down near the coast at the size of the offset (0.05–0.15 °C at 0–3 m in a day here), so a run colder than an 800 m parent near land may be this. It is not shown for Frøya: the bed is made up, and rougher than most. And colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). So the offset is no defect until the farms say so; what the scores need is the share the start has (hour 0).
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -199,6 +231,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **P4.6** (2026-12-24) The mixing a real run does, measured: a passive `(T − T₀)²` beside T (Burchard & Rennau 2008; "The tide's mixing on a synthetic coast"). It needs a third tracer slot in `Solution3D`; on a run without rivers S can stand in, with β = 0. Then `shear_smagorinsky` 0.1 against 0.5 on a patch of the Frøya mesh, scored at the farms.
 - **P4.6** (2026-12-24) `viz/`'s inspector has its own rule for a point's column (`Probe::eval_level_wet`: a dry node takes the wet nodes' mean, by σ-level) and reads the layers' velocities from the nodes alone; `dgcom::solver::WaterColumn` is the scores' rule. It would need the viewer's bed as `f64`.
 - **P4.6** The afternoon peak against observations. ACSPO and Copernicus Marine's ODYSSEA L3S are night and foundation SST only, and Copernicus Marine has no in situ SST in the domain. Daytime needs SLSTR L2P from CDSE (09–10 UTC, its own account) or VIIRS L2P from PO.DAAC (13:30 local, Earthdata) (`notes/3d-validation.md` "What the accounts give").
 - **P4.6** The afternoon warm layer: at the farms on 5–8 June 2026 the model's 0–3 m difference peaks at +0.34 °C at 15 UTC against NorKyst's +0.47, forms earlier and lingers into the evening, the same with k-ε and generic. Try finer levels at the surface (`levels=30`, or stronger surface stretching) and the surface k/ψ boundary conditions before the closure (`notes/3d-validation.md` "The 2026 window").

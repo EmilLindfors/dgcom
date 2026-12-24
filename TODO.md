@@ -60,7 +60,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## 3D: validation (P4.6) — [notes/3d-validation.md](notes/3d-validation.md)
 
-- [ ] **P4.6** The model started 0.2–0.25 °C colder than NorKyst at the farms (0 and 3 m, scored from hour 6 of the two 2026 runs; #325). The cause is open: the fill with the mean profile is ruled out for those farms, and the sampler that mixed dry nodes' T into the water (fixed 2026-12-24) is too small an effect on a synthetic coast. Sample the runs' snapshots again with today's `snapshot_sample_3d`, hour 0 too, before any new run: what is left at hour 0 is the start's ([notes](notes/3d-validation.md#the-water-column-at-a-point-found-and-fixed-2026-12-24-p46-p31)). The same fix can raise 3D currents in elements with land: read P3.1's 0.12 m/s at the NorKyst point again too.
+- [ ] **P4.6** The model is 0.2–0.25 °C colder than NorKyst at the farms (0 and 3 m, scored from hour 6 of the two 2026 runs; #325), towards the farms' own thermometers. The tide's mixing near land does as much on a synthetic coast, with the closure's diffusion off as well as on ([notes](notes/3d-validation.md#the-tides-mixing-on-a-synthetic-coast-2026-12-24-p46)); not shown for Frøya. Before any new run, sample the runs' snapshots again with today's `snapshot_sample_3d`, hour 0 too: what is left at hour 0 is the start's, the rest the run's. The sampler's fix (2026-12-24) can also raise 3D currents in elements with land: read P3.1's 0.12 m/s at the NorKyst point again too.
 
 ## 2D numerics (P1.1, P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
 
