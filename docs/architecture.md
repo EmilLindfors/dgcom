@@ -107,7 +107,8 @@ src/
 │  # ---- Application layer ----
 ├── tides/            # Tidal astronomy: Doodson/Schureman V₀, nodal f and u;
 │                     # admittance inference of minor constituents
-├── simulation/       # Simulation runner (2D), Simulation3D
+├── simulation/       # Simulation (2D) and Simulation3D on one time loop
+│                     # (time_loop.rs: landing, callbacks, stopping)
 ├── waves/            # Spectral wind waves (F.4): action balance per (σ, θ)
 │                     # component on the DG mesh (WaveModel2D: DG propagation,
 │                     # refraction, current frequency shift), dispersion,

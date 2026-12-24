@@ -4,7 +4,7 @@
 
 - [x] **The per-type SSP-RK3 steppers are deleted (2026-12-24)**, with the last code that ran on them. `src/time/ssp_rk3{,_2d,_swe,_swe_2d}.rs` held four copies of one scheme, two of them with their own limiter and wet/dry dispatch (`SWETimeConfig`, `SWE2DTimeConfig`, `SWELimiterType`, `run_*_simulation`). Tests, `advection_1d` and `tide_gauge_validation` step with `SSPRK3` (`TimeIntegrator::step`), and so do four tests that had written the stages out by hand. `profile_cpu`, `quick_profile` and `high_res_benchmark` are one example on the runs' path, `profile_2d` (P2.6 has its figures).
 - [x] **The 2D depth-averaged tracer path is deleted (2026-10-15)**, ≈ 5.6k lines: `TracerSolution2D`/`TracerState`/`ConservativeTracerState`, its RHS (`solver/rhs/tracer_2d.rs`), limiters (`solver/limiters/tracer_2d.rs`), fluxes (`flux/tracer_2d.rs`), sources (`source/tracer/`: the 2D baroclinic source, surface heat flux, `RiverTracerSource`, relaxation), the three `coupled_swe_tracer` steppers and `CoupledState2D`, `write_vtk_coupled`, the EOS's `density_from_tracers`, the whole-mesh `compute_br1_diffusion_rhs_2d`, `examples/norwegian_fjord.rs` and `tests/tracer_2d_test.rs`. It had no `Simulation` route (only the legacy stepper ran it), and T/S belong to the 3D model; depth-averaged baroclinic forcing is weak physics for fjords. This closed three open items that patched it: the limiter's element means without J (P1.3), the BR1 diffusion's whole-mesh arrays (P1.1) and porting `CoupledState2D` to `Integrable` (here). `TracerBounds` moved to the 3D limiter, `KuzminParameter2D` to the SWE limiters. A passive tracer for dissolved substances in 2D farm runs, if one is needed, is to be built on `Simulation` (fused stages, LTS) with the element kernels.
-- [ ] One time loop (fold `Simulation3D::run_with_callback`). `Simulation3D` still fires callbacks at the first step past each interval (drift); `Simulation` lands on them exactly.
+- [x] **One time loop (2026-12-24)**: "One time loop" below.
 - [ ] Collapse the three limiter enums (the flux ones went with `Standard`, 2026-12-24).
 - [ ] Prune ~200 root re-exports to a `prelude`; export `Simulation3D`.
 - [ ] Error handling:
@@ -32,6 +32,23 @@
 - **One default, `WetDry`.** In a fully wet element it is flux differencing as `EntropyStable` is, with the positive HLLC flux at the faces, and it is what every run takes. A default that depends on the bed or on the wet/dry switch means a test and a run can differ without either saying so.
 - **Rotation has one door**, `CoriolisSource2D`. `ShallowWater2D` held `f0` and `beta` too, which only `compute_rhs_swe_2d` read behind `with_coriolis(true)`: an equation with rotation given to `PhysicsBuilder::swe_2d` ran without it.
 - **What the gates became.** The flux functions' tests hold `hydrostatic_hll` and `hydrostatic_hllc` (consistency, conservation, upwinding, the mirror); the comparison of fluxes on a smooth wave compares the formulations.
+
+## One time loop (P6, 2026-12-24)
+
+`Simulation` and `Simulation3D` each had a loop of their own: when to stop, where to land, when to call back, what to report. They had drifted apart in four places, and each difference was a defect of one of them:
+
+| | `Simulation` | `Simulation3D` | Now |
+|---|---|---|---|
+| Callback interval | exact, `t_start + k·interval` | the first step past the interval since the last call, so it drifted | exact |
+| Reported step range | the bounds' | the shortened steps too | the bounds' |
+| A step of zero or NaN | zero ran for ever; NaN took `dt_max` | the run fails | the run fails |
+| Landing on multiples of model time | no | `with_landing_interval` | in the loop |
+
+`src/simulation/time_loop.rs` holds the loop, and a `TimeStepper` is one model's step: its length towards the next landing, the step, and what is wrong with the state after it. `gpu/`'s models go through the same two runners, so they take the loop with no change of their own.
+
+**Runs keep their bits.** The tidal channel by the commit before both P6 changes and by the one after, 2D and 3D, on global steps (6 h) and on three levels of local time steps (6 h and 4 h, the 3D cap at 700 s): the snapshots are the same bytes after the header's build line. The 3D run on levels reports its step as 700 s, the cap, where it reported the 600 s it was cut to.
+
+**Left different on purpose:** how the steps to a landing are cut. A 3D run and a 2D run on local time steps take equal steps to it; a 2D run on global steps takes whole ones and a short last one. Equal steps there would change every 2D run's bits and save no step.
 
 ## Unknown command-line options (P6)
 
@@ -73,14 +90,14 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 - **P6** `LandMask2D` has no users left (only `lib.rs`/`mesh` re-export it; the coastline meshes are water only): delete the type, or give it a caller (`notes/inputs-forcing.md` 2026-11-05). *(Folded 2026-11-15 into `TODO.md`'s P6 the code without callers.)*
 - **P6** Move `profile_cpu`, `quick_profile` and `high_res_benchmark` off `ssp_rk3_swe_2d`/`SWE2DTimeConfig` onto `Simulation` + `SWEPhysics2D` (precondition for the next item). *(Folded 2026-11-15 into `TODO.md`'s P6 the legacy 2D paths.)* *(Done 2026-12-24.)*
-- **P6** Delete the legacy integrators (`ssp_rk3*.rs`, `burn_ssp_rk3.rs`; the `coupled_swe_tracer` ones went with the 2D tracers, 2026-10-15); one time loop with `Simulation3D::run_with_callback` folded in, landing callbacks exactly (they drift today: 300 s asked, 316 s apart; `Simulation3D::with_landing_interval` lands steps on an interval since 2026-10-19, `froya_real_data` on its snapshot times). *(Folded 2026-11-15 into `TODO.md`'s P6 the legacy 2D paths.)* *(Integrators done 2026-12-24; the 3D time loop is open.)*
+- **P6** Delete the legacy integrators (`ssp_rk3*.rs`, `burn_ssp_rk3.rs`; the `coupled_swe_tracer` ones went with the 2D tracers, 2026-10-15); one time loop with `Simulation3D::run_with_callback` folded in, landing callbacks exactly (they drift today: 300 s asked, 316 s apart; `Simulation3D::with_landing_interval` lands steps on an interval since 2026-10-19, `froya_real_data` on its snapshot times). *(Folded 2026-11-15 into `TODO.md`'s P6 the legacy 2D paths.)* *(Done 2026-12-24.)*
 - **P6** `SillOverflow2D`/`SillWithFriction`/`SillDetector`, `StraitFriction2D` and `TidalPotential` have no caller outside their own tests (≈ 1,800 lines with their presets `gentle_sill`, `steep_sill`, `narrow_sound`, `ManningFriction2D::fjord`): delete them, or gate each on a case that needs it (`notes/tech-debt.md`). *(Folded 2026-11-15 into `TODO.md`'s P6 the code without callers.)*
 - **P6** Retire the mostly dead `solver/simd/` with the `Standard` kernel (P1.2). *(Folded 2026-11-15 into `TODO.md`'s P6 the legacy 2D paths.)* *(Done 2026-12-24.)*
 - **P6** `TidalConstituent::with_nodal_correction` and `tides::correct_amplitude_phase` bake a correction held constant into a constituent (tests and the `tides` docs only): delete them, or build on `NodalDrift`, so no forcing path freezes `f`, `u` again (P1.5, 2026-10-28). *(Folded 2026-11-15 into `TODO.md`'s P6 the code without callers.)*
 
 ### Parked
 
-- **P6** `MetricForm::Conservative` has no run since `Standard` went (2026-12-24): only gates of `baroclinic.rs`, `tests/curvilinear_3d_test.rs` and `gpu/` take it on general quadrilaterals. Delete it with the device's cases, then the pressure gradient, the layer transport and the momentum advection each lose a branch per pair.
+- **P6** `MetricForm::Conservative` has no run since `Standard` went (2026-12-24): only gates of `baroclinic.rs`, `tests/curvilinear_3d_test.rs` and `gpu/` take it on general quadrilaterals. Delete the enum with the device's cases. The conservative operator itself stays: it is the averaged one on parallelograms, and cheaper (`MetricForm::averaged_on`).
 - **P6** `tests/allocation_test.rs`, `simulation_steps_do_not_allocate_state_sized_buffers`, depends on the machine's load (2026-12-10, found on PR #317's branch, whose change is in 3D code the test does not run). In the full PR tier beside an 8-thread run and a device build it failed twice with the same numbers (`Standard`: the 20-step run 1,105,580 B where it is 940,208 B alone, so 18,265 B a warm step for 1,728 B: 165 kB more, the size of a thread's workspace first used in the longer of the two runs), and it passed alone six times of six, under `cargo test` and under nextest. Warm the pool on every thread before counting (a `rayon::broadcast` of one step's work), or count on a pool of one thread.
 - **P6** `GriddedAtmosphere2D::split_for_3d` and its other configuration panic once the atmosphere is cloned (`inner_mut`); a case's domain has to split it before anything else holds it. Keep the switches (wind, pressure) per handle instead of in the shared `Inner`, so one sampled weather serves the 2D module, the columns, the waves and the boundary's level without an order to build them in.
 - **P6** Build the `netcdf` feature in CI with `--features netcdf/static` (~5.5 min cold); consider it the documented alternative to conda.

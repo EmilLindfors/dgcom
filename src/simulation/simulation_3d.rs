@@ -16,6 +16,7 @@
 //! callback is at a callback time, so the resumed run's callbacks fall where
 //! the uninterrupted run's do; its first callback repeats the restart's time.
 
+use super::time_loop::{self, StepLength, TimeStepper};
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::io::{DriverData, Restart3D, RestartError, domain_fingerprint_3d};
 use crate::mesh::Mesh2D;
@@ -142,8 +143,6 @@ pub struct Simulation3D<M: RunModel3D> {
     physics: M,
     integrator: ModeSplitIntegrator<M::Work>,
     config: SimulationConfig,
-    /// The steps land on every multiple of this time (s), if set.
-    landing_interval: Option<f64>,
     /// Every element's own 3D step, for local time stepping.
     element_dt: Vec<f64>,
 }
@@ -155,7 +154,6 @@ impl<M: RunModel3D> Simulation3D<M> {
             physics,
             integrator,
             config: SimulationConfig::default(),
-            landing_interval: None,
             element_dt: Vec::new(),
         }
     }
@@ -178,8 +176,11 @@ impl<M: RunModel3D> Simulation3D<M> {
         self
     }
 
-    /// Set the callback interval.
+    /// Call back at `t_start + k·interval` exactly (the steps up to each
+    /// callback are shortened evenly to land on it). Without an interval,
+    /// after every step.
     pub fn with_callback_interval(mut self, interval: f64) -> Self {
+        assert!(interval > 0.0, "callback interval must be positive");
         self.config.callback_interval = Some(interval);
         self
     }
@@ -188,13 +189,14 @@ impl<M: RunModel3D> Simulation3D<M> {
     /// (from `t = 0`, so a resumed run lands where the first did): the steps
     /// up to each one are shortened evenly, by at most one step's worth per
     /// interval, so the callback sees the state at those times exactly (two
-    /// runs with different steps can then be compared there).
+    /// runs with different steps can then be compared there). The callback
+    /// still sees every step, unless [`Self::with_callback_interval`] is set.
     pub fn with_landing_interval(mut self, interval: f64) -> Self {
         assert!(
             interval > 0.0,
             "landing interval must be positive, got {interval}"
         );
-        self.landing_interval = Some(interval);
+        self.config.landing_interval = Some(interval);
         self
     }
 
@@ -279,186 +281,16 @@ impl<M: RunModel3D> Simulation3D<M> {
     where
         F: FnMut(&M::State, f64, &RunContext3D<'_, M>),
     {
-        let start_wall = std::time::Instant::now();
         // The initial stratification's mean profile as the reference,
         // unless the physics has its own or opted out
         self.physics.prepare(state);
-        let mut t = t_start;
-        let mut n_steps = 0;
-        let mut dt_min_used = f64::INFINITY;
-        let mut dt_max_used: f64 = 0.0;
-        let mut last_callback_time = t_start;
-
-        // Initial callback
-        callback(state, t, &self.context());
-
-        if self.config.verbose {
+        let config = self.config.clone();
+        if config.verbose {
             println!("Starting 3D simulation...");
-            println!("  t_start = {:.4}, t_end = {:.4}", t_start, t_end);
         }
-
-        while t < t_end {
-            // Check step limit
-            if let Some(max_steps) = self.config.max_steps
-                && n_steps >= max_steps
-            {
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!("Maximum step limit ({}) reached", max_steps),
-                );
-            }
-            if let Some(stopped) = self.config.stopped(t, n_steps) {
-                return stopped;
-            }
-
-            // The end time or the next landing time
-            let slack = super::runner::LANDING_SLACK;
-            let target = self.landing_interval.map_or(t_end, |interval| {
-                let next = (t / interval + slack).floor() + 1.0;
-                (next * interval).min(t_end)
-            });
-
-            // Compute time step (3D CFL). With local time stepping, the
-            // coarse step of the levels, fitted to the time to land on:
-            // equal steps to it, each with the levels of its own length
-            let scheme = self.integrator.baroclinic_scheme();
-            let mut dt = crate::profiling::scope("step: compute_dt", || {
-                let levels = self.integrator.baroclinic_levels();
-                let work = self.integrator.work_for(&self.physics, state);
-                if levels == 0 {
-                    return self
-                        .physics
-                        .compute_dt_ssp(state, self.config.cfl, scheme, work);
-                }
-                self.element_dt.resize(self.physics.mesh().n_elements, 0.0);
-                self.physics.element_steps_into(
-                    state,
-                    self.config.cfl,
-                    scheme,
-                    &mut self.element_dt,
-                    work,
-                );
-                let stencils = self.physics.stencils();
-                self.integrator.assign_baroclinic_levels(
-                    &self.element_dt,
-                    self.physics.mesh(),
-                    &stencils,
-                    self.config.dt_max,
-                    Some(target - t),
-                )
-            });
-            if dt.is_nan() || dt <= 0.0 {
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!("Time step {dt:e} is not positive: the state has blown up"),
-                );
-            }
-
-            // Apply dt limits
-            if let Some(dt_max) = self.config.dt_max {
-                dt = dt.min(dt_max);
-            }
-
-            if let Some(dt_min) = self.config.dt_min
-                && dt < dt_min
-            {
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!("Time step ({:.2e}) below minimum ({:.2e})", dt, dt_min),
-                );
-            }
-
-            // Don't overshoot the end time or the next landing time, or leave
-            // a sliver of it (see `Simulation::run_with_callback`): the steps
-            // up to it are made equal
-            let steps_left = ((target - t) / dt * (1.0 - slack)).ceil().max(1.0);
-            let landed = steps_left == 1.0;
-            dt = if landed {
-                target - t
-            } else if self.landing_interval.is_some() {
-                (target - t) / steps_left
-            } else {
-                dt
-            };
-
-            // Track statistics
-            dt_min_used = dt_min_used.min(dt);
-            dt_max_used = dt_max_used.max(dt);
-
-            // Update density based on current T, S before computing forces
-            self.physics.update_density(state);
-
-            // One barotropic pass and one 3D SSP step
-            crate::profiling::scope("step: mode split", || {
-                self.integrator.step(state, &self.physics, dt, t)
-            });
-
-            t = if landed { target } else { t + dt };
-            n_steps += 1;
-
-            // Post-process
-            let work = self
-                .integrator
-                .work_mut()
-                .expect("the integrator's buffers after a step");
-            crate::profiling::scope("step: post_process", || {
-                self.physics.post_process(state, work)
-            });
-            // A blown-up step leaves NaN or infinities, which every later
-            // step would carry on to `t_end` (the step bounds skip NaN)
-            let non_finite = crate::profiling::scope("step: non-finite check", || {
-                self.physics.non_finite(state, work)
-            });
-            if let Some(bad) = non_finite {
-                // Where: the elements it has reached, and the first of them
-                let corners = self
-                    .physics
-                    .mesh()
-                    .element_vertices(crate::types::ElementIndex::new(bad.first));
-                let [x, y] = corners
-                    .iter()
-                    .fold([0.0, 0.0], |c, v| [c[0] + 0.25 * v[0], c[1] + 0.25 * v[1]]);
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!(
-                        "{} is not finite at t = {t:.1} s in {} of {} elements, the first element {} at ({x:.0}, {y:.0}) m: the state has blown up",
-                        bad.field,
-                        bad.elements,
-                        self.physics.mesh().n_elements,
-                        bad.first
-                    ),
-                );
-            }
-
-            // Callback
-            if let Some(interval) = self.config.callback_interval {
-                if t - last_callback_time >= interval {
-                    callback(state, t, &self.context());
-                    last_callback_time = t;
-                }
-            } else {
-                callback(state, t, &self.context());
-                last_callback_time = t;
-            }
-
-            // Progress
-            if self.config.verbose && n_steps % 100 == 0 {
-                println!("  Step {}: t = {:.4}, dt = {:.2e}", n_steps, t, dt);
-            }
-        }
-
-        let wall_time = start_wall.elapsed().as_secs_f64();
-
-        if self.config.verbose {
-            println!("Simulation complete.");
-            println!("  Wall time: {:.2}s", wall_time);
-        }
-
-        SimulationResult::success(t, n_steps, dt_min_used, dt_max_used, wall_time)
+        time_loop::run(self, &config, state, t_start, t_end, |state, t, sim| {
+            callback(state, t, &sim.context())
+        })
     }
 
     fn context(&self) -> RunContext3D<'_, M> {
@@ -466,6 +298,92 @@ impl<M: RunModel3D> Simulation3D<M> {
             physics: &self.physics,
             integrator: &self.integrator,
         }
+    }
+}
+
+impl<M: RunModel3D> TimeStepper for Simulation3D<M> {
+    type State = M::State;
+
+    fn step_length(
+        &mut self,
+        state: &mut M::State,
+        config: &SimulationConfig,
+        left: f64,
+    ) -> StepLength {
+        // The 3D CFL. With local time stepping, the coarse step of the
+        // levels, fitted to the time to land on: equal steps to it, each
+        // with the levels of its own length
+        let scheme = self.integrator.baroclinic_scheme();
+        let levels = self.integrator.baroclinic_levels();
+        let (stable, dt) = crate::profiling::scope("step: compute_dt", || {
+            let work = self.integrator.work_for(&self.physics, state);
+            if levels == 0 {
+                let dt = self.physics.compute_dt_ssp(state, config.cfl, scheme, work);
+                return (dt, dt);
+            }
+            self.element_dt.resize(self.physics.mesh().n_elements, 0.0);
+            self.physics
+                .element_steps_into(state, config.cfl, scheme, &mut self.element_dt, work);
+            let stencils = self.physics.stencils();
+            let fitted = self.integrator.assign_baroclinic_levels(
+                &self.element_dt,
+                self.physics.mesh(),
+                &stencils,
+                config.dt_max,
+                Some(left),
+            );
+            let stable = self.integrator.stable_baroclinic_step();
+            (stable.unwrap_or(fitted), fitted)
+        });
+        // Equal steps to a time the run was asked to land on; to the end of
+        // a run without one, whole steps and a last short one
+        let dt = config.capped(dt);
+        let lands = config.callback_interval.is_some() || config.landing_interval.is_some();
+        StepLength {
+            stable: config.capped(stable),
+            step: if lands {
+                SimulationConfig::equal_step(dt, left)
+            } else {
+                dt
+            },
+        }
+    }
+
+    fn step(&mut self, state: &mut M::State, t: f64, dt: f64) {
+        // Update density based on current T, S before computing forces
+        self.physics.update_density(state);
+
+        // One barotropic pass and one 3D SSP step
+        crate::profiling::scope("step: mode split", || {
+            self.integrator.step(state, &self.physics, dt, t)
+        });
+        let work = self
+            .integrator
+            .work_mut()
+            .expect("the integrator's buffers after a step");
+        crate::profiling::scope("step: post_process", || {
+            self.physics.post_process(state, work)
+        });
+    }
+
+    fn blown_up(&mut self, state: &mut M::State, t: f64) -> Option<String> {
+        let work = self
+            .integrator
+            .work_mut()
+            .expect("the integrator's buffers after a step");
+        let bad = crate::profiling::scope("step: non-finite check", || {
+            self.physics.non_finite(state, work)
+        })?;
+        // Where: the elements it has reached, and the first of them
+        let mesh = self.physics.mesh();
+        let corners = mesh.element_vertices(crate::types::ElementIndex::new(bad.first));
+        let [x, y] = corners
+            .iter()
+            .fold([0.0, 0.0], |c, v| [c[0] + 0.25 * v[0], c[1] + 0.25 * v[1]]);
+        Some(format!(
+            "{} is not finite at t = {t:.1} s in {} of {} elements, the first element {} at ({x:.0}, {y:.0}) m: the state has blown up",
+            bad.field, bad.elements, mesh.n_elements, bad.first
+        ))
     }
 }
 
@@ -3523,6 +3441,30 @@ mod tests {
         for w in steps.windows(2) {
             assert!(w[1] > 0.4 * w[0], "a sliver step: {steps:?}");
         }
+    }
+
+    /// `with_callback_interval`: the callback sees `t_start + k·interval`
+    /// exactly. Until 2026-12-24 it saw the first step past each interval
+    /// since the last callback, and the delays added up. The steps shortened
+    /// to land are not in the reported range.
+    #[test]
+    fn callbacks_land_on_the_interval_without_drift() {
+        let (physics, mut state) = restart_case(0.0);
+        let (t_start, interval) = (35.0, 4.0);
+        let mut sim = Simulation3D::new(physics, ModeSplitIntegrator::new())
+            .with_cfl(0.5)
+            .with_dt_max(1.5)
+            .with_callback_interval(interval);
+        let mut times = vec![];
+        let result = sim.run_with_callback(&mut state, t_start, 61.0, |_, t| times.push(t));
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(result.final_time, 61.0);
+        let expected: Vec<f64> = (0..=6).map(|k| t_start + k as f64 * interval).collect();
+        assert_eq!(times, expected);
+        // Three equal steps of 1.33 s to each callback, under a cap of 1.5 s
+        // that is below every step the CFL allows
+        assert_eq!((result.dt_min, result.dt_max), (1.5, 1.5));
+        assert_eq!(result.n_steps, 6 * 3 + 2);
     }
 
     /// On local time steps a run's coarse step is the cap where the cap is

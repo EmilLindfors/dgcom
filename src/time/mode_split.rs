@@ -2349,6 +2349,12 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
             .assign_levels_from(element_dt, mesh, stencils, dt_cap, landing)
     }
 
+    /// The coarse step the elements (and the cap) allowed at the last
+    /// [`Self::assign_baroclinic_levels`], before it was fitted to a landing.
+    pub fn stable_baroclinic_step(&self) -> Option<f64> {
+        self.schedule.as_ref().map(|s| s.stepper.stable_step())
+    }
+
     /// Work counts of the 3D stages' local time stepping so far (`None`
     /// before its first step, or without it).
     pub fn baroclinic_multirate_stats(&self) -> Option<MultirateStats> {
