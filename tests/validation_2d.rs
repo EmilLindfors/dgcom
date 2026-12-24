@@ -6,6 +6,7 @@
 //! 3. Geostrophic balance (Coriolis equilibrium)
 //! 4. Sponge layer wave absorption
 
+use dgcom::time::{SSPRK3, TimeIntegrator};
 use dgcom::types::ElementIndex;
 use dgcom::{
     DGOperators2D, GeometricFactors2D, Mesh2D, Reflective2D, SWE2DRhsConfig, SWESolution2D,
@@ -19,31 +20,6 @@ fn k(idx: usize) -> ElementIndex {
 }
 
 const G: f64 = 9.81;
-
-/// Helper to compute one SSP-RK3 step with source terms
-fn ssp_rk3_step_with_sources<BC: dgcom::SWEBoundaryCondition2D>(
-    q: &mut SWESolution2D,
-    mesh: &Mesh2D,
-    ops: &DGOperators2D,
-    geom: &GeometricFactors2D,
-    config: &SWE2DRhsConfig<BC>,
-    dt: f64,
-    time: f64,
-) {
-    let rhs1 = compute_rhs_swe_2d(q, mesh, ops, geom, config, time);
-    let mut q1 = q.clone();
-    q1.axpy(dt, &rhs1);
-
-    let rhs2 = compute_rhs_swe_2d(&q1, mesh, ops, geom, config, time + dt);
-    let mut q2 = q.clone();
-    q2.axpy(0.25 * dt, &rhs1);
-    q2.axpy(0.25 * dt, &rhs2);
-
-    let rhs3 = compute_rhs_swe_2d(&q2, mesh, ops, geom, config, time + 0.5 * dt);
-    q.scale(1.0 / 3.0);
-    q.axpy(2.0 / 3.0, &q2);
-    q.axpy(2.0 / 3.0 * dt, &rhs3);
-}
 
 /// Test circular dam break with mass conservation.
 ///
@@ -89,7 +65,9 @@ fn test_circular_dam_break_mass_conservation() {
     while time < end_time {
         let dt = compute_dt_swe_2d(&q, &mesh, &geom, &equation, ops.order, cfl);
         let dt = dt.min(end_time - time);
-        ssp_rk3_step_with_sources(&mut q, &mesh, &ops, &geom, &config, dt, time);
+        SSPRK3.step(&mut q, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
         time += dt;
 
         // Check solution remains bounded
@@ -174,7 +152,9 @@ fn test_standing_wave_period() {
     while crossings.len() < 3 {
         assert!(time < 2.0 * period, "no oscillation by t = {time:.2} s");
         let dt = compute_dt_swe_2d(&q, &mesh, &geom, &equation, ops.order, cfl);
-        ssp_rk3_step_with_sources(&mut q, &mesh, &ops, &geom, &config, dt, time);
+        SSPRK3.step(&mut q, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+        });
         time += dt;
         let a = mode(&q);
         if a.signum() != previous.signum() {
@@ -277,7 +257,9 @@ fn test_geostrophic_balance() {
         while time < end_time {
             let dt = compute_dt_swe_2d(&q, &mesh, &geom, &equation, ops.order, cfl);
             let dt = dt.min(end_time - time);
-            ssp_rk3_step_with_sources(&mut q, &mesh, &ops, &geom, &config, dt, time);
+            SSPRK3.step(&mut q, dt, time, |q, t| {
+                compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t)
+            });
             time += dt;
         }
         let mut deviation: f64 = 0.0;
@@ -356,24 +338,12 @@ fn test_sponge_layer_absorption() {
         let dt = compute_dt_swe_2d(&q_no_sponge, &mesh, &geom, &equation, ops.order, cfl);
         let dt = dt.min(end_time - time);
 
-        ssp_rk3_step_with_sources(
-            &mut q_no_sponge,
-            &mesh,
-            &ops,
-            &geom,
-            &config_no_sponge,
-            dt,
-            time,
-        );
-        ssp_rk3_step_with_sources(
-            &mut q_with_sponge,
-            &mesh,
-            &ops,
-            &geom,
-            &config_with_sponge,
-            dt,
-            time,
-        );
+        SSPRK3.step(&mut q_no_sponge, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config_no_sponge, t)
+        });
+        SSPRK3.step(&mut q_with_sponge, dt, time, |q, t| {
+            compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config_with_sponge, t)
+        });
         time += dt;
     }
 

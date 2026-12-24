@@ -479,7 +479,6 @@ impl CaseFile {
         };
         let mut failure = None;
         let mut restarts = restart::RestartSchedule::new(self, t_start);
-        let mut nodes = vec![0.0; 3 * nn];
         let mut previous: Option<(f64, Vec<StationSample>)> = None;
         // A resumed run's first call is at the restart's time, which the
         // stopped run wrote out: its samples are the next interpolation's
@@ -509,8 +508,8 @@ impl CaseFile {
                     .iter()
                     .map(|st| {
                         StationSample::of(
-                            &sample_depth_mean(&st.level, s, bed, &mut nodes),
-                            &sample_depth_mean(&st.current, s, bed, &mut nodes),
+                            &sample_depth_mean(&st.level, s, bed),
+                            &sample_depth_mean(&st.current, s, bed),
                         )
                     })
                     .collect()
@@ -804,40 +803,15 @@ fn describe_element_steps(steps: &[f64], cap: f64) -> Option<String> {
 
 /// The depth-mean state of `s` at `probe`, as [`Probe2D::sample_swe`] reads
 /// it from the 2D state (`h = max(η − B, 0)`, `hū`, `hv̄` at the nodes) on
-/// bed `bed`: the same values at the same time. `nodes` holds the element's
-/// `3 × n_nodes` node values.
-fn sample_depth_mean(
-    probe: &Probe2D,
-    s: &Solution3D,
-    bed: &[f64],
-    nodes: &mut [f64],
-) -> SWEPointSample {
-    let nn = probe.weights().len();
-    let start = probe.element().as_usize() * nn;
-    let (h, rest) = nodes.split_at_mut(nn);
-    let (hu, hv) = rest.split_at_mut(nn);
-    for i in 0..nn {
+/// bed `bed`: the same values at the same time.
+fn sample_depth_mean(probe: &Probe2D, s: &Solution3D, bed: &[f64]) -> SWEPointSample {
+    let start = probe.element().as_usize() * probe.weights().len();
+    let node = |i: usize| {
         let j = start + i;
-        h[i] = (s.eta.data[j] - bed[j]).max(0.0);
-        hu[i] = h[i] * s.ubar.data[j];
-        hv[i] = h[i] * s.vbar.data[j];
-    }
-    let (h, hu, hv) = (probe.evaluate(h), probe.evaluate(hu), probe.evaluate(hv));
-    let bed = probe.evaluate(&bed[start..start + nn]);
-    let (u, v) = if h > H_VELOCITY {
-        (hu / h, hv / h)
-    } else {
-        (0.0, 0.0)
+        let h = (s.eta.data[j] - bed[j]).max(0.0);
+        (h, [h * s.ubar.data[j], h * s.vbar.data[j]])
     };
-    SWEPointSample {
-        h,
-        hu,
-        hv,
-        bed,
-        eta: h + bed,
-        u,
-        v,
-    }
+    probe.sample_nodes(node, probe.evaluate_field(bed), H_VELOCITY)
 }
 
 #[cfg(test)]

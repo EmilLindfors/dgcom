@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn test_multiple_steps_stability() {
         // Test stability over multiple time steps
-        use crate::time::ssp_rk3_step_2d_timed;
+        use crate::time::{SSPRK3, TimeIntegrator};
         use std::f64::consts::PI;
 
         let mesh = Mesh2D::uniform_periodic(0.0, 1.0, 0.0, 1.0, 4, 4);
@@ -486,23 +486,18 @@ mod tests {
         let n_steps = 100;
         for step in 0..n_steps {
             let t = step as f64 * dt;
-            ssp_rk3_step_2d_timed(
-                &mut u,
-                |u_, _time| {
-                    compute_rhs_advection_2d(
-                        u_,
-                        &mesh,
-                        &ops,
-                        &geom,
-                        &equation,
-                        &bc,
-                        AdvectionFluxType::Upwind,
-                        0.0,
-                    )
-                },
-                t,
-                dt,
-            );
+            SSPRK3.step(&mut u, dt, t, |u_, _time| {
+                compute_rhs_advection_2d(
+                    u_,
+                    &mesh,
+                    &ops,
+                    &geom,
+                    &equation,
+                    &bc,
+                    AdvectionFluxType::Upwind,
+                    0.0,
+                )
+            });
 
             if step % 10 == 0 {
                 println!("Step {}: max = {:.4e}", step, u.max_abs());

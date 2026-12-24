@@ -60,7 +60,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## 3D: validation (P4.6) — [notes/3d-validation.md](notes/3d-validation.md)
 
-- [ ] **P4.6** The model starts 0.2–0.25 °C colder than NorKyst at the farms (0 and 3 m, from day 0, inside the mesh): find which start-up step cools the coastal columns (initial T/S at the 1442 nodes on NorKyst's mean profile, the bed blending, the cliffs and ponds).
+- [ ] **P4.6** The model is 0.2–0.25 °C colder than NorKyst at the farms (0 and 3 m, scored from hour 6 of the two 2026 runs; #325), towards the farms' own thermometers. The tide's mixing near land does as much on a synthetic coast, with the closure's diffusion off as well as on ([notes](notes/3d-validation.md#the-tides-mixing-on-a-synthetic-coast-2026-12-24-p46)); not shown for Frøya. Before any new run, sample the runs' snapshots again with today's `snapshot_sample_3d`, hour 0 too: what is left at hour 0 is the start's, the rest the run's. The sampler's fix (2026-12-24) can also raise 3D currents in elements with land: read P3.1's 0.12 m/s at the NorKyst point again too.
 
 ## 2D numerics (P1.1, P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
 
@@ -68,7 +68,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## Tech debt (P6) — [notes/tech-debt.md](notes/tech-debt.md)
 
-- [ ] **P6** Delete the legacy 2D paths in one go: move `profile_cpu`, `quick_profile` and `high_res_benchmark` onto `Simulation` + `SWEPhysics2D`, then delete the `ssp_rk3*` steppers and `SWE2DTimeConfig`, the `Standard` wet/dry path with the cell-average/`linearize` workarounds and its kernels, `solver/simd/`, and `Discharge2D`/`ConstantDischarge2D`. Merge the three legacy conservation tests into one on `Simulation`, and fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
+- [ ] **P6** Delete the rest of the legacy 2D path: the `Standard` formulation with its wet/dry cell-average/`linearize` workarounds and `solver/simd/` (its convergence and conservation tests move to `WetDry`), and fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
 
 ## GPU (P2.7) — [notes/gpu.md](notes/gpu.md)
 

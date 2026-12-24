@@ -503,7 +503,7 @@ impl MergedCells {
                 }
                 let all: [usize; MAX_NODES] = std::array::from_fn(|i| i);
                 let own =
-                    (volume > dry_volume(geom, k, &all[..nn], dc)).then(|| inventory / volume);
+                    (volume > dry_volume(geom, k, &all[..nn], dc)).then_some(inventory / volume);
                 let value = if end || passing == 0.0 {
                     own
                 } else {

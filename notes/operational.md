@@ -9,7 +9,7 @@
   - `examples/norkyst_river_subset.rs` cuts a box's rivers out over OPeNDAP (the grid window of `common/dap.rs`, then only the rivers' and days' range of `river_transport`, `river_temp`, `river_salt`; the whole file has 3.3 GB of temperatures) into a small file with `river_lon`/`river_lat`; `froya_real_data rivers=<file>` runs them in the 3D tide (`RiverSources::on_mesh`: rivers more than `river_snap_km` from the mesh are listed and left out).
   - Frøya (`bbox=8.0,63.6,9.2,64.0`, +0.05°, 2025-06-15 + 3 days): 13 rivers, small island and coast catchments, 2.05 → 11.2 m³/s in total over the four days (rain on the 18th; the largest ≈ 1 m³/s), water at 9.6–10.2 °C and **S = 1** (NorKyst's river salinity, not 0). On the coastline mesh (`froya_coast.msh`) 12 are placed, 5 of them snapped 1.6–1.9 km (NorKyst's 800 m coast against the mesh's), two into the same element; one (845) is 4.1 km off and left out at `river_snap_km=2`. The first 0.5 h of the 72 h 3D configuration with them runs as before (79 s); the lowest S near the sources goes 10.6 → 7.7 → 10.0 over the half hour. The subset took 10 min, nearly all of it the DAP grid lookup (a slow THREDDS day), the rivers' 4 days 12 s.
   - **NorKyst's vertical shape is a fixed depth: the top ≈ 3 m.** `river_Vshape` spans 3 to 35 of the 40 levels, more in shallower water. On NorKyst's s-levels (Vtransform 2, Vstretching 5, θ_s 5, θ_b 4, h_c 100 m) the shaped levels end at 2.55 m (h = 286 m, 3 levels), 2.79 m (61 m, 6), 2.98 m (23.5 m, 11), 3.01 m (10 m, 19), with the weight per metre falling about linearly from the surface to zero at 3 m. `TopFraction(0.2)` (the default then) spread the water over the top 2–60 m instead; `RiverProfile::TaperedTopMetres(3.0)` is NorKyst's and the default since 2026-10-21 (P1.6 in `inputs-forcing.md`).
-- [ ] `Discharge2D`/`ConstantDischarge2D` (weak boundary inflow, `boundary/boundary_2d.rs`, the `River` tag's dispatch in `multi_bc_2d.rs`) are superseded by `RiverSources`: delete them with the P6 cleanup (`RiverTracerSource` went with the 2D tracer path, 2026-10-15).
+- [x] `Discharge2D`/`ConstantDischarge2D` (weak boundary inflow) are deleted (2026-12-24): `RiverSources` superseded them. The `River` tag and its dispatch in `multi_bc_2d.rs` stay: a mesh file can carry the tag, and a case can give it any condition.
 - [ ] The mouths are NorKyst's 800 m coastline faces, up to ≈ 1 km from the real mouth. On farm-scale meshes (tens of metres) take the outlets from NVE's river network (e.g. Elvenett, REGINE catchments) and match them to NorKyst's rivers, which carry only an id.
 
 ### P5.2 ROMS-compatible output
@@ -55,7 +55,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Folded
 
-- **P5.1** Delete the superseded `Discharge2D`/`ConstantDischarge2D` (and the `River` tag's boundary dispatch) with P6. *(Folded 2026-11-15 into `TODO.md`'s P6 the legacy 2D paths.)*
+- **P5.1** Delete the superseded `Discharge2D`/`ConstantDischarge2D` (and the `River` tag's boundary dispatch) with P6. *(Folded 2026-11-15 into `TODO.md`'s P6 the legacy 2D paths.)* *(Done 2026-12-24, but the tag's dispatch.)*
 
 ### Parked
 

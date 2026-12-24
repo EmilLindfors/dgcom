@@ -191,7 +191,7 @@ pub fn parse_timeseries(
                 fields.len()
             )));
         };
-        let time = parse_time(time, clock).map_err(&error)?;
+        let time = parse_time(time, clock).map_err(error)?;
         let number = |name: &str, s: &str| -> Result<f64, TimeSeriesFileError> {
             match s.parse::<f64>() {
                 Ok(x) if x.is_finite() => Ok(x),

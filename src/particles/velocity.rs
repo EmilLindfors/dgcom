@@ -10,7 +10,7 @@
 //!   files, or the previous and current state of a running model).
 //! - [`NodalVelocity2D`]: a steady nodal velocity field.
 
-use crate::solver::SWESolution2D;
+use crate::solver::{SWESolution2D, transport_mean};
 use crate::types::ElementIndex;
 
 /// A velocity field for particle tracking (see the module docs).
@@ -140,13 +140,12 @@ impl<'a> SWEVelocity2D<'a> {
 
     /// Depth and velocity of one snapshot at the point.
     fn sample(&self, q: &SWESolution2D, k: ElementIndex, weights: &[f64]) -> (f64, [f64; 2]) {
-        let h = evaluate(weights, q.element_h(k));
-        if h > self.h_min {
-            let hu = evaluate(weights, q.element_hu(k));
-            let hv = evaluate(weights, q.element_hv(k));
-            (h, [hu / h, hv / h])
+        let (h, hu, hv) = (q.element_h(k), q.element_hu(k), q.element_hv(k));
+        let (depth, velocity) = transport_mean(weights, |i| (h[i], [hu[i], hv[i]]));
+        if depth > self.h_min {
+            (depth, velocity)
         } else {
-            (h, [0.0, 0.0])
+            (depth, [0.0, 0.0])
         }
     }
 }

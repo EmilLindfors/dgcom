@@ -9,12 +9,10 @@
 //! - Scalar vs SIMD derivative combination
 
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
-use dgcom::solver::{
-    apply_diff_matrix_scalar, apply_lift_scalar, combine_derivatives_scalar, coriolis_source_scalar,
-};
+use dgcom::solver::{apply_diff_matrix_scalar, apply_lift_scalar, coriolis_source_scalar};
 
 #[cfg(feature = "simd")]
-use dgcom::solver::{apply_diff_matrix, apply_lift, combine_derivatives, coriolis_source};
+use dgcom::solver::{apply_diff_matrix, apply_lift, coriolis_source};
 
 /// Generate deterministic pseudo-random data for benchmarks.
 fn random_vec(n: usize, seed: u64) -> Vec<f64> {
@@ -218,105 +216,10 @@ fn bench_coriolis(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark derivative combination with geometric factors.
-fn bench_combine_derivatives(c: &mut Criterion) {
-    let mut group = c.benchmark_group("combine_derivatives");
-
-    for (label, n_nodes) in [("P2_9", 9), ("P3_16", 16), ("P4_25", 25), ("P5_36", 36)] {
-        let dfx_dr_h = random_vec(n_nodes, 1);
-        let dfx_dr_hu = random_vec(n_nodes, 2);
-        let dfx_dr_hv = random_vec(n_nodes, 3);
-        let dfx_ds_h = random_vec(n_nodes, 4);
-        let dfx_ds_hu = random_vec(n_nodes, 5);
-        let dfx_ds_hv = random_vec(n_nodes, 6);
-        let dfy_dr_h = random_vec(n_nodes, 7);
-        let dfy_dr_hu = random_vec(n_nodes, 8);
-        let dfy_dr_hv = random_vec(n_nodes, 9);
-        let dfy_ds_h = random_vec(n_nodes, 10);
-        let dfy_ds_hu = random_vec(n_nodes, 11);
-        let dfy_ds_hv = random_vec(n_nodes, 12);
-        let (rx, sx, ry, sy) = (0.5, 0.3, -0.2, 0.4);
-
-        group.throughput(Throughput::Elements(n_nodes as u64));
-
-        // Scalar benchmark
-        group.bench_with_input(
-            BenchmarkId::new("scalar", label),
-            &n_nodes,
-            |b, &n_nodes| {
-                let mut out_h = vec![0.0; n_nodes];
-                let mut out_hu = vec![0.0; n_nodes];
-                let mut out_hv = vec![0.0; n_nodes];
-
-                b.iter(|| {
-                    combine_derivatives_scalar(
-                        black_box(&dfx_dr_h),
-                        black_box(&dfx_dr_hu),
-                        black_box(&dfx_dr_hv),
-                        black_box(&dfx_ds_h),
-                        black_box(&dfx_ds_hu),
-                        black_box(&dfx_ds_hv),
-                        black_box(&dfy_dr_h),
-                        black_box(&dfy_dr_hu),
-                        black_box(&dfy_dr_hv),
-                        black_box(&dfy_ds_h),
-                        black_box(&dfy_ds_hu),
-                        black_box(&dfy_ds_hv),
-                        black_box(&mut out_h),
-                        black_box(&mut out_hu),
-                        black_box(&mut out_hv),
-                        black_box(rx),
-                        black_box(sx),
-                        black_box(ry),
-                        black_box(sy),
-                        black_box(n_nodes),
-                    );
-                });
-            },
-        );
-
-        // SIMD benchmark
-        #[cfg(feature = "simd")]
-        group.bench_with_input(BenchmarkId::new("simd", label), &n_nodes, |b, &n_nodes| {
-            let mut out_h = vec![0.0; n_nodes];
-            let mut out_hu = vec![0.0; n_nodes];
-            let mut out_hv = vec![0.0; n_nodes];
-
-            b.iter(|| {
-                combine_derivatives(
-                    black_box(&dfx_dr_h),
-                    black_box(&dfx_dr_hu),
-                    black_box(&dfx_dr_hv),
-                    black_box(&dfx_ds_h),
-                    black_box(&dfx_ds_hu),
-                    black_box(&dfx_ds_hv),
-                    black_box(&dfy_dr_h),
-                    black_box(&dfy_dr_hu),
-                    black_box(&dfy_dr_hv),
-                    black_box(&dfy_ds_h),
-                    black_box(&dfy_ds_hu),
-                    black_box(&dfy_ds_hv),
-                    black_box(&mut out_h),
-                    black_box(&mut out_hu),
-                    black_box(&mut out_hv),
-                    black_box(rx),
-                    black_box(sx),
-                    black_box(ry),
-                    black_box(sy),
-                    black_box(n_nodes),
-                );
-            });
-        });
-    }
-
-    group.finish();
-}
-
 criterion_group!(
     benches,
     bench_diff_matrix,
     bench_lift_matrix,
-    bench_coriolis,
-    bench_combine_derivatives
+    bench_coriolis
 );
 criterion_main!(benches);

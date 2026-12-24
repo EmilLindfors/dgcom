@@ -314,8 +314,6 @@ mod app {
         );
         let mut domain_rows = Vec::new();
         let mut frame = SnapshotFrame::default();
-        let mut column = vec![0.0; nl];
-        let mut element = vec![0.0; nn];
         let mut parent_out = vec![0.0; depths.len()];
         for i in 0..n_frames {
             snapshot.read_frame_into(i, &mut frame)?;
@@ -325,39 +323,25 @@ mod app {
                 continue;
             };
             for (point, record) in points.iter().zip(&mut samples) {
-                let k = point.probe.element().as_usize();
-                let at = |values: &[f32], element: &mut [f64]| {
-                    for (e, j) in element.iter_mut().zip(k * nn..(k + 1) * nn) {
-                        *e = f64::from(values[j]);
-                    }
-                    point.probe.evaluate(element)
-                };
-                let bed = point
+                let water = point
                     .probe
-                    .evaluate(&header.bathymetry[k * nn..(k + 1) * nn]);
-                let eta = at(&frame.eta, &mut element);
-                let model_depth = eta - bed;
+                    .column(&frame.eta, &header.bathymetry, &levels.sigma);
+                let model_depth = water.depth();
                 let state = parent.evaluate(&point.parent, &time);
                 let parent_depth = point.parent_depth + state.ssh.unwrap_or(0.0);
                 if model_depth < MIN_DEPTH {
                     continue;
                 }
-                // The model's columns at the layer centres, from the surface down
-                let layer_depths: Vec<f64> = sigma.iter().rev().map(|s| -s * model_depth).collect();
-                let mut model_columns =
-                    [vec![0.0; nl], vec![0.0; nl], vec![0.0; nl], vec![0.0; nl]];
-                for (f, &index) in fields.iter().enumerate() {
-                    let layer = &frame.layers[index];
-                    for l in 0..nl {
-                        for (e, j) in element.iter_mut().zip(k * nn..(k + 1) * nn) {
-                            *e = f64::from(layer[j * nl + l]);
-                        }
-                        column[l] = point.probe.evaluate(&element);
-                    }
-                    // Surface first
-                    model_columns[f] = column.iter().rev().copied().collect();
-                }
-                rotate_to_east_north(&mut model_columns, point.east);
+                let layers = fields.map(|index| &frame.layers[index][..]);
+                let [temp, salt, u, v] = layers;
+                // The mesh axes' velocity to the east and north
+                let (c, s) = point.east;
+                let to_east_north = |[u, v]: [f64; 2]| [u * c + v * s, -u * s + v * c];
+                // T, S, u, v of the water at a depth
+                let model_at = |d: f64| -> Option<[f64; 4]> {
+                    let [u, v] = to_east_north(water.velocity_at([u, v], d)?);
+                    Some([water.tracer_at(temp, d)?, water.tracer_at(salt, d)?, u, v])
+                };
                 let mut parent_columns = [
                     vec![0.0; depths.len()],
                     vec![0.0; depths.len()],
@@ -375,19 +359,17 @@ mod app {
                     .iter()
                     .enumerate()
                     .map(|(j, &d)| {
-                        (d <= limit).then(|| Pair {
-                            model: std::array::from_fn(|f| {
-                                interpolate(&layer_depths, &model_columns[f], d)
-                            }),
+                        let model = (d <= limit).then(|| model_at(d)).flatten()?;
+                        Some(Pair {
+                            model,
                             parent: std::array::from_fn(|f| parent_columns[f][j]),
                         })
                     })
                     .collect();
                 // Depth means: the model's barotropic mode, NorKyst's ubar/vbar
-                let (c, s) = point.east;
-                let (ubar, vbar) = (at(&frame.u, &mut element), at(&frame.v, &mut element));
-                let model_mean = [ubar * c + vbar * s, -ubar * s + vbar * c];
+                let model_mean = to_east_north(water.depth_mean_velocity([&frame.u, &frame.v]));
                 let parent_mean = state.velocity.map_or([f64::NAN; 2], |(u, v)| [u, v]);
+                let bed_layer = -sigma[0] * model_depth;
                 let parent_bottom = [0, 1].map(|f| {
                     deepest_valid(series[f], &time, &point.parent, &depths, point.parent_depth)
                 });
@@ -397,7 +379,7 @@ mod app {
                     pairs,
                     mean: (model_mean, parent_mean),
                     bottom: (
-                        [model_columns[0][nl - 1], model_columns[1][nl - 1]],
+                        [temp, salt].map(|f| water.tracer_at(f, bed_layer).unwrap_or(f64::NAN)),
                         parent_bottom,
                     ),
                 });
@@ -736,30 +718,6 @@ mod app {
             }
         }
         out
-    }
-
-    /// The model's velocity columns (`[T, S, u, v]`) from the mesh axes to
-    /// east and north.
-    fn rotate_to_east_north(columns: &mut [Vec<f64>; 4], (c, s): (f64, f64)) {
-        let [_, _, u, v] = columns;
-        for (u, v) in u.iter_mut().zip(v.iter_mut()) {
-            let (x, y) = (*u, *v);
-            (*u, *v) = (x * c + y * s, -x * s + y * c);
-        }
-    }
-
-    /// `values` at depth `d`, linear between `at` (increasing) and held
-    /// beyond them.
-    fn interpolate(at: &[f64], values: &[f64], d: f64) -> f64 {
-        let j = at.partition_point(|&a| a < d);
-        if j == 0 {
-            values[0]
-        } else if j == at.len() {
-            values[at.len() - 1]
-        } else {
-            let w = (d - at[j - 1]) / (at[j] - at[j - 1]);
-            values[j - 1] + w * (values[j] - values[j - 1])
-        }
     }
 
     /// The parent's value at its deepest valid level within `bed` (m), over

@@ -37,6 +37,7 @@ use dgcom::solver::{
     SWE2DRhsConfig, SWESolution2D, compute_dt_swe_2d, compute_rhs_swe_2d, swe_positivity_limiter_2d,
 };
 use dgcom::source::CoriolisSource2D;
+use dgcom::time::{SSPRK3, TimeIntegrator};
 use dgcom::types::ElementIndex;
 
 /// Helper for typed element indices
@@ -154,38 +155,6 @@ fn generate_observations(data: &StationTidalData, times: &[f64], noise_amplitude
             m2 + s2 + k1 + o1 + noise
         })
         .collect()
-}
-
-/// SSP-RK3 time stepping for SWE with positivity limiter.
-fn ssp_rk3_step<BC: dgcom::SWEBoundaryCondition2D>(
-    q: &mut SWESolution2D,
-    mesh: &Mesh2D,
-    ops: &DGOperators2D,
-    geom: &GeometricFactors2D,
-    config: &SWE2DRhsConfig<BC>,
-    dt: f64,
-    time: f64,
-    h_min: f64,
-) {
-    // Stage 1
-    let rhs1 = compute_rhs_swe_2d(q, mesh, ops, geom, config, time);
-    let mut q1 = q.clone();
-    q1.axpy(dt, &rhs1);
-    swe_positivity_limiter_2d(&mut q1, geom, h_min);
-
-    // Stage 2
-    let rhs2 = compute_rhs_swe_2d(&q1, mesh, ops, geom, config, time + dt);
-    let mut q2 = q.clone();
-    q2.axpy(0.25 * dt, &rhs1);
-    q2.axpy(0.25 * dt, &rhs2);
-    swe_positivity_limiter_2d(&mut q2, geom, h_min);
-
-    // Stage 3
-    let rhs3 = compute_rhs_swe_2d(&q2, mesh, ops, geom, config, time + 0.5 * dt);
-    q.scale(dgcom::time::ONE_THIRD);
-    q.axpy(dgcom::time::TWO_THIRDS, &q2);
-    q.axpy(dgcom::time::TWO_THIRDS * dt, &rhs3);
-    swe_positivity_limiter_2d(q, geom, h_min);
 }
 
 fn main() {
@@ -424,7 +393,15 @@ fn main() {
         }
 
         // Take time step
-        ssp_rk3_step(&mut q, &mesh, &ops, &geom, &config, dt, time, H_MIN);
+        SSPRK3.step_with_stage_hook(
+            &mut q,
+            dt,
+            time,
+            |q, t| compute_rhs_swe_2d(q, &mesh, &ops, &geom, &config, t),
+            |q| {
+                swe_positivity_limiter_2d(q, &geom, H_MIN);
+            },
+        );
         time += dt;
         step += 1;
 

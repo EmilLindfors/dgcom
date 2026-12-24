@@ -82,15 +82,15 @@ src/
 │   │                 # 3D RHS assembly (momentum / transport parts)
 │   ├── limiters/     # Zhang-Shu positivity, Kuzmin/TVB slope limiters (SWE, 3D tracers)
 │   ├── algorithms/   # Wetting/drying, tridiagonal (Thomas) solve
-│   ├── simd/         # fearless_simd kernels of the Standard kernel + batched faer paths
+│   ├── simd/         # fearless_simd kernels of the Standard formulation
 │   ├── diagnostics/  # Runtime diagnostics (2D conservation); 3D potential
 │   │                 # and reference potential energy (PotentialEnergy3D:
 │   │                 # spurious mixing, Ilıcak et al. 2012)
-│   └── probe.rs      # Probe2D: the DG solution at a point (stations)
+│   ├── probe.rs      # Probe2D: the DG solution at a point (stations)
+│   └── water_column.rs # WaterColumn: a 3D run at a point, from its water alone
 ├── time/             # Integrable + TimeIntegrator traits, generic SSPRK3, SSPRK43,
 │                     # multirate (local time stepping, Multirate<B>),
-│                     # mode_split (barotropic subcycling); legacy per-type
-│                     # ssp_rk3_* variants slated for deletion (TODO P6)
+│                     # mode_split (barotropic subcycling)
 │
 │  # ---- 3D vertical layer ----
 ├── vertical/         # SigmaGrid, Song-Haidvogel / ROMS Vstretching=4

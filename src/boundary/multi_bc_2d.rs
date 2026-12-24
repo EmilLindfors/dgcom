@@ -6,18 +6,15 @@
 //! # Example
 //!
 //! ```ignore
-//! use dg::boundary::{MultiBoundaryCondition2D, Reflective2D, Flather2D, Discharge2D};
-//! use dg::mesh::BoundaryTag;
+//! use dgcom::boundary::{CharacteristicOBC, HarmonicTide, MultiBoundaryCondition2D, Reflective2D};
 //!
 //! // Create individual BCs
 //! let wall = Reflective2D::new();
-//! let tidal = Flather2D::new(|x, y, t| 0.5 * (omega * t).sin(), 10.0, (0.0, 0.0), 1e-6);
-//! let river = Discharge2D::new(|_x, _y, _t| 100.0);  // 100 m²/s
+//! let tide = CharacteristicOBC::new(HarmonicTide::m2(0.5, 0.0));
 //!
 //! // Create multi-BC dispatcher with wall as default
 //! let multi_bc = MultiBoundaryCondition2D::new(&wall)
-//!     .with_tidal(&tidal)
-//!     .with_river(&river);
+//!     .with_open(&tide);
 //!
 //! // Use in RHS config
 //! let config = SWE2DRhsConfig::new(&equation, &multi_bc);

@@ -10,7 +10,6 @@
 //! | `Reflective2D` | Wall (no-flux), tangential velocity preserved |
 //! | `CharacteristicOBC` | Open boundary: incoming Riemann invariant from external data |
 //! | `HarmonicTidal2D`, `Tidal2D` | Clamped elevation (Dirichlet; reflects) |
-//! | `Discharge2D`, `ConstantDischarge2D` | Prescribed flow rate |
 //! | `MultiBoundaryCondition2D` | Per-tag dispatch |
 //!
 //! # Open boundaries
@@ -79,8 +78,8 @@ pub use tidal::{InterpolatedTidalBC, TidalBC, TidalConstituent};
 
 // 2D boundary conditions
 pub use boundary_2d::{
-    BCContext2D, BoundaryState, ConstantDischarge2D, DeviceBoundary2D, Discharge2D,
-    Extrapolation2D, FixedState2D, HarmonicTidal2D, Reflective2D, SWEBoundaryCondition2D, Tidal2D,
+    BCContext2D, BoundaryState, DeviceBoundary2D, Extrapolation2D, FixedState2D, HarmonicTidal2D,
+    Reflective2D, SWEBoundaryCondition2D, Tidal2D,
 };
 pub use characteristic::{
     BoundaryLevel, CharacteristicOBC, DeviceExternal2D, DeviceLevel, ElevationOnly, ExternalState,
