@@ -64,7 +64,8 @@
 //! # Connectivity
 //!
 //! [`ConnectivityRecorder`] adds up the time each particle spends in contact
-//! with a set of sites ([`ContactZone`]: net cages, farms). From it,
+//! with a set of sites ([`ContactZone`]: net cages, farms), which
+//! [`release_points`] spreads the released particles over. From it,
 //! [`ConnectivityMatrix`] gives the share of each site's particles that
 //! reach each other site, and [`ConnectivityEnsemble`] gives its spread
 //! across random seeds ([`connectivity`]).
@@ -95,11 +96,13 @@
 pub mod behaviour;
 pub mod connectivity;
 pub mod diffusivity;
+pub mod release;
 pub mod stokes;
 mod tracker;
 pub mod tracker_3d;
 mod velocity;
 pub mod velocity_3d;
+pub mod velocity_snapshot;
 pub mod walk;
 
 pub use behaviour::{
@@ -114,9 +117,11 @@ pub use diffusivity::{
     DiffusivityInTime, HorizontalDiffusivity, HorizontalDiffusivityField,
     WithHorizontalDiffusivity2D, WithHorizontalDiffusivity3D,
 };
+pub use release::release_points;
 pub use stokes::{StokesDrift, WithStokesDrift2D, WithStokesDrift3D};
 pub use tracker::{Particle2D, ParticleStatus, ParticleTracker2D, WalkTracer};
 pub use tracker_3d::{Particle3D, ParticleTracker3D};
 pub use velocity::{NodalVelocity2D, ParticleVelocity2D, SWEVelocity2D};
 pub use velocity_3d::{ParticleVelocity3D, Solution3DVelocity};
+pub use velocity_snapshot::SnapshotVelocity2D;
 pub use walk::{WalkEnd, walk};

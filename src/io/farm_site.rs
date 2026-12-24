@@ -535,7 +535,7 @@ impl FarmSite {
 mod tests {
     use super::*;
     use crate::io::LocalProjection;
-    use crate::source::CageFootprint;
+    use crate::mesh::Footprint;
 
     const KATTHOLMEN: &str = "\
 # Fiskeridirektoratet site 14042
@@ -552,7 +552,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
 
     fn centre(cage: &NetCage) -> [f64; 2] {
         match cage.footprint {
-            CageFootprint::Circle { center, .. } => center,
+            Footprint::Circle { center, .. } => center,
             _ => panic!("circular cages"),
         }
     }

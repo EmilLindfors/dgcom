@@ -687,6 +687,7 @@ impl CaseFile {
             wall_time_s: result.wall_time,
             volume_m3: (volume_start, volume(domain, &q)),
             stations,
+            particles: None,
             notes,
         })
     }

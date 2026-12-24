@@ -159,12 +159,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("the snapshot has no local projection")?;
     // (centre, radius, net depth, drag per length)
     let cages: Vec<([f64; 2], f64, f64, f64)> = header
-        .metadata
+        .cages()
         .iter()
-        .filter(|(k, _)| k == "cage")
-        .filter_map(|(_, v)| {
-            let f: Vec<f64> = v.split(',').filter_map(|s| s.parse().ok()).collect();
-            (f.len() >= 5).then(|| ([f[0], f[1]], f[2], f[3], f[4]))
+        .filter_map(|c| {
+            let (centre, radius) = c.footprint.circle()?;
+            Some((centre, radius, c.net_depth, c.drag_per_length))
         })
         .collect();
     let field_spacing = options.get("field").map(|s| s.parse::<f64>()).transpose()?;

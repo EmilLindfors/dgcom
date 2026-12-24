@@ -8,12 +8,13 @@
 # ///
 """
 Maps of a farm case's wake and residual current (TODO F.1), from the
-`farm_wake.csv` that `froya_real_data site=<file>` writes: the relative
-deficit of the summed speeds 1 − Σ|u_cages|/Σ|u_open| for each direction of
-the tide, and the residual current (the analysis window's mean) without the
-cages and its change with them, with the cages of `farm_cages.csv`.
+`farm_wake.csv` that `dgcom farm <case.toml>` writes in the run's directory:
+the relative deficit of the mean speeds 1 − ⟨|u_cages|⟩/⟨|u_open|⟩ for each
+direction of the tide, and the residual current (the analysis window's mean)
+without the cages and its change with them, with the cages of
+`farm_cages.csv`.
 
-    uv run scripts/farm_wake_map.py output/kattholmen_farm [out=<file.png>] [extent=800]
+    uv run scripts/farm_wake_map.py cases/froya/output/kattholmen [out=<file.png>] [extent=800]
 """
 
 import csv

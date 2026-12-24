@@ -76,12 +76,11 @@ impl Run {
 /// The cages of a case run's snapshot: centre (m), radius (m), net depth (m).
 fn cages(header: &SnapshotHeader) -> Vec<([f64; 2], f64, f64)> {
     header
-        .metadata
+        .cages()
         .iter()
-        .filter(|(k, _)| k == "cage")
-        .filter_map(|(_, v)| {
-            let f: Vec<f64> = v.split(',').filter_map(|s| s.parse().ok()).collect();
-            (f.len() >= 4).then(|| ([f[0], f[1]], f[2], f[3]))
+        .filter_map(|c| {
+            let (centre, radius) = c.footprint.circle()?;
+            Some((centre, radius, c.net_depth))
         })
         .collect()
 }

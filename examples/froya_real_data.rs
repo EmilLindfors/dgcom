@@ -126,12 +126,12 @@
 //!     [wave_stations=NAME:LON,LAT;…] \
 //!     [levels=0] [tide3d=0] [rk_3d=43|3] [cfl_3d=4|2] [rk_bt=43|3] [cfl_bt=2] [bt_levels=2] [levels_3d=0] \
 //!     [restart_hours=0] [restart_keep=0] [resume=<file>] [resume_changes=] [rivers=<file>] [river_snap_km=2] [river_profile=tapered:3] \
-//!     [nu=0] [cs=0] [site=<file> …]
+//!     [nu=0] [cs=0]
 //! ```
 //!
-//! An option the run does not read is refused before setup: a misspelt key,
-//! one this binary predates, or one that needs another (the farm's without
-//! `site=`).
+//! An option the run does not read is refused before setup: a misspelt key
+//! or one this binary predates. A fish farm in the tide is a case file's
+//! (`[farm]`; its wake and the drag on it: `dgcom farm`).
 //!
 //! `waves=N` (N > 0) times N steps of the spectral wave model on the domain
 //! instead of the tidal run (`wave_grid=frequencies,directions`, refraction
@@ -332,9 +332,9 @@
 //! resume is refused, naming them; `resume_changes=a,b` lets a resume change
 //! those on purpose. The rest may differ: when it stops and what it writes
 //! (`hours=`, `output=`, `*_minutes=`, `restart_*=`), the time stepping
-//! (`rk*=`, `cfl*=`, `lts=`, `bt_levels=`, `levels_3d=`, `dt_3d=`), `debug_3d=`, and the
-//! farm a 2D branch adds (`RESUME_MAY_CHANGE`, `FarmOptions::KEYS`). An option
-//! left out counts as changed even if the run gave it at its default.
+//! (`rk*=`, `cfl*=`, `lts=`, `bt_levels=`, `levels_3d=`, `dt_3d=`) and
+//! `debug_3d=` (`RESUME_MAY_CHANGE`). An option left out counts as changed
+//! even if the run gave it at its default.
 //!
 //! `levels=N` (N > 0) times `steps_3d=` (10) mode-split steps of the 3D model
 //! on the domain instead of the tidal run: N surface-stretched σ-levels, GLS
@@ -448,48 +448,7 @@
 //! (`HorizontalViscosity2D`); none by default. In the 3D tide they set both
 //! the depth mean's (none by default there too) and the shear's
 //! (`Hydrostatic3D::with_horizontal_viscosity`, `with_smagorinsky_viscosity`;
-//! Smagorinsky's with C = 0.1 by default). A farm's wake needs one: without
-//! it nothing but the bed friction removes a 50–100 m eddy. At Kattholmen
-//! `cs=0.1 nu=0.1` (TODO F.1, `notes/farm.md`): ν ≥ 1 halves the farm's
-//! current, while at 0.1 the lee eddies, so the cage and open runs
-//! decorrelate and the wake needs the control run's noise floor.
-//!
-//! `site=<file>` puts a fish farm into the 2D or the 3D tide (TODO F.1,
-//! `examples/common/farm_site.rs`): the cages of a Fiskeridirektoratet site
-//! file (`scripts/fiskeridir_site.sh`, e.g. `data/sites/14042.txt`,
-//! Kattholmen) as `CageDrag2D`, after the same tide without them (in
-//! `<output>/no_cages`; `farm_runs=cages` skips it). It reports the current
-//! at the farm, the wake along the current, the residual current with and
-//! without the cages and the drag on the farm over the last whole M2 periods
-//! after `spinup_hours`, and with `particles=N` the pen-to-pen connectivity
-//! of particles released in the cages, tracked online with and without the
-//! random walk's depth drift (`walks=depth,surface`, `kh=`, `seeds=`).
-//! `farm_control=F` adds a control run at F times the cages' drag (in
-//! `<output>/control`), whose departure from the open run is the wake's
-//! noise floor where the flow sheds eddies (0.1 at Kattholmen).
-//! Options: `[farm_runs=both] [farm_control=0] [cage_spacing=90] [cage_radius=25.5]
-//! [net_depth=20] [solidity=0.25] [farm_window=1500] [farm_grid=20]
-//! [farm_return=500] [particles=0] [release=<spinup_hours>] [releases=4]
-//! [release_every=3.105] [particle_seconds=20] [kh=0.1] [seeds=4]
-//! [walks=depth,surface]`. The Kattholmen case (`data/mausund_kattholmen.msh`
-//! is the Mausund box's coastline mesh refined at the farm, 275 elements
-//! of 11–29 m edges within 170 m of its centre):
-//!
-//! ```bash
-//! froya_real_data mesh=data/mausund_kattholmen.msh bbox=8.45,63.78,8.90,63.95 \
-//!     tides=data/mausund_boundary_tides.txt norkyst=data/froya_norkyst.nc \
-//!     slopes3d=on debug_3d=thin=1 lts=8 hours=31 ramp_hours=3 spinup_hours=6 \
-//!     rest_hours=0 cs=0.1 nu=0.1 site=data/sites/14042.txt farm_control=0.1 \
-//!     particles=200 seeds=4 kh=0.1,1 particle_seconds=10 output=output/kattholmen_farm
-//! ```
-//!
-//! With `levels=N tide3d=1` the farm is in the 3D tide: the cages drag on
-//! the layers their nets reach (`Hydrostatic3D::with_cage_drag`), the wake
-//! and the residual are those of the depth mean, the drag on the farm is the
-//! layers' (`F = ρ₀ ∫ Σ_l H_l λ_l |u_l| u_l dA`), and the report adds each
-//! layer's mean speed at the cage centres with and without the cages, inside
-//! and below the nets. The particles are the 2D tide's only (`particles=`
-//! is refused). A branch run (`resume=`, below) works in 3D as in 2D.
+//! Smagorinsky's with C = 0.1 by default).
 //!
 //! The 2D tide stops and resumes too (`Restart2D`): `restart_hours=H`
 //! writes `<output>/<domain>.restart` at the first callback at or after
@@ -499,15 +458,10 @@
 //! fingerprint (mesh and bed) and the options (as in 3D) and continues from
 //! the file's time: the snapshot file and the stations as in 3D, the VTU
 //! frames numbered on, and the NetCDF output in a new
-//! `froya_from_<hours>h.nc` beside the stopped run's. The waves' spectra are not kept (no `wave_coupling=`). The farm's
-//! options may be added, so a farm run can branch from an open run's state:
-//! `resume=<open>/froya_012.00h.restart site=… spinup_hours=12 hours=18`
-//! starts the open, control and caged runs from the same state at 12 h and
-//! compares them over 12–18 h, before the eddying lee lets them diverge (the
-//! farm's samples start at the restart; `release=` defaults to
-//! `spinup_hours`). A resumed run equals the uninterrupted one to any
-//! `hours=`: the tides' nodal factors are those of each time, not of the
-//! run's length.
+//! `froya_from_<hours>h.nc` beside the stopped run's. The waves' spectra are
+//! not kept (no `wave_coupling=`). A resumed run equals the uninterrupted one
+//! to any `hours=`: the tides' nodal factors are those of each time, not of
+//! the run's length.
 //!
 //! Harmonic validation needs the record after spin-up to resolve the main
 //! constituents: 15 days separate M2/S2 and K1/O1 (`hours=384` with the
@@ -524,8 +478,6 @@
 
 #[path = "common/arguments.rs"]
 mod arguments;
-#[path = "common/farm_site.rs"]
-mod farm_site;
 
 use std::cell::RefCell;
 use std::fs;
@@ -589,7 +541,6 @@ use dgcom::waves::{
     CoupledWaves2D, CoupledWavesStats, DEFAULT_RATE_LIMITER, GrowthLimiter, SeaStateFields,
     SeaStateFrames, SourceIntegration, SourceTerms, SpectralGrid, WaveForceForm, WaveModel2D, Wind,
 };
-use farm_site::{FarmCase, FarmOptions, FarmRecord, FarmRun};
 
 /// Gravitational acceleration (m/s²)
 const G: f64 = 9.81;
@@ -912,9 +863,6 @@ struct Options {
     /// depth mean and the shear)
     nu: f64,
     cs: f64,
-    /// A fish farm in the 2D or the 3D tide (`site=`, see
-    /// `common/farm_site.rs`)
-    farm: Option<FarmOptions>,
 }
 
 /// The 3D model of `levels=N`.
@@ -1243,9 +1191,7 @@ impl Options {
             gauge_ratios: constituents("gauge_ratios", "N2,Q1,P1,K2")?,
             nu: get("nu", 0.0)?,
             cs: get("cs", 0.0)?,
-            farm: None,
         };
-        opts.farm = FarmOptions::parse(&args, opts.spinup_hours)?;
         // SSP-RK(4,3)'s stages hold twice SSP-RK3's step where a forward-Euler
         // bound sets it (the shoreline elements' subcells)
         opts.cfl_3d = get(
@@ -1409,9 +1355,8 @@ fn restore_stations(stations: &mut [Station], driver: &DriverData) -> Result<(),
 
 /// The options a resumed run may give otherwise than the run that wrote the
 /// restart: what it writes and when it stops, the time stepping (the 3D
-/// benches resume one restart at other schemes and CFL numbers), the debug
-/// flags (`debug_3d=`), and, with [`FarmOptions::KEYS`], the farm a branch
-/// run adds to an open run's state (TODO F.1).
+/// benches resume one restart at other schemes and CFL numbers) and the debug
+/// flags (`debug_3d=`).
 const RESUME_MAY_CHANGE: &[&str] = &[
     "hours",
     "resume",
@@ -1441,7 +1386,7 @@ const RESUME_MAY_CHANGE: &[&str] = &[
 ];
 
 /// Refuse a restart written by a run with other options than this one's,
-/// beyond [`RESUME_MAY_CHANGE`], the farm's and `resume_changes=`. The
+/// beyond [`RESUME_MAY_CHANGE`] and `resume_changes=`. The
 /// physics is built from this command line, so another mixing, wind, bed or
 /// nesting would otherwise run on from the restart's state unnoticed. The
 /// options are compared as given: one left out against one given at its
@@ -1455,9 +1400,7 @@ fn check_resumed_options(opts: &Options, driver: &DriverData) -> Result<(), Stri
         .changed_from(&earlier)
         .into_iter()
         .filter(|(key, ..)| {
-            !RESUME_MAY_CHANGE.contains(key)
-                && !FarmOptions::KEYS.contains(key)
-                && !opts.resume_changes.iter().any(|k| k == key)
+            !RESUME_MAY_CHANGE.contains(key) && !opts.resume_changes.iter().any(|k| k == key)
         })
         .map(|(key, was, now)| {
             let given = |v: Option<&str>| match v {
@@ -2314,46 +2257,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wave_cost(wave_domain.as_ref().unwrap_or(&domain), &domain, &opts);
         return Ok(());
     }
-    if let Some(farm) = opts.farm.as_ref().filter(|_| opts.levels > 0) {
-        if !opts.tide_3d {
-            return Err("site= in 3D is for the 3D tide (tide3d=1)".into());
-        }
-        if farm.particles() > 0 {
-            return Err("particles= is for the 2D tide's farm".into());
-        }
-    }
-    // A fish farm: its cages, and the same tide without them first
-    let farm = match &opts.farm {
-        Some(farm) => {
-            let projection = domain
-                .projection
-                .ok_or("site= needs the Frøya data files")?;
-            let case = FarmCase::new(
-                farm.clone(),
-                &projection,
-                &domain.mesh,
-                &domain.ops,
-                &domain.bathymetry,
-            )?;
-            case.describe(&projection);
-            Some(case)
-        }
-        None => None,
-    };
     if opts.levels > 0 && opts.tide_3d {
-        let Some(case) = &farm else {
-            tidal_run_3d(&domain, &opts, parent, parent_reader, None)?;
-            return Ok(());
-        };
-        return farm_runs(case, &opts, &output_dir(&domain, &opts), |opts, run| {
-            tidal_run_3d(
-                &domain,
-                opts,
-                parent.clone(),
-                parent_reader.clone(),
-                Some((case, run)),
-            )
-        });
+        return tidal_run_3d(&domain, &opts, parent, parent_reader);
     }
     if (opts.restart_hours > 0.0 || opts.resume.is_some()) && opts.levels > 0 {
         return Err(
@@ -2376,70 +2281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     lake_at_rest(&domain, opts.rest_hours);
     let waves = (opts.wave_coupling > 0.0).then(|| wave_domain.as_ref().unwrap_or(&domain));
-    let Some(case) = &farm else {
-        tidal_run(&domain, &opts, parent, waves, None)?;
-        return Ok(());
-    };
-    farm_runs(case, &opts, &output_dir(&domain, &opts), |opts, run| {
-        tidal_run(&domain, opts, parent.clone(), waves, Some((case, run)))
-    })
-}
-
-/// A farm case's runs with `run` (the 2D or the 3D tide): without the
-/// cages into `<output>/no_cages` and the control into `<output>/control`,
-/// if asked, then with the cages into `<output>`; and the farm's report.
-fn farm_runs<'a>(
-    case: &'a FarmCase,
-    opts: &Options,
-    output: &Path,
-    run: impl Fn(&Options, FarmRun) -> Result<Option<FarmRecord<'a>>, Box<dyn std::error::Error>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let run_into = |dir: &str, label: &str, farm_run: FarmRun| {
-        let mut sub = opts.clone();
-        sub.output = Some(output.join(dir));
-        println!("\nThe tide {label}...");
-        run(&sub, farm_run)
-    };
-    let reference = if case.options().reference() {
-        run_into("no_cages", "without the farm's cages", FarmRun::Open)?
-    } else {
-        None
-    };
-    let control = if case.options().control() {
-        run_into(
-            "control",
-            "with the control's share of the cages' drag",
-            FarmRun::Control,
-        )?
-    } else {
-        None
-    };
-    println!("\nThe tide with the farm's cages...");
-    let caged = run(opts, FarmRun::Cages)?.expect("a farm run records the farm");
-    // The last whole M2 periods after the spin-up (and after the restart of
-    // a branch run, `resume=`)
-    let t_end = opts.hours * 3600.0;
-    let t_start = match &opts.resume {
-        Some(path) if opts.levels > 0 => dgcom::io::Restart3D::read(path)?.time,
-        Some(path) => Restart2D::read(path)?.time,
-        None => 0.0,
-    };
-    let spinup = (3600.0 * opts.spinup_hours).max(t_start);
-    let periods = ((t_end - spinup) / M2_PERIOD).floor();
-    let window = if periods >= 1.0 {
-        [t_end - periods * M2_PERIOD, t_end]
-    } else {
-        [spinup, t_end]
-    };
-    case.report(
-        reference.as_ref(),
-        control.as_ref(),
-        &caged,
-        window,
-        &ModelClock::parse(&opts.start)?,
-        output,
-    )?;
-    Ok(())
+    tidal_run(&domain, &opts, parent, waves)
 }
 
 /// Where a run writes its output (`output=`, or `output/<domain>`, in 3D
@@ -2605,15 +2447,13 @@ fn tide_setup(
     })
 }
 
-/// The 2D tide; with `farm`, that run of the farm case (its cages' drag, if
-/// any), and what the run recorded at the farm.
-fn tidal_run<'a>(
-    domain: &'a Domain,
+/// The 2D tide.
+fn tidal_run(
+    domain: &Domain,
     opts: &Options,
     parent: Option<OceanModelState>,
     wave_domain: Option<&Domain>,
-    farm: Option<(&'a FarmCase, FarmRun)>,
-) -> Result<Option<FarmRecord<'a>>, Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let TideSetup {
         t_end,
         clock,
@@ -2648,16 +2488,10 @@ fn tidal_run<'a>(
         builder = builder
             .with_viscosity(HorizontalViscosity2D::smagorinsky(opts.cs).with_background(opts.nu));
     }
-    if let Some(drag) = farm.and_then(|(case, run)| case.cage_drag(&domain.mesh, &domain.ops, run))
-    {
-        builder = builder.with_cage_drag(drag);
-    }
-    let mut record =
-        farm.map(|(case, run)| case.record(&domain.mesh, &domain.ops, &domain.geom, run));
     let physics: SWEPhysics2D<_> = builder.build();
     if opts.profile > 0 {
         profile_phases(domain, &physics, opts.profile);
-        return Ok(None);
+        return Ok(());
     }
     let (mut waves, mut wave_points) = match wave_domain {
         Some(wave_domain) => {
@@ -2673,7 +2507,7 @@ fn tidal_run<'a>(
     write_clock(&output_dir, &clock)?;
     // A resumed run (`resume=`): the state, the time, the stations' records
     // and the output counters continue the file's, under the physics built
-    // above (a branch run may add the farm's cages to an open run's state)
+    // above
     let restart = match &opts.resume {
         Some(path) => {
             let restart = Restart2D::read(path)?;
@@ -2746,17 +2580,6 @@ fn tidal_run<'a>(
             opts.nu, opts.cs
         );
     }
-    if let Some((_, run)) = farm {
-        println!(
-            "  Farm: {}, sampled every {} min",
-            match run {
-                FarmRun::Open => "no cages",
-                FarmRun::Control => "control",
-                FarmRun::Cages => "cages",
-            },
-            opts.station_minutes
-        );
-    }
     println!(
         "  time  |  η range (m)     | η max at (x, y km; h m) | max |u| (m/s) at (x, y km; h m) | open water ≥ 3 m (m/s)         | wet nodes | volume change"
     );
@@ -2770,10 +2593,10 @@ fn tidal_run<'a>(
             (q, 0, 0, volume)
         }
     };
-    // Callbacks sample the stations and the farm; every `output_every`-th
-    // also writes output, every `snapshot_every`-th a snapshot frame
+    // Callbacks sample the stations; every `output_every`-th also writes
+    // output, every `snapshot_every`-th a snapshot frame
     let snapshot_minutes = (opts.snapshot_minutes > 0.0).then_some(opts.snapshot_minutes);
-    let base_minutes = if stations.is_empty() && record.is_none() {
+    let base_minutes = if stations.is_empty() {
         opts.output_minutes
             .min(snapshot_minutes.unwrap_or(f64::INFINITY))
     } else {
@@ -2849,14 +2672,10 @@ fn tidal_run<'a>(
     let mut restarts = RestartSchedule::new(&output_dir, domain, opts, t_start);
     let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     // A resumed run's first callback is at the restart's time, which the
-    // stopped run sampled and wrote out; only the farm (not in the restart)
-    // records from it
+    // stopped run sampled and wrote out
     let mut at_restart = t_start > 0.0;
     let start = Instant::now();
     let mut callback = |q: &SWESolution2D, t: f64| {
-        if let Some(record) = record.as_mut() {
-            record.sample(q, t);
-        }
         if std::mem::take(&mut at_restart) {
             return;
         }
@@ -3019,7 +2838,7 @@ fn tidal_run<'a>(
         return Err(e.into());
     }
     println!("Visualize with ParaView: {}/*.vtu", output_dir.display());
-    Ok(record)
+    Ok(())
 }
 
 /// The waves of a tidal run with `wave_coupling=`: the model, its exchange
@@ -3833,16 +3652,13 @@ fn rivers_3d(
     }
 }
 
-/// The 3D tide; with `farm`, that run of the farm case (its cages' drag on
-/// the layers their nets reach, if any), and what the run recorded at the
-/// farm.
-fn tidal_run_3d<'a>(
-    domain: &'a Domain,
+/// The 3D tide.
+fn tidal_run_3d(
+    domain: &Domain,
     opts: &Options,
     parent: Option<OceanModelState>,
     parent_reader: Option<Arc<OceanModelReader>>,
-    farm: Option<(&'a FarmCase, FarmRun)>,
-) -> Result<Option<FarmRecord<'a>>, Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     use dgcom::boundary::{
         DeepReference, Nesting3D, NestingBand3D, OceanColumnsOptions, OceanModelColumns,
         ParentColumns3D, ReferenceColumns, sample_columns,
@@ -4155,12 +3971,6 @@ fn tidal_run_3d<'a>(
     // `debug_3d=heights`: the scheme at equal heights (TODO P1.3; after
     // the limiter, whose columns it sets at equal heights)
     .with_equal_heights(dbg("heights"));
-    if let Some(drag) = farm.and_then(|(case, run)| case.cage_drag(&domain.mesh, &domain.ops, run))
-    {
-        physics = physics.with_cage_drag(drag);
-    }
-    let mut record =
-        farm.map(|(case, run)| case.record(&domain.mesh, &domain.ops, &domain.geom, run));
     if let Some(nesting) = nesting.filter(|_| !rest) {
         physics = physics.with_nesting(nesting);
     }
@@ -4230,20 +4040,9 @@ fn tidal_run_3d<'a>(
             opts.nu, opts.cs
         );
     }
-    if let Some((_, run)) = farm {
-        println!(
-            "  Farm: {}, sampled every {} min",
-            match run {
-                FarmRun::Open => "no cages",
-                FarmRun::Control => "control",
-                FarmRun::Cages => "cages",
-            },
-            opts.station_minutes
-        );
-    }
     let t_start = restart.as_ref().map_or(0.0, |r| r.time);
     let snapshot_minutes = (opts.snapshot_minutes > 0.0).then_some(opts.snapshot_minutes);
-    let base_minutes = if stations.is_empty() && record.is_none() {
+    let base_minutes = if stations.is_empty() {
         opts.output_minutes
             .min(snapshot_minutes.unwrap_or(f64::INFINITY))
     } else {
@@ -4316,7 +4115,6 @@ fn tidal_run_3d<'a>(
     };
     let mut n_callbacks = n_callbacks_done;
     let mut write_error = None;
-    let mut at_restart = t_start > 0.0;
     let start = Instant::now();
     // Called every step: the steps between the samples, and their range
     let (mut last_t, mut next_sample) = (f64::NAN, next_sample_at);
@@ -4327,7 +4125,6 @@ fn tidal_run_3d<'a>(
     // each multiple (`resume=` continues from it)
     let mut restarts = RestartSchedule::new(&output_dir, domain, opts, t_start);
     let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
-    let land_on_samples = record.is_some();
     let callback = |s: &Solution3D,
                     t: f64,
                     run: &RunContext3D<
@@ -4359,15 +4156,6 @@ fn tidal_run_3d<'a>(
             }
         }
         last_t = t;
-        // A resumed run's first callback is at the restart's time, which
-        // the stopped run sampled; only the farm (not in the restart)
-        // records from it
-        if std::mem::take(&mut at_restart)
-            && let Some(record) = record.as_mut()
-        {
-            barotropic(s, &mut q);
-            record.sample_3d(&q, s, &sigma, bed, t);
-        }
         if t < next_sample - 1e-6 {
             return;
         }
@@ -4375,9 +4163,6 @@ fn tidal_run_3d<'a>(
             next_sample += interval;
         }
         barotropic(s, &mut q);
-        if let Some(record) = record.as_mut() {
-            record.sample_3d(&q, s, &sigma, bed, t);
-        }
         for station in &mut stations {
             station.sample(&q, &domain.bathymetry, clock.unix(t));
         }
@@ -4610,12 +4395,8 @@ fn tidal_run_3d<'a>(
         .with_cfl(opts.cfl_3d)
         .with_dt_max(opts.dt_3d.unwrap_or(MAX_DT_3D));
     // The snapshots at their times exactly, so that runs with different
-    // steps compare frame by frame (`snapshot_compare_3d`), and a farm's
-    // samples (its runs compare sample by sample, and their steps differ
-    // once the cages slow the flow)
-    if land_on_samples {
-        sim = sim.with_landing_interval(interval);
-    } else if let Some(every) = snapshot_every {
+    // steps compare frame by frame (`snapshot_compare_3d`)
+    if let Some(every) = snapshot_every {
         sim = sim.with_landing_interval(every as f64 * interval);
     }
     if let Some(restart) = restart {
@@ -4670,7 +4451,7 @@ Phase profile:
     if let Some(e) = result.error {
         return Err(e.into());
     }
-    Ok(record)
+    Ok(())
 }
 
 /// Wall time of each phase of an SSP-RK3 step (`profile=N`): after 15 min of
@@ -5947,7 +5728,7 @@ fn report_station(
     let first = s.times.partition_point(|&t| t < analysis_start);
     let model_series = TimeSeries::new(&s.times[first..], &s.eta[first..]);
     let gauge_fit = gauge.fit.as_ref().map_err(|e| format!("gauge fit: {e}"))?;
-    let comparison = GaugeComparison::compute(&model_series, gauge, candidates);
+    let comparison = GaugeComparison::compute(&model_series, gauge, candidates, &[]);
     let model = comparison.model_fit.as_ref().map_err(|e| e.to_string())?;
 
     let days = |t: &[f64]| (t[t.len() - 1] - t[0]) / 86_400.0;

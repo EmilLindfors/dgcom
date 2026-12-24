@@ -951,11 +951,11 @@ impl<'a> FarmParticles<'a> {
         let zones: Vec<ContactZone> = self
             .centres
             .iter()
-            .map(|&c| ContactZone::circular(c, RADIUS, [0.0, depth]))
+            // A return to its own cage only after a cage radius beyond it:
+            // not the walk stepping out and back in at the edge
+            .map(|&c| ContactZone::circular(c, RADIUS, [0.0, depth]).with_return_distance(RADIUS))
             .collect();
-        // A return to its own cage only after a cage radius beyond it: not
-        // the walk stepping out and back in at the edge
-        let recorder = ConnectivityRecorder::new(zones).with_return_distance(RADIUS);
+        let recorder = ConnectivityRecorder::new(zones);
         self.contacts = vec![recorder; diffusivities.len() * seeds];
         self.replicates = diffusivities
             .iter()
@@ -1037,7 +1037,7 @@ impl<'a> FarmParticles<'a> {
                             larvae.push(release(tracker));
                         }
                         for recorder in &mut self.contacts {
-                            recorder.add(c, batch, t);
+                            recorder.add(c, batch, t, p);
                         }
                     }
                     self.particles[kind].push(release(&self.tracker));

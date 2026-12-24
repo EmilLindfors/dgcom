@@ -352,6 +352,22 @@ impl OceanModelReader {
         Some((p, s))
     }
 
+    /// The [`stencil`](Self::stencil) at `(lon, lat)`, or where there is none
+    /// the nearest wet point within `max_snap` metres, with its distance (m):
+    /// how a point of a finer model in a land cell of this one samples it.
+    pub fn stencil_or_nearest(
+        &self,
+        lon: f64,
+        lat: f64,
+        max_snap: f64,
+    ) -> Option<(Stencil, Option<f64>)> {
+        if let Some((_, s)) = self.stencil(lon, lat) {
+            return Some((s, None));
+        }
+        let (k, distance) = self.grid.nearest(lon, lat, max_snap, |k| self.is_wet(k))?;
+        Some((Stencil::point(k), Some(distance)))
+    }
+
     /// State at `(lon, lat)` at snapshot `time_idx`, interpolated over the
     /// wet corners; `None` outside the grid or on land.
     pub fn get_state(&self, lon: f64, lat: f64, time_idx: usize) -> Option<OceanState> {

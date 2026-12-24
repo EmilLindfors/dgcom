@@ -2,10 +2,11 @@
 //! records (`stations.csv`) and its case, without the run (TODO P8.1).
 //!
 //! A run scores its gauged stations at its end (`gauge_skill.csv`,
-//! `gauge_constituents.csv`). What goes into the scores beside the records is
-//! the gauges' records, the window (`output.spinup_hours`) and the model's
-//! harmonic fit, whose candidates follow from what the boundaries carry
-//! ([`CaseFile::tide_constituents`]). A change to any of them, or to the fit
+//! `gauge_constituents.csv`, `gauge_daily.csv`). What goes into the scores
+//! beside the records is the gauges' records, the parent model's surface
+//! there (`case::station_gauge`), the window (`output.spinup_hours`) and the
+//! model's harmonic fit, whose candidates follow from what the boundaries
+//! carry ([`CaseFile::tide_constituents`]). A change to any of them, or to the fit
 //! itself in a later build, needs only the records, which `stations.csv`
 //! holds to the bit: each value is written in the shortest form that reads
 //! back as the same `f64`. So the run's own scores come back byte for byte.
@@ -13,22 +14,26 @@
 use std::fs;
 use std::path::Path;
 
-use super::{StationSeries, restart, score_gauges, write_gauge_scores};
-use crate::case::{Case, CaseError, CaseFile};
+use super::restart::{self, RunCase};
+use super::{StationSeries, score_gauges, write_gauge_scores};
+use crate::case::station_gauge::ParentFiles;
+use crate::case::{CaseError, CaseFile};
 
 /// The keys of a case that the score reads from the run's case, beside the
 /// records: the clock of the records (`run.start`), what the boundaries
-/// carry, and the stations, but for each one's `gauge` ([`may_change`]).
+/// carry, and the stations, but for what each is scored against
+/// ([`is_scored_against`]).
 const READS: &[&str] = &["run.start", "boundary", "output.station"];
 
-/// What a score may take from the case given instead of the run's: each
-/// station's gauge record (the window, `output.spinup_hours`, is not among
-/// [`READS`]).
-fn may_change(key: &str) -> bool {
+/// Whether `key` is what a station is scored against, its gauge's record or
+/// its parent's there. The run itself does not read them, so a score may
+/// take them from another case than the run's, and a resumed run may have
+/// others (the window, `output.spinup_hours`, is not among [`READS`]).
+pub(super) fn is_scored_against(key: &str) -> bool {
     let mut parts = key.split('.');
     matches!(
         (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("output"), Some("station"), Some(i), Some("gauge"), None)
+        (Some("output"), Some("station"), Some(i), Some("gauge" | "gauge_parent"), None)
             if i.parse::<usize>().is_ok()
     )
 }
@@ -45,12 +50,13 @@ pub struct ScoreReport {
 impl CaseFile {
     /// Score the run in [`Self::output_dir`] again, as the run did at its
     /// end: read its `stations.csv`, score each station that has a gauge and
-    /// write `gauge_skill.csv` and `gauge_constituents.csv` there, in place
-    /// of the run's.
+    /// write `gauge_skill.csv`, `gauge_constituents.csv` and
+    /// `gauge_daily.csv` there, in place of the run's. A nested run's parent
+    /// is scored beside it if its file is still there.
     ///
     /// The run's case (its `case.resolved.toml`) must resolve as this one
     /// does in what the score reads of it (`run.start`, the boundaries, the
-    /// stations), but for each station's `gauge`. The
+    /// stations), but for each station's `gauge` and `gauge_parent`. The
     /// window and the gauges are this case's, so a run can be scored from
     /// another spin-up (`--set output.spinup_hours=…`) or against another
     /// record; another run of the case is scored with
@@ -63,11 +69,9 @@ impl CaseFile {
             CaseError::Invalid("the case has no run.start, so no gauge to score against".into())
         })?;
         let mut gauges = Vec::new();
+        let mut parents = ParentFiles::default();
         for s in &self.case.output.stations {
-            gauges.push(self.station_gauge(s)?.map(|(gauge, note)| {
-                notes.push(note);
-                gauge
-            }));
+            gauges.push(self.station_gauge(s, &mut parents, &mut notes)?);
         }
         if gauges.iter().all(Option::is_none) {
             return Err(CaseError::Invalid(
@@ -109,39 +113,17 @@ impl CaseFile {
     /// Refuse to score the run in `dir` if its case differs from this one in
     /// what the score reads of it ([`READS`]); note the build that ran it.
     fn check_scored_run(&self, dir: &Path, notes: &mut Vec<String>) -> Result<(), CaseError> {
-        let path = dir.join("case.resolved.toml");
-        let text = fs::read_to_string(&path).map_err(|e| {
-            CaseError::Io(format!(
-                "{}: {e} (a case run's output directory holds the case it ran)",
-                path.display()
-            ))
-        })?;
-        if let Some(build) = text.lines().next().and_then(|l| l.strip_prefix("# ")) {
-            notes.push(format!("the run in {}: {build}", dir.display()));
+        let theirs = RunCase::read(dir)?;
+        notes.push(format!("the run in {}: {}", dir.display(), theirs.build));
+        if let Some(why) = &theirs.unread {
+            notes.push(format!(
+                "the run's case does not read in this build ({why}); its stations, boundaries \
+                 and start compared as written"
+            ));
         }
-        // As this build resolves it; a case from another build that no longer
-        // reads is compared as written, in the keys it has (a key new in this
-        // build is a default it did not know)
-        let (theirs, as_written) = match Case::parse(&text, false, &[]) {
-            Ok(case) => (restart::flatten_resolved(&case), false),
-            Err(e) => {
-                let value: toml::Value = toml::from_str(&text)
-                    .map_err(|e| CaseError::Parse(format!("{}: {e}", path.display())))?;
-                notes.push(format!(
-                    "the run's case does not read in this build ({}); its stations, \
-                     boundaries and start compared as written",
-                    e.lines().next().unwrap_or_default()
-                ));
-                (restart::flatten(&value), true)
-            }
-        };
-        let reads = |key: &str| {
-            READS.iter().any(|p| restart::covers(p, key))
-                && !may_change(key)
-                && (!as_written || theirs.contains_key(key))
-        };
-        let ours = restart::flatten_resolved(&self.case);
-        let differ = restart::differences(&ours, &theirs, reads, "the run's");
+        let differ = theirs.differences(&restart::flatten_resolved(&self.case), |key| {
+            READS.iter().any(|p| restart::covers(p, key)) && !is_scored_against(key)
+        });
         if differ.is_empty() {
             return Ok(());
         }
@@ -257,8 +239,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_stations_gauge_may_change() {
-        assert!(may_change("output.station.3.gauge"));
+    fn only_what_a_station_is_scored_against_may_change() {
+        assert!(is_scored_against("output.station.3.gauge"));
+        assert!(is_scored_against("output.station.3.gauge_parent"));
         for key in [
             "output.station.3.lon",
             "output.station.gauge",
@@ -266,7 +249,7 @@ mod tests {
             "output.station.0.gauge.x",
             "boundary.0.atlas.gauge.record",
         ] {
-            assert!(!may_change(key), "{key}");
+            assert!(!is_scored_against(key), "{key}");
         }
     }
 }

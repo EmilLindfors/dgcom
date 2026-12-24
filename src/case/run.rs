@@ -6,15 +6,19 @@
 
 use std::fs::{self, File};
 
-use crate::analysis::{GaugeComparison, GaugeRecord, HarmonicAnalysis, TimeSeries};
+use crate::analysis::{
+    AnalysisError, DailySkill, GaugeComparison, HarmonicAnalysis, SkillScore, TimeSeries,
+};
 use crate::waves::{CoupledWaves2D, SeaStateFields, SeaStateFrames};
 
+mod farm;
 mod mesh;
 mod restart;
 mod score;
 mod three_d;
 mod waves;
 
+pub use farm::{FarmReport, FarmRun};
 pub use mesh::MeshReport;
 pub use score::ScoreReport;
 use std::io::{BufWriter, Write};
@@ -23,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::domain::Domain;
 use super::schema::{BoundaryVelocity, ComputeDevice, Friction, SideTag};
-use super::{CaseError, CaseFile};
+use super::{CaseError, CaseFile, StationGauge, TrackReport};
 use crate::boundary::{
     CharacteristicOBC, ExternalStateProvider, HarmonicTide, InverseBarometer,
     MultiBoundaryCondition2D, ParentTimeSeries, Reflective2D, SWEBoundaryCondition2D, StillWater,
@@ -315,6 +319,10 @@ pub struct RunReport {
     pub volume_m3: (f64, f64),
     /// The stations' records
     pub stations: Vec<StationSeries>,
+    /// The case's particles, tracked in the run's snapshots; `None` without
+    /// `[particles]`, or if they could not be (`notes` says why:
+    /// [`CaseFile::track`] tracks them again)
+    pub particles: Option<TrackReport>,
     /// What the run set up and did beyond the domain's notes, line by line
     /// (a 3D run's start and open faces)
     pub notes: Vec<String>,
@@ -347,12 +355,6 @@ impl CaseFile {
         progress: &mut dyn FnMut(&Progress),
     ) -> Result<RunReport, CaseError> {
         let on = self.case.compute.device;
-        let refuse = |what: &str| {
-            Err(CaseError::Invalid(format!(
-                "compute.device = \"{on}\" does not run {what} yet; run the case with \
-                 --set compute.device=cpu"
-            )))
-        };
         let device = match (on, device) {
             (ComputeDevice::Cpu, _) => None,
             (ComputeDevice::Cuda(ordinal), Some(device)) => Some((ordinal, device)),
@@ -364,9 +366,39 @@ impl CaseFile {
                 )));
             }
         };
-        if self.case.three_d.is_some() {
-            return self.run_3d(domain, device, progress);
+        let mut report = if self.case.three_d.is_some() {
+            self.run_3d(domain, device, progress)?
+        } else {
+            self.run_2d(domain, device, progress)?
+        };
+        if self.case.particles.is_some() {
+            // The run is done and written: what fails here costs only itself
+            match self.track() {
+                Ok(particles) => report.particles = Some(particles),
+                Err(e) => report.notes.push(format!(
+                    "the particles were not tracked ({e}); `dgcom track` tracks them in the \
+                     run's snapshots"
+                )),
+            }
         }
+        Ok(report)
+    }
+
+    /// Run the 2D case on `domain`, on `device` (its ordinal and backend) if
+    /// given.
+    fn run_2d(
+        &self,
+        domain: &Domain,
+        device: Option<(usize, &dyn CaseDevice)>,
+        progress: &mut dyn FnMut(&Progress),
+    ) -> Result<RunReport, CaseError> {
+        let on = self.case.compute.device;
+        let refuse = |what: &str| {
+            Err(CaseError::Invalid(format!(
+                "compute.device = \"{on}\" does not run {what} yet; run the case with \
+                 --set compute.device=cpu"
+            )))
+        };
         if device.is_some() && self.case.waves.is_some() {
             return refuse("waves");
         }
@@ -646,6 +678,7 @@ impl CaseFile {
             wall_time_s: result.wall_time,
             volume_m3: (volume_start, volume(&q)),
             stations,
+            particles: None,
             notes,
         })
     }
@@ -960,12 +993,13 @@ pub(super) fn boundary_conditions<'a>(
     bc
 }
 
-/// Each station with a gauge against it (`gauges`, one per station), from
-/// `spinup` (s) on, on the gauge's Unix time axis; its record fitted with the
-/// constituents the boundaries carry (`Domain::tide_constituents`).
+/// Each station with a gauge against it and its parent model there (`gauges`,
+/// one per station), from `spinup` (s) on, on the gauge's Unix time axis; its
+/// record fitted with the constituents the boundaries carry
+/// (`Domain::tide_constituents`).
 fn score_gauges<'a>(
     carried: &[&'static str],
-    gauges: impl IntoIterator<Item = Option<&'a GaugeRecord>>,
+    gauges: impl IntoIterator<Item = Option<&'a StationGauge>>,
     stations: &mut [StationSeries],
     clock: &crate::time::ModelClock,
     spinup: f64,
@@ -981,48 +1015,75 @@ fn score_gauges<'a>(
             .map(|&t| clock.unix(t))
             .collect();
         let model = TimeSeries::new(&times, &series.eta_m[first..]);
-        series.gauge = Some(GaugeComparison::compute(&model, gauge, &candidates));
+        series.gauge = Some(GaugeComparison::compute(
+            &model,
+            &gauge.record,
+            &candidates,
+            &gauge.parents,
+        ));
     }
 }
 
-/// `gauge_skill.csv` (each gauged station against the observations and
-/// the gauge's tidal prediction), `gauge_constituents.csv` (its reference
+/// The name of a run's own surface in the score files, beside its parent's
+/// ([`crate::analysis::ParentSurface::name`]).
+const RUN: &str = "run";
+
+/// `gauge_skill.csv` (each gauged station's surface and its parent model's
+/// against the observations, the run's against the gauge's tidal prediction
+/// and against the parent), `gauge_constituents.csv` (its reference
 /// constants against the gauge's) and `gauge_daily.csv` (each day's skill
-/// against the observations over its hours 3–24, `DailySkill`) in `dir`.
+/// against the observations over its hours 3–24, `DailySkill`: the run's
+/// days, and all those of the parent's record) in `dir`.
 fn write_gauge_scores(dir: &std::path::Path, stations: &[StationSeries]) -> Result<(), CaseError> {
     use std::fmt::Write as _;
     let mut skill = String::from(
-        "station,reference,samples,rmse_m,centred_rmse_m,bias_m,correlation,std_model_m,std_reference_m\n",
+        "station,series,reference,samples,rmse_m,centred_rmse_m,bias_m,correlation,std_series_m,std_reference_m\n",
     );
     let mut constants = String::from(
         "station,constituent,model_amplitude_m,model_lag_deg,inferred,gauge_amplitude_m,gauge_lag_deg,amplitude_ratio,lag_difference_deg,abs_dz_m\n",
     );
-    let mut daily = String::from("station,day,samples,centred_rmse_m,bias_m\n");
+    let mut daily = String::from("station,series,day,samples,centred_rmse_m,bias_m\n");
     for s in stations {
         let Some(g) = &s.gauge else { continue };
-        for d in &g.daily {
-            let day = crate::time::ModelClock::new(d.day_unix).format(0.0);
-            let _ = writeln!(
-                daily,
-                "{},{},{},{},{}",
-                s.name,
-                &day[..10],
-                d.n,
-                d.centred_rmse,
-                d.bias
-            );
-        }
-        for (reference, score) in [
-            ("observations", &g.vs_observations),
-            ("tidal_prediction", &g.vs_prediction),
-        ] {
-            if let Ok(v) = score {
+        let mut write_days = |series: &str, days: &[DailySkill]| {
+            for d in days {
+                let day = crate::time::ModelClock::new(d.day_unix).format(0.0);
                 let _ = writeln!(
-                    skill,
-                    "{},{reference},{},{},{},{},{},{},{}",
-                    s.name, v.n, v.rmse, v.centred_rmse, v.bias, v.correlation, v.std.0, v.std.1
+                    daily,
+                    "{},{series},{},{},{},{}",
+                    s.name,
+                    &day[..10],
+                    d.n,
+                    d.centred_rmse,
+                    d.bias
                 );
             }
+        };
+        let mut write_skill =
+            |series: &str, reference: &str, score: &Result<SkillScore, AnalysisError>| {
+                if let Ok(v) = score {
+                    let _ = writeln!(
+                        skill,
+                        "{},{series},{reference},{},{},{},{},{},{},{}",
+                        s.name,
+                        v.n,
+                        v.rmse,
+                        v.centred_rmse,
+                        v.bias,
+                        v.correlation,
+                        v.std.0,
+                        v.std.1
+                    );
+                }
+            };
+        write_skill(RUN, "observations", &g.vs_observations);
+        write_skill(RUN, "tidal_prediction", &g.vs_prediction);
+        write_days(RUN, &g.daily);
+        for p in &g.parents {
+            let parent = p.surface.name();
+            write_skill(parent, "observations", &p.vs_observations);
+            write_skill(RUN, parent, &p.model_vs_parent);
+            write_days(parent, &p.daily);
         }
         let Ok(model) = &g.model_fit else { continue };
         for c in &g.constituents {

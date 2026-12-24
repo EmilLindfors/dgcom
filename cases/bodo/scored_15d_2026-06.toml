@@ -59,3 +59,4 @@ name = "Bodø"
 lat = 67.288
 lon = 14.391
 gauge = "../../data/tide_gauges/bodo_obs_202606.txt"   # scored after the ramp: gauge_skill.csv
+gauge_parent = "../../data/norkyst_gauges/2026-04_2026-10/BOO.txt"   # NorKyst's own ζ there (the atlas's `ratios=` input): its error day by day

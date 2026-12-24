@@ -4,13 +4,13 @@
 //! - A uniform current carries particles from one cage through another: each
 //!   one's exposure is its chord through the receiving footprint over the
 //!   speed, and its first contact the distance to the footprint, to the step.
-//! - A random walk from a point: the mean occupation time of a disc around it
-//!   is the walk's exact `Σ Δt (1 − e^{−a²/4Kt_n})`.
+//! - A random walk from a point: the mean occupation time of a ring around it
+//!   is the walk's exact `Σ Δt (e^{−r₁²/4Kt_n} − e^{−r₂²/4Kt_n})`.
 //! - Independent particles: the share's spread across seeds is the binomial
 //!   error, two ensembles of the same layout agree within their standard
 //!   errors, and a layout with the receiver further away differs by many.
 
-use dgcom::mesh::Mesh2D;
+use dgcom::mesh::{Footprint, Mesh2D};
 use dgcom::operators::DGOperators2D;
 use dgcom::particles::{
     ConnectivityEnsemble, ConnectivityMatrix, ConnectivityRecorder, ContactZone, NodalVelocity2D,
@@ -58,7 +58,7 @@ fn passage_exposure_is_the_chord_time() {
                 let r = 0.99 * radius * ((i as f64 + 0.5) / 200.0).sqrt();
                 let a = i as f64 * golden;
                 let p = [source[0] + r * a.cos(), source[1] + r * a.sin()];
-                recorder.add(0, 0, 0.0);
+                recorder.add(0, 0, 0.0, p);
                 tracker.release(i, p).unwrap()
             })
             .collect();
@@ -100,27 +100,38 @@ fn random_walk_occupation_time_is_exact() {
     let ops = DGOperators2D::new(1);
     let zero = vec![0.0; mesh.n_elements * ops.n_nodes];
     let field = NodalVelocity2D::new(&zero, &zero, ops.n_nodes);
-    let (k, dt, n_steps, a) = (1.0, 1.0, 400, 20.0);
+    let (k, dt, n_steps, inner, outer) = (1.0, 1.0, 400, 5.0, 25.0);
     let center = [500.0, 500.0];
     let tracker = ParticleTracker2D::new(&mesh, &ops)
         .with_diffusivity(k)
         .with_seed(7);
-    // A point source, and a disc of radius `a` around it as the receiver
+    // A point source, and a ring around it as the receiver (a zone that held
+    // the source would count only the returns to it)
     let mut recorder = ConnectivityRecorder::new(vec![
         ContactZone::circular(center, 1e-6, [0.0, 1.0]),
-        ContactZone::circular(center, a, [0.0, 1.0]),
+        ContactZone::new(
+            Footprint::Ring {
+                center,
+                radius: 0.5 * (inner + outer),
+                width: outer - inner,
+            },
+            [0.0, 1.0],
+        ),
     ]);
     let n = 4000;
     let mut particles: Vec<Particle2D> = (0..n)
         .map(|i| {
-            recorder.add(0, 0, 0.0);
+            recorder.add(0, 0, 0.0, center);
             tracker.release(i, center).unwrap()
         })
         .collect();
     track(&tracker, &field, &mut particles, &mut recorder, n_steps, dt);
     // After n steps the walk is exactly N(0, 2K nΔt) per component
     let exact: f64 = (1..=n_steps)
-        .map(|s| dt * (1.0 - (-a * a / (4.0 * k * s as f64 * dt)).exp()))
+        .map(|s| {
+            let beyond = |r: f64| (-r * r / (4.0 * k * s as f64 * dt)).exp();
+            dt * (beyond(inner) - beyond(outer))
+        })
         .sum();
     let exposures: Vec<f64> = (0..n as usize)
         .map(|i| {
@@ -135,7 +146,7 @@ fn random_walk_occupation_time_is_exact() {
     let sd = (exposures.iter().map(|e| (e - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
     let se = sd / (n as f64).sqrt();
     println!(
-        "occupation time of the disc: {mean:.2} ± {se:.2} s, exact {exact:.2} s ({:+.1} SE)",
+        "occupation time of the ring: {mean:.2} ± {se:.2} s, exact {exact:.2} s ({:+.1} SE)",
         (mean - exact) / se
     );
     assert!((mean - exact).abs() < 4.0 * se);
@@ -162,7 +173,7 @@ fn walk_ensemble(distance: f64, seeds: std::ops::Range<u64>, n: u64) -> Connecti
             ]);
             let mut particles: Vec<Particle2D> = (0..n)
                 .map(|i| {
-                    recorder.add(0, 0, 0.0);
+                    recorder.add(0, 0, 0.0, center);
                     tracker.release(i, center).unwrap()
                 })
                 .collect();

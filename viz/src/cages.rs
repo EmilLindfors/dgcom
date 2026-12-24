@@ -1,6 +1,6 @@
 //! The farm's net cages: a floating collar and the net hanging from it.
 //!
-//! A circular cage (`CageFootprint::Circle`) is drawn as the usual plastic ring cage:
+//! A circular cage (`Footprint::Circle`) is drawn as the usual plastic ring cage:
 //! two collar pipes on the surface and a cylindrical net down to the net depth, closed
 //! by a flat bottom. A polygonal one gets the net's walls and bottom only. The net is
 //! a translucent mesh texture tiled in world units, with mipmaps, so from afar it fades
@@ -17,7 +17,8 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use dgcom::source::{CageFootprint, NetCage};
+use dgcom::mesh::Footprint;
+use dgcom::source::NetCage;
 
 use crate::field::{Field, Frame, Probe};
 use crate::screen::{RUN, RunResources, Screen, Viewing};
@@ -75,15 +76,15 @@ fn spawn(
         let depth = cage.net_depth as f32 * frame.vz;
         let (centre, outline) = match &cage.footprint {
             // A ring is the net's drag band of a circular cage (pen scale)
-            CageFootprint::Circle { center, radius }
-            | CageFootprint::Ring { center, radius, .. } => {
+            Footprint::Circle { center, radius }
+            | Footprint::Ring { center, radius, .. } => {
                 let r = *radius as f32;
                 let outline = (0..=64)
                     .map(|i| Vec2::from_angle(TAU * i as f32 / 64.0) * r)
                     .collect::<Vec<_>>();
                 (*center, outline)
             }
-            CageFootprint::Polygon(vertices) => {
+            Footprint::Polygon(vertices) => {
                 let n = vertices.len() as f64;
                 let c = vertices
                     .iter()

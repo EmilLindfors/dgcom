@@ -5,23 +5,41 @@
 # nested in NorKyst-800 with its tide corrected at Mausund (as
 # `nested.toml`), the bed a 3D model's, and the farm's cages (`[farm]`): a
 # 160 m ring frame divided into cells with a cage in each, their nets
-# dragging on the depth mean. The farm's wake and its effect on the
-# residual current are the difference between this run and the same case
-# without the cages (`--set farm.drag_share=0`), or a control at a tenth of
-# the drag (`--set farm.drag_share=0.1`) for the noise floor: see
-# `notes/farm.md`. The inputs, besides `nested.toml`'s and the Mausund box's
-# atlas (`docs/gmsh-meshes.md`, "Mausund sub-domain"), fetched once:
+# dragging on the depth mean. The inputs, besides `nested.toml`'s and the
+# Mausund box's atlas (`docs/gmsh-meshes.md`, "Mausund sub-domain"), fetched
+# once:
 #
 #   ./scripts/fiskeridir_site.sh 14042                  # → data/sites/14042.txt
-#   dgcom run cases/froya/kattholmen_farm.toml
+#
+# The farm's wake and its effect on the residual current are the difference
+# between this run and the same case without the cages, and a control at a
+# tenth of their drag gives the noise floor where the lee sheds eddies
+# (`notes/farm.md`). The three runs, in any order, then the farm's report
+# (`[farm.report]`) and its maps:
+#
+#   dgcom run  cases/froya/kattholmen_farm.toml
+#   dgcom run  cases/froya/kattholmen_farm.toml --set farm.drag_share=0 \
+#       --set output.directory=output/kattholmen_open
+#   dgcom run  cases/froya/kattholmen_farm.toml --set farm.drag_share=0.1 \
+#       --set output.directory=output/kattholmen_control
+#   dgcom farm cases/froya/kattholmen_farm.toml
+#   uv run scripts/farm_wake_map.py cases/froya/output/kattholmen
+#
+# The larvae's connectivity between the cages is tracked in the run's
+# snapshots, which must be closer in time than this case's hourly ones; then
+# again, with another diffusivity, without the run:
+#
+#   dgcom run   cases/froya/kattholmen_farm.toml --set output.interval_minutes=10 \
+#       --set "particles={ diffusivity_m2_s = 0.1, start_hours = 6.0 }"
+#   dgcom track cases/froya/kattholmen_farm.toml \
+#       --set "particles={ diffusivity_m2_s = 1.0, start_hours = 6.0 }"
 #
 # The mesh is `scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95`
 # refined round the site (`farm=lon,lat farm_size= farm_radius=`,
 # `docs/gmsh-meshes.md`).
 #
-# This case is the cages' run of `examples/froya_real_data.rs`'s Kattholmen
-# command (`site=data/sites/14042.txt`, its docs) bit for bit
-# (`notes/case-files.md`).
+# A viscosity of 0.1 m²/s beside Smagorinsky's: without one nothing but the
+# bed friction removes a 50–100 m eddy, and 1 m²/s halves the farm's current.
 
 [run]
 name = "kattholmen"
@@ -61,6 +79,10 @@ source = "../../data/froya_station_tides.txt"
 
 [farm]
 site = "../../data/sites/14042.txt"
+[farm.report]                         # `dgcom farm`, once the runs are done
+open = "output/kattholmen_open"
+control = "output/kattholmen_control"
+region = "farm"
 
 [numerics]
 local_time_stepping_levels = 8
@@ -68,6 +90,11 @@ local_time_stepping_levels = 8
 [output]
 interval_minutes = 60.0
 station_interval_minutes = 10.0
+
+[[output.region]]                     # the farm's report: 1.7 km around it
+name = "farm"
+bbox = [8.644, 63.855, 8.714, 63.887]
+interval_minutes = 10.0
 
 [[output.station]]
 name = "Mausund"

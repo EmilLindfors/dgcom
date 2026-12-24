@@ -21,25 +21,26 @@ use super::patch::{DomainPatch, WholeMesh};
 use super::schema::{
     AtlasCorrection, AtmosphereSection, BathymetrySection, BedFor3D, BoundarySection, Case,
     FarmSection, GaugeCorrection, MeshSection, Nesting, RasterKind, RiversSection, RunNesting,
-    Sampling, SideTag, Slopes3D, Station,
+    Sampling, SideTag, Slopes3D,
 };
-use super::{CaseError, CaseFile};
-use crate::analysis::{GaugeRecord, HarmonicAnalysis, TideGaugeStation};
+use super::station_gauge::{ParentFiles, StationGauge};
+use super::{CaseError, CaseFile, mesh_position};
+use crate::analysis::HarmonicAnalysis;
 use crate::boundary::{
     BoundaryCoverage, GaugeAdjustment, NestingOptions, OceanModelState, ParentDatum,
     ParentSeries2D, RunChild, RunNestOptions, RunParent, SameMesh, TidalAtlas,
 };
 use crate::io::{
-    AtmosphereReader, BedRaster, CoastlineData, CoordinateProjection, GeoBoundingBox,
+    AtmosphereReader, BedRaster, CoastlineData, CoordinateProjection, FarmSite, GeoBoundingBox,
     GeoTiffBathymetry, LocalProjection, OceanModelReader, SoundingCorrection, read_farm_site_file,
     read_soundings_file, read_tide_gauge_file,
 };
-use crate::mesh::{Bathymetry2D, BoundaryTag, Mesh2D, PointLocator2D, read_gmsh_mesh};
+use crate::mesh::{Bathymetry2D, BoundaryTag, Footprint, Mesh2D, PointLocator2D, read_gmsh_mesh};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
-use crate::source::{CageFootprint, NetCage, RiverSources, SpongeProfile};
 use crate::source::{GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress};
+use crate::source::{NetCage, RiverSources, SpongeProfile};
 use crate::tides::canonical_name;
 use crate::types::ElementIndex;
 use crate::waves::{PointSpectra, WindSeries};
@@ -171,8 +172,8 @@ pub struct StationProbe {
     pub current_offset_m: f64,
     /// The station's position (x, y in m)
     pub position: [f64; 2],
-    /// The tide gauge it is scored against, read and fitted
-    pub gauge: Option<GaugeRecord>,
+    /// The tide gauge it is scored against, and the parent model there
+    pub gauge: Option<StationGauge>,
 }
 
 impl Domain {
@@ -293,6 +294,7 @@ impl CaseFile {
         // and the bed is blended to theirs across the band
         let mut parents = Vec::new();
         let mut parent_reader = None;
+        let mut parent_files = ParentFiles::default();
         for b in case.boundaries.iter().filter(|b| in_use(b)) {
             let Some(spec) = &b.nesting else { continue };
             let projection = projection.as_ref().expect("validated: placed");
@@ -307,6 +309,7 @@ impl CaseFile {
                 &mut notes,
             )?;
             parents.push((b.tag, parent));
+            parent_files.insert(self.resolve(&spec.file), reader.clone());
             parent_reader = Some(reader);
         }
         // A 3D patch whose cut left its nested boundary out still starts
@@ -316,7 +319,9 @@ impl CaseFile {
             && let Some(spec) = case.boundaries.iter().find_map(|b| b.nesting.as_ref())
         {
             let path = self.resolve(&spec.file);
-            parent_reader = Some(Arc::new(read_parent(&path, true)?));
+            let reader = Arc::new(read_parent(&path, true)?);
+            parent_files.insert(path.clone(), reader.clone());
+            parent_reader = Some(reader);
             notes.push(format!(
                 "parent {}: read for the 3D start only (the patch does not nest in it)",
                 path.display()
@@ -432,6 +437,7 @@ impl CaseFile {
                     &ops,
                     &w.bathymetry,
                     projection.as_ref(),
+                    &mut parent_files,
                     &mut notes,
                 )?;
                 let (kept, left_out) = patch.keep_stations(all, &mesh, &ops);
@@ -445,7 +451,14 @@ impl CaseFile {
                 }
                 kept
             }
-            _ => self.stations(&mesh, &ops, &bathymetry, projection.as_ref(), &mut notes)?,
+            _ => self.stations(
+                &mesh,
+                &ops,
+                &bathymetry,
+                projection.as_ref(),
+                &mut parent_files,
+                &mut notes,
+            )?,
         };
         if stations.iter().any(|s| s.gauge.is_some()) {
             notes.push(format!(
@@ -517,6 +530,19 @@ impl CaseFile {
             let mut notes = Vec::new();
             domain.cages = self.cages(farm, &domain, projection, &mut notes)?;
             domain.notes.extend(notes);
+        }
+        if let Some(spec) = &case.particles {
+            let zones = self.check_particle_zones(
+                spec,
+                &domain.mesh,
+                &domain.ops,
+                &domain.bathymetry,
+                projection.as_ref(),
+                &domain.cages,
+            )?;
+            domain
+                .notes
+                .push(spec.describe(&zones, case.spinup_hours()));
         }
         if case.waves.is_some() {
             let mut notes = Vec::new();
@@ -653,7 +679,31 @@ impl CaseFile {
         Ok(sources)
     }
 
-    /// `[farm]`: the site's cages, their drag scaled by `drag_share`.
+    /// The site of `[farm]` and its cages laid out through `projection`, their
+    /// drag scaled by `drag_share`.
+    pub(super) fn farm_cages(
+        &self,
+        farm: &FarmSection,
+        projection: &LocalProjection,
+    ) -> Result<(FarmSite, Vec<NetCage>), CaseError> {
+        let path = self.resolve(&farm.site);
+        let site = read_farm_site_file(&path)
+            .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
+        let cages: Vec<NetCage> = site
+            .cage_layout(projection, &farm.grid())
+            .into_iter()
+            .map(|c| c.with_drag_share(farm.drag_share))
+            .collect();
+        if cages.is_empty() {
+            return Err(CaseError::Invalid(format!(
+                "{}: no cages (no `cage` lines and no frame)",
+                path.display()
+            )));
+        }
+        Ok((site, cages))
+    }
+
+    /// `[farm]`: the site's cages ([`Self::farm_cages`]), each on the mesh.
     fn cages(
         &self,
         farm: &FarmSection,
@@ -662,17 +712,9 @@ impl CaseFile {
         notes: &mut Vec<String>,
     ) -> Result<Vec<NetCage>, CaseError> {
         let path = self.resolve(&farm.site);
-        let site = read_farm_site_file(&path)
-            .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
-        let cages = site.cage_layout(projection, &farm.grid());
+        let (site, cages) = self.farm_cages(farm, projection)?;
         let circles: Vec<([f64; 2], f64)> =
             cages.iter().filter_map(|c| c.footprint.circle()).collect();
-        if circles.is_empty() {
-            return Err(CaseError::Invalid(format!(
-                "{}: no cages (no `cage` lines and no frame)",
-                path.display()
-            )));
-        }
         let locator = PointLocator2D::new(&domain.mesh);
         if let Some((c, _)) = circles.iter().find(|(c, _)| locator.locate(*c).is_none()) {
             return Err(CaseError::Invalid(format!(
@@ -686,7 +728,7 @@ impl CaseFile {
         let centre = [0, 1].map(|d| circles.iter().map(|(c, _)| c[d]).sum::<f64>() / n);
         let (lat, lon) = projection.xy_to_geo(centre[0], centre[1]);
         let drag = match cages[0].footprint {
-            CageFootprint::Ring { width, .. } => format!(
+            Footprint::Ring { width, .. } => format!(
                 "the drag on a {width} m band astride each net, a·(0.04 + c |cos θ|) = \
                  {:.4} + {:.4} |cos θ| 1/m",
                 cages[0].drag_per_length, cages[0].normal_drag_per_length
@@ -694,8 +736,8 @@ impl CaseFile {
             _ => format!("C_d·a {:.4} 1/m", cages[0].drag_per_length),
         };
         notes.push(format!(
-            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {} \
-             ({drag}), centred at {lat:.5}°N {lon:.5}°E; drag share {}",
+            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {}, drag \
+             share {} ({drag}), centred at {lat:.5}°N {lon:.5}°E",
             site.number,
             site.name,
             cages.len(),
@@ -704,14 +746,7 @@ impl CaseFile {
             farm.solidity,
             farm.drag_share
         ));
-        Ok(cages
-            .into_iter()
-            .map(|c| NetCage {
-                drag_per_length: farm.drag_share * c.drag_per_length,
-                normal_drag_per_length: farm.drag_share * c.normal_drag_per_length,
-                ..c
-            })
-            .collect())
+        Ok(cages)
     }
 
     /// `[waves]`: the waves' mesh (their own or the run's), the parent's
@@ -831,19 +866,14 @@ impl CaseFile {
         ops: &DGOperators2D,
         bathymetry: &Bathymetry2D,
         projection: Option<&LocalProjection>,
+        parent_files: &mut ParentFiles,
         notes: &mut Vec<String>,
     ) -> Result<Vec<StationProbe>, CaseError> {
         let case = &self.case;
         let locator = PointLocator2D::new(mesh);
         let mut stations = Vec::new();
         for s in &case.output.stations {
-            let (x, y) = match (s.x_m, s.y_m, s.lon, s.lat) {
-                (Some(x), Some(y), _, _) => (x, y),
-                (_, _, Some(lon), Some(lat)) => {
-                    projection.expect("validated: placed").geo_to_xy(lat, lon)
-                }
-                _ => unreachable!("validated"),
-            };
+            let [x, y] = mesh_position(projection, s.x_m, s.y_m, s.lon, s.lat);
             let (depth, reach) = (s.open_water_depth_m, s.max_offset_m);
             let at = Probe2D::at(&locator, ops, [x, y]);
             let found = if depth > 0.0 {
@@ -882,10 +912,7 @@ impl CaseFile {
                     bed(&current)
                 ));
             }
-            let gauge = self.station_gauge(s)?.map(|(gauge, note)| {
-                notes.push(note);
-                gauge
-            });
+            let gauge = self.station_gauge(s, parent_files, notes)?;
             stations.push(StationProbe {
                 name: s.name.clone(),
                 level,
@@ -1150,21 +1177,15 @@ impl CaseFile {
 
         // The parent's tide corrected by (corrected − raw) atlas: the atlas
         // is the parent's own harmonic fit, so its residual flow stays
-        let parent = match atlas {
-            Some((raw, atlas_path))
-                if spec.correction != AtlasCorrection::None || spec.gauge.is_some() =>
-            {
-                let mut corrected = raw.clone();
-                let (_, changes) = self.force_atlas(
-                    &mut corrected,
-                    &atlas_path,
-                    spec.correction,
-                    spec.gauge.as_ref(),
-                )?;
+        let correction = match &atlas {
+            Some((raw, atlas_path)) => self.parent_tide_correction(spec, raw, atlas_path)?,
+            None => None,
+        };
+        let parent = match correction {
+            Some((correction, changes)) => {
                 for change in changes {
                     notes.push(format!("parent's tide: {change}"));
                 }
-                let correction = corrected.difference(&raw).map_err(|e| invalid(&e))?;
                 let keeps = |name: &str| {
                     correction.points.iter().all(|p| {
                         p.constituents
@@ -1202,7 +1223,7 @@ impl CaseFile {
                         .map_err(|e| invalid(&e))?
                 }
             }
-            _ => parent,
+            None => parent,
         };
         let (t_end, t_forcing) = (
             3600.0 * self.case.run.duration_hours,
@@ -1289,44 +1310,25 @@ impl CaseFile {
         Ok((inferred, changes))
     }
 
-    /// The tide gauge record of a `[[output.station]]`, read and fitted, and
-    /// what the log says of it; `None` if it has no `gauge`.
-    pub(super) fn station_gauge(
+    /// What `spec` adds to the tide of its parent, whose own atlas is `raw`
+    /// (read from `path`): (corrected − raw), with what a gauge changed;
+    /// `None` if it corrects nothing.
+    pub(super) fn parent_tide_correction(
         &self,
-        s: &Station,
-    ) -> Result<Option<(GaugeRecord, String)>, CaseError> {
-        let Some(file) = &s.gauge else {
+        spec: &Nesting,
+        raw: &TidalAtlas,
+        path: &std::path::Path,
+    ) -> Result<Option<(TidalAtlas, Vec<GaugeAdjustment>)>, CaseError> {
+        if spec.correction == AtlasCorrection::None && spec.gauge.is_none() {
             return Ok(None);
-        };
-        let path = self.resolve(file);
-        let record = read_tide_gauge_file(&path)
-            .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
-        let station = record.station.clone().unwrap_or_else(|| {
-            TideGaugeStation::new(
-                s.name.clone(),
-                s.lon.unwrap_or(f64::NAN),
-                s.lat.unwrap_or(f64::NAN),
-            )
-        });
-        let gauge = GaugeRecord::new(
-            station,
-            record.time_series.times(),
-            record.time_series.values(),
-        );
-        let note = format!(
-            "station {:?}: gauge record of {:.0} days, {}",
-            s.name,
-            gauge.days(),
-            match &gauge.fit {
-                Ok(fit) => format!(
-                    "{} constituents fitted (R² {:.4})",
-                    fit.constants.len(),
-                    fit.r_squared
-                ),
-                Err(e) => format!("no fit ({e}): skill against the observations only"),
-            }
-        );
-        Ok(Some((gauge, note)))
+        }
+        let mut corrected = raw.clone();
+        let (_, changes) =
+            self.force_atlas(&mut corrected, path, spec.correction, spec.gauge.as_ref())?;
+        let correction = corrected
+            .difference(raw)
+            .map_err(|e| CaseError::Invalid(format!("{}: {e}", path.display())))?;
+        Ok(Some((correction, changes)))
     }
 
     /// Correct `atlas` at the gauge of `spec`; what changed.
@@ -1762,7 +1764,7 @@ fn read_rivers(path: &std::path::Path) -> Result<crate::io::RiverForcing, CaseEr
 }
 
 /// The tidal atlas at `path`.
-fn read_atlas(path: &std::path::Path) -> Result<TidalAtlas, CaseError> {
+pub(super) fn read_atlas(path: &std::path::Path) -> Result<TidalAtlas, CaseError> {
     TidalAtlas::read(path).map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))
 }
 
@@ -1785,7 +1787,10 @@ fn read_weather(_paths: &[std::path::PathBuf]) -> Result<AtmosphereReader, CaseE
 
 /// The parent model's output at `path`, with its profiles for a 3D run.
 #[cfg(feature = "netcdf")]
-fn read_parent(path: &std::path::Path, profiles: bool) -> Result<OceanModelReader, CaseError> {
+pub(super) fn read_parent(
+    path: &std::path::Path,
+    profiles: bool,
+) -> Result<OceanModelReader, CaseError> {
     if profiles {
         OceanModelReader::from_file_with_profiles(path)
     } else {
@@ -1795,7 +1800,10 @@ fn read_parent(path: &std::path::Path, profiles: bool) -> Result<OceanModelReade
 }
 
 #[cfg(not(feature = "netcdf"))]
-fn read_parent(path: &std::path::Path, _profiles: bool) -> Result<OceanModelReader, CaseError> {
+pub(super) fn read_parent(
+    path: &std::path::Path,
+    _profiles: bool,
+) -> Result<OceanModelReader, CaseError> {
     Err(CaseError::Invalid(format!(
         "{}: boundary.nesting reads NetCDF, which needs dgcom built with the `netcdf` feature \
          (on by default)",

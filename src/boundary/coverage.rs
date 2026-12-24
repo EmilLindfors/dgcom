@@ -125,11 +125,9 @@ impl BoundaryCoverage {
         options: &NestingOptions,
     ) -> Self {
         Self::of(mesh, ops, projection, tag, |lon, lat| {
-            reader.stencil(lon, lat).is_some()
-                || reader
-                    .grid()
-                    .nearest(lon, lat, options.max_snap, |k| reader.is_wet(k))
-                    .is_some()
+            reader
+                .stencil_or_nearest(lon, lat, options.max_snap)
+                .is_some()
         })
     }
 

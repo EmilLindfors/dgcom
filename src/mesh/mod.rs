@@ -7,6 +7,7 @@
 //! - [`core`]: Core mesh implementations (Mesh1D, Mesh2D, builders)
 //! - [`traits`]: Abstract traits for dimension-independent operations
 //! - [`data`]: Mesh-associated data (bathymetry, land masks, boundary tags)
+//! - [`footprint`]: Areas on the mesh plane (net cages, particle zones)
 //! - [`io`]: Mesh file I/O (Gmsh format)
 //!
 //! # Mesh Traits
@@ -22,6 +23,7 @@
 
 pub mod core;
 pub mod data;
+pub mod footprint;
 pub mod io;
 pub mod traits;
 
@@ -36,6 +38,8 @@ pub use data::{
     Bathymetry1D, Bathymetry2D, BoundaryTag, CliffShores, ElementSlopeBound, ElementSlopeSmoothing,
     Rx0, Rx0Smoothing, TidalPonds, WallLandLowering, bathymetry_profiles, bathymetry_profiles_2d,
 };
+
+pub use footprint::Footprint;
 
 // Re-export I/O types
 pub use io::{

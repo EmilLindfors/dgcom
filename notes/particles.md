@@ -57,7 +57,7 @@
   - [ ] Zone lookup is O(particles × zones) per step (`ConnectivityRecorder::record` tests every footprint). That is fine for one site; for region-wide farm registers (hundreds of sites) use a bucket grid over the zones' boxes, as `PointLocator2D` does for elements.
   - [ ] Recording is serial after each parallel step (`FarmParticles::steps`). Records are independent per particle, so it parallelises the same way when 10⁵+ particles make it count. It was not measurable here: 10 s of tracking for 4 × 9600 larvae-seeds plus 9600 faeces and feed over 9 h.
   - [ ] Exposure is first order in the step. The exact passage time within a step (segment–circle intersection, linear in the step) would make it second order, if `UΔt` cannot be kept small against the cage.
-  - [ ] Only circular footprints. Site polygons (Fiskeridirektoratet's register, F.1) and a whole-farm zone around a cage group would need polygon zones (a point-in-polygon test behind `ContactZone::covers`).
+  - [x] (2026-12-24, `mesh::Footprint`) Only circular footprints. Site polygons (Fiskeridirektoratet's register, F.1) and a whole-farm zone around a cage group would need polygon zones (a point-in-polygon test behind `ContactZone::covers`).
   - [ ] The matrix splits by release group only. Contact time split by the tidal phase at contact (not release) needs the contacts' times, which `Contact` keeps only as `first`. Add per-phase exposure bins if that question comes up.
 - [x] Sensitivity of the connectivity to the horizontal diffusivity (2026-10-03). `farm_3d kh=0.1,0.01,0.03,0.3,1` tracks the larvae in every `K` in one run, the flow being the same (8 seeds each; 45 s of tracking in a 650 s run; the CSV gains a `kh` column). Shares over all 4 batches, mean ± standard error of 8 seeds:
 
@@ -103,6 +103,20 @@
   - [ ] Stranding in 3D uses the column depth only; resuspension of settled particles (bed stress above a critical value) is not modelled.
   - [ ] Sampling cost: `Solution3DVelocity::diffusivity` runs the whole `blend` (u, v, Ω, depth and K of both snapshots) to return K, and the Visser walk calls it twice per step on top of the four RK stages' `velocity` calls (each also sampling K it discards). Split `Sample` by what the caller needs, and bracket σ once per call; measure on `farm_3d particles=N` first (tracking 1200 particles costs 0.6 s of a 163 s 3D run, so it matters only for 10⁵+ particles).
 
+## Particles in case files: `[particles]` and `dgcom track` (2026-12-24)
+
+- **Why.** The connectivity of a farm's cages came from `froya_real_data particles=` alone, tracked in the running model: another diffusivity, release or zone took the run again (1.4 h for Kattholmen's 31 h), and `K` moves the connectivity more than the layout does (above), so it is asked for more than once.
+- **What.** Particles are tracked in the finished run's own snapshot file: at the end of `dgcom run`, and again by `dgcom track <case.toml> [--set particles.…]` (`CaseFile::track`), which reads neither the mesh nor the bed of the case. Any kept run with a snapshot file can be tracked by adding `[particles]` to its case, or `--set "particles={ diffusivity_m2_s = 0.1 }"`.
+  - *Why not in the run.* A tracker in the running model sees the current at the output times too (the callbacks), so nothing is lost; its state would have to go into the restarts, the device runs and local time stepping. Between frames the current is linear, which misses at most `(ωΔt)²/8`: 0.06 % of M2 at 10 min, 0.8 % at 30 min, 3 % at 1 h. The log states it for the file's interval. `kattholmen_farm.toml` writes hourly frames: take `--set output.interval_minutes=10` for its particles.
+  - *2D and 3D.* The depth-mean current by default (`WalkTracer::DepthIntegrated`), or a 3D run's at `depth_m` below the moving surface (`WalkTracer::Surface`, the lowest layer where it is shallower), read with `WaterColumn` as the stations are. This is the "3D particles from the cages" that F.1 dropped with `froya_real_data` (`notes/farm.md`): larvae held at a depth, not swimming. A snapshot has no `Ω` and no `K_v`, so free vertical motion stays online (Parked).
+  - *Zones* (`mesh::Footprint`: circle, polygon, ring; `CageFootprint` until now): each of the file's cages (its circle, down to the net's depth), and any `[[particles.zone]]`, a circle or a polygon in metres or degrees, releasing or only receiving. A particle counts again for a zone it was released in only once it has been `return_distance_m` beyond it (default: the radius of a circle of its area). That held for a cage and its own larvae; it now holds for every zone around the source, so a zone round the whole farm works.
+  - *Releases* start anew in every seed, release and zone (`particles::release_points`: Kronecker points of the plastic number from a random start in the zone's water, those on land left out; the start must lie in the zone, or the first points kept are not uniform over it: 0.17 of a disc's radius 2 off its centre, which the unit test caught). The seeds' spread now includes where the particles start.
+  - *Output:* `connectivity.csv` (per seed, release and pair: released, reached, share, exposure, median age at first contact), `<run.name>.dgpart` (the first seed's particles at every frame, for the viewer), and the matrix in the log for up to 12 zones, with the share that reached any other releasing zone.
+  - The particles' keys may differ from the stopped run's on a resume: the file goes on where it ended, and the particles with it.
+- **Gates** (`tests/case_particles_test.rs`): in a file of a uniform current every particle crosses the zone downstream for its width over the speed (to one step), none the one upstream, and all leave by the open end; in a 3D file of a sheared current particles at 0, 5 and 30 m of 20 m move with that depth's current to 1e-5 m/s; the example's run, tracked again, and stopped and resumed, gives the same bytes; what cannot be tracked (no snapshots, a release after the end, a zone on land) is refused before the run. `SnapshotVelocity2D` is `SWEVelocity2D` of the states written, to the file's `f32`, over a drying bed. The farm of `tests/case_test.rs` finds its cages as zones.
+- **Gone from `froya_real_data`:** `particles= release= releases= release_every= particle_seconds= kh= seeds= walks= farm_return=` (P8.2's rule: an option leaves the example when it moves). The depth drift's comparison (`walks=depth,surface`) stays with its gates in `tests/particle_depth_drift_test.rs`.
+- **Not run here** (no data in this sandbox): Kattholmen. The figures above (K = 0.1: 8.3 % back at their own cage, 56 % at another) came from the online tracker, with the cages' release pattern the same in every seed; expect the case's to agree within the seeds' spread.
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -112,16 +126,17 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.2** A physical basis for the horizontal K from a site's drifter or dye spreading (connectivity shares move by 9–73 over 0.01–1 m²/s).
 - **F.2** Check connectivity at the pens converges with mesh refinement under Smagorinsky K.
 - **F.2** Log K along the larvae's paths, to explain why `kh=smag` keeps more larvae at home (82.5 %) than a constant 0.01 (73.3 %).
-- **F.2** Draw release points per seed and per batch, so the seed spread measures release uncertainty, not only walk noise.
 - **F.2** Copepodid infectivity(age, T) (Skern-Mauritzen et al. 2020) next to `SalmonLice::survival`, as the `ConnectivityRecorder::record` weight.
 - **F.2** Light for lice from `AtmosphereReader` shortwave or cloud cover, salinity/CDOM-linked attenuation (Aksnes et al. 2009), a per-position sun for wide domains.
 - **F.2** Keep Ω at the w-points in `Solution3D`, so the tracker's dσ/dt matches continuity exactly (a layer-centre average today).
 - **F.2** Cubic time interpolation between snapshots for long output intervals.
 - **F.2** Resuspension of settled particles above a critical bed stress (3D stranding also uses column depth only).
 - **F.2** Locate lice cue crossings within the step, or keep √(2KΔt) ≪ K/w_s near haloclines (the light gate's χ² is 13/23/41 at Δt = 5/10/20 s).
-- **F.2** Polygon contact zones (point-in-polygon behind `ContactZone::covers`) for site polygons and whole farms.
 - **F.2** A bucket grid over contact zones in `ConnectivityRecorder::record` (O(particles × zones)) for region-wide registers.
-- **F.2** Parallel connectivity recording per particle (`FarmParticles::steps`); matters at 10⁵+ particles.
+- **F.2** Parallel connectivity recording per particle (`case/particles.rs`, `Cloud::step`); matters at 10⁵+ particles.
+- **F.2** Track within a region's file (`[[output.region]]`, 2026-12-24): its frames can be finer than the whole run's, but its cut faces are tagged as walls, so particles would bounce off them. Tag them as cuts and let particles out there.
+- **F.2** Lice behaviour and free vertical motion from case files (2026-12-24): `ParticleTracker3D` needs `Ω` and `K_v`, which `SOLUTION_3D_FIELDS` does not hold. Two more layered fields (each a quarter of the file) or a tracker in the 3D run; `Ω` alone also follows from the frames' continuity.
+- **F.2** Smagorinsky's `K` and the waves' Stokes drift for `[particles]` (2026-12-24): the strain follows from the frames as `SmagorinskyDiffusivity2D` takes it from a state, and a coupled run's sea state is in its snapshots.
 - **F.2** Curved isoparametric elements in particle walking, `inverse_bilinear` and `PointLocator2D`'s Newton, once P1.3 has them.
 
 ### Dropped
