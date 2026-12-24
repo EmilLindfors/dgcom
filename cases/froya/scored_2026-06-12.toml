@@ -71,3 +71,4 @@ name = "Mausund"
 lat = 63.869331
 lon = 8.665231
 gauge = "../../data/tide_gauges/mausund_obs_202606.txt"   # scored after the ramp: gauge_skill.csv
+gauge_parent = "../../data/norkyst_gauges/2026-04_2026-10/MSU.txt"   # NorKyst's own ζ there (the atlas's `ratios=` input): its error day by day

@@ -28,9 +28,9 @@
 //!   at the open boundaries (NetCDF);
 //! - snapshot (the whole state, and regions of it in files of their own
 //!   at their own interval, `[[output.region]]`), VTK, NetCDF and station
-//!   output, the stations scored
-//!   against tide gauges, and scored again from a finished run's records
-//!   without the run (`dgcom score`, [`CaseFile::score`]);
+//!   output, the stations scored against tide gauges and against the parent
+//!   model there ([`StationGauge`]), and scored again from a finished run's
+//!   records without the run (`dgcom score`, [`CaseFile::score`]);
 //! - a 3D run (`[three_d]`): σ-layers under the depth mean, started from
 //!   and nested in a parent's columns or a profile, with rivers (`[rivers]`);
 //! - spectral waves coupled to the 2D run (`[waves]`), on its mesh or their
@@ -51,6 +51,7 @@ mod domain;
 mod patch;
 mod run;
 pub mod schema;
+mod station_gauge;
 
 use std::path::{Path, PathBuf};
 
@@ -61,6 +62,7 @@ pub use run::{
     MeshReport, Progress, RunReport, ScoreReport, StateView3D, StationSeries,
 };
 pub use schema::*;
+pub use station_gauge::StationGauge;
 
 /// What can go wrong with a case.
 #[derive(Debug, thiserror::Error)]

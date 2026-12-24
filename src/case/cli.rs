@@ -19,7 +19,8 @@
 //! finished run in the output directory against its tide gauges again, from
 //! its `stations.csv`, without the mesh or the run (`CaseFile::score`): after
 //! a change to the harmonic fit, or over another window
-//! (`--set output.spinup_hours=…`).
+//! (`--set output.spinup_hours=…`). A nested run is scored against its parent
+//! model there too, and the parent against the gauge.
 //! `--set` overrides a key of the case file, e.g. `--set numerics.cfl=0.5`.
 //! `--resume` continues a run from one of its restarts (`[restart]`): it
 //! sets `restart.from` to the file, relative to the working directory.
@@ -28,6 +29,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use super::{CaseDevice, CaseFile, ComputeDevice, Domain, Progress, StationSeries};
+use crate::analysis::{AnalysisError, DailySkill, ParentComparison, ParentSurface, SkillScore};
 
 const USAGE: &str = "\
 dgcom: the Discontinuous Galerkin Coastal Ocean Model
@@ -37,7 +39,7 @@ usage:
               [--resume <restart>]                  ... from one of its restarts
   dgcom check <case.toml> [--set key.path=value]...   validate a case and print it resolved
   dgcom mesh  <case.toml> [--set key.path=value]...   write the mesh and bed to inspect (Gmsh, VTK)
-  dgcom score <case.toml> [--set key.path=value]...   score its finished run against the gauges again
+  dgcom score <case.toml> [--set key.path=value]...   score its finished run against the gauges (and its parent) again
   dgcom --version                                    the build: version and git commit
 
 A case file is TOML (or JSON, by its .json extension); see
@@ -315,10 +317,59 @@ fn print_gauge_scores(stations: &[StationSeries], spinup: f64) {
             println!(
                 "  day by day, hours 3–24 (gauge_daily.csv): RMS of {} days {:.1} cm, {:.1} to {:.1}",
                 g.daily.len(),
-                100.0 * crate::analysis::DailySkill::rms(&g.daily),
+                100.0 * DailySkill::rms(&g.daily),
                 100.0 * lo,
                 100.0 * hi
             );
         }
+        for p in &g.parents {
+            print_parent_scores(p, &g.daily);
+        }
     }
+}
+
+/// A parent model at a gauge: how far it is from the gauge and the run from
+/// it, and what its error was on the run's days (`days`, the run's own daily
+/// scores) among all the days of its record.
+fn print_parent_scores(p: &ParentComparison, days: &[DailySkill]) {
+    let what = match p.surface {
+        ParentSurface::Own => "the parent itself",
+        ParentSurface::AsForced => "the parent as forced (datum, tide correction)",
+    };
+    let score = |s: &Result<SkillScore, AnalysisError>| match s {
+        Ok(v) => format!(
+            "centred RMSE {:.1} cm, bias {:+.1} cm ({} samples)",
+            100.0 * v.centred_rmse,
+            100.0 * v.bias,
+            v.n
+        ),
+        Err(e) => format!("not compared ({e})"),
+    };
+    println!("  {what} vs observations: {}", score(&p.vs_observations));
+    println!("  the run vs {what}: {}", score(&p.model_vs_parent));
+    let there = p.on_days_of(days);
+    if there.is_empty() || p.daily.len() == there.len() {
+        return;
+    }
+    let errors = || p.daily.iter().map(|d| 100.0 * d.centred_rmse);
+    let on_them = match there.as_slice() {
+        [day] => format!(
+            "on the run's day {:.1} cm, rank {} of {} from its best",
+            100.0 * day.centred_rmse,
+            p.rank(day.day_unix).unwrap_or_default(),
+            p.daily.len()
+        ),
+        _ => format!(
+            "on the run's {} days {:.1} cm",
+            there.len(),
+            100.0 * DailySkill::rms(&there)
+        ),
+    };
+    println!(
+        "    day by day over its {} days: RMS {:.1} cm, {:.1} to {:.1}; {on_them}",
+        p.daily.len(),
+        100.0 * DailySkill::rms(&p.daily),
+        errors().fold(f64::INFINITY, f64::min),
+        errors().fold(0.0, f64::max),
+    );
 }

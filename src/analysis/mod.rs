@@ -55,6 +55,7 @@ mod error;
 mod harmonic;
 mod metrics;
 mod net_exchange;
+mod parent;
 mod stability;
 mod tide_gauge;
 
@@ -69,6 +70,7 @@ pub use metrics::{
     ComparisonMetrics, ConstituentComparison, ConstituentComparisonSummary, compare_harmonics,
 };
 pub use net_exchange::{LayeredVelocity, NetExchange, PenWater};
+pub use parent::{ParentComparison, ParentRecord, ParentSurface};
 pub use stability::{StabilityMonitor, StabilityStatus, StabilityThresholds, StabilityWarning};
 pub use tide_gauge::{
     DailySkill, GaugeComparison, GaugeRecord, ModelExtractor, PrecomputedExtractor, SkillScore,

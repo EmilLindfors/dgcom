@@ -2313,9 +2313,18 @@ pub struct Station {
     /// constituents the boundaries carry and the overtides
     /// (`Domain::tide_constituents`), those it cannot resolve inferred at
     /// the gauge's ratios; a record shorter than M2's period (12.4 h after
-    /// the spin-up) gets the skill and no constants.
+    /// the spin-up) gets the skill and no constants. In a nested case the
+    /// parent is scored there too, by itself and as the run's reference
+    /// (`ParentComparison`): the first `[boundary.nesting]` file with water
+    /// within `max_offset_m` of the gauge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gauge: Option<PathBuf>,
+    /// The parent model's own surface at the gauge, instead of the nesting
+    /// file's (the gauge's format; `scripts/norkyst_gauge_series.py`): over a
+    /// month or more it shows whether the run's days are among the parent's
+    /// good or bad ones, which a file cut for the run cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gauge_parent: Option<PathBuf>,
 }
 
 fn default_open_water_depth() -> f64 {
@@ -3013,6 +3022,13 @@ impl Case {
                         s.name
                     ));
                 }
+            }
+            if s.gauge_parent.is_some() && s.gauge.is_none() {
+                return invalid(format!(
+                    "station {:?}: gauge_parent is the parent model at the station's gauge, \
+                     which it does not have",
+                    s.name
+                ));
             }
             if s.gauge.is_some() && self.run.start.is_none() {
                 return invalid(format!(

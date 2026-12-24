@@ -37,7 +37,7 @@
 
 use super::{
     AnalysisError, ComparisonMetrics, ConstituentComparison, ConstituentComparisonSummary,
-    HarmonicAnalysis, ReferenceFit, TimeSeries, compare_harmonics,
+    HarmonicAnalysis, ParentComparison, ParentRecord, ReferenceFit, TimeSeries, compare_harmonics,
 };
 
 /// Metadata for a tide gauge station.
@@ -275,7 +275,7 @@ pub struct SkillScore {
 }
 
 impl SkillScore {
-    fn of(result: &StationValidationResult) -> Self {
+    pub(super) fn of(result: &StationValidationResult) -> Self {
         let m = &result.metrics;
         Self {
             n: m.n_points,
@@ -309,6 +309,9 @@ pub struct GaugeComparison {
     pub vs_prediction: Result<SkillScore, AnalysisError>,
     /// Against the observations day by day ([`DailySkill`])
     pub daily: Vec<DailySkill>,
+    /// The parent model there: against the gauge, and the model against it
+    /// (one per [`ParentSurface`](super::ParentSurface) given)
+    pub parents: Vec<ParentComparison>,
 }
 
 impl GaugeComparison {
@@ -317,8 +320,14 @@ impl GaugeComparison {
     /// model's record carries, in priority order
     /// ([`HarmonicAnalysis::station_candidates`] of its forcing's): the
     /// gauge's water has the minor semidiurnals, a run has them only if its
-    /// boundary does.
-    pub fn compute(model: &TimeSeries, gauge: &GaugeRecord, candidates: &[&'static str]) -> Self {
+    /// boundary does. `parents` are the surfaces of the model it is nested in
+    /// there, if it is.
+    pub fn compute(
+        model: &TimeSeries,
+        gauge: &GaugeRecord,
+        candidates: &[&'static str],
+        parents: &[ParentRecord],
+    ) -> Self {
         let gauge_fit = gauge.fit.as_ref().ok();
         let model_fit = HarmonicAnalysis::fit_with_reference(
             candidates,
@@ -357,6 +366,10 @@ impl GaugeComparison {
             vs_observations: skill(&gauge.observed),
             vs_prediction,
             daily: DailySkill::per_day(model, &gauge.observed, gauge.station.datum_offset),
+            parents: parents
+                .iter()
+                .map(|p| ParentComparison::compute(p, model, gauge))
+                .collect(),
         }
     }
 
@@ -1133,6 +1146,7 @@ mod tests {
             &TimeSeries::new(&model_times, &model_values),
             &gauge,
             &HarmonicAnalysis::station_candidates(&["M2", "K1", "P1"]),
+            &[],
         );
         for (name, ratio) in [("M2", 1.2), ("K1", 2.5)] {
             let c = comparison

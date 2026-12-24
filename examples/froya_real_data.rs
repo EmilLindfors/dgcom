@@ -5947,7 +5947,7 @@ fn report_station(
     let first = s.times.partition_point(|&t| t < analysis_start);
     let model_series = TimeSeries::new(&s.times[first..], &s.eta[first..]);
     let gauge_fit = gauge.fit.as_ref().map_err(|e| format!("gauge fit: {e}"))?;
-    let comparison = GaugeComparison::compute(&model_series, gauge, candidates);
+    let comparison = GaugeComparison::compute(&model_series, gauge, candidates, &[]);
     let model = comparison.model_fit.as_ref().map_err(|e| e.to_string())?;
 
     let days = |t: &[f64]| (t[t.len() - 1] - t[0]) / 86_400.0;

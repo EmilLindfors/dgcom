@@ -194,7 +194,10 @@ fn a_resumed_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
     }
 
     // A branch run that changes the viscosity on purpose, into another
-    // directory: its snapshot starts at the restart
+    // directory: its snapshot starts at the restart. It may have a gauge the
+    // restart's run had not, which the run does not read
+    let gauge = kept.path().join("gauge.txt");
+    std::fs::write(&gauge, "1749945600 0.0\n1749949200 0.1\n").unwrap();
     let branch = tempfile::tempdir().unwrap();
     let changed = case(
         branch.path(),
@@ -203,6 +206,7 @@ fn a_resumed_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
             &format!("restart.from={:?}", at_1h.display().to_string()),
             "physics.viscosity_m2_s=1.0",
             "restart.changes=[\"physics.viscosity_m2_s\"]",
+            &format!("output.station.0.gauge={:?}", gauge.display().to_string()),
         ],
     )
     .run(&mut |_| {})
@@ -450,7 +454,7 @@ fn a_station_is_scored_against_its_gauge() {
             .lines()
             .nth(1)
             .unwrap()
-            .starts_with("mouth,observations,14,")
+            .starts_with("mouth,run,observations,14,")
     );
     let constants = std::fs::read_to_string(dir.path().join("gauge_constituents.csv")).unwrap();
     assert_eq!(constants.lines().count(), 1 + names.len(), "{constants}");
@@ -464,7 +468,7 @@ fn a_station_is_scored_against_its_gauge() {
             .lines()
             .nth(1)
             .unwrap()
-            .starts_with("mouth,2025-06-15,13,"),
+            .starts_with("mouth,run,2025-06-15,13,"),
         "{daily}"
     );
 }
@@ -476,7 +480,7 @@ fn a_station_is_scored_against_its_gauge() {
 struct GaugedExample {
     file: CaseFile,
     /// The gauge's record and the run without it
-    _inputs: tempfile::TempDir,
+    inputs: tempfile::TempDir,
     /// The case's output directory
     output: tempfile::TempDir,
 }
@@ -538,7 +542,7 @@ fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
     .unwrap();
     let gauged = GaugedExample {
         file,
-        _inputs: inputs,
+        inputs,
         output,
     };
     (gauged, plain)
@@ -583,6 +587,66 @@ fn a_finished_run_is_scored_again_from_its_station_records() {
         .clone()
         .unwrap();
     assert_eq!(v.n, 12);
+
+    // The parent model's series at the gauge, a month of it (the gauge's
+    // pure M2 with 0.8 m of S2 beside it, an hour apart), given after the
+    // run: scored in the run's window and day by day over its record
+    let series = gauged.inputs.path().join("parent.txt");
+    let start_unix = 1_749_945_600.0;
+    let wave = |t: f64, hours: f64| (2.0 * PI * t / (3600.0 * hours)).cos();
+    let mut text = String::new();
+    for h in -360..=360 {
+        let t = 3600.0 * f64::from(h);
+        let level = 0.8 * wave(t, 12.420_601) + 0.05 * wave(t, 12.0) - 0.3;
+        text += &format!("{} {level}\n", start_unix + t);
+    }
+    std::fs::write(&series, text).unwrap();
+    let given = format!(
+        "output.station.0.gauge_parent={:?}",
+        series.display().to_string()
+    );
+    let with_parent = gauged.read(&[&given]).unwrap().score().unwrap();
+    let g = with_parent.stations[0].gauge.as_ref().unwrap();
+    // Not nested, so nothing was forced with it
+    assert_eq!(g.parents.len(), 1);
+    let p = &g.parents[0];
+    assert_eq!(p.surface, dgcom::analysis::ParentSurface::Own);
+    assert_eq!(p.vs_observations.as_ref().unwrap().n, 14);
+    // The run's own times: every half hour from 2 h to 15 h
+    assert_eq!(p.model_vs_parent.as_ref().unwrap().n, 27);
+    assert_eq!(p.daily.len(), 30);
+    // The run's day, whose gauge is the channel's own tide and not the pure
+    // M2 the parent has, is the parent's worst
+    assert_eq!(p.on_days_of(&g.daily).len(), 1);
+    assert_eq!(p.rank(g.daily[0].day_unix), Some(30));
+    let skill = read("gauge_skill.csv");
+    for (row, start) in [
+        "mouth,run,observations,14,",
+        "mouth,run,tidal_prediction,",
+        "mouth,parent,observations,14,",
+        "mouth,run,parent,27,",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            skill.lines().nth(row + 1).unwrap().starts_with(start),
+            "{skill}"
+        );
+    }
+    assert_eq!(read("gauge_daily.csv").lines().count(), 1 + 1 + 30);
+    // ... and the run's own scores are what they were
+    assert_eq!(
+        skill.lines().take(3).collect::<Vec<_>>(),
+        ran[0].lines().collect::<Vec<_>>()
+    );
+    // A parent at a station without a gauge is a mistake
+    let err = gauged
+        .read(&["output.station.1.gauge_parent=\"p.txt\""])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("gauge_parent"), "{err}");
 
     // Not the run of this case: what the score reads differs
     for (set, key) in [
@@ -2275,10 +2339,10 @@ const START_UNIX: f64 = 1_749_945_600.0;
 
 /// A parent model's output on a regular longitude/latitude grid over x in
 /// `x_m` and y in [-10, 12] km of the placed mesh: hourly from `run.start`
-/// for `hours`, ζ = `zeta` and the current at rest everywhere, `depth_m`
-/// deep.
+/// for `hours`, ζ = `zeta(t)` (s after the start) and the current at rest
+/// everywhere, `depth_m` deep.
 #[cfg(feature = "netcdf")]
-fn write_parent(path: &Path, x_m: [f64; 2], hours: usize, zeta: f64, depth_m: f64) {
+fn write_parent(path: &Path, x_m: [f64; 2], hours: usize, zeta: impl Fn(f64) -> f64, depth_m: f64) {
     use dgcom::io::{CoordinateProjection, LocalProjection};
     let projection = LocalProjection::new(ORIGIN.0, ORIGIN.1);
     let (lat0, lon0) = projection.xy_to_geo(x_m[0], -10_000.0);
@@ -2306,12 +2370,18 @@ fn write_parent(path: &Path, x_m: [f64; 2], hours: usize, zeta: f64, depth_m: f6
     var.put_values(&times, ..).unwrap();
     let mut var = file.add_variable::<f32>("h", &["lat", "lon"]).unwrap();
     var.put_values(&vec![depth_m as f32; n * n], ..).unwrap();
-    let field = |value: f64| vec![value as f32; (hours + 1) * n * n];
-    for (name, value) in [
-        ("zeta", zeta),
-        ("ubar_eastward", 0.0),
-        ("vbar_northward", 0.0),
-    ] {
+    let field = |value: &dyn Fn(f64) -> f64| -> Vec<f32> {
+        (0..=hours)
+            .flat_map(|h| vec![value(3600.0 * h as f64) as f32; n * n])
+            .collect()
+    };
+    let rest = |_: f64| 0.0;
+    let fields: [(&str, &dyn Fn(f64) -> f64); 3] = [
+        ("zeta", &zeta),
+        ("ubar_eastward", &rest),
+        ("vbar_northward", &rest),
+    ];
+    for (name, value) in fields {
         let mut var = file
             .add_variable::<f32>(name, &["time", "lat", "lon"])
             .unwrap();
@@ -2378,7 +2448,7 @@ fn a_nested_channel_fills_to_its_parents_level_less_its_mean() {
         &dir.path().join("parent.nc"),
         [-10_000.0, 25_000.0],
         8,
-        0.3,
+        |_| 0.3,
         10.0,
     );
     let mouth: Vec<(f64, f64)> = (0..=4).map(|i| (0.0, 500.0 * i as f64)).collect();
@@ -2412,6 +2482,215 @@ fn a_nested_channel_fills_to_its_parents_level_less_its_mean() {
     assert!(err.to_string().contains("days"), "{err}");
 }
 
+/// A nested run is scored against its parent as well as its gauge: the
+/// parent's own ζ, and as the run was given it, which is the surface the
+/// nesting puts at the boundary (its level taken off and its tide corrected
+/// from theory). `dgcom score` finds the same, byte for byte, and scores the
+/// gauge alone once the parent's file is gone.
+///
+/// The parent has a tide and no current, so a run leaves it by the current
+/// that fills the channel: `u = ω a L/h` at the mouth of a channel of length
+/// `L ≪ c/ω`, which the characteristic condition with the parent at rest
+/// takes from the level as `u √(h/g) = a ω L/c`, a quarter period late. Under
+/// 2 % of the tide in 3 km of 100 m, and 14 % in 10 km of 10 m: the score
+/// against the parent tells the two apart, whatever the gauge says.
+#[cfg(feature = "netcdf")]
+#[test]
+fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() {
+    use dgcom::analysis::{AnalysisError, ParentSurface, SkillScore};
+    use dgcom::boundary::ParentSeries2D;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hours = 14;
+    let omega = 2.0 * PI / (12.420_601 * 3600.0);
+    let m2 = |t: f64| (omega * t).cos();
+    for (file, depth) in [("parent.nc", 100.0), ("shallow.nc", 10.0)] {
+        let level = |t: f64| 0.3 + 0.4 * m2(t);
+        write_parent(
+            &dir.path().join(file),
+            [-10_000.0, 25_000.0],
+            hours,
+            level,
+            depth,
+        );
+    }
+    let mouth: Vec<(f64, f64)> = (0..=4).map(|i| (0.0, 500.0 * i as f64)).collect();
+    write_atlas(
+        &dir.path().join("atlas.txt"),
+        &mouth,
+        &[
+            ("Z0", 0.3, 0.0),
+            ("M2", 0.4, 0.0),
+            ("S2", 0.3, 20.0),
+            ("N2", 0.1, 40.0),
+            ("K1", 0.3, 60.0),
+        ],
+    );
+    // The gauge reads the parent's tide 10 % larger, every 10 minutes
+    let mut record = String::from("# station: head\n# longitude: 8.5\n# latitude: 63.5\n");
+    for i in 0..=6 * hours {
+        let t = 600.0 * i as f64;
+        record += &format!("{} {}\n", START_UNIX + t, 0.44 * m2(t));
+    }
+    std::fs::write(dir.path().join("gauge.txt"), record).unwrap();
+    nested_channel(
+        dir.path(),
+        "file = \"parent.nc\"\nramp_hours = 2.0\nband_km = 1.0\n\
+         atlas = \"atlas.txt\"\ncorrection = \"theory\"",
+        hours as f64,
+    );
+    let read = |x: f64, extra: &[&str]| {
+        let mut overrides = vec![
+            "output.station.0.gauge=\"gauge.txt\"".to_string(),
+            "output.spinup_hours=4.0".into(),
+            "output.interval_minutes=10.0".into(),
+            format!("output.station.0.x_m={x:?}"),
+        ];
+        overrides.extend(extra.iter().map(|s| s.to_string()));
+        CaseFile::read(&dir.path().join("case.toml"), &overrides).unwrap()
+    };
+    let deep = [
+        "mesh.rectangle.x_m=[0.0, 3000.0]",
+        "mesh.rectangle.nx=3",
+        "bathymetry.depth_m=100.0",
+    ];
+
+    // At the boundary: what the nesting puts there, output by output
+    let domain = read(0.0, &deep).build_domain().unwrap();
+    let [own, forced] = domain.stations[0]
+        .gauge
+        .as_ref()
+        .unwrap()
+        .parents
+        .as_slice()
+    else {
+        panic!("the parent's own surface and as forced");
+    };
+    assert_eq!(
+        (own.surface, forced.surface),
+        (ParentSurface::Own, ParentSurface::AsForced)
+    );
+    let (_, nest) = &domain.parents[0];
+    let given = nest.slot_series(nest.slot_of(None, (0.0, 1000.0)));
+    assert_eq!(forced.series().len(), given.len());
+    let mut correction: f64 = 0.0;
+    for ((ours, q), own) in forced
+        .series()
+        .values()
+        .iter()
+        .zip(given)
+        .zip(own.series().values())
+    {
+        let theirs = f64::from(q[0]) + nest.reference_level();
+        assert!((ours - theirs).abs() < 1e-6, "{ours} {theirs}");
+        correction = correction.max((ours - (own - 0.3)).abs());
+    }
+    assert!(correction > 0.1, "the tide is corrected by {correction} m");
+
+    // At the head: the run against both
+    let score = |s: &Result<SkillScore, AnalysisError>| s.clone().unwrap();
+    let run = |file: &CaseFile| {
+        let report = file.run(&mut |_| {}).unwrap();
+        let g = report.stations[0].gauge.as_ref().unwrap();
+        let [own, forced] = g.parents.as_slice() else {
+            panic!("two surfaces");
+        };
+        for p in [own, forced] {
+            println!(
+                "{}: vs gauge {:?}; run vs it {:?}",
+                p.surface.name(),
+                p.vs_observations,
+                p.model_vs_parent
+            );
+        }
+        (
+            score(&own.vs_observations),
+            score(&own.model_vs_parent),
+            score(&forced.model_vs_parent),
+        )
+    };
+    let file = read(2800.0, &deep);
+    let (parent, from_own, from_forced) = run(&file);
+    // Hours 4 to 14 every 10 minutes
+    assert_eq!(parent.n, 61);
+    let error: Vec<f64> = (24..=84).map(|i| -0.04 * m2(600.0 * i as f64)).collect();
+    let mean = error.iter().sum::<f64>() / 61.0;
+    let centred = (error.iter().map(|e| (e - mean).powi(2)).sum::<f64>() / 61.0).sqrt();
+    assert!((parent.bias - (0.3 + mean)).abs() < 1e-3, "{parent:?}");
+    assert!(
+        (parent.centred_rmse - centred).abs() < 1e-3,
+        "{parent:?} {centred}"
+    );
+    assert!(
+        from_forced.centred_rmse < 0.01 && from_forced.bias.abs() < 0.01,
+        "{from_forced:?}"
+    );
+    assert!(from_own.centred_rmse > 0.03, "{from_own:?}");
+
+    // Scored again without the run, and then without the parent's file
+    let out = dir.path().join("out");
+    let files = || {
+        [
+            "gauge_skill.csv",
+            "gauge_constituents.csv",
+            "gauge_daily.csv",
+        ]
+        .map(|f| std::fs::read_to_string(out.join(f)).unwrap())
+    };
+    let ran = files();
+    for row in [
+        "head,parent,observations,61,",
+        "head,run,parent,61,",
+        "head,parent_as_forced,observations,61,",
+        "head,run,parent_as_forced,61,",
+    ] {
+        assert!(ran[0].contains(row), "{row}: {}", ran[0]);
+    }
+    file.score().unwrap();
+    assert_eq!(files(), ran);
+    std::fs::remove_file(dir.path().join("parent.nc")).unwrap();
+    let alone = file.score().unwrap();
+    assert!(alone.stations[0].gauge.as_ref().unwrap().parents.is_empty());
+    assert!(
+        alone
+            .notes
+            .iter()
+            .any(|n| n.contains("no parent to compare")),
+        "{:?}",
+        alone.notes
+    );
+    assert_eq!(
+        files()[0].lines().collect::<Vec<_>>(),
+        ran[0].lines().take(3).collect::<Vec<_>>()
+    );
+
+    // The channel that leaves its parent, without the correction: a ω L/c in
+    // quadrature with the tide
+    let shallow = read(
+        9500.0,
+        &[
+            "boundary.0.nesting.file=\"shallow.nc\"",
+            "boundary.0.nesting.correction=\"none\"",
+            "output.directory=\"left\"",
+        ],
+    );
+    let (_, from_own, from_forced) = run(&shallow);
+    let c = (9.81f64 * 10.0).sqrt();
+    let leaves: Vec<f64> = (24..=84)
+        .map(|i| 0.4 * omega * 10_000.0 / c * (omega * 600.0 * i as f64).sin())
+        .collect();
+    let mean = leaves.iter().sum::<f64>() / 61.0;
+    let expected = (leaves.iter().map(|e| (e - mean).powi(2)).sum::<f64>() / 61.0).sqrt();
+    println!("leaves its parent by {expected:.4} m in linear theory");
+    assert!(
+        (from_forced.centred_rmse / expected - 1.0).abs() < 0.15,
+        "{from_forced:?} {expected}"
+    );
+    // Without a correction the two surfaces differ by the level alone
+    assert!((from_own.centred_rmse - from_forced.centred_rmse).abs() < 1e-6);
+    assert!((from_forced.bias - from_own.bias - 0.3).abs() < 1e-6);
+}
+
 /// A parent with no water near the open faces walls them, up to
 /// `max_closed`; past it, the case is refused. A run longer than the
 /// parent's record is refused before it starts.
@@ -2424,7 +2703,7 @@ fn a_parent_that_misses_the_boundary_or_the_run_is_refused() {
         &dir.path().join("east.nc"),
         [5_000.0, 25_000.0],
         8,
-        0.3,
+        |_| 0.3,
         10.0,
     );
     let err = nested_channel(dir.path(), "file = \"east.nc\"\nlevel_m = 0.0", 1.0)
@@ -2437,7 +2716,7 @@ fn a_parent_that_misses_the_boundary_or_the_run_is_refused() {
         &dir.path().join("short.nc"),
         [-10_000.0, 25_000.0],
         2,
-        0.3,
+        |_| 0.3,
         10.0,
     );
     let file = nested_channel(dir.path(), "file = \"short.nc\"\nlevel_m = 0.0", 3.0);
@@ -2460,7 +2739,7 @@ fn the_bed_is_blended_to_the_parents_across_the_band() {
         &dir.path().join("parent.nc"),
         [-10_000.0, 25_000.0],
         4,
-        0.0,
+        |_| 0.0,
         20.0,
     );
     let nesting = "file = \"parent.nc\"\nlevel_m = 0.0\nband_km = 3.0";

@@ -135,6 +135,7 @@ impl CaseFile {
                 .chain(also.iter().copied())
                 .chain(changes.iter().map(String::as_str))
                 .any(|p| covers(p, key))
+                || super::score::is_scored_against(key)
         };
         let differ = differences(
             &flatten_resolved(&self.case),

@@ -132,7 +132,8 @@ src/
 │                     # bathymetry, GSHHS coastline, projections, observations;
 │                     # snapshot files for replay; 2D and 3D restart files (restart.rs)
 └── analysis/         # Harmonic (tidal) analysis, tidal current ellipses,
-                      # skill metrics, tide gauge, ADCP, stability monitoring
+                      # skill metrics, tide gauge (and a nested run's parent
+                      # there), ADCP, stability monitoring
 ```
 
 Layering intent (dependencies point up this list): `types` → DG core →

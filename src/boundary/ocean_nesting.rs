@@ -343,17 +343,8 @@ impl OceanModelState {
             }
             let (x, y) = position(flat);
             let (lat, lon) = projection.xy_to_geo(x, y);
-            let stencil = match reader.stencil(lon, lat) {
-                Some((_, s)) => Some(s),
-                None => reader
-                    .grid()
-                    .nearest(lon, lat, options.max_snap, |k| reader.is_wet(k))
-                    .map(|(k, _)| {
-                        snapped += on_boundary as usize;
-                        Stencil::point(k)
-                    }),
-            };
-            let Some(stencil) = stencil else {
+            let sampled = reader.stencil_or_nearest(lon, lat, options.max_snap);
+            let Some((stencil, distance)) = sampled else {
                 if on_boundary {
                     return Err(NestingError::NotCovered {
                         x,
@@ -365,6 +356,7 @@ impl OceanModelState {
                 }
                 continue;
             };
+            snapped += usize::from(on_boundary && distance.is_some());
             let parent_depth = reader.depth().map_or(f64::NAN, |h| {
                 stencil
                     .idx

@@ -207,17 +207,9 @@ impl<P: CoordinateProjection> OceanModelColumns<P> {
         self.nodes[node]
             .get_or_init(|| {
                 let (lat, lon) = self.projection.xy_to_geo(position.0, position.1);
-                let stencil = match self.reader.stencil(lon, lat) {
-                    Some((_, s)) => s,
-                    None => {
-                        let wet = |k: usize| self.reader.is_wet(k);
-                        let (k, _) =
-                            self.reader
-                                .grid()
-                                .nearest(lon, lat, self.options.max_snap, wet)?;
-                        Stencil::point(k)
-                    }
-                };
+                let (stencil, _) =
+                    self.reader
+                        .stencil_or_nearest(lon, lat, self.options.max_snap)?;
                 let bed = self.reader.depth().map_or(f64::NAN, |depth| {
                     stencil
                         .idx
