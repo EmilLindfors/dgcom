@@ -18,7 +18,7 @@
 //! mesh.
 //!
 //! `points=` adds the same differences at named points (farm sites, river
-//! mouths), interpolated within the element holding each (its nodal basis),
+//! mouths), in the water column at each (`dgcom::solver::WaterColumn`),
 //! over the common frames after `from_hours` (by default every frame but
 //! the initial state, which runs from the same start share) where the
 //! reference's column there is at least 1 m deep: η, the depth-mean
@@ -31,6 +31,7 @@ use dgcom::io::{CoordinateProjection, SnapshotHeader, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;
+use dgcom::vertical::{SigmaGrid, UniformStretching};
 
 /// A point's column shallower than this (m) in the reference is left out of
 /// its frame
@@ -176,7 +177,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(spec) => parse_points(spec, a.header(), b.header())?,
         None => Vec::new(),
     };
-    let nn = n / a.header().mesh.n_elements;
     // The layered fields of a 3D file
     let layered = match a.header().levels.clone() {
         Some(levels) => {
@@ -185,7 +185,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    // The layers (a 2D file: one)
+    let sigma = a.header().levels.as_ref().map_or_else(
+        || SigmaGrid::new(1, UniformStretching),
+        |levels| levels.sigma.clone(),
+    );
     let bed = a.header().bathymetry.clone();
+    let bed_b = b.header().bathymetry.clone();
     let times_b = b.times()?;
     if same_mesh {
         println!(
@@ -206,56 +212,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             nodewise(&fa, &fb, &bed, n, nl, min_depth, layered, t);
         }
 
-        // The points: a nodal field interpolated at the probe (`stride`
-        // values per node, the `offset`-th of them), each file on its mesh
+        // The points: the water column at each, on each file's mesh
         if t <= 3600.0 * from_hours + 1e-3 {
             continue;
         }
-        let at = |values: &[f32], probe: &Probe2D, stride: usize, offset: usize| -> f64 {
-            let first = probe.element().as_usize() * nn;
-            probe
-                .weights()
-                .iter()
-                .enumerate()
-                .map(|(i, w)| w * f64::from(values[(first + i) * stride + offset]))
-                .sum()
-        };
         for point in &mut points {
-            let (pa, pb) = (&point.probe, &point.probe_b);
-            let first = pa.element().as_usize() * nn;
-            let point_bed: f64 = pa
-                .weights()
-                .iter()
-                .enumerate()
-                .map(|(i, w)| w * bed[first + i])
-                .sum();
-            let depth = at(&fa.eta, pa, 1, 0) - point_bed;
+            let ca = point.probe.column(&fa.eta, &bed, &sigma);
+            let cb = point.probe_b.column(&fb.eta, &bed_b, &sigma);
+            let depth = ca.depth();
             if depth < POINT_MIN_DEPTH {
                 continue;
             }
-            let speed = 1e3 * at(&fa.u, pa, 1, 0).hypot(at(&fa.v, pa, 1, 0));
-            let eta = 1e3 * (at(&fb.eta, pb, 1, 0) - at(&fa.eta, pa, 1, 0));
-            let du = at(&fb.u, pb, 1, 0) - at(&fa.u, pa, 1, 0);
-            let dv = at(&fb.v, pb, 1, 0) - at(&fa.v, pa, 1, 0);
+            let difference = |a: [f64; 2], b: [f64; 2]| 1e3 * (b[0] - a[0]).hypot(b[1] - a[1]);
+            let mean_a = ca.depth_mean_velocity([&fa.u, &fa.v]);
+            let mean_b = cb.depth_mean_velocity([&fb.u, &fb.v]);
+            let speed = 1e3 * mean_a[0].hypot(mean_a[1]);
+            let eta = 1e3 * (cb.surface() - ca.surface());
             let mut layers = Vec::new();
             if let Some((fu, fv, ft)) = layered {
-                for l in 0..nl {
-                    let du = at(&fb.layers[fu], pb, nl, l) - at(&fa.layers[fu], pa, nl, l);
-                    let dv = at(&fb.layers[fv], pb, nl, l) - at(&fa.layers[fv], pa, nl, l);
-                    let dt = at(&fb.layers[ft], pb, nl, l) - at(&fa.layers[ft], pa, nl, l);
-                    layers.push((1e3 * du.hypot(dv), 1e3 * dt));
+                for (l, s) in sigma.sigma_rho().iter().enumerate() {
+                    let ua = ca.layer_velocity([&fa.layers[fu], &fa.layers[fv]], l);
+                    let ub = cb.layer_velocity([&fb.layers[fu], &fb.layers[fv]], l);
+                    let ta = ca.tracer_at(&fa.layers[ft], -s * ca.depth());
+                    let tb = cb.tracer_at(&fb.layers[ft], -s * cb.depth());
+                    let dt = ta.zip(tb).map(|(a, b)| 1e3 * (b - a));
+                    layers.push((difference(ua, ub), dt));
                 }
             }
             point.depth += depth;
             point.speed.add(speed);
             point.eta.add(eta);
-            point.mean.add(1e3 * du.hypot(dv));
+            point.mean.add(difference(mean_a, mean_b));
             for (l, &(u, t)) in layers.iter().enumerate() {
                 point.layers.add(u);
                 if l == nl - 1 {
                     point.surface.add(u);
                 }
-                point.temperature.add(t);
+                if let Some(t) = t {
+                    point.temperature.add(t);
+                }
             }
         }
     }

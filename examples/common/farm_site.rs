@@ -597,23 +597,16 @@ impl FarmRecord<'_> {
             speed: Vec::new(),
             depth: Vec::new(),
         });
-        let (mut u, mut v) = (vec![0.0; nn], vec![0.0; nn]);
         for probe in std::iter::once(&self.case.centre_probe).chain(&self.case.cage_probes) {
-            let depth = probe.sample_swe(q, None, h_dry).h;
-            layers.depth.push(depth as f32);
-            let k = probe.element().as_usize();
+            let column = probe.column(&s.eta.data, bed, sigma);
+            layers.depth.push(column.depth() as f32);
             for l in 0..nl {
-                if depth <= h_dry {
-                    layers.speed.push(f32::NAN);
-                    continue;
-                }
-                for i in 0..nn {
-                    let j = (k * nn + i) * nl + l;
-                    (u[i], v[i]) = (s.u[j], s.v[j]);
-                }
-                layers
-                    .speed
-                    .push(probe.evaluate(&u).hypot(probe.evaluate(&v)) as f32);
+                layers.speed.push(if column.depth() <= h_dry {
+                    f32::NAN
+                } else {
+                    let [u, v] = column.layer_velocity([&s.u, &s.v], l);
+                    u.hypot(v) as f32
+                });
             }
         }
     }

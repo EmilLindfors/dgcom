@@ -12,15 +12,21 @@
 //! velocity `(u, v) = (hu, hv)/h` from them: the velocity is the ratio of the
 //! interpolated transport and depth (the transport-weighted mean of the
 //! element's velocity), not an interpolation of nodal velocities, which
-//! would weight a nearly dry node's `hu/h` as much as a deep one's.
+//! would weight a nearly dry node's `hu/h` as much as a deep one's. Beside a
+//! steep shore the ratio is held near the nodes' velocities
+//! ([`transport_mean`]).
+//!
+//! [`Probe2D::column`] is the water column of a 3D run at the point, whose
+//! velocities and tracers have the same rule ([`WaterColumn`]).
 //!
 //! Velocities are in the mesh axes; rotate them to east/north with the
 //! projection's local grid convergence ([`crate::io::east_axis`]).
 
 use crate::mesh::{Bathymetry2D, Mesh2D, MeshPoint, PointLocator2D, inverse_bilinear};
 use crate::operators::DGOperators2D;
-use crate::solver::SWESolution2D;
+use crate::solver::{SWESolution2D, WaterColumn, transport_mean};
 use crate::types::ElementIndex;
+use crate::vertical::SigmaGrid;
 
 /// A fixed sampling point (see the module docs).
 #[derive(Clone, Debug)]
@@ -43,9 +49,10 @@ pub struct SWEPointSample {
     pub bed: f64,
     /// Surface elevation η = h + B (m)
     pub eta: f64,
-    /// Depth-averaged velocity u = hu/h (m/s, mesh axes; 0 where h ≤ h_min)
+    /// Depth-averaged velocity u = hu/h (m/s, mesh axes; 0 where h ≤ h_min;
+    /// limited beside a steep shore, [`transport_mean`])
     pub u: f64,
-    /// Depth-averaged velocity v = hv/h (m/s, mesh axes; 0 where h ≤ h_min)
+    /// Depth-averaged velocity v = hv/h, as `u`
     pub v: f64,
 }
 
@@ -107,6 +114,18 @@ impl Probe2D {
         self.evaluate(&field[start..start + n])
     }
 
+    /// The water column at the probe in a 3D run with the surface `eta` over
+    /// the bed `bed` (both a value per node of the mesh) on the σ-levels
+    /// `sigma`.
+    pub fn column<'a, V: Copy + Into<f64>>(
+        &'a self,
+        eta: &'a [V],
+        bed: &'a [f64],
+        sigma: &'a SigmaGrid,
+    ) -> WaterColumn<'a, V> {
+        WaterColumn::new(self.element(), &self.weights, eta, bed, sigma)
+    }
+
     /// The shallow-water state at the probe (see the module docs);
     /// `bathymetry` `None` means a flat bed at 0.
     pub fn sample_swe(
@@ -116,15 +135,30 @@ impl Probe2D {
         h_min: f64,
     ) -> SWEPointSample {
         let k = self.point.element;
-        let h = self.evaluate(q.element_h(k));
-        let hu = self.evaluate(q.element_hu(k));
-        let hv = self.evaluate(q.element_hv(k));
+        let (h, hu, hv) = (q.element_h(k), q.element_hu(k), q.element_hv(k));
         let bed = bathymetry.map_or(0.0, |b| self.evaluate(b.element(k)));
-        let (u, v) = if h > h_min {
-            (hu / h, hv / h)
-        } else {
-            (0.0, 0.0)
-        };
+        self.sample_nodes(|i| (h[i], [hu[i], hv[i]]), bed, h_min)
+    }
+
+    /// [`Self::sample_swe`] of the element's nodes as `node` gives them, each
+    /// its depth `h` and its transport `(hu, hv)`, over the bed `bed` at the
+    /// probe.
+    pub fn sample_nodes(
+        &self,
+        node: impl Fn(usize) -> (f64, [f64; 2]),
+        bed: f64,
+        h_min: f64,
+    ) -> SWEPointSample {
+        let [hu, hv] = self
+            .weights
+            .iter()
+            .enumerate()
+            .fold([0.0; 2], |[hu, hv], (i, w)| {
+                let [a, b] = node(i).1;
+                [hu + w * a, hv + w * b]
+            });
+        let (h, [u, v]) = transport_mean(&self.weights, node);
+        let [u, v] = if h > h_min { [u, v] } else { [0.0; 2] };
         SWEPointSample {
             h,
             hu,

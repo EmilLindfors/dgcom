@@ -4,20 +4,24 @@
 //! the horizontal velocity along the σ-surface and the σ-velocity `dσ/dt`,
 //! the water depth, and optionally the vertical eddy diffusivity. As in 2D
 //! the point is given by its element and the values of the element's nodal
-//! basis there, so each layer is sampled as its own polynomial.
+//! basis there.
 //!
 //! [`Solution3DVelocity`] samples [`Solution3D`] snapshots, linear in time
 //! between two of them:
-//! - `u`, `v` at the layer centres `σ_l`, linear in σ between them and held
-//!   above the top and below the bottom centre;
+//! - `u`, `v` at the layer centres `σ_l`, each layer's transport over its
+//!   depth ([`WaterColumn`]), linear in σ between them and held above the top
+//!   and below the bottom centre;
 //! - `dσ/dt = Ω/D` from `Solution3D::w` (Ω at the layer centres) and
 //!   `Ω = 0` at the surface and the bed, linear in σ between them;
 //! - `K` from `Solution3D::eddy_diffusivity` at the w-points, linear in σ,
 //!   so `∂K/∂z` is constant within each layer;
-//! - temperature and salinity at the layer centres like `u`, `v`.
+//! - temperature and salinity at the particle's depth in the nodes' own
+//!   columns ([`WaterColumn::tracer_at`]): a dry node's are not the water's.
 
 use crate::mesh::Bathymetry2D;
+use crate::solver::WaterColumn;
 use crate::solver::state::Solution3D;
+use crate::solver::water_column::bracket;
 use crate::types::ElementIndex;
 use crate::vertical::SigmaGrid;
 
@@ -101,21 +105,6 @@ fn evaluate_level(weights: &[f64], field: &[f64], k: usize, stride: usize, level
         .sum()
 }
 
-/// Bracketing index and weight of `x` in the increasing `grid`: `x` lies
-/// at `(1 − a)·grid[j] + a·grid[j + 1]`, held at the ends.
-#[inline]
-pub(super) fn bracket(grid: &[f64], x: f64) -> (usize, f64) {
-    let last = grid.len() - 1;
-    if x <= grid[0] {
-        return (0, 0.0);
-    }
-    if x >= grid[last] {
-        return (last.saturating_sub(1), if last == 0 { 0.0 } else { 1.0 });
-    }
-    let j = grid.partition_point(|&g| g <= x) - 1;
-    (j, (x - grid[j]) / (grid[j + 1] - grid[j]))
-}
-
 /// The fields of one snapshot at a point.
 #[derive(Clone, Copy, Debug, Default)]
 struct Sample {
@@ -196,6 +185,11 @@ impl<'a> Solution3DVelocity<'a> {
         })
     }
 
+    fn column<'b>(&'b self, s: &'b Solution3D, k: usize, w: &'b [f64]) -> WaterColumn<'b, f64> {
+        let bed = &self.bathymetry.data;
+        WaterColumn::new(ElementIndex::new(k), w, &s.eta.data, bed, self.sigma)
+    }
+
     fn depth_of(&self, s: &Solution3D, k: usize, weights: &[f64]) -> f64 {
         let n = weights.len();
         evaluate(weights, &s.eta.data[k * n..(k + 1) * n])
@@ -212,14 +206,14 @@ impl<'a> Solution3DVelocity<'a> {
             };
         }
         let nl = s.n_levels;
-        // Horizontal velocity between the layer centres
         let (l, a) = bracket(self.sigma.sigma_rho(), sigma);
         let upper = (l + 1).min(nl - 1);
         let at = |field: &[f64]| {
             (1.0 - a) * evaluate_level(weights, field, k, nl, l)
                 + a * evaluate_level(weights, field, k, nl, upper)
         };
-        let (u, v) = (at(&s.u), at(&s.v));
+        let column = self.column(s, k, weights);
+        let [u, v] = column.velocity_at_sigma([&s.u, &s.v], sigma);
         // Ω at the layer centres, zero at the bed and the surface
         let sigma_rho = self.sigma.sigma_rho();
         let omega = if sigma <= sigma_rho[0] {
@@ -248,10 +242,17 @@ impl<'a> Solution3DVelocity<'a> {
         }
     }
 
-    /// Temperature and salinity of snapshot `s` at the point and σ-level,
-    /// between the layer centres and held outside them (in any depth: a
-    /// thin column keeps its water's properties).
+    /// Temperature and salinity of snapshot `s` at the point and σ-level (in
+    /// any depth: a thin column keeps its water's properties; in an element
+    /// without water, what its nodes hold).
     fn tracers_of(&self, s: &Solution3D, k: usize, weights: &[f64], sigma: f64) -> [f64; 2] {
+        let column = self.column(s, k, weights);
+        let d = -sigma * column.depth().max(0.0);
+        if let (Some(temp), Some(salt)) =
+            (column.tracer_at(&s.temp, d), column.tracer_at(&s.salt, d))
+        {
+            return [temp, salt];
+        }
         let nl = s.n_levels;
         let (l, a) = bracket(self.sigma.sigma_rho(), sigma);
         let upper = (l + 1).min(nl - 1);
@@ -403,15 +404,5 @@ mod tests {
             assert_eq!(field.velocity(k, &w, 0.0, t)[2], 0.0);
             assert!(field.velocity(k, &w, -1.0, t)[2].abs() < 1e-18);
         }
-    }
-
-    #[test]
-    fn bracket_holds_at_the_ends() {
-        let grid = [-0.9, -0.5, -0.1];
-        assert_eq!(bracket(&grid, -1.0), (0, 0.0));
-        assert_eq!(bracket(&grid, 0.0), (1, 1.0));
-        let (j, a) = bracket(&grid, -0.3);
-        assert_eq!(j, 1);
-        assert!((a - 0.5).abs() < 1e-15);
     }
 }

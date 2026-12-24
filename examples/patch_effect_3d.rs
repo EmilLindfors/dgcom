@@ -24,6 +24,7 @@ use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::solver::Probe2D;
+use dgcom::vertical::{SigmaGrid, UniformStretching};
 
 /// A point's column shallower than this (m) in the reference is left out of
 /// its frame
@@ -72,18 +73,6 @@ struct Point {
     temperature: Effect,
 }
 
-/// A nodal field interpolated at `probe` (`stride` values per node, the
-/// `offset`-th of them).
-fn at(values: &[f32], probe: &Probe2D, nn: usize, stride: usize, offset: usize) -> f64 {
-    let first = probe.element().as_usize() * nn;
-    probe
-        .weights()
-        .iter()
-        .enumerate()
-        .map(|(i, w)| w * f64::from(values[(first + i) * stride + offset]))
-        .sum()
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: patch_effect_3d <whole_a> <whole_b> <patch_a> <patch_b> points=… \
@@ -111,7 +100,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if files.iter().any(|f| f.header().n_levels() != nl) {
         return Err("the files have different levels".into());
     }
-    let nn = (order + 1) * (order + 1);
     let fields = match files[0].header().levels.clone() {
         Some(levels) => {
             let field = |name: &str| levels.field(name).ok_or(format!("no layered field {name}"));
@@ -169,7 +157,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if points.is_empty() {
         return Err("no point lies in the patch".into());
     }
-    let bed = files[0].header().bathymetry.clone();
+    // The whole run's bed and the patch's, and the layers (a 2D file: one)
+    let beds = [0, 2].map(|i| files[i].header().bathymetry.clone());
+    let sigma = files[0].header().levels.as_ref().map_or_else(
+        || SigmaGrid::new(1, UniformStretching),
+        |levels| levels.sigma.clone(),
+    );
 
     // The frames all four hold
     let times: Vec<Vec<f64>> = files
@@ -193,39 +186,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect::<Result<_, _>>()?;
         frames += 1;
         for p in &mut points {
-            let first = p.whole.element().as_usize() * nn;
-            let point_bed: f64 = p
-                .whole
-                .weights()
-                .iter()
-                .enumerate()
-                .map(|(i, w)| w * bed[first + i])
-                .sum();
-            if at(&f[0].eta, &p.whole, nn, 1, 0) - point_bed < POINT_MIN_DEPTH {
+            // The column at the point in each file (whole: 0, 1; patch: 2, 3)
+            let probes = [&p.whole, &p.whole, &p.patch, &p.patch];
+            let columns: [_; 4] =
+                std::array::from_fn(|i| probes[i].column(&f[i].eta, &beds[i / 2], &sigma));
+            if columns[0].depth() < POINT_MIN_DEPTH {
                 continue;
             }
-            // b − a of a field on each pair (whole: 0, 1; patch: 2, 3)
-            let effect = |pick: &dyn Fn(&SnapshotFrame) -> &[f32], stride: usize, offset: usize| {
-                let w = at(pick(&f[1]), &p.whole, nn, stride, offset)
-                    - at(pick(&f[0]), &p.whole, nn, stride, offset);
-                let q = at(pick(&f[3]), &p.patch, nn, stride, offset)
-                    - at(pick(&f[2]), &p.patch, nn, stride, offset);
-                (1e3 * w, 1e3 * q)
-            };
-            let (w, q) = effect(&|s| &s.eta, 1, 0);
+            // b − a of a value on each pair, in thousandths
+            let effect = |x: [f64; 4]| (1e3 * (x[1] - x[0]), 1e3 * (x[3] - x[2]));
+            let (w, q) = effect(columns.map(|c| c.surface()));
             p.eta.add(w, q);
-            let (w, q) = effect(&|s| &s.u, 1, 0);
-            p.mean[0].add(w, q);
-            let (w, q) = effect(&|s| &s.v, 1, 0);
-            p.mean[1].add(w, q);
+            let mean: [_; 4] =
+                std::array::from_fn(|i| columns[i].depth_mean_velocity([&f[i].u, &f[i].v]));
+            for (c, total) in p.mean.iter_mut().enumerate() {
+                let (w, q) = effect(mean.map(|u| u[c]));
+                total.add(w, q);
+            }
             if let Some((fu, fv, ft)) = fields {
-                for (c, field) in [fu, fv].into_iter().enumerate() {
-                    let (w, q) = effect(&|s| &s.layers[field], nl, nl - 1);
-                    p.surface[c].add(w, q);
+                let surface: [_; 4] = std::array::from_fn(|i| {
+                    columns[i].layer_velocity([&f[i].layers[fu], &f[i].layers[fv]], nl - 1)
+                });
+                for (c, total) in p.surface.iter_mut().enumerate() {
+                    let (w, q) = effect(surface.map(|u| u[c]));
+                    total.add(w, q);
                 }
-                for l in 0..nl {
-                    let (w, q) = effect(&|s| &s.layers[ft], nl, l);
-                    p.temperature.add(w, q);
+                for s in sigma.sigma_rho() {
+                    let t: [_; 4] = std::array::from_fn(|i| {
+                        let d = -s * columns[i].depth();
+                        columns[i].tracer_at(&f[i].layers[ft], d)
+                    });
+                    // (a level at which some file has no water is left out)
+                    if let [Some(a), Some(b), Some(c), Some(d)] = t {
+                        let (w, q) = effect([a, b, c, d]);
+                        p.temperature.add(w, q);
+                    }
                 }
             }
         }

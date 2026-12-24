@@ -49,11 +49,11 @@
 //! - Smagorinsky, J. (1963). General circulation experiments with the
 //!   primitive equations. *Mon. Weather Rev.* 91, 99–164.
 
-use super::velocity_3d::bracket;
 use super::{ParticleVelocity2D, ParticleVelocity3D};
 use crate::mesh::Mesh2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::solver::state::Solution3D;
+use crate::solver::water_column::bracket;
 use crate::source::HorizontalViscosity2D;
 use crate::types::ElementIndex;
 use crate::vertical::SigmaGrid;

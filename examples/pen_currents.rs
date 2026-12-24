@@ -12,8 +12,8 @@
 //! them) a square grid of `spacing` m reaching `reach` m past the net's radius,
 //! sampled at depths 0, `depth_step`, … to `max_depth` below the moving
 //! surface (default: twice the net's depth, where the cone hangs); the
-//! velocity as [`dgcom::analysis::VelocityColumn`] reads it (the element
-//! polynomial at the layer centres, linear in depth between them). Written to
+//! velocity as [`dgcom::solver::WaterColumn`] reads it (each layer's
+//! transport over its depth, linear in depth between the centres). Written to
 //! `out dir` as NumPy arrays (little-endian `f32`, C order):
 //!
 //! - `u.npy`, `v.npy`: `[frame][cage][j][i][depth]`, east and north (m/s);
@@ -46,7 +46,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use dgcom::analysis::{LayeredVelocity, VelocityColumn};
+use dgcom::analysis::LayeredVelocity;
 use dgcom::io::{CoordinateProjection, SnapshotFrame, SnapshotReader};
 use dgcom::mesh::PointLocator2D;
 use dgcom::operators::DGOperators2D;
@@ -256,7 +256,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let mut eta = vec![f32::NAN; times.len() * n_columns];
     let mut frame = SnapshotFrame::default();
-    let mut column = VelocityColumn::new(&levels.sigma);
     for f in 0..times.len() {
         reader.read_frame_into(f, &mut frame)?;
         let fields = LayeredVelocity {
@@ -267,13 +266,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         for (c, probe) in probes.iter().enumerate() {
             let Some(probe) = probe else { continue };
-            if !column.read(probe, fields) {
+            let Some(column) = fields.column(probe, &levels.sigma) else {
                 continue;
-            }
+            };
             let at = f * n_columns + c;
             eta[at] = column.surface() as f32;
             for (k, &d) in depths.iter().enumerate() {
-                if let Some([a, b]) = column.at(d) {
+                if let Some([a, b]) = column.velocity_at([fields.u, fields.v], d) {
                     u[at * n_depths + k] = a as f32;
                     v[at * n_depths + k] = b as f32;
                 }
@@ -283,10 +282,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             let n = sf.probes.len();
             for (c, probe) in sf.probes.iter().enumerate() {
                 let Some(probe) = probe else { continue };
-                if !column.read(probe, fields) {
+                let Some(column) = fields.column(probe, &levels.sigma) else {
                     continue;
-                }
-                if let Some([a, b]) = column.at(sf.depth) {
+                };
+                if let Some([a, b]) = column.velocity_at([fields.u, fields.v], sf.depth) {
                     field_u[f * n + c] = a as f32;
                     field_v[f * n + c] = b as f32;
                 }

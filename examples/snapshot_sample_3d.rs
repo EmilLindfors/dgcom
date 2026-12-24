@@ -10,10 +10,10 @@
 //! `observations.txt` holds one observation per line, `unix_time lon lat
 //! value` (whitespace-separated, `#` comments). Each is matched with the
 //! run's `field` (a layered field of the snapshot: `temp`, `salt`, `u`, `v`)
-//! at `depth` metres below the surface: the top layer's value above its
-//! centre, linear between layer centres below (as `norkyst_profiles_3d`),
-//! within the element holding the point (its nodal basis) and linear in time
-//! between frames. Observations up to `max_gap_hours` past the last frame
+//! at `depth` metres below the surface of the water column there
+//! (`dgcom::solver::WaterColumn`: the top layer's value above its centre,
+//! linear between layer centres below; dry nodes and nodes shallower than
+//! `depth` do not count) and linear in time between frames. Observations up to `max_gap_hours` past the last frame
 //! take the last frame; earlier ones before the first, points outside the
 //! mesh and columns shallower than `depth` are left out.
 //!
@@ -71,10 +71,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         .projection()
         .ok_or("the snapshot has no local projection")?;
     let ops = DGOperators2D::new(header.order);
-    let (nn, nl) = (ops.n_nodes, header.n_levels());
-    // Layer centres' depths below the surface per unit column depth, from the
-    // surface down
-    let unit_depths: Vec<f64> = levels.sigma.sigma_rho().iter().rev().map(|s| -s).collect();
     let locator = PointLocator2D::new(&header.mesh);
 
     // The observations inside the mesh, in time order
@@ -114,39 +110,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         clock.unix(*times.first().ok_or("no frames")?),
         clock.unix(*times.last().ok_or("no frames")?),
     );
-    // The field at `depth` at one frame and observation
-    let sample = |frame: &SnapshotFrame, obs: &Observation, element: &mut [f64]| -> Option<f64> {
-        let k = obs.probe.element().as_usize();
-        let nodes = k * nn..(k + 1) * nn;
-        for (e, j) in element.iter_mut().zip(nodes.clone()) {
-            *e = f64::from(frame.eta[j]) - header.bathymetry[j];
-        }
-        let column_depth = obs.probe.evaluate(element);
-        if column_depth < depth.max(0.0) {
+    // The field at `depth` at one frame and observation: a component of the
+    // velocity is the layers' transport over their depth, a tracer the water's
+    // at that depth (`WaterColumn`)
+    let velocity = matches!(field_name, "u" | "v");
+    let sample = |frame: &SnapshotFrame, obs: &Observation| -> Option<f64> {
+        let column = obs
+            .probe
+            .column(&frame.eta, &header.bathymetry, &levels.sigma);
+        if column.depth() < depth.max(0.0) {
             return None;
         }
-        let layer = |l: usize, element: &mut [f64]| {
-            for (e, j) in element.iter_mut().zip(nodes.clone()) {
-                *e = f64::from(frame.layers[field][j * nl + l]);
-            }
-            obs.probe.evaluate(element)
-        };
-        // From the surface down: layer index nl − 1 − i at unit_depths[i]
-        let at = |i: usize| unit_depths[i] * column_depth;
-        if depth <= at(0) {
-            return Some(layer(nl - 1, element));
+        let values = &frame.layers[field];
+        if velocity {
+            column.velocity_at([values], depth).map(|[u]| u)
+        } else {
+            column.tracer_at(values, depth)
         }
-        let i = (1..nl).find(|&i| at(i) >= depth).unwrap_or(nl - 1);
-        let w = ((depth - at(i - 1)) / (at(i) - at(i - 1))).clamp(0.0, 1.0);
-        let (above, below) = (layer(nl - i, element), layer(nl - 1 - i, element));
-        Some((1.0 - w) * above + w * below)
     };
 
     let mut rows: Vec<(&Observation, f64)> = Vec::new();
     let (mut before, mut after) = (0usize, 0usize);
     let mut frames = [SnapshotFrame::default(), SnapshotFrame::default()];
     let mut loaded: [Option<usize>; 2] = [None, None];
-    let mut element = vec![0.0; nn];
     for obs in &observations {
         if obs.unix < first {
             before += 1;
@@ -175,10 +161,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         } else {
             0.0
         };
-        let (Some(a), Some(b)) = (
-            sample(&frames[0], obs, &mut element),
-            sample(&frames[1], obs, &mut element),
-        ) else {
+        let (Some(a), Some(b)) = (sample(&frames[0], obs), sample(&frames[1], obs)) else {
             continue;
         };
         rows.push((obs, (1.0 - w) * a + w * b));

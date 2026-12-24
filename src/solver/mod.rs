@@ -30,11 +30,13 @@ pub mod probe;
 pub mod rhs;
 pub mod simd;
 pub mod state;
+pub mod water_column;
 
 // Re-export core solution types
 pub use core::{Blocks, DGSolution1D, DGSolution2D, SystemSolution, SystemSolution2D};
 
 pub use probe::{Probe2D, SWEPointSample};
+pub use water_column::{WaterColumn, transport_mean};
 
 // Re-export state types
 pub use state::{SWESolution, SWESolution2D, SWEState, SWEState2D};
