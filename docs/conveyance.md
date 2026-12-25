@@ -1,0 +1,352 @@
+# A bed that keeps the tide
+
+What a coarse mesh should keep of a bed it cannot hold: the mathematics behind
+`[bathymetry] keeps = "conveyance"` (`src/mesh/data/conveyance.rs`,
+`src/mesh/data/tide_change.rs`), what it does to the tide over real skerries,
+and where it stops. The log of the work, with the dead ends, is in
+`notes/geometry-mesh.md` ("The bed's conveyance"). Written 2026-12-25.
+
+## The problem in one paragraph
+
+An element of 500–750 m on a skerry coast covers shoals and channels far finer
+than its nodes. dgcom gives the nodes the data's *volume*, the mean depth
+(`Bathymetry2D::project`), and a 3D run's bed is then smoothed for its
+σ-levels, again at constant volume (`smooth_element_slopes`, on by default for
+every 3D run on a raster). The tide does not follow the volume. Over rough
+ground the mean depth carries more than the ground does, and every step of the
+smoothing adds to it: on three 18 × 15 km boxes of the Frøya skerries the 3D
+bed carries 1.3–1.8 times what the raster does at 500 m and 1.4–1.9 times at
+750 m, and a tide run over it has 1.5–2.7 times the resolved transport.
+
+Two results answer it, both exact, both from outside oceanography. One says
+what a rough patch carries, the other what *any* change of a bed does to the
+tide over it.
+
+## What a rough patch carries
+
+**A tide over unresolved relief is a current through a sheet.** Over a patch
+short beside the tide's wavelength (hundreds of kilometres) the surface stores
+next to nothing, so the transport `U = h u` has no divergence, and the linear
+balance `∂U/∂t = −g h ∇η` leaves
+
+```text
+∇·(h ∇η) = 0:
+```
+
+electricity in a sheet whose conductivity is the depth `h(x, y)`. What a coarse
+bed has to keep is the sheet's *effective* conductivity `H`, the constant depth
+that lets the same transport through under the same slope of the surface. That
+is what "conveyance" means here. (River hydraulics uses the word for `K` in
+`Q = K √S`, which is friction's.)
+
+**The mean depth is its upper bound.** `H` lies between the harmonic mean of
+`h` (ridges across the flow) and the arithmetic mean (channels along it). A bed
+that keeps the volume sits at the top of that range everywhere, so it carries
+too much wherever it is rough, never too little.
+
+**In two dimensions there is an exact answer.** Turn a transport without
+divergence by 90° and it is the gradient of a potential, which obeys the same
+equation over the bed `1/h`. So a bed `c²/h` conveys as `c²/H` (Keller 1964;
+Dykhne 1971), and a bed whose `ln h` is scattered evenly about `ln c`, alike in
+every direction, conveys exactly as `c`: its *geometric* mean, however rough it
+is. The coast is such a sheet: the tide's flow is two-dimensional, and that is
+what makes the theorem hold. In a three-dimensional medium there is none.
+
+**With land and lopsided depths: Bruggeman's mean.** `conveyance_depth` is the
+root `H` of
+
+```text
+⟨(h − H)/(h + H)⟩ = 0,   that is   ⟨tanh(½ ln(h/H))⟩ = 0
+```
+
+over the area (Bruggeman 1935, in two dimensions). It has the exact properties
+above, needs no parameter, and takes land as it is: a share φ of islands leaves
+`1 − 2φ` of the depth, and where land has half the area or more the water does
+not connect and `H = 0` (½ is the percolation threshold of a sheet that is its
+own dual).
+
+## What a change of the bed does to a tide
+
+Let `U = −h ∇φ` be the tide over the bed `h`, and `U' = −h' ∇φ'` the same tide
+over another bed `h'`: the same water to move (`∇·U = ∇·U'`), the same open
+sea (`φ = φ'` there), nothing through the coast. Then
+
+```text
+∫ |U' − U|²/h' + h' |∇φ' − ∇φ|²  =  ∫ h |∇φ|² (h'/h + h/h' − 2).
+```
+
+On the left is the error of the changed bed: its transports' and its surface
+slopes', which are its currents'. On the right is nothing but the *old* flow and
+the ratio of the two depths. So one solution over the bed as it is gives the
+error of every other bed, exactly, however large the change, and says which node
+causes how much of it.
+
+The proof is one line. `U + h' ∇φ`, which is `(h' − h) ∇φ`, is also
+`(U − U') + h' ∇(φ − φ')`, and the two parts are orthogonal in the norm
+`∫ |·|²/h'`, because `U − U'` has no divergence and `φ − φ'` is zero at the open
+sea. This is the hypercircle of Prager & Synge (1947), from the theory of
+elasticity. It holds on the mesh as it does on paper: the unit test solves both
+flows on a distorted mesh for depths changed up to threefold, and the two sides
+agree to 1 part in 10⁶ (`the_error_of_a_changed_bed_is_known_from_the_flow_before`).
+
+**The least change.** A slope bound says that an element's depths lie within a
+ratio `R` of each other, or no deeper than a free depth `F`. Of all beds within
+it, which one changes the tide least? The identity turns that into a problem in
+the depths alone,
+
+```text
+min Σ_i c_i (h'_i/h_i + h_i/h'_i − 2)   with   max h' ≤ max(F, R min h') in every element,
+```
+
+`c_i` being node i's share of the tide's power `h |∇φ|²`. In `ln h'` the cost is
+a hyperbolic cosine and the ratio a difference: a *convex* problem (geometric
+programming) with one best bed. The choice of `F` is not convex; it is settled
+in a few rounds, none of which ends on a worse bed (the convex–concave
+procedure). The tide is three flows, each counted by the shares of its own
+power: down a slope of the open sea along x, along y, and the filling of the
+basin.
+
+What it does with a trench or a shoal follows from `c_i`. Where the tide runs
+hard the depths stay and the nodes around them give way; where there is no flow
+to speak of, the bound may do what it likes.
+
+## What dgcom does with it
+
+| | `keeps = "volume"` (default) | `keeps = "conveyance"` |
+|---|---|---|
+| The raster on the elements | `Bathymetry2D::project`, the L2 projection | the same, then `restore_conveyance` |
+| `slopes_3d`, `smooth_rx0` | pairs exchange volume until they are within the bound (Sikirić et al. 2009, "PlusMinus") | the bed within the bound on which a tide changes least |
+
+`restore_conveyance` corrects the projected bed `p` node by node over the
+node's cell, the area its quadrature weight stands for:
+
+```text
+H_i = M[h]^(1−ρ) (p_i min(1, M[h]/M[p]))^ρ,   ρ = 1 − var(ln h − ln p)/var(ln h)
+```
+
+with `M` Bruggeman's mean and ρ the share of the log-depth's variance that the
+element's polynomials hold. Relief the element resolves is left to it, so a
+fjord's cross-section is not counted as roughness a second time; relief it does
+not hold enters through `M`. The correction is exact for a bed in Q_N and keeps
+the projection's order N + 1 (`restoring_the_conveyance_keeps_the_projections_order`),
+its continuity and the data's range.
+
+The least change (`least_change`) works an element at a time, in plain
+arithmetic in a fixed order, so a restart finds its bed again to the bit on any
+machine. It stops when the bed is within the bound and its cost within 1 % of a
+lower bound that its own multipliers give. On the nested Frøya box (10 800
+elements) an interior-point solver written separately finds a cost of 0.4755
+where the crate's bed has 0.4756, and the two beds agree to 1 % at 99.7 % of the
+nodes. It makes the start of a run on that box 10 s longer on one thread, 3 s of
+which every run with a slope bound pays for the report below. Both grow with the
+mesh as a run does, so they stay a small share of it.
+
+Whatever the switch, a run's log says what the slope bound did to its bed and to
+a tide over it. Today's bed of that box: "their volume ×1.00, geometric mean
+depth ×1.45, a tide's flow 47 % off (rms, energy-weighted)".
+
+## Measurements
+
+### The theorem in the solver
+
+`tests/conveyance_test.rs` lets a pulse of slope run through a periodic sea over
+an egg carton of depths, `ln h = ln 20 + 1.5 sin sin`: mean depth 26.25 m,
+geometric mean 20 m.
+
+| Bed | mean depth | carries as |
+|---|---|---|
+| resolved | 26.25 m | 20.00 m |
+| smoothed for σ-levels, volume kept | 26.25 m | 24.47 m |
+| smoothed for σ-levels, conveyance kept | 21.64 m | 19.94 m |
+| elements three shoals wide, volume kept | 26.25 m | 26.25 m |
+| elements three shoals wide, conveyance kept | 20.00 m | 20.00 m |
+
+### The real coast: half a day nested in NorKyst
+
+The Frøya box of `cases/froya/nested.toml` (59 × 45 km, 500 m elements, 2D,
+nested in NorKyst-800 from 15 June 2025), 15 h on each bed against the same run
+on 250 m elements: hours 3 to 15, more than 4.5 km from the open boundary. "Off"
+is the rms error on 1.5 km blocks. The skerries are the three boxes of the next
+sections.
+
+| Bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
+|---|---|---|---|---|---|---|---|
+| projected, volume | 12 % | 24 % | ×0.97 | 23 % | 28 % | ×0.98 | ×0.88 |
+| projected, conveyance | 13 % | 23 % | ×0.98 | 23 % | 26 % | ×0.97 | ×0.89 |
+| the pixel at each node (`sampling = "point"`) | 13 % | 24 % | ×0.94 | 23 % | 27 % | ×0.93 | ×0.87 |
+| 3D bed, volume (today's) | 30 % | 54 % | ×1.00 | 55 % | 64 % | **×1.48** | ×0.95 |
+| 3D bed, conveyance | **24 %** | **50 %** | ×1.07 | **44 %** | **58 %** | **×1.18** | ×1.02 |
+
+- **On the 3D bed the transports' error falls by a fifth** and the currents' by
+  7–10 %. The stream over the skerry field, which today's bed makes half as
+  strong again, is 18 % too strong.
+- **On the bed as projected the switch changes next to nothing** at 500 m here.
+- **The slope bound is still the largest error.** The best bed within it is twice
+  as far off as a bed without it. The identity says as much before any run: the
+  least change within the bound takes this box's tide at rest 40 % off, the
+  volume's exchanges 47 %.
+
+At rest, against the raster itself (`∇·(h ∇η) = 0` on its 50 m pixels, over the
+whole box, west–east and south–north; "×" is the transport along the raster's):
+
+| Bed | whole box | stream | strait | north west | Froan | Mausund |
+|---|---|---|---|---|---|---|
+| projected, volume | ×1.01, 10 % | ×1.02, 8 % | ×0.99, 5 % | ×1.01, 6 % | ×1.10, 22 % | ×1.01, 5 % |
+| projected, conveyance | ×1.01, 9 % | ×1.00, 8 % | ×0.97, 6 % | ×1.00, 4 % | ×1.08, 19 % | ×0.99, 4 % |
+| 3D bed, volume | ×1.04, 20 % | ×1.08, 27 % | ×0.99, 22 % | ×1.08, 28 % | ×1.21, 41 % | ×1.06, 39 % |
+| 3D bed, conveyance | ×1.01, 14 % | ×0.94, 18 % | ×0.89, 21 % | ×0.92, 18 % | ×1.01, 25 % | ×0.88, 31 % |
+| (3D bed, exchanges of ln h) | ×0.99, 15 % | ×0.87, 22 % | ×0.66, 36 % | ×0.85, 25 % | ×0.97, 31 % | ×0.76, 36 % |
+
+The last row is what the least change replaced: the volume's exchanges done in
+`ln h`, which keep the geometric mean depth. That is right for relief alike in
+every direction, and it starves a strait, whose conveyance is not its geometric
+mean.
+
+### Boxes of skerries, at rest
+
+The crate's own beds of three 18 × 15 km boxes of skerries there (the north
+west, Froan, Mausund; Kartverket's topobathy, 50 m), made periodic, against the
+raster they were made from. Three boxes, two directions.
+
+| Bed | 500 m: carries | off | volume | 750 m: carries | off | volume |
+|---|---|---|---|---|---|---|
+| projected, volume | ×1.09 (1.07–1.14) | 8 % | ×1.00 | ×1.16 (1.11–1.24) | 14 % | ×1.00 |
+| projected, conveyance | ×1.01 (1.00–1.02) | 3 % | ×0.98 | ×1.00 (0.97–1.03) | 5 % | ×0.96 |
+| the pixel at each node | ×1.04 (1.00–1.06) | 5 % | ×1.00 | ×1.05 (1.03–1.07) | 9 % | ×1.00 |
+| 3D bed, volume (today's) | ×1.47 (1.34–1.78) | 44 % | ×1.00 | ×1.66 (1.44–1.94) | 59 % | ×1.00 |
+| 3D bed, conveyance | ×0.96 (0.87–1.05) | 28 % | ×0.71 | ×0.97 (0.87–1.08) | 33 % | ×0.65 |
+
+The 3D bed is `[bathymetry.slopes_3d]` at its defaults (r_x0 ≤ 0.15 below 19 m)
+with thin columns of 1 m. Exchanges of `ln h` do as well as the least change in
+these boxes (×0.98 and ×0.97, 27 and 34 % off); it is the strait and the
+trenches of the whole coast that tell the two apart.
+
+Single pixels do nearly as well as the rule on the projected bed, and keep the
+volume with it: they have the data's own distribution of depths, so every mean
+of it is right but for their noise. It is averaging the depth that loses the
+conveyance, not the mesh's size.
+
+### A tide over the boxes
+
+An M2 slope drives the same boxes, periodic west–east between walls, 15.5 h;
+the last 12.42 h are scored against the 2D model on 188 m elements. Means over
+the three boxes; "transport" is the whole channel's.
+
+| Elements, model | Bed | transport | transports on 1.5 km off | currents on 1.5 km off | speed |
+|---|---|---|---|---|---|
+| 500 m, 2D | projected, volume | ×1.01, 1.02, 0.96 | 19 % | 23 % | ×0.97 |
+| | projected, conveyance | ×0.90, 0.94, 0.91 | 18 % | 19 % | ×0.94 |
+| | the pixel at each node | ×0.85, 0.94, 0.90 | 19 % | 19 % | ×0.89 |
+| | 3D bed, volume | ×1.60, 1.51, 1.58 | 77 % | 70 % | ×1.18 |
+| | 3D bed, conveyance | ×0.95, 1.01, 1.11 | 41 % | 53 % | ×1.04 |
+| 750 m, 2D | projected, volume | ×1.14, 1.07, 0.99 | 27 % | 35 % | ×1.04 |
+| | projected, conveyance | ×0.93, 0.96, 0.93 | 25 % | 31 % | ×1.00 |
+| | the pixel at each node | ×0.86, 0.87, 0.81 | 28 % | 29 % | ×0.87 |
+| | 3D bed, volume | ×2.68, 1.83, 1.71 | 121 % | 103 % | ×1.34 |
+| | 3D bed, conveyance | ×0.96, 1.07, 1.12 | 49 % | 64 % | ×1.07 |
+| 750 m, 3D (today's default) | 3D bed, volume | ×1.88, 1.66, 1.19 | 100 % | 89 % | ×0.99 |
+| | 3D bed, conveyance | ×0.63, 0.94, 0.92 | 52 % | 61 % | ×0.81 |
+| 750 m, 3D, `shallow_lines` | 3D bed, volume | ×2.63, 1.87, 1.62 | 121 % | 103 % | ×1.32 |
+| | 3D bed, conveyance | ×0.95, 1.10, 1.08 | 48 % | 67 % | ×1.07 |
+| | projected, volume | ×1.08, 1.04, 0.91 | 30 % | 40 % | ×0.98 |
+| | projected, conveyance | ×0.90, 0.95, 0.85 | 30 % | 37 % | ×0.97 |
+
+- **On the 3D bed the transports' error halves**, and the currents' falls by a
+  quarter to two fifths. These boxes are the coast's hardest ground, and their
+  tide has no other way than through them, so the gain is larger than on the
+  whole coast above.
+- **On the bed as projected the gain is small.** The currents' error falls from
+  23 to 19 % at 500 m and from 35 to 31 % at 750 m; the transports' hardly
+  moves. The reference is no finer judge than that: against 125 m elements at
+  Froan it is itself 12 % off, and there the two beds' transports come out alike
+  (20 and 19 % at 500 m, 26 and 28 % at 750 m). The 3D beds' do not (68 and
+  46 %, 89 and 53 %).
+- **Today's 3D runs hide half of it.** The 3D model without `shallow_lines`
+  loses transport over shoals (`notes/geometry-mesh.md`, "Tidal transport across
+  a shoal"), and the bed's excess covers part of that loss, so the mean speed
+  comes out right for two wrong reasons. With the conveyance kept and that loss
+  still there, currents are up to 35 % too weak. Turn the two on together.
+
+### A parent's bed
+
+NorKyst-800's bed on the same three boxes, at rest, carries ×2.35, 1.86 and
+1.27 of what the raster at mean sea level does west–east and ×2.65, 1.71 and
+1.97 south–north. A twentieth of its water there is shallower than 19–30 m,
+where a twentieth of the raster's is shallower than 3 m; the medians are 48–53
+against 26–38 m. The chart's raster leans shallow (P1.6), so part of this is the
+raster's, but in the skerries NorKyst's transport is not a target: a run that
+carries less than it there may be the better one (P3.1's "0.56–0.61 of NorKyst
+where NorKyst is under 50 m deep").
+
+## What it does not hold
+
+- **The slope bound's own error.** It closes the channels between the skerries,
+  and no choice within it opens them.
+- **The volume.** With the conveyance kept, the 3D bed holds 4 % less water over
+  the nested box and 17 % less in its skerries (29–35 % less in the periodic
+  boxes, 2–4 % less as projected). The time to flush them, and a tracer's
+  dilution, are short by as much.
+- **Friction, inertia and rotation.** Both results are for the linear balance at
+  rest. The measured runs have all three, at 0.1–0.2 m/s on average. In a strait
+  at 1 m/s friction and inertia are the larger terms, and neither result has
+  anything to say about them. Rotation adds a Hall-like part that a depth cannot
+  hold: between walls and in open water the same rough bed answers as a depth
+  below and one above `H`, whose geometric mean is `H`.
+- **Direction.** A channel or a ridge that a cell cuts lengthwise conveys more
+  along than across; one depth cannot say so. This concerns `restore_conveyance`
+  only: the least change knows which way the tide runs.
+- **Not run:** a 3D day on the real coast with its stratification, nor anything
+  against measured currents.
+
+## What is new here and what is not
+
+Known: the theorems (composite conductors; the geometric mean is textbook in
+groundwater, Matheron 1967, Renard & de Marsily 1997); homogenised equations for
+long waves over rough beds (Goldsmith & Esler 2021 and the work they cite);
+subgrid depths for flooding, storage and friction (Kennedy et al. 2019), and
+porous barriers (Adcroft 2013); a coarse cell's resistance to steady flow through
+reefs computed numerically cell by cell (Bode, Mason & Middleton 1997), the
+nearest precedent of the first result. The hypercircle is an error estimate for
+finite elements (Ladevèze & Leguillon 1983) and, between two conductivities, a
+misfit in impedance tomography (Kohn & Vogelius 1987). Slope bounds have been met
+by optimisation before: Sikirić et al. (2009) move the bed least, `Σ |δh|`, by
+linear programming. ROMS tools smooth the logarithm of the depth, for the slope
+factor's sake. Adjoint models have estimated a bed from observations of the sea
+(Losch & Wunsch 2003; Zaron 2016).
+
+Not found, in searches of arXiv, Crossref and the web on 2026-12-24 and 25: the
+duality, the geometric mean or Bruggeman's mean as the rule by which a coastal
+model's bed is put on its mesh; the hypercircle, or the functional it gives,
+applied to a sea's bed; a slope bound met by the bed that changes a tide least,
+or posed as a convex problem in `ln h`. A null search is not proof.
+
+## References
+
+- Adcroft (2013), Ocean Modelling 67, 13–27.
+- Bode, Mason & Middleton (1997), Prog. Oceanogr. 40, 285–324,
+  doi:10.1016/S0079-6611(98)00006-8.
+- Boyd, Kim, Vandenberghe & Hassibi (2007), Optim. Eng. 8, 67–127,
+  doi:10.1007/s11081-007-9001-7 (geometric programming).
+- Boyd, Parikh, Chu, Peleato & Eckstein (2011), Found. Trends Mach. Learn. 3,
+  1–122, doi:10.1561/2200000016 (the alternating direction method).
+- Bruggeman (1935), Annalen der Physik 416, 636–664.
+- Dykhne (1971), Sov. Phys. JETP 32, 63–65.
+- Goldsmith & Esler (2021), J. Fluid Mech. 923, A24, doi:10.1017/jfm.2021.573.
+- Keller (1964), J. Math. Phys. 5, 548–549, doi:10.1063/1.1704146.
+- Kennedy, Wirasaet, Begmohammadi et al. (2019), Ocean Modelling 144, 101491.
+- Kohn & Vogelius (1987), Commun. Pure Appl. Math. 40, 745–777,
+  doi:10.1002/cpa.3160400605.
+- Ladevèze & Leguillon (1983), SIAM J. Numer. Anal. 20, 485–509,
+  doi:10.1137/0720033.
+- Losch & Wunsch (2003), J. Atmos. Oceanic Technol. 20, 1685–1696.
+- Matheron (1967), *Éléments pour une théorie des milieux poreux*, Masson.
+- Mendelson (1975), J. Appl. Phys. 46, 4740–4741, doi:10.1063/1.321549 (the
+  duality for any two-dimensional medium).
+- Prager & Synge (1947), Quart. Appl. Math. 5, 241–269, doi:10.1090/qam/25902.
+- Renard & de Marsily (1997), Adv. Water Resour. 20, 253–278,
+  doi:10.1016/S0309-1708(96)00050-4.
+- Sikirić, Janeković & Kuzmić (2009), Ocean Modelling 29, 128–136,
+  doi:10.1016/j.ocemod.2009.03.009.
+- Yuille & Rangarajan (2003), Neural Comput. 15, 915–936,
+  doi:10.1162/08997660360581958 (the convex–concave procedure).
+- Zaron (2016), Ocean Modelling 102, 55–63, doi:10.1016/j.ocemod.2016.04.008.

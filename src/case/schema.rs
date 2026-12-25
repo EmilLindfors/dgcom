@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::CaseError;
 use crate::io::LocalProjection;
-use crate::mesh::BoundaryTag;
+use crate::mesh::{BedKeeps, BoundaryTag};
 use crate::solver::{LINEAR_CFL_SAFETY, linear_cfl_swe_2d};
 use crate::source::{CoriolisSource2D, coriolis_parameter};
 use crate::tides::{canonical_name, constituent_period};
@@ -461,9 +461,20 @@ pub struct BathymetrySection {
     /// mesh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster: Option<Raster>,
+    /// What the bed keeps where the elements cannot hold the raster
+    /// (`sampling = "projected"`) and where `smooth_rx0` and `slopes_3d`
+    /// bound its slopes: `"volume"` (default), the water's, or
+    /// `"conveyance"`, what it carries under a given slope of the surface: as
+    /// projected its data's (`Bathymetry2D::restore_conveyance`), and within a
+    /// slope bound the bed on which a tide changes least
+    /// (`docs/conveyance.md`). A bed that keeps the volume carries too much
+    /// over skerries: at 500–750 m, 7–24 % as projected and 34–94 % after
+    /// `slopes_3d`.
+    #[serde(default, skip_serializing_if = "is_volume")]
+    pub keeps: BedKeeps,
     /// Smooth the bed to a slope factor r_x0 = |ΔH|/(H₁ + H₂) of at most
     /// this between neighbouring nodes at least `rx0_min_depth_m` deep,
-    /// keeping the volume (default: no smoothing).
+    /// keeping what `keeps` says (default: no smoothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smooth_rx0: Option<f64>,
     /// The shallowest depth `smooth_rx0` acts at (m, default 3).
@@ -482,14 +493,18 @@ pub struct BathymetrySection {
     /// it lowers stay wet through the tide.
     #[serde(default = "default_wall_low_water")]
     pub wall_low_water_m: f64,
-    /// The bed for a 3D model ([`Slopes3D`]). Smooths the bed, keeping its
-    /// volume, until no element's depth range lets a σ-level cross the
+    /// The bed for a 3D model ([`Slopes3D`]). Smooths the bed, keeping what
+    /// `keeps` says, until no element's depth range lets a σ-level cross the
     /// pycnocline between two of its nodes, then raises cliff shores to land
     /// and fills tidal ponds. A 3D run on a raster bed takes it by default
     /// ([`BedFor3D`]); a 2D run on this bed shows what the 3D bed does to
     /// the tide.
     #[serde(default, skip_serializing_if = "BedFor3D::is_default")]
     pub slopes_3d: BedFor3D,
+}
+
+fn is_volume(keeps: &BedKeeps) -> bool {
+    *keeps == BedKeeps::Volume
 }
 
 impl BathymetrySection {
@@ -801,7 +816,8 @@ pub enum RasterKind {
 #[serde(rename_all = "snake_case")]
 pub enum Sampling {
     /// The L2 projection onto each element's polynomials, at the raster's
-    /// resolution: an element's mean bed is the raster's.
+    /// resolution: an element's mean bed is the raster's
+    /// (`[bathymetry] keeps` puts its conveyance in place of its volume).
     #[default]
     Projected,
     /// The raster's value at each node.

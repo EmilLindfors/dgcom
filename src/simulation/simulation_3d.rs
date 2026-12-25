@@ -688,7 +688,7 @@ mod tests {
     };
     use crate::equations::ShallowWater2D;
     use crate::mesh::data::BoundaryTag;
-    use crate::mesh::data::{Bathymetry2D, ElementSlopeBound};
+    use crate::mesh::data::{Bathymetry2D, BedKeeps, ElementSlopeBound};
     use crate::mesh::{Footprint, Mesh2D, Mesh2DBuilder};
     use crate::operators::{DGOperators2D, GeometricFactors2D};
     use crate::physics::air_sea::{FRESH_WATER_DENSITY, SEAWATER_HEAT_CAPACITY};
@@ -4616,7 +4616,8 @@ mod tests {
         let mut bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, bed);
         if let Some(bound) = bound {
             let thin = Physics::DEFAULT_MIN_COLUMN_DEPTH;
-            let report = bathymetry.smooth_element_slopes(&mesh, &ops, &geom, bound, thin);
+            let report =
+                bathymetry.smooth_element_slopes(&mesh, &ops, &geom, bound, thin, BedKeeps::Volume);
             println!("channel bed smoothed: {report:?}");
         }
         let bathymetry = Arc::new(bathymetry);
@@ -6560,7 +6561,14 @@ mod tests {
         let smooth = env_or("DGRS_SMOOTH", options.smoothed_for.unwrap_or(0.0));
         if smooth > 0.0 {
             let bound = ElementSlopeBound::for_pycnocline(smooth);
-            let report = bathymetry.smooth_element_slopes(&mesh, &ops, &geom, bound, options.thin);
+            let report = bathymetry.smooth_element_slopes(
+                &mesh,
+                &ops,
+                &geom,
+                bound,
+                options.thin,
+                BedKeeps::Volume,
+            );
             println!("patch bed smoothed: {report:?}");
         }
         let bathymetry = Arc::new(bathymetry);

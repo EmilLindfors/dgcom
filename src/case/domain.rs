@@ -35,7 +35,9 @@ use crate::io::{
     GeoTiffBathymetry, LocalProjection, OceanModelReader, SoundingCorrection, read_farm_site_file,
     read_soundings_file, read_tide_gauge_file,
 };
-use crate::mesh::{Bathymetry2D, BoundaryTag, Footprint, Mesh2D, PointLocator2D, read_gmsh_mesh};
+use crate::mesh::{
+    Bathymetry2D, BedKeeps, BoundaryTag, Footprint, Mesh2D, PointLocator2D, read_gmsh_mesh,
+};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
@@ -1006,20 +1008,22 @@ impl CaseFile {
     /// `[bathymetry.slopes_3d]`: smooth the element slopes, then raise the
     /// cliff shores and fill the tidal ponds, raising the wet nodes either
     /// leaves isolated after each (`froya_real_data slopes3d=on`'s order).
+    #[allow(clippy::too_many_arguments)]
     fn bed_for_3d(
         spec: &Slopes3D,
         thin: f64,
+        keeps: BedKeeps,
         grid: &Mesh2D,
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         bed: &mut Bathymetry2D,
         notes: &mut Vec<String>,
     ) {
-        let s = bed.smooth_element_slopes(grid, ops, geom, spec.bound(), thin);
+        let s = bed.smooth_element_slopes(grid, ops, geom, spec.bound(), thin, keeps);
         notes.push(format!(
             "smoothed for 3D (within an element r_x0 ≤ {} below {} m, columns ≥ {thin} m, \
              {} sweeps): {} elements over the bound (largest excess {:.1} m), {} nodes changed \
-             by up to {:.1} m, volume kept; {} elements left over",
+             by up to {:.1} m, {}; {} elements left over",
             spec.r_max,
             spec.free_depth_m,
             s.sweeps,
@@ -1027,6 +1031,7 @@ impl CaseFile {
             s.excess_before,
             s.changed,
             s.max_change,
+            kept(keeps, [s.volume, s.conveyance], s.tide_error),
             s.elements_after
         ));
         let high = spec.high_water_m;
@@ -1411,7 +1416,24 @@ impl CaseFile {
             match b.raster.as_ref().expect("validated").sampling {
                 Sampling::Projected => {
                     let resolution = raster.resolution(projection);
-                    Bathymetry2D::project(&grid, &ops, &grid_geom, sampler, resolution)
+                    let mut bed =
+                        Bathymetry2D::project(&grid, &ops, &grid_geom, &sampler, &resolution);
+                    if b.keeps == BedKeeps::Conveyance {
+                        let c =
+                            bed.restore_conveyance(&grid, &ops, &grid_geom, &sampler, &resolution);
+                        notes.push(format!(
+                            "the raster's conveyance kept: {} nodes corrected by up to {:.1} m \
+                             (the elements hold {:.0} % of ln depth's variance in their cells), \
+                             {} in cells mostly land; geometric mean depth ×{:.2}, volume ×{:.2}",
+                            c.nodes,
+                            c.max_change,
+                            100.0 * c.held,
+                            c.land,
+                            c.conveyance,
+                            c.volume
+                        ));
+                    }
+                    bed
                 }
                 Sampling::Point => Bathymetry2D::from_function(&grid, &ops, &grid_geom, sampler),
             }
@@ -1433,10 +1455,16 @@ impl CaseFile {
             ));
         }
         if let Some(r_max) = b.smooth_rx0 {
-            let s = bed.smooth_rx0(&grid, &ops, &grid_geom, r_max, b.rx0_min_depth_m);
+            let min_depth = b.rx0_min_depth_m;
+            let s = bed.smooth_rx0(&grid, &ops, &grid_geom, r_max, min_depth, b.keeps);
             notes.push(format!(
-                "slope factor r_x0 {:.2} → {:.2} (nodes ≥ {} m deep): {} nodes changed by up to {:.1} m",
-                s.before, s.after, b.rx0_min_depth_m, s.changed, s.max_change
+                "slope factor r_x0 {:.2} → {:.2} (nodes ≥ {min_depth} m deep): {} nodes changed \
+                 by up to {:.1} m, {}",
+                s.before,
+                s.after,
+                s.changed,
+                s.max_change,
+                kept(b.keeps, [s.volume, s.conveyance], s.tide_error)
             ));
         }
         let slopes_3d = b.slopes_3d_for(case.three_d.is_some());
@@ -1451,7 +1479,9 @@ impl CaseFile {
                 ));
             }
             let thin = spec.thin_depth(case.three_d.as_ref());
-            Self::bed_for_3d(spec, thin, &grid, &ops, &grid_geom, &mut bed, notes);
+            Self::bed_for_3d(
+                spec, thin, b.keeps, &grid, &ops, &grid_geom, &mut bed, notes,
+            );
         }
         if let Some(three_d) = &case.three_d {
             Self::report_3d_slopes(
@@ -1909,6 +1939,20 @@ fn mesh_window(mesh: &Mesh2D, projection: &LocalProjection) -> GeoBoundingBox {
         lon_max + dlon,
         lat_max + dlat,
     )
+}
+
+/// What a bound on the bed's slopes did to the volume and the geometric mean
+/// depth of the nodes it changed, as factors, and to a tide, for the notes.
+fn kept(keeps: BedKeeps, [volume, conveyance]: [f64; 2], tide_error: f64) -> String {
+    let factors = format!("volume ×{volume:.2}, geometric mean depth ×{conveyance:.2}");
+    let off = format!(
+        "a tide's flow {:.0} % off (rms, energy-weighted)",
+        100.0 * tide_error
+    );
+    match keeps {
+        BedKeeps::Volume => format!("their {factors}, {off}"),
+        BedKeeps::Conveyance => format!("their {factors}, {off}, the least within the bound"),
+    }
 }
 
 /// The tags of the mesh's open boundary faces.

@@ -245,6 +245,7 @@ fn apply_override(table: &mut toml::Table, assignment: &str) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::BedKeeps;
 
     const MINIMAL: &str = r#"
         [run]
@@ -733,6 +734,22 @@ file = \"parent.nc\"
                 .validate()
                 .unwrap_err();
         assert!(err.to_string().contains("wall_low_water_m"), "{err}");
+    }
+
+    /// `[bathymetry] keeps`: the volume unless the case says otherwise, and
+    /// written back only then
+    #[test]
+    fn a_bed_keeps_its_volume_unless_the_case_asks_for_its_conveyance() {
+        let with = |line: &str| MINIMAL.replace("depth_m = 10.0", &format!("depth_m = 10.0{line}"));
+        let bed = |line: &str| parse(&with(line)).unwrap().bathymetry;
+        assert_eq!(bed("").keeps, BedKeeps::Volume);
+        assert_eq!(bed("\nkeeps = \"volume\"").keeps, BedKeeps::Volume);
+        let conveyance = bed("\nkeeps = \"conveyance\"");
+        assert_eq!(conveyance.keeps, BedKeeps::Conveyance);
+        assert!(!toml::to_string(&bed("")).unwrap().contains("keeps"));
+        let written = toml::to_string(&conveyance).unwrap();
+        assert!(written.contains("keeps = \"conveyance\""), "{written}");
+        assert!(parse(&with("\nkeeps = \"transport\"")).is_err());
     }
 
     /// `slopes_3d` left out, `false`, `true` or a table, and what a run

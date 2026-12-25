@@ -511,7 +511,7 @@ use dgcom::io::{
     write_tide_gauge_file, write_vtk_swe,
 };
 use dgcom::mesh::{
-    Bathymetry2D, BoundaryTag, ElementSlopeBound, Mesh2D, PointLocator2D, read_gmsh_mesh,
+    Bathymetry2D, BedKeeps, BoundaryTag, ElementSlopeBound, Mesh2D, PointLocator2D, read_gmsh_mesh,
 };
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{
@@ -1564,7 +1564,8 @@ impl Domain {
             describe(&grid_bed)
         );
         if let Some(r_max) = opts.rx0 {
-            let report = grid_bed.smooth_rx0(&grid, &ops, &grid_geom, r_max, min_depth);
+            let report =
+                grid_bed.smooth_rx0(&grid, &ops, &grid_geom, r_max, min_depth, BedKeeps::Volume);
             println!(
                 "  Smoothed to r_x0 ≤ {r_max} ({} sweeps): {} nodes changed, by up to {:.1} m; now {}",
                 report.sweeps,
@@ -1578,7 +1579,14 @@ impl Domain {
         // shores are the wetting and drying's)
         if let Some(bound) = opts.slopes_3d {
             let thin = opts.thin_depth();
-            let report = grid_bed.smooth_element_slopes(&grid, &ops, &grid_geom, bound, thin);
+            let report = grid_bed.smooth_element_slopes(
+                &grid,
+                &ops,
+                &grid_geom,
+                bound,
+                thin,
+                BedKeeps::Volume,
+            );
             println!(
                 "  Smoothed for 3D (within an element r_x0 ≤ {} below {:.1} m, columns ≥ {thin} m, \
                  {} sweeps): {} elements over the bound (largest excess {:.1} m), {} nodes \

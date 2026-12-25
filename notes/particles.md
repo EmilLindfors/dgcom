@@ -123,6 +123,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **F.2** (2026-12-25, not tried) Fewer particles for the same noise in the connectivity: array-RQMC (L'Ecuyer, Lécot & Tuffin 2008, Operations Research 56, 958–975) sorts the cloud along a Hilbert curve every step and gives the random walk scrambled low-discrepancy increments in place of independent ones (`particles/tracker.rs` draws them from SplitMix64), so the shares' variance falls faster than 1/N. `release_points` has the release even already. Measure the spread of `connectivity.csv` over seeds at equal N first.
 - **F.2** A physical basis for the horizontal K from a site's drifter or dye spreading (connectivity shares move by 9–73 over 0.01–1 m²/s).
 - **F.2** Check connectivity at the pens converges with mesh refinement under Smagorinsky K.
 - **F.2** Log K along the larvae's paths, to explain why `kh=smag` keeps more larvae at home (82.5 %) than a constant 0.01 (73.3 %).

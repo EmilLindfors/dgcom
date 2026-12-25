@@ -437,6 +437,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **F.1** (2026-12-25, not tried) The still shape of nets and moorings as a convex problem: threads that only pull, `|x_i − x_j| ≤ l_ij`, under given weights and drag, minimise a linear energy, a second-order cone program with one answer and the tensions as its multipliers. The drag's dependence on the shape is an outer loop, and the sinker tube, which also pushes and bends, a rigid ring. It would replace the dynamic relaxation of `scripts/blender/net_motion.py` where only the equilibrium is wanted, the frame on its certificate's lines included (`TODO.md` F.1).
 - **F.1** One command for a farm's runs (`dgcom farm --run`, or a case's `[[variant]]` list): the open, control and caged runs are three commands today, each building the same mesh, bed and nesting columns. Branches from one open run (`--resume`) share the spin-up but not the set-up.
 - **F.1** A list of controls in `[farm.report]` (`control` takes one run today), whose spread is the floor of the next line.
 - **F.1** A spread for the wake's floor: two 10 % controls (`farm_control=0.1`, `solidity=0.06`) differ by 10–20 % in wake area and 2× in residual change, so test the cage effect against several controls (different F or start times), not one, in runs longer than ≈ 6 h (within 6 h of a branch the 10 % control responds linearly, 0.13–0.19 of the cages).

@@ -42,7 +42,9 @@ src/
 │                     # isoparametric), MeshTransfer2D between meshes
 ├── mesh/
 │   ├── core/         # Mesh1D, Mesh2D (quads), Mesh2DBuilder, PointLocator2D
-│   ├── data/         # Bathymetry, land mask, boundary tags
+│   ├── data/         # Bathymetry and what it keeps of its data (volume or
+│   │                 # conveyance; the bed on which a tide changes least),
+│   │                 # land mask, boundary tags
 │   ├── io/           # Gmsh MSH 4.1 (ASCII/binary) + 2.2 reader, 2.2 writer
 │   └── traits/       # Mesh traits, Point
 ├── flux/             # Upwind, Lax-Friedrichs, Roe, HLL; 2D SWE fluxes;

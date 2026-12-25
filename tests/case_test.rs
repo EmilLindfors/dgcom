@@ -11,7 +11,8 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use dgcom::case::{Case, CaseError, CaseFile, StationSeries};
+use dgcom::case::{Case, CaseError, CaseFile, Domain, StationSeries};
+use dgcom::mesh::BedKeeps;
 use dgcom::tides::constituent_period;
 
 const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/cases/tidal_channel/case.toml");
@@ -2236,6 +2237,78 @@ fn a_3d_run_on_a_raster_bed_takes_the_3d_bed_by_default() {
     assert!(!has(&flat, "smoothed for 3D"), "{flat:?}");
 }
 
+/// `[bathymetry] keeps = "conveyance"` acts where the elements cannot hold
+/// the raster and where `slopes_3d` bounds its slopes, and says what it cost.
+#[test]
+fn a_case_can_keep_its_beds_conveyance() {
+    // Shoals and holes a third of an element wide, evenly about 20 m in the
+    // logarithm of the depth (6–66 m): 20 m is what they carry as, 24 m
+    // their mean depth. A 200 m deep south gives the slope bound work
+    fn shoals(lon: f64, lat: f64) -> f64 {
+        let [west, south, east, north] = BAY;
+        let waves = |x: f64, n: f64| (std::f64::consts::TAU * n * x).sin();
+        let (x, y) = (
+            (lon - west) / (east - west),
+            (lat - south) / (north - south),
+        );
+        let relief = (1.2 * waves(x, 36.0) * waves(y, 24.0)).exp();
+        -relief * if y < 0.5 { 200.0 } else { 20.0 }
+    }
+    let domain = |bathymetry: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        raster_case(dir.path(), shoals, bathymetry, "");
+        let projected = ["bathymetry.raster.sampling=\"projected\"".to_string()];
+        CaseFile::read(&dir.path().join("case.toml"), &projected)
+            .unwrap()
+            .build_domain()
+            .unwrap()
+    };
+    // The mean depth, and that of ln h, over the elements within the shoals
+    let shoal_water = |d: &Domain| {
+        let n = d.ops.n_nodes;
+        let depths: Vec<f64> = (0..d.mesh.n_elements)
+            .filter(|k| k / 12 >= 6 && k / 12 < 8)
+            .flat_map(|k| d.bathymetry.data[k * n..][..n].iter().map(|b| -b))
+            .collect();
+        depths.iter().sum::<f64>() / depths.len() as f64
+    };
+    let has = |d: &Domain, text: &str| d.notes.iter().any(|n| n.contains(text));
+
+    let volume = domain("");
+    let conveyance = domain("keeps = \"conveyance\"");
+    let (v, c) = (shoal_water(&volume), shoal_water(&conveyance));
+    println!("the shoals' depth: volume kept {v:.2} m, conveyance kept {c:.2} m");
+    assert!((23.0..25.0).contains(&v), "{v}");
+    assert!((19.0..22.0).contains(&c), "{c}");
+    assert!(!has(&volume, "conveyance"), "{:?}", volume.notes);
+    let says = "the raster's conveyance kept";
+    assert!(has(&conveyance, says), "{:?}", conveyance.notes);
+
+    // The slope bound by itself, without the cliffs and the ponds
+    let slopes = "[bathymetry.slopes_3d]\nraise_cliffs = false\nfill_ponds = false";
+    let volume_3d = domain(slopes);
+    let conveyance_3d = domain(&format!("keeps = \"conveyance\"\n{slopes}"));
+    let change = |before: &Domain, after: &Domain, f: fn(f64) -> f64| -> f64 {
+        let total = |d: &Domain| -> f64 {
+            let bed = d.bathymetry.data.iter().zip(&d.geom.mass);
+            bed.map(|(b, m)| m * f(-b)).sum()
+        };
+        total(after) / total(before) - 1.0
+    };
+    let says = "their volume ×1.00, geometric mean depth ×1.";
+    assert!(has(&volume_3d, says), "{:?}", volume_3d.notes);
+    assert!(change(&volume, &volume_3d, |h| h).abs() < 1e-12);
+    assert!(change(&volume, &volume_3d, f64::ln) > 0.05);
+    let says = "the least within the bound";
+    assert!(!has(&volume_3d, says), "{:?}", volume_3d.notes);
+    assert!(has(&conveyance_3d, says), "{:?}", conveyance_3d.notes);
+    println!(
+        "conveyance kept, slopes bounded: volume {:+.3}, ln h {:+.3}",
+        change(&conveyance, &conveyance_3d, |h| h),
+        change(&conveyance, &conveyance_3d, f64::ln)
+    );
+}
+
 /// `[bathymetry.slopes_3d]` is `froya_real_data slopes3d=on`: the library's
 /// element slopes, cliff shores and tidal ponds, in its order, each
 /// followed by the isolated wet nodes raised, on the raster's bed.
@@ -2251,6 +2324,7 @@ fn the_3d_bed_is_the_librarys_in_the_examples_order() {
         geom,
         dgcom::mesh::ElementSlopeBound::for_pycnocline(19.0),
         0.1,
+        BedKeeps::Volume,
     );
     let c = bed.raise_cliff_shores(mesh, ops, geom, 20.0, 0.1, 2.0, 2.0);
     bed.raise_isolated_wet_nodes(mesh, ops, geom, 0.0);
@@ -2294,6 +2368,7 @@ fn the_3d_bed_is_the_librarys_in_the_examples_order() {
         geom,
         dgcom::mesh::ElementSlopeBound::for_pycnocline(19.0),
         0.1,
+        BedKeeps::Volume,
     );
     assert_eq!(smoothed.bathymetry.data, only.data);
 }
