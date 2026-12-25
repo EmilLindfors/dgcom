@@ -1,4 +1,4 @@
-"""Inspect a growing 3D mode from `froya_real_data levels=N debug_3d=...,dump=PREFIX`.
+"""Inspect a growing 3D mode from `diagnose_3d <case> dump=PREFIX` (examples/diagnose_3d.rs).
 
 The example writes PREFIX.geom.bin (node x, y, bed, mass weights; the
 layer centres' sigma and the layers' d_sigma) and PREFIX.{init,prev,end}.bin

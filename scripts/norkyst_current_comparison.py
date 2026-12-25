@@ -8,7 +8,7 @@
 # ]
 # ///
 """
-Compare the M2 tidal current of a froya_real_data run with NorKyst-800's,
+Compare the M2 tidal current of a case's run with NorKyst-800's,
 map-wide: tide against tide, at every NorKyst grid point in the domain.
 
 NorKyst's ū, v̄ are the total depth-mean flow (tides, coastal current,
@@ -20,31 +20,31 @@ binned by NorKyst depth, with the model/NorKyst depth ratio: NorKyst's
 bathymetry is smoothed, so in shallow water its depth (and so its velocity
 for a given transport) differs from the child's.
 
-The run needs hourly VTU output over the window, e.g.
+The run's snapshot file is read, which needs hourly frames over the window, e.g.
 
-    cargo run --release --example froya_real_data -- nx=60 ny=45 hours=72 \\
-        ramp_hours=3 output_minutes=60 output=output/m2
-    uv run scripts/norkyst_current_comparison.py output/m2 [norkyst=data/froya_norkyst.nc] \\
-        [start=24] [end=72] [lat0=63.8] [lon0=8.6] [station=8.665231,63.869331] \
+    dgcom run cases/froya/case.toml --set run.duration_hours=72 --set output.interval_minutes=60
+    uv run scripts/norkyst_current_comparison.py cases/froya/output/froya/froya.dgsnap \\
+        [norkyst=data/froya_norkyst.nc] [start=24] [end=72] [station=8.665231,63.869331] \\
         [points=<file.csv>] [nodes=<file.csv>]
 
 `norkyst=` is a subset from examples/norkyst_nesting_subset.rs starting at
-the run's `start`; `lat0`/`lon0` are the centre of the example's local
-projection; `station` (lon,lat) adds the statistics within 3 km of it. `points=` writes
+the run's `start`; `station` (lon,lat) adds the statistics within 3 km of it. `points=` writes
 every compared NorKyst point (position, both depths, both M2 current
 semi-major axes and η amplitudes, both M4 η amplitudes); `nodes=` the
 model's M2 current and M2/M4 η amplitudes at every wet node, for maps of
 where the overtides are made.
-Hours are counted from the run's start (the frame number).
+Hours are counted from the run's start.
 """
 
-import math
-import re
 import sys
+from pathlib import Path
 
 import netCDF4
 import numpy as np
 from scipy.spatial import cKDTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.dgsnap_check import Snap, local_xy, node_xy  # noqa: E402
 
 PERIODS_H = {"M2": 12.4206012, "K1": 23.93447213, "M4": 6.210300601}
 
@@ -61,31 +61,24 @@ def semi_major(u, v):
     return np.abs(0.5 * (u + 1j * v)) + np.abs(0.5 * (np.conj(u) + 1j * np.conj(v)))
 
 
-def read_vtu(path, names=("points", "u", "v", "eta", "bathymetry", "h")):
-    text = open(path).read()
-    out = {}
-    for m in re.finditer(r"<DataArray([^>]*)>(.*?)</DataArray>", text, re.S):
-        name = re.search(r'Name="([^"]*)"', m.group(1))
-        name = name.group(1) if name else "points"
-        if name in names:
-            out[name] = np.array(m.group(2).split(), float)
-    return out
-
-
-def local_projection(lat0, lon0):
-    """dgcom `LocalProjection` (WGS84 radii of curvature at lat0)."""
-    a, e2 = 6378137.0, 6.69437999014e-3
-    s = math.sin(math.radians(lat0))
-    per_lat = a * (1 - e2) / (1 - e2 * s * s) ** 1.5 * math.pi / 180
-    per_lon = a / math.sqrt(1 - e2 * s * s) * math.cos(math.radians(lat0)) * math.pi / 180
-    return lambda lon, lat: ((lon - lon0) * per_lon, (lat - lat0) * per_lat)
+def frames_at(s, hours):
+    """The snapshot's η, u, v at `hours` of the run's time, `[hour, node]`."""
+    times = np.array([s.time(k) for k in range(s.n_frames)])
+    at = [int(np.argmin(np.abs(times - 3600.0 * h))) for h in hours]
+    if np.any(np.abs(times[at] - 3600.0 * hours) > 1.0):
+        sys.exit(f"no hourly frames from {hours[0]} to {hours[-1]} h: the run's are at {times / 3600.0} h")
+    return tuple(np.array([s.surface(k, which) for k in at], float) for which in ("eta", "u", "v"))
 
 
 def main():
     run = sys.argv[1]
     opts = dict(a.split("=", 1) for a in sys.argv[2:])
     hours = np.arange(int(opts.get("start", 24)), int(opts.get("end", 72)) + 1)
-    to_xy = local_projection(float(opts.get("lat0", 63.8)), float(opts.get("lon0", 8.6)))
+    s = Snap(run)
+    kind, lat0, lon0 = dict(s.meta).get("projection", ",,").split(",")
+    if kind != "local":
+        sys.exit(f"{run}: a run on a mesh without a place")
+    to_xy = lambda lon, lat: local_xy(lat, lon, float(lat0), float(lon0))
     design = np.column_stack([np.ones(len(hours))] + sum(
         [[np.cos(2 * np.pi * hours / p), np.sin(2 * np.pi * hours / p)] for p in PERIODS_H.values()],
         [],
@@ -107,15 +100,11 @@ def main():
     x, y = to_xy(nk["lon"][:], nk["lat"][:])
     x, y, h = np.asarray(x).ravel(), np.asarray(y).ravel(), np.asarray(nk["h"][:]).ravel()
 
-    frames = [read_vtu(f"{run}/froya_{hr:04d}.vtu") for hr in hours]
-    points = frames[0]["points"].reshape(-1, 3)[:, :2]
-    depth = -frames[0]["bathymetry"]
-    wet = np.flatnonzero(np.min([f["h"] for f in frames], axis=0) > 0.1)
-    major = semi_major(
-        m2_amplitude(np.array([f["u"] for f in frames]), pinv),
-        m2_amplitude(np.array([f["v"] for f in frames]), pinv),
-    )
-    model_eta = np.array([f["eta"] for f in frames])
+    model_eta, u, v = frames_at(s, hours)
+    points = node_xy(s).reshape(-1, 2)
+    depth = -s.bed.ravel()
+    wet = np.flatnonzero((model_eta + depth).min(axis=0) > 0.1)
+    major = semi_major(m2_amplitude(u, pinv), m2_amplitude(v, pinv))
     eta = np.abs(m2_amplitude(model_eta, pinv))
     m4 = np.abs(m2_amplitude(model_eta, pinv, 2))
     distance, nearest = cKDTree(points[wet]).query(np.c_[x, y])

@@ -1,39 +1,29 @@
 #!/bin/bash
-# Quick performance stats for dgcom examples
+# Quick performance stats for a case or an example
 #
-# Runs the example with perf stat to get CPU counters like:
+# Runs it with perf stat to get CPU counters like:
 # - Instructions, cycles, IPC
 # - Cache hits/misses
 # - Branch predictions
 #
-# Usage:
-#   ./scripts/perf-stat.sh froya_real_data
-#   ./scripts/perf-stat.sh froya_real_data netcdf
+# Usage (a case file, or an example's name, then its own options; see profile_target.sh):
+#   ./scripts/perf-stat.sh cases/tidal_channel/three_d.toml --set run.duration_hours=1.0
+#   ./scripts/perf-stat.sh advection_1d
+#   CARGO_FLAGS="--no-default-features --features parallel,simd" ./scripts/perf-stat.sh <case.toml>
 
 set -euo pipefail
 
-EXAMPLE="${1:-froya_real_data}"
-FEATURES="${2:-}"
+source "$(dirname "${BASH_SOURCE[0]}")/profile_target.sh"
 
 echo "========================================"
 echo "  Performance Statistics"
 echo "========================================"
-echo "  Example:  $EXAMPLE"
-echo "  Features: ${FEATURES:-none}"
+echo "  Running:  $NAME ${RUN_ARGS[*]:-}"
 echo "========================================"
 echo
 
-# Build feature flags
-FEATURE_FLAGS=""
-if [ -n "$FEATURES" ]; then
-    FEATURE_FLAGS="--features $FEATURES"
-fi
-
 # Build the example first (don't include compile time in stats)
-echo "Building..."
-cargo build --profile profiling --example "$EXAMPLE" $FEATURE_FLAGS
-
-BINARY="target/profiling/examples/$EXAMPLE"
+build_target
 
 if [ ! -f "$BINARY" ]; then
     echo "Error: Binary not found at $BINARY"
@@ -44,4 +34,4 @@ echo
 echo "Running with perf stat..."
 echo
 
-perf stat -d "$BINARY"
+perf stat -d "$BINARY" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}

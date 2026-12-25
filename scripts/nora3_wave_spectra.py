@@ -8,12 +8,12 @@ Boundary spectra for the spectral wave model from MET Norway's NORA3 wave
 hindcast (WINDSURFER, WAM cycle 4.7 at 3 km forced by the NORA3 HARMONIE-AROME
 hindcast; hourly 2D spectra at ≈ 28,700 points, densest along the Norwegian
 coast, 1959 to now), in the layout of MET's MyWave WAM 800 m spectra files,
-which `io::WaveSpectraFile` reads (`froya_real_data wave_spectra=<file>`).
+which `io::WaveSpectraFile` reads (a case's `[waves.spectra]`).
 
 For past windows, where the MyWave forecasts are gone, this is the parent: its
 spectra at the points inside `bbox` (with `margin` degrees around it), and at
 the point nearest each of `points=lon,lat;…` (e.g. wave buoys, so the run's
-`wave_points.txt` compares the DG model with WAM there too).
+`wave_points.csv` compares the DG model with WAM there too).
 
 The daily files (`windsurfer/mywavewam3km_spectra/YYYY/MM/SPCYYYYMMDD00.nc`,
 24 hours each, ≈ 2 GB) are read over OPeNDAP only at the chosen points, one

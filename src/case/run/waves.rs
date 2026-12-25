@@ -1,12 +1,11 @@
-//! A case's spectral waves (`[waves]`), coupled to its 2D run: the model on
-//! the waves' mesh, as `examples/froya_real_data.rs`'s `wave_model` and
-//! `coupled_waves` build it.
+//! A case's spectral waves (`[waves]`): the model on the waves' mesh
+//! ([`CaseFile::wave_model`]), and its coupling to the case's 2D run.
 
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::case::schema::{WaveForce, WaveIntegration, WaveLimiter, WavesSection};
 use std::path::Path;
 
-use crate::case::{CaseError, CaseFile, ParentWavePoints, WaveDomain};
+use crate::case::{CaseError, CaseFile, Domain, ParentWavePoints, WaveDomain};
 use crate::mesh::PointLocator2D;
 use crate::physics::SWEPhysics2D;
 use crate::solver::Probe2D;
@@ -15,16 +14,30 @@ use crate::waves::{
     SourceTerms, SpectralGrid, WaveForceForm, WaveModel2D,
 };
 
+/// A case's wave model before its coupling to the circulation
+/// ([`CaseFile::wave_model`]).
+pub struct CaseWaves {
+    /// The model on the waves' mesh, over still water, without wind.
+    pub model: WaveModel2D,
+    /// The spectrum it starts from at every node: `[waves.sea]`'s, or the
+    /// mean of the parent's along the open boundary at time 0.
+    pub start: Vec<f64>,
+    /// The parent's spectra at the open boundary (`[waves.spectra]`).
+    pub boundary: Option<BoundarySpectra>,
+    /// The Courant number of its propagation steps.
+    pub cfl: f64,
+}
+
 impl CaseFile {
-    /// The waves of `spec` on `w`, coupled to `physics` from time 0, and
-    /// what was set up, line by line.
-    pub(super) fn coupled_waves<BC: SWEBoundaryCondition2D>(
-        &self,
-        spec: &WavesSection,
-        w: &WaveDomain,
-        physics: &SWEPhysics2D<BC>,
-        notes: &mut Vec<String>,
-    ) -> Result<CoupledWaves2D, CaseError> {
+    /// The wave model of the case's `[waves]` on `domain`, uncoupled.
+    pub fn wave_model(&self, domain: &Domain) -> Result<CaseWaves, CaseError> {
+        match (&self.case.waves, &domain.waves) {
+            (Some(spec), Some(w)) => Ok(self.wave_model_of(spec, w)),
+            _ => Err(CaseError::Invalid("the case has no [waves]".into())),
+        }
+    }
+
+    fn wave_model_of(&self, spec: &WavesSection, w: &WaveDomain) -> CaseWaves {
         let g = self.case.physics.gravity;
         let grid = SpectralGrid::new(
             spec.f_min_hz,
@@ -71,6 +84,51 @@ impl CaseFile {
             .with_implicit_frequency_shift(spec.implicit)
             .with_substeps(substeps)
             .with_absorbing_land(spec.absorbing_land);
+        let boundary = w.parent.as_ref().map(|(spectra, _)| {
+            BoundarySpectra::for_model(
+                &model,
+                spectra,
+                spec.spectra.as_ref().expect("validated").neighbours,
+            )
+        });
+        let start = match (&boundary, sea) {
+            (Some(boundary), _) => {
+                let nc = model.grid.n_components();
+                let mut mean = vec![0.0; nc];
+                for spectrum in boundary.at(0.0).chunks_exact(nc) {
+                    mean.iter_mut().zip(spectrum).for_each(|(m, x)| *m += x);
+                }
+                let n = boundary.n_targets().max(1) as f64;
+                mean.iter_mut().for_each(|m| *m /= n);
+                mean
+            }
+            (None, Some(sea)) => sea,
+            (None, None) => unreachable!("validated: a sea or spectra"),
+        };
+        CaseWaves {
+            model,
+            start,
+            boundary,
+            cfl,
+        }
+    }
+
+    /// The waves of `spec` on `w`, coupled to `physics` from time 0, and
+    /// what was set up, line by line.
+    pub(super) fn coupled_waves<BC: SWEBoundaryCondition2D>(
+        &self,
+        spec: &WavesSection,
+        w: &WaveDomain,
+        physics: &SWEPhysics2D<BC>,
+        notes: &mut Vec<String>,
+    ) -> Result<CoupledWaves2D, CaseError> {
+        let CaseWaves {
+            model,
+            start,
+            boundary,
+            cfl,
+        } = self.wave_model_of(spec, w);
+        let (integration, _, substeps, _) = spec.integration();
         notes.push(format!(
             "waves: exchanging every {} min, {} elements (P{}), {} nodes, {} × {} components, \
              {:?} integration, {} propagation steps per source step at CFL {cfl}",
@@ -88,59 +146,36 @@ impl CaseFile {
             WaveForce::Stress => WaveForceForm::RadiationStress,
         };
         let ramp = 3600.0 * spec.ramp_hours.max(1e-3);
-        let mut waves = match (&w.parent, sea) {
-            (Some((spectra, wind)), _) => {
-                let boundary = BoundarySpectra::for_model(
-                    &model,
-                    spectra,
-                    spec.spectra.as_ref().expect("validated").neighbours,
-                );
-                // The boundary's mean spectrum everywhere at the start
-                let nc = model.grid.n_components();
-                let at_start = boundary.at(0.0);
-                let mut mean = vec![0.0; nc];
-                for spectrum in at_start.chunks_exact(nc) {
-                    mean.iter_mut().zip(spectrum).for_each(|(m, x)| *m += x);
-                }
-                let n = boundary.n_targets().max(1) as f64;
-                mean.iter_mut().for_each(|m| *m /= n);
-                notes.push(format!(
-                    "waves: the boundary from {} parent points at {} open-boundary nodes, H_s \
-                     {:.2} m at the start on average",
-                    spectra.positions.len(),
-                    boundary.n_targets(),
-                    model.grid.parameters(&mean).hs
-                ));
-                let state = model.uniform_state(&mean);
-                let waves = CoupledWaves2D::new(model, state, physics, 0.0)
-                    .with_ramp(ramp)
-                    .with_cfl(cfl)
-                    .with_force_form(force)
-                    .with_boundary(boundary);
-                match (&w.weather, wind) {
-                    (Some(_), _) => waves,
-                    (None, Some(series)) => {
-                        notes.push("waves: the parent's wind".into());
-                        waves.with_wind(series.clone())
-                    }
-                    (None, None) => waves,
-                }
-            }
-            (None, Some(sea)) => {
-                let s = spec.sea.as_ref().expect("validated");
-                notes.push(format!(
-                    "waves: JONSWAP H_s {} m, T_p {} s from {}° at the boundary and everywhere \
-                     at the start",
-                    s.hs_m, s.tp_s, s.from_deg
-                ));
-                let state = model.uniform_state(&sea);
-                CoupledWaves2D::new(model, state, physics, 0.0)
-                    .with_ramp(ramp)
-                    .with_cfl(cfl)
-                    .with_force_form(force)
-            }
-            (None, None) => unreachable!("validated: a sea or spectra"),
-        };
+        if let Some(boundary) = &boundary {
+            let (spectra, _) = w.parent.as_ref().expect("the boundary's parent");
+            notes.push(format!(
+                "waves: the boundary from {} parent points at {} open-boundary nodes, H_s \
+                 {:.2} m at the start on average",
+                spectra.positions.len(),
+                boundary.n_targets(),
+                model.grid.parameters(&start).hs
+            ));
+        } else {
+            let s = spec.sea.as_ref().expect("validated");
+            notes.push(format!(
+                "waves: JONSWAP H_s {} m, T_p {} s from {}° at the boundary and everywhere \
+                 at the start",
+                s.hs_m, s.tp_s, s.from_deg
+            ));
+        }
+        let state = model.uniform_state(&start);
+        let mut waves = CoupledWaves2D::new(model, state, physics, 0.0)
+            .with_ramp(ramp)
+            .with_cfl(cfl)
+            .with_force_form(force);
+        if let Some(boundary) = boundary {
+            waves = waves.with_boundary(boundary);
+        }
+        // The parent's wind, unless the case has weather
+        if let (None, Some((_, Some(series)))) = (&w.weather, &w.parent) {
+            notes.push("waves: the parent's wind".into());
+            waves = waves.with_wind(series.clone());
+        }
         if let Some(weather) = &w.weather {
             notes.push("waves: the weather's wind per wave node".into());
             waves = waves.with_gridded_wind(weather.clone());
@@ -164,9 +199,8 @@ impl CaseFile {
 }
 
 /// Our waves at a parent wave model's points against the parent's own H_s
-/// there, at every exchange (the waves' own time), as
-/// `froya_real_data`'s `wave_points.txt`: H_s from the basis at the point, the
-/// peak period and the mean direction at its nearest wave node.
+/// there, at every exchange (the waves' own time): H_s from the basis at the
+/// point, the peak period and the mean direction at its nearest wave node.
 pub(super) struct WavePoints<'a> {
     parent: &'a ParentWavePoints,
     /// Each point's probe on the waves' mesh (none outside it)

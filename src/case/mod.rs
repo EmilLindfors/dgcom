@@ -47,9 +47,12 @@
 //! - particles released in the farm's cages or other zones, tracked in the
 //!   finished run's snapshots, and the zones' connectivity (`[particles]`,
 //!   [`ParticlesSection`]; again without the run by `dgcom track`,
-//!   [`CaseFile::track`]).
-//!
-//! Next: retiring `froya_real_data`'s moved modes (`notes/case-files.md`).
+//!   [`CaseFile::track`]);
+//! - the models of a case for a tool of one's own: the 3D one as the run
+//!   steps it ([`CaseFile::with_model_3d`]) or at rest inside walls
+//!   ([`CaseFile::rest_model_3d`]), and the wave one
+//!   ([`CaseFile::wave_model`]). `examples/diagnose_3d.rs`,
+//!   `examples/profile_2d.rs` and `examples/profile_waves.rs` are such tools.
 
 pub mod cli;
 mod domain;
@@ -69,9 +72,9 @@ pub use domain::{Domain, ParentWavePoints, StationProbe, WaveDomain};
 pub use particles::{TrackReport, TrackedZone};
 pub use patch::DomainPatch;
 pub use run::{
-    CaseDevice, CurrentScore, DeviceCallback3D, DeviceRun, DeviceRun3D, DeviceRunReport,
-    DeviceRunReport3D, FarmReport, FarmRun, MeshReport, Progress, RunReport, ScoreReport,
-    ScoredCurrent, StateView3D, StationSeries,
+    CaseDevice, CaseModel3D, CaseWaves, CurrentScore, DeviceCallback3D, DeviceRun, DeviceRun3D,
+    DeviceRunReport, DeviceRunReport3D, FarmReport, FarmRun, MeshReport, Progress, RunReport,
+    ScoreReport, ScoredCurrent, StateView3D, StationSeries,
 };
 pub use schema::*;
 pub use station_current::{CurrentLevel, ParentCurrent, StationCurrent};

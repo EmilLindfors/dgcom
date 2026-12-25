@@ -4,7 +4,7 @@
 //! (1801 rivers from NVE's runoff data, daily since 2011, on MET Norway's
 //! THREDDS) and writes them, with their mouths as longitude and latitude,
 //! as a small river file that `RiverForcing::from_file` reads directly
-//! (`froya_real_data rivers=<file>`):
+//! (a case's `[rivers]`):
 //!
 //! - the mouths are the midpoints of the coastal faces the rivers enter
 //!   NorKyst through (`roms_source`), from the grid's ρ-points, with the

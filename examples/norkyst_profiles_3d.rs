@@ -1,5 +1,5 @@
 //! A 3D run against NorKyst-800, depth by depth (TODO P4.6): the run's
-//! snapshot file (`froya_real_data levels=N tide3d=1 snapshot_minutes=60`)
+//! snapshot file (`dgcom run` of a case with `[three_d]`)
 //! against the parent file it was nested in.
 //!
 //! ```text

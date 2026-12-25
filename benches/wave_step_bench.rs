@@ -3,8 +3,7 @@
 //! Run with: `cargo bench --bench wave_step --no-default-features --features parallel,simd`
 //! (one thread: `RAYON_NUM_THREADS=1`).
 //!
-//! As the Frøya wave runs (`froya_real_data waves=… wave_mesh=60,45
-//! implicit=1`): a 60 × 45 km P1 grid of 1 km elements (2,700 elements,
+//! As the Frøya storm's waves (`cases/froya/storm_2025-10-09.toml`): a 60 × 45 km P1 grid of 1 km elements (2,700 elements,
 //! 10,800 nodes, open boundaries) over a bed shoaling from 150 m to 5 m with
 //! banks, 25 × 36 components (0.04–0.5 Hz), SWAN's default sources under a
 //! 15 m/s wind, a sheared current, implicit refraction and frequency

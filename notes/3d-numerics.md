@@ -87,7 +87,28 @@
   - **Why θ_s 5 as the section's default, not 4:** 4 is nearer the reference in the lowest 5 m here, 5 in the top 5 m, where the plumes and the summer pycnocline are and today's grid is finest (in 200 m of water 2.7, 3.4 and 5.3 m at 5, 10 and 20 m against 4's 3.0, 4.0 and 6.2). Close enough that the Frøya day may settle it the other way.
   - **Step and rest.** The steps of all these runs are the cap's 60 s on both grids. `cases/tidal_channel/three_d.toml` (its flats dry and flood; 25 h) takes 60 s steps on both and holds its T and S ranges; the smallest element's 3D step is 417 s against 438, the cost the same. The bound of the routes' climbs is shorter, as a thin layer at the bed must make it (161 s against 405 in the fixture of `the_steps_vertical_bound_takes_the_routes_climbs`, 94 with uniform levels); the runs carry those in the implicit split. The 3D fixtures at rest, in a seiche and in a tide over shores and shoals, which have the default grid written in them, were run with this one in its place: 26 of 28 hold their assertions. The other two are assertions about something else: a control (the climbs at central values, wrong on purpose) is 0.46 °C out where over 0.5 is asserted, and the fixture's bound above is 1.57 of a hand estimate where 1.5 is allowed. The strong seiche keeps the range to 0.058 °C (0.068 on the default grid).
   - **A patch on another grid than its whole run** can be nested in the run's snapshots (the parent's columns are read at their depths), from time 0; its restart is refused (Parked).
-  - **Left (TODO P4.3):** one nested day of Frøya on it against the kept one: the scores, the pycnocline, r_x1's effect over the real bed (thin layers at the bed raise it; ROMS caps θ_b at 3 for that) and the cost; then the default, or not. Not measured here: a real coast, the GPU, what settles.
+  - **The force at rest over a steep ridge** (2026-12-25; thin layers at the bed raise r_x1, and ROMS caps θ_b at 3 for that). The bed between 20 and 120 m over 2 km, a thermocline up to 2 °C warmer than the reference's, 20 levels: the largest false acceleration on 2, 4, 8 and 16 elements across the ridge, in m/s². At equal heights (`equal_heights`, the routes) 6.6e-7, 1.2e-6, 1.3e-6 and 1.8e-6 against the default's 8.7e-7, 2.0e-6, 1.8e-6 and 2.1e-6: 14–37 % less. Along σ 2.9e-5, 1.4e-5, 4.8e-6 and 2.0e-6 against 2.5e-5, 1.3e-5, 3.8e-6 and 2.4e-6: 12–25 % more until the ridge is resolved, about uniform levels', then 19 % less. Gate: `levels_refined_at_the_bed_hold_the_force_at_rest`.
+  - **A rough coast (2026-12-25): 20 refined levels are as near the 60-level runs as 40 of today's.** The synthetic coast of `notes/3d-validation.md` (12 km box, 600 m P2 elements, M2 of 0.4 m through both ends, summer stratification, 24 h). RMS difference of the M2 current over hours 12–24, in cm/s, from 60 levels of the default's family. The first row says how far that reference can be trusted: 60 refined levels against it.
+
+    | Within 1 km of land, 18–40 m deep (259 nodes; the current is 13–22 cm/s) | 2 m deep | 5 m | 10 m | 15 m | 5 m above the bed | 2 m | 1 m |
+    |---|---|---|---|---|---|---|---|
+    | 60 refined | 1.2 | 1.2 | 1.2 | 1.4 | 1.3 | 1.5 | 1.5 |
+    | 40 refined | 1.0 | 1.1 | 1.1 | 1.2 | 1.2 | 1.5 | 1.7 |
+    | 40 of the default | 1.2 | 1.1 | 1.0 | 1.3 | 1.6 | 1.5 | 1.7 |
+    | **20 refined (θ_s 5, θ_b 3)** | 1.6 | 1.5 | 1.4 | 1.4 | 1.5 | 1.7 | 1.4 |
+    | 20 refined, θ_s 4 | 1.5 | 1.3 | 1.3 | 1.3 | 1.5 | 1.6 | 1.4 |
+    | **20, the default** | 2.8 | 2.4 | 2.3 | 2.7 | 3.1 | 2.8 | 4.3 |
+
+    | Deeper than 40 m (464 nodes; 17–26 cm/s) | 2 m deep | 5 m | 10 m | 15 m | 5 m above the bed | 2 m | 1 m |
+    |---|---|---|---|---|---|---|---|
+    | 60 refined | 0.7 | 0.7 | 0.8 | 0.9 | 1.9 | 1.9 | 2.7 |
+    | 40 of the default | 1.1 | 1.1 | 1.1 | 1.2 | 2.7 | 2.7 | 2.9 |
+    | **20 refined (θ_s 5, θ_b 3)** | 1.5 | 1.3 | 1.3 | 1.5 | 2.0 | 2.1 | 2.4 |
+    | **20, the default** | 1.9 | 1.8 | 1.8 | 2.0 | 4.4 | 6.4 | 6.7 |
+
+    Against 60 refined levels the order is the same at every depth (near land 1.6–1.8 against 2.3–4.0), and the refined family closes in on itself: 20, 40 and 60 levels, 1.6–1.8, then 0.8–1.1. Near land the gain is at every depth, not at the bed only; the 5 m above the bed of the deep channel, where it was worse in the channel above, is better here. The mean temperature 1 m above the bed near land is 0.02 °C off against 0.15. θ_s 4 is nearer than 5 by less than the two references differ, so 5 stays.
+  - **Its cost there: none.** 376 s against 376 (1442 steps against 1445; the shortest 52.6 s against 44.9); 40 of the default's levels take 740 s. The coldest water falls 0.17 °C below the start's coldest in both (0.17 and 0.15).
+  - **Left (TODO P4.3):** one nested day of Frøya on it against the kept one: the scores, the pycnocline and the cost; then the default. Every test here says yes but the deep end of the stratified channel at 5 m above the bed; what they cannot say is whether a run nested in NorKyst's columns moves its scores. Not measured: a real coast, the GPU, what settles.
 
 ### P4.5 Remaining 3D physics and numerics
 - [x] **The lock exchange with a bottom drag** (2026-12-12, found in the review of PR #317 on 2026-12-09). The P1 lock exchange starts with a 5 °C jump in an 8 km channel 20 m deep, 32 elements along it, ten levels, 30 s steps, horizontal Kuzmin limiting and vertical viscosity 1e-4 m²/s. With `BottomDrag3D::log_layer(0.003)` it reached 12.969 °C in the bed layer of element 21 at 3 h, 0.469 °C above the warm reservoir. This happened with both 2D kernels, at 10 s steps too and without a reference (0.466 °C).

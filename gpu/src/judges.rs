@@ -701,7 +701,7 @@ const EQUAL_HEIGHTS: Terms = Terms {
 
 /// [`EQUAL_HEIGHTS`] with the first-order shore flux
 /// (`Hydrostatic3D::with_first_order_shore_flux`): what a bed that is not
-/// smoothed takes (`froya_real_data debug_3d=shore1,heights`, TODO P1.3).
+/// smoothed takes (TODO P1.3).
 const SHORE_SCHEME: Terms = Terms {
     shore_flux: true,
     ..EQUAL_HEIGHTS

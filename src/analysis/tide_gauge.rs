@@ -891,8 +891,8 @@ mod tests {
     }
 
     /// A run that ends before the gauge's second sample after its spin-up
-    /// has nothing to compare (`froya_real_data` panicked on a 4 h run with
-    /// a 3 h spin-up and hourly observations).
+    /// has nothing to compare (a 4 h run with a 3 h spin-up and
+    /// hourly observations panicked).
     #[test]
     fn too_few_paired_observations_are_an_error() {
         let station = TideGaugeStation::new("Test", 0.0, 0.0);

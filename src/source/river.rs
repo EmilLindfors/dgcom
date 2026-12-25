@@ -257,8 +257,8 @@ impl RiverProfile {
 }
 
 /// A profile from its text: `uniform` ([`RiverProfile::DepthUniform`]),
-/// `fraction:F`, `top:D` or `tapered:D` (D in metres), as case files and
-/// `froya_real_data river_profile=` give it.
+/// `fraction:F`, `top:D` or `tapered:D` (D in metres), as case files
+/// give it.
 impl std::str::FromStr for RiverProfile {
     type Err = RiverError;
 

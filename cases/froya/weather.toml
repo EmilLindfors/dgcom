@@ -11,9 +11,6 @@
 #   cargo run --release --example met_forcing_subset -- \
 #       bbox=8.0,63.6,9.2,64.0 start=2025-06-15 hours=72 out=data/froya_met.nc
 #   dgcom run cases/froya/weather.toml
-#
-# This case reproduces `examples/froya_real_data.rs norkyst=data/froya_norkyst.nc
-# met=data/froya_met.nc` bit for bit (`notes/case-files.md`).
 
 [run]
 name = "froya_weather"

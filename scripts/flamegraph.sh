@@ -1,45 +1,37 @@
 #!/bin/bash
-# Flamegraph profiling script for dgcom examples
+# Flamegraph profiling script for a case or an example
 #
 # Prerequisites:
 #   cargo install flamegraph
 #   # On Linux, may need: sudo apt install linux-perf
 #   # Or on Ubuntu: sudo apt install linux-tools-common linux-tools-$(uname -r)
 #
-# Usage:
-#   ./scripts/flamegraph.sh froya_real_data          # Profile specific example
-#   ./scripts/flamegraph.sh advection_1d             # Profile advection example
-#   ./scripts/flamegraph.sh froya_real_data netcdf   # With features
+# Usage (a case file, or an example's name, then its own options; see profile_target.sh):
+#   ./scripts/flamegraph.sh cases/tidal_channel/three_d.toml --set run.duration_hours=1.0
+#   ./scripts/flamegraph.sh advection_1d
+#   CARGO_FLAGS="--no-default-features --features parallel,simd" ./scripts/flamegraph.sh <case.toml>
 #
 # Output:
-#   output/flamegraph/<example>_<timestamp>.svg
+#   output/flamegraph/<name>_<timestamp>.svg
 
 set -euo pipefail
 
-EXAMPLE="${1:-froya_real_data}"
-FEATURES="${2:-}"
+source "$(dirname "${BASH_SOURCE[0]}")/profile_target.sh"
 
 # Create output directory
 OUTPUT_DIR="output/flamegraph"
 mkdir -p "$OUTPUT_DIR"
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-OUTPUT_FILE="$OUTPUT_DIR/${EXAMPLE}_${TIMESTAMP}.svg"
+OUTPUT_FILE="$OUTPUT_DIR/${NAME}_${TIMESTAMP}.svg"
 
 echo "========================================"
 echo "  Flamegraph Profiling"
 echo "========================================"
-echo "  Example:  $EXAMPLE"
-echo "  Features: ${FEATURES:-none}"
+echo "  Running:  $NAME ${RUN_ARGS[*]:-}"
 echo "  Output:   $OUTPUT_FILE"
 echo "========================================"
 echo
-
-# Build feature flags
-FEATURE_FLAGS=""
-if [ -n "$FEATURES" ]; then
-    FEATURE_FLAGS="--features $FEATURES"
-fi
 
 # Check if flamegraph is installed
 if ! command -v cargo-flamegraph &> /dev/null && ! cargo flamegraph --help &> /dev/null 2>&1; then
@@ -81,14 +73,12 @@ if [ -n "$PERF_PATH" ]; then
     export PATH="$PERF_PATH:$PATH"
 fi
 
-echo "  cargo flamegraph --profile profiling --example $EXAMPLE $FEATURE_FLAGS -o $OUTPUT_FILE"
-echo
-
 cargo flamegraph \
     --profile profiling \
-    --example "$EXAMPLE" \
-    $FEATURE_FLAGS \
-    -o "$OUTPUT_FILE"
+    "${TARGET[@]}" \
+    ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} \
+    -o "$OUTPUT_FILE" \
+    -- ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}
 
 echo
 echo "========================================"

@@ -1007,7 +1007,7 @@ pub struct AtmosphereSection {
 /// for the depth mean, with `levels` σ-layers of velocity, temperature and
 /// salinity under it, coupled by mode splitting
 /// (`crate::time::ModeSplitIntegrator`: barotropic substeps in each 3D
-/// stage). The defaults are `examples/froya_real_data.rs levels=N tide3d=1`'s.
+/// stage).
 ///
 /// - **Vertical grid:** σ-levels stretched toward the surface
 ///   (`crate::vertical::SongHaidvogelStretching`: `theta_s`, `theta_b`). The
@@ -1334,8 +1334,7 @@ impl ThreeDSection {
 /// (`crate::waves::CoupledWaves2D`, `Simulation::run_with_exchange`): the
 /// waves take the run's water level and current, and give it their force
 /// (linear in time across each interval) and their bed stress's enhancement
-/// of its friction, both ramped up over `ramp_hours`. The defaults are
-/// `examples/froya_real_data.rs wave_coupling=`'s.
+/// of its friction, both ramped up over `ramp_hours`.
 ///
 /// - **Spectrum:** `frequencies` × `directions` components over
 ///   `f_min_hz`–`f_max_hz`.
@@ -1605,8 +1604,7 @@ impl WavesSection {
 /// land); rivers farther off are left out and listed, as are mouths
 /// beyond a boundary nested in a parent (`[boundary.nesting]`: outside the
 /// domain, the parent's water, which has its own rivers, carries them in). The water enters the element's
-/// nodes by their depth, and the layers over `profile`. The defaults are
-/// `examples/froya_real_data.rs rivers=`'s.
+/// nodes by their depth, and the layers over `profile`.
 ///
 /// Needs `[three_d]` (the 2D module has no rivers), a placed mesh,
 /// `run.start` and the `netcdf` feature; the file must cover the run.
@@ -2915,7 +2913,7 @@ fn default_hc() -> f64 {
     10.0
 }
 fn default_thin_depth_3d() -> f64 {
-    1.0 // `froya_real_data`'s TIDE_3D_THIN_DEPTH
+    1.0
 }
 fn default_roughness() -> f64 {
     0.003

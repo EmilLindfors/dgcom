@@ -1,8 +1,7 @@
 //! A case's 3D run (`[three_d]`): `Hydrostatic3D` under the case's 2D
 //! module, in a `Simulation3D` with mode splitting.
 //!
-//! The order follows `examples/froya_real_data.rs`'s `tidal_run_3d`, so that
-//! a case reproduces its 3D runs bit for bit (`notes/case-files.md`):
+//! [`CaseFile::with_model_3d`] sets the model up, and the run steps it:
 //!
 //! 1. The open boundaries and the 2D module as in 2D, without the bed
 //!    friction (the 3D bottom drag's depth mean replaces it).
@@ -14,7 +13,12 @@
 //!    depth deep.
 //! 3. The open faces' band relaxing to the parent's columns (or the start).
 //! 4. The physics, its density, and the reference stratification (the mean
-//!    profile, or `three_d.profile`); the run, landing on the field outputs.
+//!    profile, or `three_d.profile`).
+//! 5. The run, landing on the field outputs.
+//!
+//! [`CaseFile::rest_model_3d`] is the same model with walls all round and
+//! nothing forcing it, at rest in its reference stratification: what drives a
+//! current there is the scheme's error (`examples/diagnose_3d.rs`).
 //!
 //! A resumed run (`[restart] from`) builds all of this from the start as
 //! the run that wrote the restart did (the band's reference and the
@@ -30,16 +34,16 @@ use super::{
     WaterReached, boundary_conditions, restart, summarize, volume,
 };
 use crate::boundary::{
-    ColumnContext3D, DeepReference, Nesting3D, NestingBand3D, OceanColumnsOptions,
-    OceanModelColumns, ParentColumn, ParentColumns3D, ReferenceColumns, Reflective2D, RunParent,
-    sample_columns,
+    ColumnContext3D, DeepReference, MultiBoundaryCondition2D, Nesting3D, NestingBand3D,
+    OceanColumnsOptions, OceanModelColumns, ParentColumn, ParentColumns3D, ReferenceColumns,
+    Reflective2D, RunParent, SWEBoundaryCondition2D, sample_columns,
 };
 use crate::case::schema::{Integrator, Mixing3D, ThreeDSection};
 use crate::case::{CaseError, CaseFile, Domain};
 use crate::io::Restart3D;
 use crate::physics::{
     BottomDrag3D, EquationOfState, Forcing, GlsMixing, Hydrostatic3D, ImplicitVerticalAdvection,
-    JerlovWater, LinearEOS,
+    JerlovWater, LinearEOS, VerticalMixing,
 };
 use crate::simulation::{Simulation3D, restart_of, resume_into};
 use crate::solver::state::Solution3D;
@@ -64,28 +68,105 @@ fn ssp(integrator: Integrator) -> SspScheme {
     }
 }
 
+impl ThreeDSection {
+    /// The closure of the columns' turbulence (`mixing`).
+    pub fn gls_mixing(&self) -> GlsMixing {
+        match self.mixing {
+            Mixing3D::KEpsilon => GlsMixing::k_epsilon(),
+            Mixing3D::KOmega => GlsMixing::k_omega(),
+            Mixing3D::Generic => GlsMixing::generic(),
+        }
+    }
+
+    /// The SSP scheme of the 3D stages (`scheme`).
+    pub fn ssp_scheme(&self) -> SspScheme {
+        ssp(self.scheme)
+    }
+}
+
+/// A case's 3D model at its start, before any restart: what `dgcom run`
+/// steps ([`CaseFile::with_model_3d`]), or the same at rest
+/// ([`CaseFile::rest_model_3d`]).
+pub struct CaseModel3D<MIX, BC>
+where
+    MIX: VerticalMixing,
+    BC: SWEBoundaryCondition2D,
+{
+    /// The physics about [`Self::reference`], with the case's open faces and
+    /// forcing (none at rest).
+    pub physics: Hydrostatic3D<LinearEOS, MIX, BC>,
+    /// The mode splitting with the case's schemes, Courant number of the
+    /// barotropic substeps and levels of local time stepping.
+    pub integrator: ModeSplitIntegrator,
+    /// The state at time 0.
+    pub start: Solution3D,
+    /// The stratification the pressure gradient, the tracers' advection and
+    /// their limiter are about.
+    pub reference: Arc<TracerReferenceProfile>,
+    /// What was set up, line by line.
+    pub notes: Vec<String>,
+}
+
+/// What drives a [`CaseModel3D`].
+#[derive(Clone, Copy, PartialEq)]
+enum Forced {
+    /// The case's open boundaries, their band, weather, rivers and start.
+    ByTheCase,
+    /// Nothing: at rest in the reference stratification.
+    Not,
+}
+
 impl CaseFile {
-    /// Run the 3D case on `domain` (see the module docs), on `device` (its
-    /// ordinal and backend) if given.
-    pub(super) fn run_3d(
+    /// `f` of the 3D model the case runs on `domain`, at its start (see the
+    /// [module docs](self)), with `mixing` for its columns
+    /// ([`ThreeDSection::gls_mixing`] is the case's own). The model borrows
+    /// its open boundaries, hence the closure.
+    pub fn with_model_3d<MIX: VerticalMixing, R>(
         &self,
         domain: &Domain,
-        device: Option<(usize, &dyn CaseDevice)>,
-        progress: &mut dyn FnMut(&Progress),
-    ) -> Result<RunReport, CaseError> {
+        mixing: MIX,
+        f: impl FnOnce(CaseModel3D<MIX, MultiBoundaryCondition2D<'_>>) -> Result<R, CaseError>,
+    ) -> Result<R, CaseError> {
+        let opens = self.open_boundaries(domain, self.case.clock()?.as_ref())?;
+        let wall = Reflective2D::new();
+        let bc = boundary_conditions(&wall, &opens);
+        f(self.model_3d(domain, mixing, bc, Forced::ByTheCase)?)
+    }
+
+    /// The case's 3D model on `domain` with walls all round and nothing
+    /// forcing it, at rest in its reference stratification (the mean of its
+    /// parent's columns, or `three_d.profile`), with `mixing` for its
+    /// columns.
+    pub fn rest_model_3d<MIX: VerticalMixing>(
+        &self,
+        domain: &Domain,
+        mixing: MIX,
+    ) -> Result<CaseModel3D<MIX, Reflective2D>, CaseError> {
+        self.model_3d(domain, mixing, Reflective2D::new(), Forced::Not)
+    }
+
+    fn model_3d<MIX: VerticalMixing, BC: Clone + SWEBoundaryCondition2D>(
+        &self,
+        domain: &Domain,
+        mixing: MIX,
+        bc: BC,
+        forced: Forced,
+    ) -> Result<CaseModel3D<MIX, BC>, CaseError> {
         let case = &self.case;
-        let d: &ThreeDSection = case.three_d.as_ref().expect("a 3D case");
+        let d: &ThreeDSection = case
+            .three_d
+            .as_ref()
+            .ok_or_else(|| CaseError::Invalid("the case has no [three_d]".into()))?;
         let p = &case.physics;
         let clock = case.clock()?;
-        let t_end = 3600.0 * case.run.duration_hours;
         let mut notes = Vec::new();
 
-        // 1. The open boundaries and the 2D module, without bed friction
-        let opens = self.open_boundaries(domain, clock.as_ref())?;
-        let wall = Reflective2D::new();
-        let swe = self
-            .swe_builder(domain, boundary_conditions(&wall, &opens))
-            .build();
+        // 1. The 2D module, without bed friction
+        let mut swe = self.swe_builder(domain, bc);
+        if forced == Forced::ByTheCase {
+            swe = self.swe_forcing(domain, swe);
+        }
+        let swe = swe.build();
 
         // 2. The start
         let nl = d.levels;
@@ -191,10 +272,14 @@ impl CaseFile {
             Some(mean) => TracerReferenceProfile::from_mean(mean),
             None => d.reference_profile().expect("checked: a profile"),
         });
+        if forced == Forced::Not {
+            state = Solution3D::new(ne, nn, nl);
+            sample_columns(None, mesh, ops, &sigma, bed, &mut state, &mut covered);
+        }
         state.fill_tracers(
             &sigma,
             bed,
-            |idx| !covered[idx] && !in_run(idx),
+            |idx| forced == Forced::Not || (!covered[idx] && !in_run(idx)),
             |z| reference.at(z),
         );
         let wet = bed.iter().filter(|&&b| b < 0.0).count();
@@ -202,25 +287,35 @@ impl CaseFile {
             "3D: {ne} elements × {nn} nodes × {nl} levels = {:.2} M points",
             (ne * nn * nl) as f64 / 1e6
         ));
-        notes.push(match &columns {
-            Some(_) => format!(
-                "initial T, S from the parent at {n_covered} of {wet} wet nodes (the others its \
-                 mean profile); its shear about a depth mean at rest at {n_sheared} nodes"
-            ),
-            None => "initial T, S from three_d.profile".into(),
-        });
-        if let Some((started, columns)) = &from_run {
-            let with_columns = columns.iter().filter(|&&c| c).count();
+        if forced == Forced::Not {
             notes.push(format!(
-                "started from the parent run's η, ū, v̄ at {started} nodes, and from its u, v, \
-                 T, S at this grid's layer depths at {with_columns} of them{}",
-                match with_columns {
-                    0 => " (a depth-uniform current under the start's T, S)",
-                    _ =>
-                        " (their mean profile the reference; the others a depth-uniform \
-                          current under it)",
+                "at rest in {}, walls all round, nothing forcing it",
+                match &mean {
+                    Some(_) => "the mean profile of the parent's columns",
+                    None => "three_d.profile",
                 }
             ));
+        } else {
+            notes.push(match &columns {
+                Some(_) => format!(
+                    "initial T, S from the parent at {n_covered} of {wet} wet nodes (the others its \
+                     mean profile); its shear about a depth mean at rest at {n_sheared} nodes"
+                ),
+                None => "initial T, S from three_d.profile".into(),
+            });
+            if let Some((started, columns)) = &from_run {
+                let with_columns = columns.iter().filter(|&&c| c).count();
+                notes.push(format!(
+                    "started from the parent run's η, ū, v̄ at {started} nodes, and from its u, v, \
+                     T, S at this grid's layer depths at {with_columns} of them{}",
+                    match with_columns {
+                        0 => " (a depth-uniform current under the start's T, S)",
+                        _ =>
+                            " (their mean profile the reference; the others a depth-uniform \
+                              current under it)",
+                    }
+                ));
+            }
         }
 
         // 3. The open faces' band: to the parent's columns, or the start. A
@@ -255,7 +350,9 @@ impl CaseFile {
         };
         let tags: Vec<_> = domain.open_tags.iter().map(|t| t.boundary_tag()).collect();
         // None without open faces (a closed basin)
-        let nesting = Nesting3D::new(relaxed_to, mesh, ops, nl, &tags, &band).ok();
+        let nesting = Nesting3D::new(relaxed_to, mesh, ops, nl, &tags, &band)
+            .ok()
+            .filter(|_| forced == Forced::ByTheCase);
         let band_text = format!("over a {band_km} km band, {band_minutes} min");
         notes.push(match (&nesting, in_run, &columns) {
             (None, _, _) => "open faces: none".into(),
@@ -284,11 +381,6 @@ impl CaseFile {
             case.coriolis_source()
                 .unwrap_or_else(|| CoriolisSource2D::f_plane(0.0)),
         );
-        let mixing = match d.mixing {
-            Mixing3D::KEpsilon => GlsMixing::k_epsilon(),
-            Mixing3D::KOmega => GlsMixing::k_omega(),
-            Mixing3D::Generic => GlsMixing::generic(),
-        };
         let viscous = p.viscosity_m2_s > 0.0 || p.smagorinsky > 0.0;
         let mut physics = Hydrostatic3D::new(
             mesh.clone(),
@@ -324,17 +416,19 @@ impl CaseFile {
         if let Some(nesting) = nesting {
             physics = physics.with_nesting(nesting);
         }
-        if let Some(wind) = &domain.wind_3d {
-            physics = physics.with_surface_stress(wind.clone());
-        }
-        if let Some(fluxes) = &domain.fluxes_3d {
-            let water: JerlovWater = d.jerlov.parse().expect("validated");
-            physics = physics
-                .with_surface_fluxes(fluxes.clone())
-                .with_shortwave_absorption(water);
-        }
-        if let Some(rivers) = &domain.rivers {
-            physics = physics.with_rivers(rivers.clone());
+        if forced == Forced::ByTheCase {
+            if let Some(wind) = &domain.wind_3d {
+                physics = physics.with_surface_stress(wind.clone());
+            }
+            if let Some(fluxes) = &domain.fluxes_3d {
+                let water: JerlovWater = d.jerlov.parse().expect("validated");
+                physics = physics
+                    .with_surface_fluxes(fluxes.clone())
+                    .with_shortwave_absorption(water);
+            }
+            if let Some(rivers) = &domain.rivers {
+                physics = physics.with_rivers(rivers.clone());
+            }
         }
         // The vertical advection beyond an explicit Courant number
         // implicitly: the columns just deeper than the thin depth set the
@@ -371,7 +465,59 @@ impl CaseFile {
         physics.update_density(&mut state);
         // The anomalies about the mean profile: its pressure gradient
         // (Mellor et al. 1998) and the advection that is its adjoint
-        let mut physics = physics.with_reference_profile(reference);
+        let physics = physics.with_reference_profile(reference.clone());
+        let integrator = ModeSplitIntegrator::new()
+            .with_barotropic_cfl(d.barotropic_cfl)
+            .with_barotropic_scheme(ssp(d.barotropic_scheme))
+            .with_baroclinic_scheme(d.ssp_scheme())
+            .with_barotropic_levels(d.barotropic_levels)
+            .with_baroclinic_levels(d.levels_lts);
+        Ok(CaseModel3D {
+            physics,
+            integrator,
+            start: state,
+            reference,
+            notes,
+        })
+    }
+
+    /// Run the 3D case on `domain` (see the module docs), on `device` (its
+    /// ordinal and backend) if given.
+    pub(super) fn run_3d(
+        &self,
+        domain: &Domain,
+        device: Option<(usize, &dyn CaseDevice)>,
+        progress: &mut dyn FnMut(&Progress),
+    ) -> Result<RunReport, CaseError> {
+        let mixing = self.case.three_d.as_ref().expect("a 3D case").gls_mixing();
+        self.with_model_3d(domain, mixing, |model| {
+            self.step_3d(domain, model, device, progress)
+        })
+    }
+
+    /// Step `model`, the case's own, from its start or the case's restart to
+    /// the run's end, writing the case's outputs.
+    fn step_3d(
+        &self,
+        domain: &Domain,
+        model: CaseModel3D<GlsMixing, MultiBoundaryCondition2D<'_>>,
+        device: Option<(usize, &dyn CaseDevice)>,
+        progress: &mut dyn FnMut(&Progress),
+    ) -> Result<RunReport, CaseError> {
+        let CaseModel3D {
+            mut physics,
+            mut integrator,
+            start: mut state,
+            mut notes,
+            ..
+        } = model;
+        let case = &self.case;
+        let d: &ThreeDSection = case.three_d.as_ref().expect("a 3D case");
+        let clock = case.clock()?;
+        let t_end = 3600.0 * case.run.duration_hours;
+        let sigma = physics.sigma.clone();
+        let (mesh, bed) = (&domain.mesh, &domain.bathymetry.data);
+        let (ne, nn) = (mesh.n_elements, domain.ops.n_nodes);
 
         // A resumed run: the restart's state, time, history and records. A
         // patch started from the whole run's restart takes its elements'
@@ -549,12 +695,6 @@ impl CaseFile {
                 Err(e) => failure = Some(e),
             }
         };
-        let mut integrator = ModeSplitIntegrator::new()
-            .with_barotropic_cfl(d.barotropic_cfl)
-            .with_barotropic_scheme(ssp(d.barotropic_scheme))
-            .with_baroclinic_scheme(ssp(d.scheme))
-            .with_barotropic_levels(d.barotropic_levels)
-            .with_baroclinic_levels(d.levels_lts);
         if let Some((path, restart)) = restart {
             resume_into(&mut physics, &mut integrator, &restart).map_err(|e| {
                 CaseError::Invalid(format!("cannot resume from {}: {e}", path.display()))
@@ -578,7 +718,7 @@ impl CaseFile {
                 let integrator = sim.integrator();
                 let mut steps = vec![0.0; domain.mesh.n_elements];
                 sim.physics()
-                    .element_steps_into(&state, d.cfl(), ssp(d.scheme), &mut steps);
+                    .element_steps_into(&state, d.cfl(), d.ssp_scheme(), &mut steps);
                 Ran3D {
                     last_substeps: integrator.last_substeps(),
                     clips: sim.physics().swe_physics.negative_depth_clips(),
@@ -612,7 +752,7 @@ impl CaseFile {
                     .map_err(|e| CaseError::Invalid(format!("the 3D run on the device: {e}")))?;
                 notes.push(format!("computed on cuda:{ordinal}, {}", report.device));
                 let mut steps = vec![0.0; domain.mesh.n_elements];
-                physics.element_steps_into(&state, d.cfl(), ssp(d.scheme), &mut steps);
+                physics.element_steps_into(&state, d.cfl(), d.ssp_scheme(), &mut steps);
                 Ran3D {
                     last_substeps: report.last_substeps,
                     clips: report.negative_depth_clips,

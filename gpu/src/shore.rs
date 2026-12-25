@@ -131,7 +131,7 @@ struct Scheme {
 }
 
 /// dgcom's `patch_physics` with the device's closure: a patch fixture at
-/// rest under the summer pycnocline of `froya_real_data` (T 4 °C warmer
+/// rest under Frøya's summer pycnocline (T 4 °C warmer
 /// and S 1.5 fresher above ≈ 15 m, 0.002 °C/m below) as its reference, 20
 /// stretched levels, a log-layer bottom drag, Smagorinsky 0.1; the physics
 /// and its water at rest.

@@ -3515,7 +3515,7 @@ pub fn reference_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vertical::{SongHaidvogelStretching, UniformStretching};
+    use crate::vertical::{ROMSVstretching4, SongHaidvogelStretching, UniformStretching};
 
     const G: f64 = 9.81;
     const RHO0: f64 = 1025.0;
@@ -5497,10 +5497,10 @@ mod tests {
 
     /// The largest force (m/s²) at rest over a ridge (20 m of water over
     /// its crest, 120 m beside it, 2 km from crest to crest, `nx` P2
-    /// elements across and `levels` uniform levels) of water that is not
-    /// its reference: the thermocline and a smooth excess, `2 e^{z/40}` °C,
+    /// elements across, on the levels of `sigma`) of water that is not its
+    /// reference: the thermocline and a smooth excess, `2 e^{z/40}` °C,
     /// about the thermocline as reference, in `form`.
-    fn ridge_force_at_rest(nx: usize, levels: usize, form: PressureGradientForm) -> f64 {
+    fn ridge_force_at_rest(nx: usize, sigma: &SigmaGrid, form: PressureGradientForm) -> f64 {
         use std::f64::consts::PI;
         let (lx, ly) = (2000.0, 500.0);
         let mesh = Mesh2D::uniform_rectangle(0.0, lx, 0.0, ly, nx, 1);
@@ -5509,7 +5509,6 @@ mod tests {
         let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| {
             -70.0 + 50.0 * (2.0 * PI * x / lx).cos()
         });
-        let sigma = SigmaGrid::new(levels, UniformStretching);
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
         let n = mesh.n_elements * nn * nl;
         let all = Blocks::All(mesh.n_elements);
@@ -5532,16 +5531,16 @@ mod tests {
             thermocline_partials,
             &state,
             &bathymetry,
-            &sigma,
+            sigma,
             all,
         );
-        fields.set_displacements(&state, &geom, &bathymetry, &sigma, 0.1, all);
+        fields.set_displacements(&state, &geom, &bathymetry, sigma, 0.1, all);
         let (mut fx, mut fy) = (vec![0.0; n], vec![0.0; n]);
         compute_pressure_gradient(
             &state,
             &mesh,
             &bathymetry,
-            &sigma,
+            sigma,
             &ops,
             &geom,
             G,
@@ -5606,8 +5605,11 @@ mod tests {
             PressureGradientForm::SigmaPairs,
         ];
         let show = |x: [f64; 4]| x.map(|x| format!("{x:.3e}")).join(" ");
+        let force = |nx: usize, levels: usize, form| {
+            ridge_force_at_rest(nx, &SigmaGrid::new(levels, UniformStretching), form)
+        };
         let [routes, pairs] =
-            forms.map(|form| [8, 16, 32, 64].map(|levels| ridge_force_at_rest(4, levels, form)));
+            forms.map(|form| [8, 16, 32, 64].map(|levels| force(4, levels, form)));
         println!("4 elements, 8 to 64 levels: the routes {}", show(routes));
         println!(
             "4 elements, 8 to 64 levels: the direct pairs {}",
@@ -5629,8 +5631,7 @@ mod tests {
         );
         assert!(routes[3] < 0.02 * pairs[3]);
 
-        let [routes, pairs] =
-            forms.map(|form| [2, 4, 8, 16].map(|nx| ridge_force_at_rest(nx, 16, form)));
+        let [routes, pairs] = forms.map(|form| [2, 4, 8, 16].map(|nx| force(nx, 16, form)));
         println!("16 levels, 2 to 16 elements: the routes {}", show(routes));
         println!(
             "16 levels, 2 to 16 elements: the direct pairs {}",
@@ -5656,12 +5657,48 @@ mod tests {
             show(routes)
         );
         // ... which is second order in the levels there too
-        let finer = forms.map(|form| ridge_force_at_rest(16, 32, form));
+        let finer = forms.map(|form| force(16, 32, form));
         println!(
             "16 elements, 32 levels: the routes {:.3e}, the direct pairs {:.3e}",
             finer[0], finer[1]
         );
         assert!(finer[0] < routes[3] / 3.2 && finer[1] < pairs[3] / 3.2);
+    }
+
+    /// Levels refined at the bed ([`ROMSVstretching4`], `[three_d.stretching]`)
+    /// do not cost the pressure gradient over a steep bed (TODO P4.3). Thin
+    /// layers there raise ROMS's r-factor r_x1, and with it the error of a
+    /// Jacobian between neighbouring levels. The pairs' error is not of that
+    /// kind (`the_routes_force_at_rest_converges_with_the_levels`): the
+    /// columns' part falls with the layers' thickness, and the direct
+    /// pairs' along the edges goes by the bed's rise at the level, largest
+    /// at `σ = −1`, which the default grid's lowest centre (−0.89) is
+    /// further from.
+    ///
+    /// Measured (the same ridge, 20 levels, on 2 / 4 / 8 / 16 elements; the
+    /// largest force, m/s²): the routes 6.6e-7 / 1.23e-6 / 1.32e-6 / 1.76e-6
+    /// against the default grid's 8.7e-7 / 1.96e-6 / 1.80e-6 / 2.05e-6, the
+    /// direct pairs 2.91e-5 / 1.42e-5 / 4.82e-6 / 1.97e-6 against 2.47e-5 /
+    /// 1.27e-5 / 3.84e-6 / 2.43e-6 (20 uniform levels: 2.88e-5 / 1.42e-5 /
+    /// 4.83e-6 / 3.46e-6).
+    #[test]
+    fn levels_refined_at_the_bed_hold_the_force_at_rest() {
+        let refined = SigmaGrid::new(20, ROMSVstretching4::default());
+        let default = SigmaGrid::new(20, SongHaidvogelStretching::new(5.0, 0.4, 10.0));
+        for (form, most) in [
+            (PressureGradientForm::EqualHeights, 1.0),
+            (PressureGradientForm::SigmaPairs, 1.3),
+        ] {
+            for nx in [2, 4, 8, 16] {
+                let [refined, default] =
+                    [&refined, &default].map(|sigma| ridge_force_at_rest(nx, sigma, form));
+                println!("{form:?}, {nx} elements: {refined:.3e}, the default {default:.3e}");
+                assert!(
+                    refined < most * default,
+                    "{form:?}, {nx} elements: {refined:.3e} against {default:.3e}"
+                );
+            }
+        }
     }
 
     /// The tangent's share ([`tangent_share`]) is flat where the tracer is

@@ -15,8 +15,7 @@
 //! On resume the case must resolve as the restart's does, key for key, but
 //! for [`RESUME_MAY_CHANGE`] and `restart.changes`: comparing the resolved
 //! cases, not the files as given, sees a default changed between two builds
-//! and takes an option left out as its default (P5.3's gaps in
-//! `froya_real_data`'s check of the command line).
+//! and takes an option left out as its default.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -14,8 +14,8 @@
 # flat water surface (0) elsewhere (measured 2026-09-26: square cells of 40 m
 # get the 1 m level, 42 m the 50 m model). So cells of 50 m and up give the
 # 50 m model, for the solver; cells of 40 m and below give the 1 m level, with a
-# warning: it is land detail, not a bed by itself (`froya_real_data` rejects
-# it). The viewer layers it over the 50 m model (`dg-viz --terrain
+# warning: it is land detail, not a bed by itself (a case's
+# `[bathymetry.raster]` takes the 50 m one). The viewer layers it over the 50 m model (`dg-viz --terrain
 # coarse.tif,fine.tif`), and a case takes its coast and land from it over the
 # 50 m model's sea (`[bathymetry.raster.fine_land]`, and the mesh's coast with
 # `gmsh_coastline_mesh.py fine_land=`). Around the Kattholmen farm it is 17 %

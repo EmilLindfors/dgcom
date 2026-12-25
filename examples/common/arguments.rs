@@ -8,6 +8,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
+use std::str::FromStr;
 
 /// The command line's `key=value` options (a bare `key` has an empty value).
 pub struct Arguments {
@@ -42,6 +44,24 @@ impl Arguments {
         self.values.get(key)
     }
 
+    /// The value of `key`, if it is given.
+    pub fn optional<T: FromStr>(&self, key: &str) -> Result<Option<T>, String>
+    where
+        T::Err: Display,
+    {
+        self.get(key)
+            .map(|v| v.parse().map_err(|e| format!("{key}={v}: {e}")))
+            .transpose()
+    }
+
+    /// The value of `key`, or `default`.
+    pub fn value<T: FromStr>(&self, key: &str, default: T) -> Result<T, String>
+    where
+        T::Err: Display,
+    {
+        Ok(self.optional(key)?.unwrap_or(default))
+    }
+
     /// Refuse the options no `get` asked for, once the parser is done; an
     /// option that only counts with another is one of them if its parser
     /// reads it only then.
@@ -62,29 +82,6 @@ impl Arguments {
              know, misspelt, or one that needs another option)",
             unread.join(", ")
         ))
-    }
-
-    /// The options given otherwise here than in `earlier`, by key: each
-    /// with its value there and here (`None`: not given).
-    pub fn changed_from<'a>(
-        &'a self,
-        earlier: &'a Arguments,
-    ) -> Vec<(&'a str, Option<&'a str>, Option<&'a str>)> {
-        let mut keys: Vec<&str> = self
-            .values
-            .keys()
-            .chain(earlier.values.keys())
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        keys.dedup();
-        keys.into_iter()
-            .map(|k| {
-                let value = |args: &'a Arguments| args.values.get(k).map(String::as_str);
-                (k, value(earlier), value(self))
-            })
-            .filter(|(_, was, now)| was != now)
-            .collect()
     }
 }
 
@@ -114,16 +111,12 @@ mod tests {
     }
 
     #[test]
-    fn changes_are_the_keys_given_otherwise() {
-        let earlier = arguments(&["levels=20", "mixing=k-omega", "wind", "nu=1"]);
-        let now = arguments(&["levels=20", "mixing=k-epsilon", "cs=0.1", "nu=1"]);
-        assert_eq!(
-            now.changed_from(&earlier),
-            [
-                ("cs", None, Some("0.1")),
-                ("mixing", Some("k-omega"), Some("k-epsilon")),
-                ("wind", Some(""), None),
-            ]
-        );
+    fn values_are_parsed_or_refused_by_name() {
+        let args = arguments(&["steps=20", "cfl=fast"]);
+        assert_eq!(args.value("steps", 5), Ok(20));
+        assert_eq!(args.value("every", 5), Ok(5));
+        assert_eq!(args.optional::<usize>("gap"), Ok(None));
+        let error = args.value("cfl", 1.0).unwrap_err();
+        assert!(error.starts_with("cfl=fast"), "{error}");
     }
 }
