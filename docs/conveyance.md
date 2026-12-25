@@ -198,6 +198,48 @@ The same half day in the 3D model, six layers of uniform water, against the same
   bound). The identity says as much before any run: the least change within the
   bound takes this box's tide at rest 40 % off, the volume's exchanges 47 %.
 
+**Under a pycnocline.** The same half day in the 3D model over an idealised June
+pycnocline (12 °C and 31.5 at the surface, 11.5 °C and 32 at 10 m, 9.5 °C and
+33.3 at 19 m, 8 °C and 34.2 at 30 m; ten layers, otherwise the defaults), against
+the same 2D run. That run has no pycnocline, and the pycnocline alone changes
+either bed's transports by a quarter, so it judges less here:
+
+| 3D bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
+|---|---|---|---|---|---|---|---|
+| volume (today's) | 31 % | 50 % | ×0.81 | 50 % | 59 % | **×1.30** | ×0.83 |
+| conveyance | 29 % | 48 % | ×0.86 | **44 %** | **54 %** | **×1.02** | ×0.87 |
+
+T starts between 7.3 and 12 °C, and nothing heats or cools the water, so whatever
+leaves that range is the scheme's error. The rows of hours 3–8 are the same runs
+and two more with the bound's free depth at the pycnocline's top:
+
+| 3D bed | `free_depth_m` | hours | T (°C) | water out by > 0.1 °C | elements ever out by > 0.3 °C | transports off | currents off |
+|---|---|---|---|---|---|---|---|
+| volume | 19 (default) | 3–15 | 6.93–12.57 | 0.14 % | 47 of 9848 | 31 % | 50 % |
+| conveyance | 19 | 3–15 | 6.70–12.94 | 0.16 % | **89** of 9781 | 29 % | 48 % |
+| volume | 19 | 3–8 | 7.15–12.52 | 0.06 % | 16 | 30 % | 45 % |
+| conveyance | 19 | 3–8 | 6.70–12.83 | 0.07 % | **48** | 28 % | 42 % |
+| volume | 10 | 3–8 | 7.00–12.34 | 0.05 % | 6 | 31 % | 48 % |
+| conveyance | 10 | 3–8 | 6.69–12.37 | 0.05 % | 9 | 29 % | 50 % |
+
+- **The skerries and the stream keep their gain.** Over the whole box it shrinks
+  to two points.
+- **T leaves its range in twice as many elements on the new bed.** Most of them
+  are no deeper than `free_depth_m`, where the bound lets an element be as steep
+  as it likes: the new bed has 1033 such elements steeper than the bound where
+  today's has 568, and 61 of its 89 are among them (9 of today's 47). The
+  default, 19 m, is the pycnocline's bottom, found with water at rest. Here the
+  water is stratified from 10 m down, and it moves.
+- **`free_depth_m` at the pycnocline's top closes that gap and gives the currents'
+  gain away.** With 10 m no such element leaves the range by even 0.1 °C, on
+  either bed. But the bound then reaches the shoals too: in the 2D model over
+  hours 3–15 the new bed's currents go from 50 to 59 % off (today's from 54 to
+  57 %) and its transports from 24 to 26 % (30 to 31 %).
+- One spot stays at either free depth: the bed layer of a trench at the nesting
+  band's inner edge cools to 6.7 °C (four elements).
+- At rest under the same pycnocline both beds hold over 6 h: no current above
+  0.6 mm/s, and T within 0.008 °C.
+
 At rest, against the raster itself (`∇·(h ∇η) = 0` on its 50 m pixels, over the
 whole box, west–east and south–north; "×" is the transport along the raster's):
 
@@ -309,8 +351,11 @@ where NorKyst is under 50 m deep").
 - **Direction.** A channel or a ridge that a cell cuts lengthwise conveys more
   along than across; one depth cannot say so. This concerns `restore_conveyance`
   only: the least change knows which way the tide runs.
-- **Not run:** a 3D day on the real coast with its stratification, nor anything
-  against measured currents.
+- **The tracers' range over shoals.** In a tide over stratified water T leaves its
+  range in twice as many elements as on today's bed, unless `free_depth_m` is at
+  the pycnocline's top, which costs the currents their gain (above).
+- **Not run:** a 3D day on the real coast with NorKyst's own stratification,
+  weather and rivers, nor anything against measured currents.
 
 ## What is new here and what is not
 
