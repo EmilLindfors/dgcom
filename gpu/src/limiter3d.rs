@@ -173,8 +173,8 @@ fn gate(
             TracerLimiter3DConfig::bounds(NARROW),
         ),
         (
-            "the case runner's, its columns at equal heights",
-            case_runner.clone().with_columns_at_heights(true),
+            "the case runner's, its columns the layers' means",
+            case_runner.clone().with_columns_at_heights(false),
         ),
     ];
     let mut same = true;
@@ -259,25 +259,25 @@ fn gate(
                 run(&case_runner, &patches, 0.0)?,
             ));
         }
-        // The columns at equal heights (the CPU's, `cpus[3]`)
-        let at_heights = &configs[3].1;
+        // The columns the layers' means (the CPU's, `cpus[3]`)
+        let on_layers = &configs[3].1;
         runs.push((
-            "the columns along the layers, not at equal heights",
+            "the columns at equal heights, not along the layers",
             &cpus[3],
             run(&case_runner, &patches, thin)?,
         ));
         runs.push((
-            "at equal heights, each vertex patch without its last element",
+            "along the layers, each vertex patch without its last element",
             &cpus[3],
-            run(at_heights, &short, thin)?,
+            run(on_layers, &short, thin)?,
         ));
         runs.push((
-            "at equal heights, no reference",
+            "along the layers, no reference",
             &cpus[3],
             run(
                 &TracerLimiter3DConfig {
                     reference: None,
-                    ..at_heights.clone()
+                    ..on_layers.clone()
                 },
                 &patches,
                 thin,
@@ -285,9 +285,9 @@ fn gate(
         ));
         if n_thin > 0 {
             runs.push((
-                "at equal heights, the thin columns limited",
+                "along the layers, the thin columns limited",
                 &cpus[3],
-                run(at_heights, &patches, 0.0)?,
+                run(on_layers, &patches, 0.0)?,
             ));
         }
         for (what, cpu, device) in runs {

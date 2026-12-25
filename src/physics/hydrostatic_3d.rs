@@ -933,9 +933,10 @@ where
     /// The tracer limiter takes an element's own column at a node's height
     /// from its nodes' columns at that height, on the levels that rise
     /// across the element by more than a layer
-    /// ([`TracerLimiter3DConfig::with_columns_at_heights`]; off by
-    /// default). It is a setting of the limiter's configuration: call it
-    /// after [`Self::with_tracer_limiter`], which replaces that.
+    /// ([`TracerLimiter3DConfig::with_columns_at_heights`]; on by default,
+    /// `false` is a control). It is a setting of the limiter's
+    /// configuration: call it after [`Self::with_tracer_limiter`], which
+    /// replaces that.
     pub fn with_limiter_at_heights(mut self, on: bool) -> Self {
         self.tracer_limiter.columns_at_heights = on;
         self
@@ -949,17 +950,18 @@ where
     /// ([`Self::with_shore_routes`]),
     /// with the routes' climbs in the tracers' vertical scheme
     /// ([`Self::with_net_vertical_flux`]),
-    /// the 2D mass flux's head ([`Self::with_mass_flux_head`]), a thin
+    /// the 2D mass flux's head ([`Self::with_mass_flux_head`]) and a thin
     /// column's interfaces at equal heights
-    /// ([`Self::with_thin_interfaces_at_heights`]) and the limiter's columns
-    /// at equal heights ([`Self::with_limiter_at_heights`]: call this after
-    /// [`Self::with_tracer_limiter`]). The routes need a reference
-    /// ([`Self::with_reference_profile`]). The six run on the GPU too
+    /// ([`Self::with_thin_interfaces_at_heights`]). The routes need a
+    /// reference ([`Self::with_reference_profile`]) and the tracer
+    /// limiter's columns at equal heights
+    /// ([`Self::with_limiter_at_heights`], its default). They run on the
+    /// GPU too
     /// (`gpu/`, since 2026-12-10); the shore elements' exchange
     /// ([`Self::with_first_order_shore_flux`], also needed on an unsmoothed
     /// bed with shores) runs on both backends.
     ///
-    /// `false` takes the six back from a model whose pairs are routed and
+    /// `false` takes them back from a model whose pairs are routed and
     /// leaves any other as it is (its form and the other pieces, if they
     /// were set one by one).
     ///
@@ -977,14 +979,12 @@ where
                 .with_net_vertical_flux(true)
                 .with_mass_flux_head(true)
                 .with_thin_interfaces_at_heights(true)
-                .with_limiter_at_heights(true)
         } else if self.pressure_gradient == PressureGradientForm::EqualHeights {
             self.with_pressure_gradient(PressureGradientForm::SigmaPairs)
                 .with_shore_routes(false)
                 .with_net_vertical_flux(false)
                 .with_mass_flux_head(false)
                 .with_thin_interfaces_at_heights(false)
-                .with_limiter_at_heights(false)
         } else {
             self
         }

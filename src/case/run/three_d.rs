@@ -452,13 +452,11 @@ impl CaseFile {
         }
         if d.equal_heights {
             // (`Case::validate` has checked [physics] wetting_drying, which
-            // the mass flux's head needs; after the limiter is set: its
-            // columns at equal heights)
+            // the mass flux's head needs)
             physics = physics.with_equal_heights(true);
             notes.push(
                 "3D: the scheme at equal heights is on ([three_d] equal_heights: the pairs' \
-                 routes, the mass flux's head, a thin column's interfaces and the limiter's \
-                 columns at equal heights)"
+                 routes, the mass flux's head and a thin column's interfaces at equal heights)"
                     .to_string(),
             );
         }

@@ -843,7 +843,7 @@ So: on the cliff the pseudo-energy falls through 1300 h as it is and through 140
 
 The thin columns' `|δT|` at thin 1.5 m: 2.3e-10 °C with the thin interfaces at heights, 4.4e-7 before (4.9e-8 at thin 1 m). With every switch and SSP-RK(4,3), P1, or both (`schemes.sh`, `final10/`; 96 h, thin depths 0.1 and 1 m): 0.228077 and 0.224290 (P2, SSP-RK(4,3)), 0.251443 and 0.249913 (P1), 0.251491 and 0.249947 (P1, SSP-RK(4,3)); seeded in every unknown 0.322286 and 0.322480 (SSP-RK(4,3)), 0.404937 and 0.407465 (P1); no step rises in any of the ten runs. (With the routes the pseudo-energy at 300 h is higher than with σ-pairs, 0.210 for 0.185: it falls more slowly, and at every step.) No change was made to the depth-mean force in shore elements.
 
-**The limiter at equal heights** (`TracerLimiter3DConfig::with_columns_at_heights`). On the way:
+**The limiter at equal heights** (`TracerLimiter3DConfig::with_columns_at_heights`). (The default for every run with a reference since 2026-12-25: `notes/3d-numerics.md`, "The limiter that cooled the bed".) On the way:
 
 - departures interpolated without bounds overshoot by the reference's curvature (S 1.3e-2 out of range in the seiche, ten times the unlimited scheme's);
 - the default's uniform shift of a layer's leftover inventory puts 0.14 to 0.33 °C on mixed-layer nodes;

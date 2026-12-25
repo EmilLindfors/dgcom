@@ -84,7 +84,8 @@ pub(crate) struct Terms {
     /// A thin column's interfaces at equal heights
     /// (`with_thin_interfaces_at_heights`)
     pub(crate) thin_at_heights: bool,
-    /// The limiter's columns at equal heights (`with_limiter_at_heights`)
+    /// The limiter's columns at equal heights (`with_limiter_at_heights`,
+    /// the runs' default)
     pub(crate) limiter_at_heights: bool,
     /// With the routes, their climbs in the vertical scheme: a shore
     /// element's own interfaces along them too (`with_shore_routes`)
@@ -113,7 +114,7 @@ impl Terms {
         routes: None,
         head: false,
         thin_at_heights: false,
-        limiter_at_heights: false,
+        limiter_at_heights: true,
         shore_routes: false,
         shore_flux: false,
         shallow_lines: false,
@@ -190,9 +191,7 @@ pub(crate) fn physics_with(
     if let Some(profile) = &fx.profile {
         limiter = limiter.with_reference_profile(profile.clone());
     }
-    if terms.limiter_at_heights {
-        limiter = limiter.with_columns_at_heights(true);
-    }
+    limiter = limiter.with_columns_at_heights(terms.limiter_at_heights);
     if !terms.limiter {
         limiter = TracerLimiter3DConfig::none();
     }
@@ -1249,14 +1248,14 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         local(2),
         false,
     )?;
-    // The limiter's columns at equal heights, alone and with the rest of the
-    // scheme at equal heights that the device runs
+    // The limiter's columns the layers' means (the control), and at equal
+    // heights with the rest of the scheme there that the device runs
     same &= gate(
         gpu,
-        "beach, jittered and stretched, the limiter at equal heights",
+        "beach, jittered and stretched, the limiter along the layers",
         jittered,
         Terms {
-            limiter_at_heights: true,
+            limiter_at_heights: false,
             ..base
         },
         run,

@@ -4663,9 +4663,8 @@ mod tests {
     /// Probe (TODO P1.3): `DGRS_ROUTES` gives a gate's physics, which has
     /// no reference of its own, the reference `profile` (`(T, S)` at a
     /// height): `0` with the σ-pairs (the control), `1` with the pairs at
-    /// equal heights (the routes), `2` with the routes and the limiter's
-    /// columns at equal heights, `3` with the routes' climbs in the vertical
-    /// scheme besides. Unset, the physics as the gate has it.
+    /// equal heights (the routes), `3` with the routes' climbs in the
+    /// vertical scheme besides. Unset, the physics as the gate has it.
     macro_rules! probed_routes {
         ($physics:expr, $profile:expr) => {{
             use crate::solver::rhs::PressureGradientForm;
@@ -4686,7 +4685,6 @@ mod tests {
                         .with_reference_profile(reference)
                         .with_pressure_gradient(form)
                         .with_net_vertical_flux(routes == 3)
-                        .with_limiter_at_heights(routes >= 2)
                 }
             }
         }};
@@ -6458,8 +6456,8 @@ mod tests {
         /// are shallow columns
         lift: f64,
         /// `Hydrostatic3D::with_equal_heights`: the routes with their
-        /// climbs in the vertical scheme, the mass flux's head, a thin
-        /// column's interfaces and the limiter's columns at equal heights
+        /// climbs in the vertical scheme, the mass flux's head and a thin
+        /// column's interfaces at equal heights
         equal_heights: bool,
         /// The runs' tracer limiter ([`production_limiter`])
         limiter: bool,
@@ -6591,17 +6589,16 @@ mod tests {
         }
         physics.update_density(&mut state);
         // Probes (P1.3): DGRS_LIMITER=1 is the runs' tracer limiter
-        // (horizontal Kuzmin about the reference)
-        // (DGRS_LIMITER=2: with its columns at equal heights)
+        // (horizontal Kuzmin about the reference), DGRS_LIMITER=2 the
+        // same with its columns the layers' means
         let limiter = env_or("DGRS_LIMITER", f64::from(u8::from(options.limiter)));
         let physics = if limiter != 0.0 {
             physics
                 .with_tracer_limiter(production_limiter(reference.clone()))
-                .with_limiter_at_heights(limiter == 2.0)
+                .with_limiter_at_heights(limiter != 2.0)
         } else {
             physics
         };
-        // (after the limiter, whose columns it sets at equal heights)
         let physics = if options.equal_heights {
             physics.with_equal_heights(true)
         } else {

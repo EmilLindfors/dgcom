@@ -107,7 +107,8 @@ pub struct TracerLimiter3DConfig {
     pub reference: Option<Arc<TracerReferenceProfile>>,
     /// The horizontal Kuzmin limiter takes an element's own column at a
     /// node's height from its nodes' columns at that height, not from its
-    /// layers' means (see [`Self::with_columns_at_heights`]).
+    /// layers' means, if it has a reference (see
+    /// [`Self::with_columns_at_heights`]).
     pub columns_at_heights: bool,
 }
 
@@ -119,7 +120,7 @@ impl Default for TracerLimiter3DConfig {
             average_policy: TracerAveragePolicy3D::default(),
             vertical_column_bounds: false,
             reference: None,
-            columns_at_heights: false,
+            columns_at_heights: true,
         }
     }
 }
@@ -197,12 +198,13 @@ impl TracerLimiter3DConfig {
     }
 
     /// Take an element's own column at a node's height from its nodes'
-    /// columns at that height (off by default; TODO P1.3).
+    /// columns at that height (on by default since 2026-12-25, where the
+    /// limiter has a reference, [`Self::at_heights`]; `false` is a control).
     ///
     /// The horizontal Kuzmin limiter scales a node's departure from its
     /// element's own column at the node's height, and leaves a layer whose
-    /// nodes are all within that column's bounds. By default the column is
-    /// the element's layer means, interpolated between the layers' mean
+    /// nodes are all within that column's bounds. With this off the column
+    /// is the element's layer means, interpolated between the layers' mean
     /// heights. Where a layer of an element spans more height than its
     /// thickness (an element from 2 m to 80 m of water under a pycnocline:
     /// its level 7 lies at 0.4 m in one corner and at 20 m in another), the
@@ -210,15 +212,21 @@ impl TracerLimiter3DConfig {
     /// moves a node in the mixed layer towards the mean of nodes in the
     /// pycnocline (the reference's seiche over the Frøya coastline's 2926
     /// patch: 0.18 °C over the warmest water of the basin; water unlike the
-    /// reference, whose departure is curved in `z`: 3 to 5 °C).
+    /// reference, whose departure is curved in `z`: 3 to 5 °C). At the bed
+    /// it gave the deep corner of a steep element the departure of its
+    /// shallow ones: in the nested Frøya run a node 13 m down, among nodes
+    /// 1 to 11 m down whose water was 1 to 2 °C under the reference, went
+    /// from 9.1 to 6.8 °C within an hour; without a limiter it held 9.3, and
+    /// with this on 9.2 (`notes/3d-numerics.md`, "The limiter that cooled
+    /// the bed").
     ///
     /// With this on, the element's column at a node's height `z` is the
     /// mean over its nodes with water at `z` (weighted by their mass, thin
     /// columns left out) of each node's own column there, from its two
     /// cells around `z`. What a column holds at `z` is bounded twice:
     ///
-    /// - by its two cells' departures from the reference (the default's
-    ///   bounds: the reference at rest is held to round-off), and
+    /// - by its two cells' departures from the reference (the layers'
+    ///   means' bounds: the reference at rest is held to round-off), and
     /// - by its two cells' own values (no water between two cells is warmer
     ///   or saltier than both).
     ///
@@ -255,6 +263,16 @@ impl TracerLimiter3DConfig {
     pub fn with_columns_at_heights(mut self, on: bool) -> Self {
         self.columns_at_heights = on;
         self
+    }
+
+    /// Whether the pass takes the columns at equal heights: the switch, and
+    /// a reference. Beyond a column's end cell the columns at equal heights
+    /// have the reference's shape and nothing else, so without one a
+    /// stratification at rest is not held (a seamount in linearly
+    /// stratified water: 2.7e-4 m/s in 36 h, 7.9e-11 about the layers'
+    /// means, which extrapolate).
+    pub fn at_heights(&self) -> bool {
+        self.columns_at_heights && self.reference.is_some()
     }
 }
 
@@ -741,7 +759,7 @@ pub fn apply_tracer_limiters_3d(
             let reference = config.reference.as_deref();
             // One copy of the pass for each setting of the switch: read at
             // every level, it cost the pass without it a fifth (`profile_3d`)
-            if config.columns_at_heights {
+            if config.at_heights() {
                 apply_horizontal_kuzmin_fields::<true>(
                     fields,
                     reference,
@@ -2791,18 +2809,17 @@ mod tests {
         )
     }
 
-    /// With the columns at equal heights the limiter leaves water at rest
-    /// over a straddle, at any fraction of the reference's stratification:
-    /// every node is within what its element's columns hold at its height.
+    /// The limiter leaves water at rest over a straddle, at any fraction of
+    /// the reference's stratification: every node is within what its
+    /// element's columns hold at its height.
     #[test]
-    fn the_limiter_at_heights_leaves_water_at_rest_over_a_straddle() {
+    fn the_limiter_leaves_water_at_rest_over_a_straddle() {
         let (mesh, ops, geom, bathymetry, sigma, reference) = straddle();
         let config = TracerLimiter3DConfig::horizontal_kuzmin(
             TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
             1.0,
         )
-        .with_reference_profile(reference.clone())
-        .with_columns_at_heights(true);
+        .with_reference_profile(reference.clone());
         for fraction in [0.0, 0.25, 0.5, 1.0] {
             let mut state =
                 straddle_state((&mesh, &ops, &bathymetry, &sigma), &reference, fraction);
@@ -2813,8 +2830,64 @@ mod tests {
             );
             assert!(
                 dt < 1e-12 && ds < 1e-12,
-                "fraction {fraction} of the stratification, at rest: the limiter at heights \
-                 moved T by {dt:.3e} °C and S by {ds:.3e} ({limited} layers)"
+                "fraction {fraction} of the stratification, at rest: the limiter moved T by \
+                 {dt:.3e} °C and S by {ds:.3e} ({limited} layers)"
+            );
+        }
+    }
+
+    /// Regression (P4.3, 2026-12-25): the limiter keeps the range of water of
+    /// another stratification than the reference's while the scheme makes
+    /// small overshoots in it (here 0.05 °C before each of 40 passes over a
+    /// straddle). About the layers' means, the default until then and the
+    /// control, it takes that water out of its range by itself: a nested
+    /// Frøya run's bed corner went from 9.1 to 6.8 °C in an hour, in water
+    /// of 9.
+    #[test]
+    fn the_limiter_keeps_the_range_of_water_unlike_its_reference() {
+        let (mesh, ops, geom, bathymetry, sigma, reference) = straddle();
+        let config = TracerLimiter3DConfig::horizontal_kuzmin(
+            TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+            1.0,
+        )
+        .with_reference_profile(reference.clone());
+        let range = |t: &[f64]| {
+            t.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| {
+                    (a.min(t), b.max(t))
+                })
+        };
+        for fraction in [0.0, 0.25, 0.5] {
+            let [at_heights, on_layers] = [true, false].map(|on| {
+                let config = config.clone().with_columns_at_heights(on);
+                let mut state =
+                    straddle_state((&mesh, &ops, &bathymetry, &sigma), &reference, fraction);
+                let (coldest, warmest) = range(&state.temp);
+                for pass in 0..40 {
+                    for (at, t) in state.temp.iter_mut().enumerate() {
+                        *t += 0.05 * (0.37 * at as f64 + 1.9 * f64::from(pass)).sin();
+                    }
+                    one_pass(
+                        (&mesh, &ops, &geom, &bathymetry, &sigma),
+                        &config,
+                        &mut state,
+                    );
+                }
+                let (lo, hi) = range(&state.temp);
+                (coldest - lo).max(hi - warmest)
+            });
+            // Measured 0.044, 0.010 and 0.011 °C against 1.15, 1.04 and 0.87
+            println!(
+                "fraction {fraction}: {at_heights:.3} °C beyond the water's range, \
+                 {on_layers:.3} about the layers' means"
+            );
+            assert!(
+                at_heights < 0.06,
+                "fraction {fraction}: the limiter took the water {at_heights:.3} °C out of its range"
+            );
+            assert!(
+                on_layers > 0.5,
+                "the control, fraction {fraction}: {on_layers:.3} °C about the layers' means"
             );
         }
     }
@@ -2917,10 +2990,10 @@ mod tests {
     /// water at rest. With the columns at equal heights the heat is kept to
     /// round-off, and what the limiter takes off the node goes to the
     /// element's nodes at that node's height, never to a node at another:
-    /// those are at their columns' values and have no room. The default
-    /// takes the overshoot down by a shift of the layer's every node, the
-    /// ones in the mixed layer included: the control, which makes water
-    /// warmer than the basin's warmest.
+    /// those are at their columns' values and have no room. About the
+    /// layers' means the limiter takes the overshoot down by a shift of the
+    /// layer's every node, the ones in the mixed layer included: the
+    /// control, which makes water warmer than the basin's warmest.
     ///
     /// (Two of the overshoots stay whole, by the rule and not by the
     /// fixture: beside the shallow element a node 19 m down is bounded by
@@ -2940,9 +3013,9 @@ mod tests {
         let heights = straddle_heights((&mesh, &ops, &bathymetry, &sigma));
         let warmest = rest.temp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let coldest = rest.temp.iter().copied().fold(f64::INFINITY, f64::min);
-        // (the worst the default does to another node, over the cases, and
+        // (the worst the control does to another node, over the cases, and
         // how many of the overshoots the limiter at heights took down)
-        let (mut default_beyond, mut taken) = (0.0_f64, 0);
+        let (mut control_beyond, mut taken) = (0.0_f64, 0);
         for (node, level, excess) in [(4, 6, 0.5), (0, 3, -0.4), (4, 9, 0.3), (1, 7, -0.4)] {
             let at = index(1, node, level, ops.n_nodes, n_levels);
             for at_heights in [true, false] {
@@ -2981,7 +3054,7 @@ mod tests {
                     );
                     taken += usize::from(left < 0.5);
                 } else {
-                    default_beyond = default_beyond.max(beyond);
+                    control_beyond = control_beyond.max(beyond);
                 }
             }
         }
@@ -2990,9 +3063,9 @@ mod tests {
             "the limiter at heights took {taken} of 4 overshoots down"
         );
         assert!(
-            default_beyond > 0.1,
+            control_beyond > 0.1,
             "the control: the default's shift made no value beyond the water's range \
-             ({default_beyond:.3e} °C)"
+             ({control_beyond:.3e} °C)"
         );
     }
 

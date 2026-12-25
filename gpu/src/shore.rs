@@ -210,7 +210,6 @@ fn patch(text: &str, scheme: Scheme) -> (Physics, Solution3D) {
     } else {
         physics
     };
-    // (after the limiter, whose columns it sets at equal heights)
     let physics = if scheme.equal_heights {
         physics
             .with_equal_heights(true)

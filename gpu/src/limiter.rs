@@ -752,7 +752,7 @@ impl Limiter3D {
                 let up = |v: &[u32]| DeviceBuffer::from_host(st, v);
                 let (ne, nl) = (statics.n_elements, statics.n_levels);
                 let zeros = |n: usize| DeviceBuffer::<f64>::zeroed(st, n);
-                let at_heights = config.columns_at_heights;
+                let at_heights = config.at_heights();
                 let at_heights_only = |n: usize| zeros(if at_heights { n } else { 0 });
                 Some(Kuzmin3D {
                     relaxation,

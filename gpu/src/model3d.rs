@@ -44,7 +44,7 @@
 //! viscosity once per step keeps the step start's tendency on the device and
 //! adds it at every stage (4.5j; global steps only, as on the CPU). The
 //! scheme at equal heights (`Hydrostatic3D::with_equal_heights`, TODO P1.3)
-//! runs here, each of its six pieces in the kernels of the term it changes:
+//! runs here, each of its pieces in the kernels of the term it changes:
 //! the pairs' routes and the shore elements' own (`baroclinic`, `three_d`,
 //! `bound3d`), their climbs in the tracers' vertical volume (`three_d`,
 //! `vertical`), the mass flux's head (`baroclinic` writes it at the slow

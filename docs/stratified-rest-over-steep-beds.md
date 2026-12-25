@@ -831,8 +831,11 @@ cliff slice steps at advection's 111 s with them.
   Under flow over a straddle, and for water that is not the reference, a
   layer's mean in an element is no water's value at any height and the
   limiter itself takes the tracers out of range (1.6 to 5 °C on the 2926
-  patch): `TracerLimiter3DConfig::with_columns_at_heights` (2026-12-07, off
-  by default; "Pairs at equal heights").
+  patch): `TracerLimiter3DConfig::with_columns_at_heights` (2026-12-07;
+  "Pairs at equal heights"). It is on by default since 2026-12-25, for the
+  σ-pairs too: about the layers' means the limiter cooled the bed corners of
+  the nested Frøya run by 1 to 2.4 °C (`notes/3d-numerics.md`, "The limiter
+  that cooled the bed").
   GLS mixing changes the stratification, and the state then drifts from the
   reference (see the first item).
 - **An element switching between the pairs and the subcells** within a step
@@ -1541,7 +1544,8 @@ one height instead. It has six pieces, each behind its own switch of
 the mass flux's head, a thin column's interfaces at equal heights, the
 limiter's columns at equal heights, the routes' climbs in the tracers'
 vertical scheme and the routes on a shore element's own interfaces. All
-are off by default; the GPU runs the six too (since 2026-12-10, each gated
+are off by default but the limiter's, which is on whatever the pairs since
+2026-12-25 and no longer of `with_equal_heights`; the GPU runs the six too (since 2026-12-10, each gated
 bit for bit against the CPU: `notes/gpu.md`). A bed with
 shores that is not smoothed needs the first-order shore flux of the section
 above as well, which the GPU runs since 2026-12-11, to the CPU's bits too. The
