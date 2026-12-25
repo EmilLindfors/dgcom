@@ -371,6 +371,22 @@ impl HarmonicAnalysis {
         values: &[f64],
         reference: Option<&ReferenceFit>,
     ) -> Result<ReferenceFit, AnalysisError> {
+        let analysis = Self::of_record(candidates, times, |rule| rule.or_from(reference))?;
+        let fit = analysis.fit(times, values)?;
+        match analysis.with_the_age_of_the_tide(&fit) {
+            Some(aged) => aged.fit(times, values),
+            None => Ok(fit),
+        }
+    }
+
+    /// The analysis of a record at `times` that carries `candidates`: those
+    /// it resolves (Rayleigh criterion 1) fitted, the others inferred by
+    /// theory's rules, each as `adapt` changes it.
+    pub(super) fn of_record(
+        candidates: &[&'static str],
+        times: &[f64],
+        adapt: impl Fn(Inference) -> Inference,
+    ) -> Result<Self, AnalysisError> {
         let length = times
             .first()
             .zip(times.last())
@@ -378,7 +394,7 @@ impl HarmonicAnalysis {
         let inferences: Vec<Inference> = Inference::theory()
             .into_iter()
             .filter(|i| candidates.contains(&i.name))
-            .map(|i| i.or_from(reference))
+            .map(adapt)
             .collect();
         let analysis = Self::resolvable(candidates, length, 1.0, &inferences);
         if analysis.names.is_empty() {
@@ -392,11 +408,7 @@ impl HarmonicAnalysis {
                 needed_hours: period / 3600.0,
             });
         }
-        let fit = analysis.fit(times, values)?;
-        match analysis.with_the_age_of_the_tide(&fit) {
-            Some(aged) => aged.fit(times, values),
-            None => Ok(fit),
-        }
+        Ok(analysis)
     }
 
     /// This analysis with an N2 inferred from M2 at equal lag

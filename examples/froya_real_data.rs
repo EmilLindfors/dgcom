@@ -487,9 +487,9 @@ use std::time::Instant;
 
 use arguments::Arguments;
 use dgcom::analysis::{
-    ADCPStation, ADCPValidationResult, AnalysisError, ConstituentComparison, CurrentTimeSeries,
-    EllipseFit, GaugeComparison, GaugeRecord, HarmonicAnalysis, Inference, ReferenceFit,
-    TidalEllipse, TideGaugeStation, TimeSeries,
+    ADCPStation, ConstituentComparison, CurrentRecord, CurrentSkill, CurrentTimeSeries,
+    GaugeComparison, GaugeRecord, HarmonicAnalysis, ReferenceFit, TidalEllipse, TideGaugeStation,
+    TimeSeries,
 };
 use dgcom::boundary::{
     AtlasPoint, BCContext2D, BoundaryCoverage, BoundaryLevel, BoundaryTides, CharacteristicOBC,
@@ -621,8 +621,6 @@ fn station_constituents(opts: &Options) -> Vec<&'static str> {
     }
     HarmonicAnalysis::station_candidates(&carried)
 }
-/// Constituents fitted to a gauge's or current meter's whole record
-const GAUGE_CONSTITUENTS: [&str; 21] = HarmonicAnalysis::GAUGE_RECORD;
 
 /// How a nested run treats its parent's tides (`nest_tides=`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1260,13 +1258,6 @@ struct Stats {
     open_speed: f64,
     open_fastest: (f64, f64, f64),
     wet: usize,
-}
-
-/// A current record (Unix times, east/north) and its tidal ellipses.
-struct CurrentRecord {
-    station: ADCPStation,
-    observed: CurrentTimeSeries,
-    observed_fit: Result<EllipseFit, AnalysisError>,
 }
 
 /// A station, the point that samples the model there, what it is compared
@@ -2002,11 +1993,6 @@ impl Domain {
             return Vec::new();
         };
         let locator = PointLocator2D::new(&self.mesh);
-        let days = |t: &[f64]| {
-            t.last()
-                .zip(t.first())
-                .map_or(0.0, |(b, a)| (b - a) / 86_400.0)
-        };
         let mut stations = Vec::new();
         let mut add = |name: String,
                        longitude: f64,
@@ -2096,21 +2082,15 @@ impl Domain {
                     continue;
                 }
             };
-            let observed = record.time_series;
-            let (times, u, v) = (observed.times(), observed.u_values(), observed.v_values());
-            let observed_fit = fit_current_record(&times, &u, &v, &GAUGE_CONSTITUENTS, None);
-            let station = record.station;
+            let record = CurrentRecord::new(record.station, &record.time_series);
+            let station = &record.station;
             add(
                 station.name.clone(),
                 station.longitude,
                 station.latitude,
                 None,
-                Some(CurrentRecord {
-                    station,
-                    observed,
-                    observed_fit,
-                }),
-                days(&times),
+                Some(record.clone()),
+                record.days(),
             );
         }
         stations
@@ -5682,37 +5662,6 @@ fn slug(name: &str) -> String {
         .collect()
 }
 
-/// Last minus first time (s); 0 for an empty record.
-fn record_length(times: &[f64]) -> f64 {
-    times
-        .first()
-        .zip(times.last())
-        .map_or(0.0, |(t0, t1)| t1 - t0)
-}
-
-/// Tidal ellipses of the `candidates` a current record resolves; the others
-/// are inferred, where theory has a rule (`Inference::theory`), with the
-/// major-axis ratio and lag difference of `reference` (a longer record at
-/// the same place) where it has them, else theory's, for both components
-/// alike.
-fn fit_current_record(
-    times: &[f64],
-    u: &[f64],
-    v: &[f64],
-    candidates: &[&'static str],
-    reference: Option<&EllipseFit>,
-) -> Result<EllipseFit, AnalysisError> {
-    // As `HarmonicAnalysis::fit_with_reference`: theory's rules for the
-    // candidates, at the reference's ratios where it has them
-    let inferences: Vec<Inference> = Inference::theory()
-        .into_iter()
-        .filter(|i| candidates.contains(&i.name))
-        .map(|i| i.or_from_ellipses(reference))
-        .collect();
-    HarmonicAnalysis::resolvable(candidates, record_length(times), 1.0, &inferences)
-        .fit_ellipses(times, u, v)
-}
-
 /// The model's surface at a station after spin-up (from `analysis_start`,
 /// Unix s), fitted with `candidates`, against its gauge (`GaugeComparison`:
 /// the reference constants against the gauge's whole record and NorKyst's,
@@ -5820,16 +5769,17 @@ fn report_currents(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let first = s.times.partition_point(|&t| t < analysis_start);
     let (times, u, v) = (&s.times[first..], &s.u_east[first..], &s.v_north[first..]);
+    let series = CurrentTimeSeries::new(times, u, v);
     let observed = s
         .current
         .as_ref()
         .map(|c| {
-            c.observed_fit
+            c.fit
                 .as_ref()
                 .map_err(|e| format!("current record fit: {e}"))
         })
         .transpose()?;
-    let model = fit_current_record(times, u, v, candidates, observed)?;
+    let model = HarmonicAnalysis::fit_currents_with_reference(candidates, &series, observed)?;
     let norkyst: Vec<TidalEllipse> = norkyst
         .map(|p| {
             p.constituents
@@ -5904,24 +5854,19 @@ fn report_currents(
 
     // Time series against the record, paired by time
     if let Some(record) = &s.current {
-        let model_series = CurrentTimeSeries::new(times, u, v);
-        let (paired, _) = CurrentTimeSeries::paired_by_time(&model_series, &record.observed);
-        if paired.len() < 2 {
-            return Err("the current record does not overlap the run after spin-up".into());
-        }
-        let r = ADCPValidationResult::compute(&record.station, &model_series, &record.observed);
-        let m = &r.metrics;
+        let v = CurrentSkill::compute(&series, &record.observed)
+            .map_err(|e| format!("current record: {e}"))?;
         println!(
-            "  vs current record ({} samples): RMSE u {:.3}, v {:.3}, speed {:.3} m/s; \
-             bias u {:+.3}, v {:+.3} m/s; vector correlation {:.3}; direction RMSE {:.1}°",
-            m.u_metrics.n_points,
-            m.u_metrics.rmse,
-            m.v_metrics.rmse,
-            m.speed_metrics.rmse,
-            m.u_metrics.bias,
-            m.v_metrics.bias,
-            m.vector_correlation,
-            m.direction_rmse
+            "  vs current record ({} samples): RMS difference {:.3} of {:.3} m/s, speed RMSE \
+             {:.3} m/s; bias u {:+.3}, v {:+.3} m/s; correlation {:.3}, turned {:+.1}°",
+            v.n,
+            v.rms_difference,
+            v.rms_reference,
+            v.speed_rmse,
+            v.bias[0],
+            v.bias[1],
+            v.correlation,
+            v.veering_deg
         );
     }
     Ok(())

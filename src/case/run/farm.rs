@@ -16,15 +16,16 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
-use super::restart::{self, RunCase};
+use super::finished::Finished;
+use super::restart;
 use crate::analysis::{
     FarmCurrent, FarmFrame, FarmGrid, FarmRecord, FarmTide, FarmWake, mean_weights,
 };
 use crate::case::{CaseError, CaseFile, FarmReportSection};
-use crate::io::{SnapshotFrame, SnapshotHeader, SnapshotReader};
+use crate::io::{SnapshotFrame, SnapshotHeader};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::source::{CageDrag2D, NetCage};
 use crate::tides::constituent_period;
@@ -171,46 +172,7 @@ impl FarmReport {
     }
 }
 
-/// A finished run's snapshot file, and the case it ran.
-struct Finished {
-    path: PathBuf,
-    reader: SnapshotReader,
-    header: SnapshotHeader,
-    times: Vec<f64>,
-    case: RunCase,
-}
-
 impl Finished {
-    /// The run in `dir`: its whole state's file, or its region's.
-    fn open(
-        dir: &Path,
-        region: Option<&str>,
-        what: &str,
-        notes: &mut Vec<String>,
-    ) -> Result<Self, CaseError> {
-        let case = RunCase::read(dir)?;
-        let name = case.text("run.name").unwrap_or("case");
-        let path = dir.join(match region {
-            Some(region) => format!("{name}_{region}.dgsnap"),
-            None => format!("{name}.dgsnap"),
-        });
-        let io = |e: &dyn std::fmt::Display| CaseError::Io(format!("{}: {e}", path.display()));
-        let mut reader = SnapshotReader::open(&path).map_err(|e| io(&e))?;
-        let header = reader.header().clone();
-        let times = reader.times().map_err(|e| io(&e))?;
-        if let Some(i) = (1..times.len()).find(|&i| times[i] <= times[i - 1]) {
-            return Err(io(&format!("frame {i} is not after the one before it")));
-        }
-        notes.push(format!("{what}: {} ({})", path.display(), case.build));
-        Ok(Self {
-            path,
-            reader,
-            header,
-            times,
-            case,
-        })
-    }
-
     /// The largest drag of its cages, per length.
     fn drag(&self) -> f64 {
         let cages = self.header.cages();
@@ -308,7 +270,11 @@ impl CaseFile {
         let region = spec.region.as_deref();
         let dir = self.output_dir();
         let mut notes = Vec::new();
-        let mut run = Finished::open(&dir, region, "the run", &mut notes)?;
+        let opened = |what: &str, run: &Finished| {
+            format!("{what}: {} ({})", run.path.display(), run.case.build)
+        };
+        let mut run = Finished::open(&dir, region)?;
+        notes.push(opened("the run", &run));
         let ours = restart::flatten_resolved(&self.case);
         let of_the_farm =
             |key: &str| restart::covers("farm", key) && !restart::covers("farm.report", key);
@@ -330,7 +296,8 @@ impl CaseFile {
         let cages = self.run_cages(&run)?;
         let mut other = |path: &Option<PathBuf>, what: &str| -> Result<_, CaseError> {
             let Some(path) = path else { return Ok(None) };
-            let other = Finished::open(&self.resolve(path), region, what, &mut notes)?;
+            let other = Finished::open(&self.resolve(path), region)?;
+            notes.push(opened(what, &other));
             other.check_same_grid(&run)?;
             let the_same = |key: &str| !MAY_DIFFER.iter().any(|p| restart::covers(p, key));
             let differ = other

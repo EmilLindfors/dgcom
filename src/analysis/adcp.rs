@@ -1,43 +1,26 @@
-//! ADCP (Acoustic Doppler Current Profiler) validation for comparing model currents against observations.
+//! Measured currents: a current meter's or an ADCP's record, and a model's
+//! current against it.
 //!
-//! This module provides tools for validating 2D shallow water model velocity results
-//! against ADCP current observations.
+//! [`CurrentComparison`] is to a current what
+//! [`GaugeComparison`](super::GaugeComparison) is to a surface:
 //!
-//! # Features
+//! - **The series** ([`CurrentSkill`]): the two velocities paired by time
+//!   ([`CurrentTimeSeries::paired_by_time`]), their vector difference, and
+//!   Kundu's complex correlation (Kundu 1976, *Ekman veering observed near
+//!   the ocean bottom*, J. Phys. Oceanogr. 6), which takes the angle between
+//!   them apart from how alike they are.
+//! - **The tide** ([`EllipseDifference`]): each constituent's ellipse against
+//!   the record's ([`TidalEllipse::complex_difference`]).
+//! - **What a site survey prints** ([`CurrentStatistics`]): the mean and the
+//!   largest speed, the time in nearly still water, the residual current and
+//!   the tide's share. They compare where no series can: a survey's report
+//!   has the statistics of its weeks and not the record.
 //!
-//! - Station metadata management (location, name, depth)
-//! - Model velocity extraction at station locations
-//! - Time series comparison for u and v components (RMSE, bias, correlation)
-//! - Vector validation (speed, direction errors)
-//! - Multi-station validation summaries
-//!
-//! # Example
-//!
-//! ```ignore
-//! use dgcom::analysis::{ADCPStation, ADCPValidationResult, CurrentTimeSeries};
-//!
-//! // Define station
-//! let station = ADCPStation::new("Froya_ADCP", 8.85, 63.75)
-//!     .with_depth(25.0);
-//!
-//! // Create observed current time series
-//! let obs = CurrentTimeSeries::new(&times, &u_obs, &v_obs)
-//!     .with_name("Froya_ADCP");
-//!
-//! // Create model time series (extracted at station location)
-//! let model = CurrentTimeSeries::new(&times, &u_model, &v_model)
-//!     .with_name("Froya_ADCP");
-//!
-//! // Validate
-//! let result = ADCPValidationResult::compute(&station, &model, &obs);
-//! println!("Speed RMSE: {:.3} m/s", result.speed_metrics.rmse);
-//! println!("Direction RMSE: {:.1}°", result.direction_rmse_degrees);
-//! ```
+//! Velocities are east and north, in m/s; times are Unix seconds.
 
-use super::ComparisonMetrics;
-use std::f64::consts::PI;
+use super::{AnalysisError, EllipseFit, HarmonicAnalysis, TidalEllipse};
 
-/// Metadata for an ADCP current measurement station.
+/// Metadata for a current measurement station.
 ///
 /// Stores location, name, and depth information.
 #[derive(Clone, Debug)]
@@ -52,7 +35,8 @@ pub struct ADCPStation {
     pub x: Option<f64>,
     /// Local y-coordinate in model domain (computed from projection)
     pub y: Option<f64>,
-    /// Instrument depth (m below surface, positive downward)
+    /// Where in the water it measures (m below mean sea level, positive
+    /// down); `None` for a depth mean
     pub depth: Option<f64>,
     /// Water depth at station (m)
     pub water_depth: Option<f64>,
@@ -87,7 +71,7 @@ impl ADCPStation {
         self
     }
 
-    /// Set instrument depth (meters below surface).
+    /// Set the depth it measures at (m below mean sea level).
     pub fn with_depth(mut self, depth: f64) -> Self {
         self.depth = Some(depth);
         self
@@ -291,401 +275,328 @@ impl CurrentTimeSeries {
         self.data.iter().map(|p| p.speed()).sum::<f64>() / self.data.len() as f64
     }
 
-    /// The observations `obs` that lie inside the time span of `model`
-    /// (sorted times), and the model linearly interpolated to their times:
-    /// two series on one time axis, for [`CurrentValidationMetrics`].
-    pub fn paired_by_time(model: &Self, obs: &Self) -> (Self, Self) {
-        let (Some(first), Some(last)) = (model.data.first(), model.data.last()) else {
-            return (Self::new(&[], &[], &[]), Self::new(&[], &[], &[]));
-        };
-        let (first, last) = (first.time, last.time);
-        let (paired_model, paired_obs): (Vec<CurrentPoint>, Vec<CurrentPoint>) = obs
+    /// The usual time between two samples (s): the median, 0 for fewer than
+    /// two.
+    pub fn step(&self) -> f64 {
+        let mut steps: Vec<f64> = self
             .data
-            .iter()
-            .filter(|o| (first..=last).contains(&o.time))
-            .map(|o| {
-                let i = model.data.partition_point(|m| m.time < o.time);
-                let at = if model.data[i].time == o.time || i == 0 {
-                    model.data[i]
-                } else {
-                    let (a, b) = (model.data[i - 1], model.data[i]);
-                    let w = (o.time - a.time) / (b.time - a.time);
-                    CurrentPoint::new(o.time, a.u + w * (b.u - a.u), a.v + w * (b.v - a.v))
-                };
-                (CurrentPoint { time: o.time, ..at }, *o)
-            })
-            .unzip();
-        let with = |data, source: &Self| Self {
-            data,
-            location: source.location,
-            name: source.name.clone(),
-        };
-        (with(paired_model, model), with(paired_obs, obs))
+            .windows(2)
+            .map(|w| w[1].time - w[0].time)
+            .collect();
+        steps.sort_by(f64::total_cmp);
+        steps.get(steps.len() / 2).copied().unwrap_or(0.0)
     }
-}
 
-/// Validation metrics for current velocity comparison.
-///
-/// Includes component-wise metrics and vector metrics.
-#[derive(Clone, Debug)]
-pub struct CurrentValidationMetrics {
-    /// Metrics for u-component (eastward velocity)
-    pub u_metrics: ComparisonMetrics,
-    /// Metrics for v-component (northward velocity)
-    pub v_metrics: ComparisonMetrics,
-    /// Metrics for speed (magnitude)
-    pub speed_metrics: ComparisonMetrics,
-    /// Vector correlation coefficient (complex correlation)
-    pub vector_correlation: f64,
-    /// Mean direction error (degrees, signed)
-    pub mean_direction_error: f64,
-    /// RMSE of direction error (degrees)
-    pub direction_rmse: f64,
-    /// Mean angular deviation (unsigned direction error, degrees)
-    pub mean_angular_deviation: f64,
-}
-
-impl CurrentValidationMetrics {
-    /// Compute validation metrics between model and observed currents.
-    ///
-    /// # Arguments
-    /// * `model` - Model current time series
-    /// * `obs` - Observed current time series
-    ///
-    /// # Panics
-    /// Panics if time series have different lengths or are empty.
-    pub fn compute(model: &CurrentTimeSeries, obs: &CurrentTimeSeries) -> Self {
-        assert_eq!(
-            model.len(),
-            obs.len(),
-            "Model and observation must have same length"
-        );
-        assert!(!model.is_empty(), "Time series must not be empty");
-
-        let n = model.len();
-
-        // Component-wise metrics
-        let u_model = model.u_values();
-        let u_obs = obs.u_values();
-        let u_metrics = ComparisonMetrics::compute(&u_model, &u_obs);
-
-        let v_model = model.v_values();
-        let v_obs = obs.v_values();
-        let v_metrics = ComparisonMetrics::compute(&v_model, &v_obs);
-
-        // Speed metrics
-        let speed_model = model.speeds();
-        let speed_obs = obs.speeds();
-        let speed_metrics = ComparisonMetrics::compute(&speed_model, &speed_obs);
-
-        // Vector correlation (complex correlation coefficient)
-        // ρ = |<model, obs*>| / sqrt(<model, model*><obs, obs*>)
-        // where complex velocity w = u + iv
-        let mut sum_model_obs_real = 0.0;
-        let mut sum_model_obs_imag = 0.0;
-        let mut sum_model_sq = 0.0;
-        let mut sum_obs_sq = 0.0;
-
-        for i in 0..n {
-            let m = &model.data[i];
-            let o = &obs.data[i];
-
-            // model * conj(obs) = (u_m + i*v_m)(u_o - i*v_o) = (u_m*u_o + v_m*v_o) + i(v_m*u_o - u_m*v_o)
-            sum_model_obs_real += m.u * o.u + m.v * o.v;
-            sum_model_obs_imag += m.v * o.u - m.u * o.v;
-
-            sum_model_sq += m.u * m.u + m.v * m.v;
-            sum_obs_sq += o.u * o.u + o.v * o.v;
-        }
-
-        let vector_correlation = if sum_model_sq > 1e-10 && sum_obs_sq > 1e-10 {
-            let inner_prod_mag = (sum_model_obs_real * sum_model_obs_real
-                + sum_model_obs_imag * sum_model_obs_imag)
-                .sqrt();
-            inner_prod_mag / (sum_model_sq.sqrt() * sum_obs_sq.sqrt())
-        } else {
-            0.0
-        };
-
-        // Direction errors
-        let mut direction_errors = Vec::with_capacity(n);
-        let mut valid_dir_count = 0;
-
-        for i in 0..n {
-            let m = &model.data[i];
-            let o = &obs.data[i];
-
-            // Only compute direction error for non-zero velocities
-            let m_speed = m.speed();
-            let o_speed = o.speed();
-
-            if m_speed > 0.01 && o_speed > 0.01 {
-                // Speed threshold 1 cm/s
-                let m_dir = m.direction();
-                let o_dir = o.direction();
-
-                // Wrap difference to [-π, π]
-                let mut diff = m_dir - o_dir;
-                if diff > PI {
-                    diff -= 2.0 * PI;
-                } else if diff < -PI {
-                    diff += 2.0 * PI;
-                }
-
-                direction_errors.push(diff);
-                valid_dir_count += 1;
-            }
-        }
-
-        let (mean_direction_error, direction_rmse, mean_angular_deviation) = if valid_dir_count > 0
-        {
-            let mean_err =
-                direction_errors.iter().sum::<f64>() / valid_dir_count as f64 * 180.0 / PI;
-
-            let mse = direction_errors.iter().map(|e| e * e).sum::<f64>() / valid_dir_count as f64;
-            let rmse_deg = mse.sqrt() * 180.0 / PI;
-
-            let mad = direction_errors.iter().map(|e| e.abs()).sum::<f64>()
-                / valid_dir_count as f64
-                * 180.0
-                / PI;
-
-            (mean_err, rmse_deg, mad)
-        } else {
-            (0.0, 0.0, 0.0)
-        };
-
+    /// The samples from `first` to `last` (s, both included).
+    pub fn between(&self, first: f64, last: f64) -> Self {
         Self {
-            u_metrics,
-            v_metrics,
-            speed_metrics,
-            vector_correlation,
-            mean_direction_error,
-            direction_rmse,
-            mean_angular_deviation,
-        }
-    }
-}
-
-/// Validation result for a single ADCP station.
-#[derive(Clone, Debug)]
-pub struct ADCPValidationResult {
-    /// Station metadata
-    pub station: ADCPStation,
-    /// Current validation metrics
-    pub metrics: CurrentValidationMetrics,
-    /// Model mean velocity (u, v)
-    pub model_mean: (f64, f64),
-    /// Observed mean velocity (u, v)
-    pub obs_mean: (f64, f64),
-    /// Model mean speed (m/s)
-    pub model_mean_speed: f64,
-    /// Observed mean speed (m/s)
-    pub obs_mean_speed: f64,
-}
-
-impl ADCPValidationResult {
-    /// Compute validation result from model and observation time series.
-    pub fn compute(
-        station: &ADCPStation,
-        model: &CurrentTimeSeries,
-        obs: &CurrentTimeSeries,
-    ) -> Self {
-        let (model, obs) = &CurrentTimeSeries::paired_by_time(model, obs);
-        assert!(
-            model.len() >= 2,
-            "{}: fewer than two observations inside the model's time span",
-            station.name
-        );
-        let metrics = CurrentValidationMetrics::compute(model, obs);
-
-        Self {
-            station: station.clone(),
-            metrics,
-            model_mean: (model.mean_u(), model.mean_v()),
-            obs_mean: (obs.mean_u(), obs.mean_v()),
-            model_mean_speed: model.mean_speed(),
-            obs_mean_speed: obs.mean_speed(),
+            data: self
+                .data
+                .iter()
+                .filter(|p| (first..=last).contains(&p.time))
+                .copied()
+                .collect(),
+            ..self.clone()
         }
     }
 
-    /// Check if model passes basic validation criteria.
+    /// The current at `time`, linear between the samples around it if they
+    /// are no farther apart than `gap` (s); `None` in a longer gap and
+    /// outside the series.
+    fn at(&self, time: f64, gap: f64) -> Option<CurrentPoint> {
+        let i = self.data.partition_point(|p| p.time < time);
+        let b = self.data.get(i)?;
+        if b.time == time {
+            return Some(*b);
+        }
+        let a = self.data.get(i.checked_sub(1)?)?;
+        (b.time - a.time <= gap).then(|| {
+            let w = (time - a.time) / (b.time - a.time);
+            CurrentPoint::new(time, a.u + w * (b.u - a.u), a.v + w * (b.v - a.v))
+        })
+    }
+
+    /// `a` and `b` (sorted times) on one time axis, for [`CurrentSkill`]:
+    /// at the samples of the one with the longer [`Self::step`] (`b`'s if
+    /// they are equal), the other linearly interpolated between its samples
+    /// there. Samples outside the other or in a gap of it, longer than 1.5
+    /// times its step, are left out.
     ///
-    /// Criteria:
-    /// - Speed correlation > 0.8
-    /// - Vector correlation > 0.7
-    /// - Speed RMSE < 0.15 m/s
-    /// - Direction RMSE < 30°
-    pub fn passes_basic_validation(&self) -> bool {
-        self.metrics.speed_metrics.correlation > 0.8
-            && self.metrics.vector_correlation > 0.7
-            && self.metrics.speed_metrics.rmse < 0.15
-            && self.metrics.direction_rmse < 30.0
-    }
-
-    /// Check if model passes strict validation criteria.
-    ///
-    /// Criteria:
-    /// - Speed correlation > 0.9
-    /// - Vector correlation > 0.85
-    /// - Speed RMSE < 0.10 m/s
-    /// - Direction RMSE < 20°
-    pub fn passes_strict_validation(&self) -> bool {
-        self.metrics.speed_metrics.correlation > 0.9
-            && self.metrics.vector_correlation > 0.85
-            && self.metrics.speed_metrics.rmse < 0.10
-            && self.metrics.direction_rmse < 20.0
-    }
-
-    /// Format validation result as a summary string.
-    pub fn summary(&self) -> String {
-        format!(
-            "Station: {}\n\
-             Location: ({:.2}°E, {:.2}°N)\n\
-             --------------------------\n\
-             Component Metrics:\n\
-             U RMSE:      {:.4} m/s\n\
-             U Bias:      {:.4} m/s\n\
-             U Corr:      {:.4}\n\
-             V RMSE:      {:.4} m/s\n\
-             V Bias:      {:.4} m/s\n\
-             V Corr:      {:.4}\n\
-             --------------------------\n\
-             Speed Metrics:\n\
-             RMSE:        {:.4} m/s\n\
-             Bias:        {:.4} m/s\n\
-             Correlation: {:.4}\n\
-             Skill Score: {:.4}\n\
-             --------------------------\n\
-             Vector Metrics:\n\
-             Vector Corr: {:.4}\n\
-             Dir RMSE:    {:.1}°\n\
-             Mean Dir Err:{:.1}°\n\
-             --------------------------\n\
-             Mean Values:\n\
-             Model:       ({:.3}, {:.3}) m/s, {:.3} m/s\n\
-             Observed:    ({:.3}, {:.3}) m/s, {:.3} m/s\n",
-            self.station.name,
-            self.station.longitude,
-            self.station.latitude,
-            self.metrics.u_metrics.rmse,
-            self.metrics.u_metrics.bias,
-            self.metrics.u_metrics.correlation,
-            self.metrics.v_metrics.rmse,
-            self.metrics.v_metrics.bias,
-            self.metrics.v_metrics.correlation,
-            self.metrics.speed_metrics.rmse,
-            self.metrics.speed_metrics.bias,
-            self.metrics.speed_metrics.correlation,
-            self.metrics.speed_metrics.skill_score,
-            self.metrics.vector_correlation,
-            self.metrics.direction_rmse,
-            self.metrics.mean_direction_error,
-            self.model_mean.0,
-            self.model_mean.1,
-            self.model_mean_speed,
-            self.obs_mean.0,
-            self.obs_mean.1,
-            self.obs_mean_speed,
-        )
-    }
-}
-
-/// Summary of validation results across multiple ADCP stations.
-#[derive(Clone, Debug)]
-pub struct ADCPValidationSummary {
-    /// Individual station results
-    pub station_results: Vec<ADCPValidationResult>,
-    /// Mean speed RMSE across stations (m/s)
-    pub mean_speed_rmse: f64,
-    /// Mean vector correlation
-    pub mean_vector_correlation: f64,
-    /// Mean direction RMSE (degrees)
-    pub mean_direction_rmse: f64,
-    /// Number of stations passing basic validation
-    pub n_passing_basic: usize,
-    /// Number of stations passing strict validation
-    pub n_passing_strict: usize,
-}
-
-impl ADCPValidationSummary {
-    /// Create a summary from individual station results.
-    pub fn from_results(results: Vec<ADCPValidationResult>) -> Self {
-        let n = results.len();
-
-        if n == 0 {
-            return Self {
-                station_results: results,
-                mean_speed_rmse: 0.0,
-                mean_vector_correlation: 0.0,
-                mean_direction_rmse: 0.0,
-                n_passing_basic: 0,
-                n_passing_strict: 0,
+    /// The coarser one's samples, because a line between them is not the
+    /// current: hourly output of a tide, interpolated to a meter's ten
+    /// minutes, is off by up to 3 % of M2 and 13 % of M4 (`(ωΔt)²/8`).
+    pub fn paired_by_time(a: &Self, b: &Self) -> (Self, Self) {
+        let onto = |coarse: &Self, fine: &Self| {
+            let gap = 1.5 * fine.step();
+            let (on, at): (Vec<_>, Vec<_>) = coarse
+                .data
+                .iter()
+                .filter_map(|p| Some((*p, fine.at(p.time, gap)?)))
+                .unzip();
+            let with = |data, source: &Self| Self {
+                data,
+                location: source.location,
+                name: source.name.clone(),
             };
+            (with(on, coarse), with(at, fine))
+        };
+        if a.step() > b.step() {
+            onto(a, b)
+        } else {
+            let (b, a) = onto(b, a);
+            (a, b)
         }
+    }
+}
 
-        let mean_speed_rmse = results
-            .iter()
-            .map(|r| r.metrics.speed_metrics.rmse)
-            .sum::<f64>()
-            / n as f64;
+/// The skill of a current against a reference over their paired samples
+/// ([`CurrentTimeSeries::paired_by_time`]), with `w = u + iv` the one and
+/// `w₀` the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurrentSkill {
+    /// Paired samples
+    pub n: usize,
+    /// The vector difference, `√⟨|w − w₀|²⟩` (m/s)
+    pub rms_difference: f64,
+    /// ... and what it is to be held against, `√⟨|w₀|²⟩` (m/s): a current at
+    /// rest has a difference of this
+    pub rms_reference: f64,
+    /// The mean difference, east and north (m/s)
+    pub bias: [f64; 2],
+    /// Root-mean-square difference of the speeds (m/s)
+    pub speed_rmse: f64,
+    /// Mean difference of the speeds (m/s)
+    pub speed_bias: f64,
+    /// Kundu's complex correlation, `|⟨w₀* w⟩| / √(⟨|w|²⟩ ⟨|w₀|²⟩)`: 1 for a
+    /// current that is the reference turned and scaled; 0 if either is at
+    /// rest
+    pub correlation: f64,
+    /// Its angle: how far the current is turned from the reference
+    /// (degrees anticlockwise, −180 to 180), each sample weighted with the
+    /// speeds
+    pub veering_deg: f64,
+}
 
-        let mean_vector_correlation = results
-            .iter()
-            .map(|r| r.metrics.vector_correlation)
-            .sum::<f64>()
-            / n as f64;
+impl CurrentSkill {
+    /// The skill of `series` against `reference`.
+    ///
+    /// # Errors
+    /// [`AnalysisError::TooFewPairedSamples`] with fewer than two pairs.
+    pub fn compute(
+        series: &CurrentTimeSeries,
+        reference: &CurrentTimeSeries,
+    ) -> Result<Self, AnalysisError> {
+        let (series, reference) = CurrentTimeSeries::paired_by_time(series, reference);
+        let n = series.len();
+        if n < 2 {
+            return Err(AnalysisError::TooFewPairedSamples {
+                station: reference.name.unwrap_or_else(|| "the current".into()),
+            });
+        }
+        let pairs = || series.data.iter().zip(&reference.data);
+        let mean = |f: &dyn Fn(&CurrentPoint, &CurrentPoint) -> f64| {
+            pairs().map(|(w, w0)| f(w, w0)).sum::<f64>() / n as f64
+        };
+        let square = |p: &CurrentPoint| p.u * p.u + p.v * p.v;
+        let (own, theirs) = (mean(&|w, _| square(w)), mean(&|_, w0| square(w0)));
+        // ⟨w₀* w⟩
+        let (re, im) = (
+            mean(&|w, w0| w0.u * w.u + w0.v * w.v),
+            mean(&|w, w0| w0.u * w.v - w0.v * w.u),
+        );
+        let scale = (own * theirs).sqrt();
+        Ok(Self {
+            n,
+            rms_difference: mean(&|w, w0| (w.u - w0.u).powi(2) + (w.v - w0.v).powi(2)).sqrt(),
+            rms_reference: theirs.sqrt(),
+            bias: [mean(&|w, w0| w.u - w0.u), mean(&|w, w0| w.v - w0.v)],
+            speed_rmse: mean(&|w, w0| (w.speed() - w0.speed()).powi(2)).sqrt(),
+            speed_bias: mean(&|w, w0| w.speed() - w0.speed()),
+            correlation: if scale > 0.0 {
+                re.hypot(im) / scale
+            } else {
+                0.0
+            },
+            veering_deg: im.atan2(re).to_degrees(),
+        })
+    }
+}
 
-        let mean_direction_rmse = results
-            .iter()
-            .map(|r| r.metrics.direction_rmse)
-            .sum::<f64>()
-            / n as f64;
+/// What a site survey's report prints of a current.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurrentStatistics {
+    /// Samples
+    pub n: usize,
+    /// Mean speed (m/s)
+    pub mean_speed: f64,
+    /// Largest speed of a sample (m/s)
+    pub max_speed: f64,
+    /// Share of the samples under 1 cm/s
+    pub under_1_cm_s: f64,
+    /// Share of the samples under 3 cm/s
+    pub under_3_cm_s: f64,
+    /// The mean current, east and north (m/s)
+    pub residual: [f64; 2],
+    /// The tide's share of the current's variance, from its fit
+    /// ([`EllipseFit::r_squared`]), if it has one
+    pub tidal_share: Option<f64>,
+}
 
-        let n_passing_basic = results
-            .iter()
-            .filter(|r| r.passes_basic_validation())
-            .count();
-        let n_passing_strict = results
-            .iter()
-            .filter(|r| r.passes_strict_validation())
-            .count();
+impl CurrentStatistics {
+    /// The statistics of `series`, whose tide is `fit`; `None` if it is
+    /// empty.
+    pub fn of(series: &CurrentTimeSeries, fit: Option<&EllipseFit>) -> Option<Self> {
+        if series.is_empty() {
+            return None;
+        }
+        let speeds = series.speeds();
+        let under = |v: f64| speeds.iter().filter(|&&s| s < v).count() as f64 / speeds.len() as f64;
+        Some(Self {
+            n: series.len(),
+            mean_speed: series.mean_speed(),
+            max_speed: speeds.iter().copied().fold(0.0, f64::max),
+            under_1_cm_s: under(0.01),
+            under_3_cm_s: under(0.03),
+            residual: [series.mean_u(), series.mean_v()],
+            tidal_share: fit.map(|f| f.r_squared(&series.u_values(), &series.v_values())),
+        })
+    }
+}
 
+/// A measured current: its finite samples (Unix times) and their tidal
+/// ellipses over the whole record.
+#[derive(Clone, Debug)]
+pub struct CurrentRecord {
+    /// Where it was measured
+    pub station: ADCPStation,
+    /// The finite samples
+    pub observed: CurrentTimeSeries,
+    /// [`HarmonicAnalysis::fit_currents_with_reference`] of them, with the
+    /// constituents of a gauge's record
+    pub fit: Result<EllipseFit, AnalysisError>,
+}
+
+impl CurrentRecord {
+    /// `station`'s samples (Unix times, increasing), the non-finite ones
+    /// (gaps) left out, and their whole-record fit.
+    pub fn new(station: ADCPStation, samples: &CurrentTimeSeries) -> Self {
+        let mut observed = samples.clone().with_name(station.name.clone());
+        observed.data.retain(|p| p.u.is_finite() && p.v.is_finite());
+        let fit = HarmonicAnalysis::fit_currents_with_reference(
+            &HarmonicAnalysis::GAUGE_RECORD,
+            &observed,
+            None,
+        );
         Self {
-            station_results: results,
-            mean_speed_rmse,
-            mean_vector_correlation,
-            mean_direction_rmse,
-            n_passing_basic,
-            n_passing_strict,
+            station,
+            observed,
+            fit,
         }
     }
 
-    /// Format summary as string.
-    pub fn summary(&self) -> String {
-        format!(
-            "ADCP Validation Summary ({} stations)\n\
-             ================================\n\
-             Mean Speed RMSE:       {:.4} m/s\n\
-             Mean Vector Corr:      {:.4}\n\
-             Mean Direction RMSE:   {:.1}°\n\
-             Passing Basic:         {}/{}\n\
-             Passing Strict:        {}/{}\n",
-            self.station_results.len(),
-            self.mean_speed_rmse,
-            self.mean_vector_correlation,
-            self.mean_direction_rmse,
-            self.n_passing_basic,
-            self.station_results.len(),
-            self.n_passing_strict,
-            self.station_results.len(),
-        )
+    /// Length of the record (days).
+    pub fn days(&self) -> f64 {
+        self.observed.duration() / 86_400.0
+    }
+}
+
+/// One constituent's ellipse in a model and in the record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EllipseDifference {
+    /// The model's
+    pub model: TidalEllipse,
+    /// The record's
+    pub record: TidalEllipse,
+}
+
+impl EllipseDifference {
+    /// The complex difference `|ΔW|` (m/s,
+    /// [`TidalEllipse::complex_difference`]).
+    pub fn complex_difference(&self) -> f64 {
+        self.model.complex_difference(&self.record)
+    }
+}
+
+/// A model's current against a record: the skill against the observations
+/// and against the record's own tide (its whole-record fit, which takes the
+/// weather and the eddies out), the tidal ellipses, and the statistics.
+#[derive(Clone, Debug)]
+pub struct CurrentComparison {
+    /// The model's ellipses
+    /// ([`HarmonicAnalysis::fit_currents_with_reference`] of the
+    /// constituents it carries, with the record's ratios)
+    pub model_fit: Result<EllipseFit, AnalysisError>,
+    /// Each constituent of the model's fit that the record's has
+    pub ellipses: Vec<EllipseDifference>,
+    /// Against the observations
+    pub vs_observations: Result<CurrentSkill, AnalysisError>,
+    /// Against the record's tidal prediction at the model's times
+    pub vs_prediction: Result<CurrentSkill, AnalysisError>,
+    /// The model's statistics (`None` without a sample)
+    pub model: Option<CurrentStatistics>,
+    /// The record's over the samples paired with the model's (`None` where
+    /// the two do not overlap)
+    pub record: Option<CurrentStatistics>,
+}
+
+impl CurrentComparison {
+    /// Compare `model` (the current at the station, Unix times, the spin-up
+    /// already cut) with `record`. `candidates` are the constituents the
+    /// model's record carries, in priority order
+    /// ([`HarmonicAnalysis::station_candidates`]).
+    pub fn compute(
+        model: &CurrentTimeSeries,
+        record: &CurrentRecord,
+        candidates: &[&'static str],
+    ) -> Self {
+        let record_fit = record.fit.as_ref().ok();
+        let model_fit =
+            HarmonicAnalysis::fit_currents_with_reference(candidates, model, record_fit);
+        let ellipses = match (&model_fit, record_fit) {
+            (Ok(m), Some(r)) => m
+                .ellipses
+                .iter()
+                .filter_map(|&model| {
+                    let record = *r.get(model.name)?;
+                    Some(EllipseDifference { model, record })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let vs_prediction = match &record.fit {
+            Ok(fit) => {
+                let times = model.times();
+                let (u, v) = fit.predict(&times);
+                CurrentSkill::compute(model, &CurrentTimeSeries::new(&times, &u, &v))
+            }
+            Err(e) => Err(e.clone()),
+        };
+        let (_, paired) = CurrentTimeSeries::paired_by_time(model, &record.observed);
+        Self {
+            ellipses,
+            vs_observations: CurrentSkill::compute(model, &record.observed),
+            vs_prediction,
+            model: CurrentStatistics::of(model, model_fit.as_ref().ok()),
+            record: CurrentStatistics::of(&paired, None),
+            model_fit,
+        }
+    }
+
+    /// Root sum of squares of the constituents' `|ΔW|` (m/s).
+    pub fn rss_difference(&self) -> f64 {
+        self.ellipses
+            .iter()
+            .map(|e| e.complex_difference().powi(2))
+            .sum::<f64>()
+            .sqrt()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::{ReferenceConstant, ReferenceFit};
+    use std::f64::consts::PI;
 
     #[test]
     fn test_adcp_station_creation() {
@@ -732,109 +643,202 @@ mod tests {
         assert!((ts.mean_v() - 0.5).abs() < 1e-10);
     }
 
-    #[test]
-    fn test_identical_currents_perfect_metrics() {
-        let times = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let u = vec![0.5, 0.3, 0.1, -0.1, 0.2];
-        let v = vec![0.1, 0.2, 0.3, 0.2, 0.1];
+    fn five_samples() -> CurrentTimeSeries {
+        CurrentTimeSeries::new(
+            &[0.0, 1.0, 2.0, 3.0, 4.0],
+            &[0.5, 0.3, 0.1, -0.1, 0.2],
+            &[0.1, 0.2, 0.3, 0.2, 0.1],
+        )
+    }
 
-        let model = CurrentTimeSeries::new(&times, &u, &v);
-        let obs = CurrentTimeSeries::new(&times, &u, &v);
-
-        let metrics = CurrentValidationMetrics::compute(&model, &obs);
-
-        assert!(metrics.u_metrics.rmse < 1e-10);
-        assert!(metrics.v_metrics.rmse < 1e-10);
-        assert!(metrics.speed_metrics.rmse < 1e-10);
-        assert!((metrics.u_metrics.correlation - 1.0).abs() < 1e-10);
-        assert!((metrics.vector_correlation - 1.0).abs() < 1e-10);
-        assert!(metrics.direction_rmse < 1e-10);
+    /// `series` turned by `angle` (degrees anticlockwise) and scaled.
+    fn turned(series: &CurrentTimeSeries, angle: f64, scale: f64) -> CurrentTimeSeries {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let data = series.data.iter().map(|p| {
+            CurrentPoint::new(
+                p.time,
+                scale * (p.u * cos - p.v * sin),
+                scale * (p.u * sin + p.v * cos),
+            )
+        });
+        CurrentTimeSeries {
+            data: data.collect(),
+            ..series.clone()
+        }
     }
 
     #[test]
-    fn test_opposite_currents_negative_correlation() {
-        let times = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let u1 = vec![0.5, 0.3, 0.1, -0.1, 0.2];
-        let v1 = vec![0.1, 0.2, 0.3, 0.2, 0.1];
-        let u2: Vec<f64> = u1.iter().map(|&x| -x).collect();
-        let v2: Vec<f64> = v1.iter().map(|&x| -x).collect();
-
-        let model = CurrentTimeSeries::new(&times, &u1, &v1);
-        let obs = CurrentTimeSeries::new(&times, &u2, &v2);
-
-        let metrics = CurrentValidationMetrics::compute(&model, &obs);
-
-        // Speeds should be the same (same magnitude)
-        assert!(metrics.speed_metrics.rmse < 1e-10);
-
-        // But components are opposite → correlation = -1
-        assert!((metrics.u_metrics.correlation - (-1.0)).abs() < 1e-10);
-        assert!((metrics.v_metrics.correlation - (-1.0)).abs() < 1e-10);
-
-        // Direction error should be ~180° for all points
-        assert!((metrics.direction_rmse - 180.0).abs() < 1.0);
+    fn a_current_against_itself_has_no_difference() {
+        let w = five_samples();
+        let s = CurrentSkill::compute(&w, &w).unwrap();
+        assert_eq!((s.n, s.rms_difference, s.speed_rmse), (5, 0.0, 0.0));
+        assert_eq!((s.bias, s.speed_bias), ([0.0; 2], 0.0));
+        assert!((s.correlation - 1.0).abs() < 1e-15 && s.veering_deg == 0.0);
+        // √(mean of 0.26, 0.13, 0.10, 0.05, 0.05)
+        assert!((s.rms_reference - 0.118_f64.sqrt()).abs() < 1e-15);
     }
 
+    /// A current that is the record turned by an angle and scaled keeps its
+    /// correlation, and the veering is the angle, anticlockwise positive.
     #[test]
-    fn test_validation_result() {
-        let station = ADCPStation::new("Test", 8.5, 63.5);
-
-        let times = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let u = vec![0.5, 0.3, 0.1, -0.1, 0.2];
-        let v = vec![0.1, 0.2, 0.3, 0.2, 0.1];
-
-        let model = CurrentTimeSeries::new(&times, &u, &v);
-        let obs = CurrentTimeSeries::new(&times, &u, &v);
-
-        let result = ADCPValidationResult::compute(&station, &model, &obs);
-
-        assert!(result.passes_basic_validation());
-        assert!(result.passes_strict_validation());
-
-        let summary = result.summary();
-        assert!(summary.contains("Test"));
-        assert!(summary.contains("U RMSE"));
+    fn a_turned_current_veers_by_its_angle() {
+        let w = five_samples();
+        for (angle, scale) in [(30.0, 1.0), (-75.0, 0.5), (90.0, 2.0)] {
+            let s = CurrentSkill::compute(&turned(&w, angle, scale), &w).unwrap();
+            assert!((s.correlation - 1.0).abs() < 1e-14, "{s:?}");
+            assert!((s.veering_deg - angle).abs() < 1e-12, "{s:?}");
+            // |s e^{iα} − 1| of every sample
+            let a: f64 = angle.to_radians();
+            let factor = (1.0 + scale * scale - 2.0 * scale * a.cos()).sqrt();
+            assert!((s.rms_difference - factor * s.rms_reference).abs() < 1e-14);
+            let speed = (scale - 1.0) * w.mean_speed();
+            assert!((s.speed_bias - speed).abs() < 1e-15);
+        }
+        // The opposite current: the same speeds, half a turn away
+        let s = CurrentSkill::compute(&turned(&w, 180.0, 1.0), &w).unwrap();
+        assert!(s.speed_rmse < 1e-15 && (s.veering_deg.abs() - 180.0).abs() < 1e-12);
+        // Still water is as far from the record as the record is fast
+        let still = CurrentTimeSeries::new(&w.times(), &[0.0; 5], &[0.0; 5]);
+        let s = CurrentSkill::compute(&still, &w).unwrap();
+        assert_eq!(s.rms_difference, s.rms_reference);
+        assert_eq!(s.correlation, 0.0);
     }
 
-    /// Observations between and outside the model's samples: the model is
-    /// interpolated to the observation times inside its span, the rest are
-    /// dropped.
+    /// The finer series is interpolated to the coarser one's samples, either
+    /// way round, inside its span and outside its gaps.
     #[test]
-    fn validation_pairs_by_time() {
-        let model = CurrentTimeSeries::new(&[0.0, 10.0, 20.0], &[0.0, 1.0, 3.0], &[1.0, 1.0, -1.0]);
-        let obs = CurrentTimeSeries::new(
-            &[-5.0, 0.0, 5.0, 15.0, 20.0, 25.0],
-            &[9.0, 0.0, 0.5, 2.0, 3.0, 9.0],
-            &[9.0, 1.0, 1.0, 0.0, -1.0, 9.0],
+    fn series_pair_at_the_coarser_ones_samples() {
+        let hourly = CurrentTimeSeries::new(
+            &[0.0, 60.0, 120.0, 180.0, 240.0],
+            &[0.0, 1.0, 3.0, 5.0, 7.0],
+            &[1.0, 1.0, -1.0, 0.0, 0.0],
         );
-        let (m, o) = CurrentTimeSeries::paired_by_time(&model, &obs);
-        assert_eq!(m.times(), vec![0.0, 5.0, 15.0, 20.0]);
-        assert_eq!(o.times(), m.times());
-        assert_eq!(m.u_values(), vec![0.0, 0.5, 2.0, 3.0]);
-        assert_eq!(m.v_values(), vec![1.0, 1.0, 0.0, -1.0]);
-        let result = ADCPValidationResult::compute(&ADCPStation::new("T", 0.0, 0.0), &model, &obs);
-        assert!(result.metrics.u_metrics.rmse < 1e-15 && result.metrics.v_metrics.rmse < 1e-15);
+        // Every 10 from 5 to 205, without 115 to 135 (a gap of 40)
+        let times: Vec<f64> = (0..=20)
+            .map(|i| 5.0 + 10.0 * f64::from(i))
+            .filter(|t| !(110.0..140.0).contains(t))
+            .collect();
+        let half: Vec<f64> = times.iter().map(|t| 0.5 * t).collect();
+        let fine = CurrentTimeSeries::new(&times, &half, &times);
+        assert_eq!((hourly.step(), fine.step()), (60.0, 10.0));
+        let (a, b) = CurrentTimeSeries::paired_by_time(&hourly, &fine);
+        assert_eq!(a.times(), [60.0, 180.0]);
+        assert_eq!(b.times(), a.times());
+        assert_eq!(a.u_values(), [1.0, 5.0]);
+        assert_eq!((b.u_values(), b.v_values()), (vec![30.0, 90.0], a.times()));
+        let (b2, a2) = CurrentTimeSeries::paired_by_time(&fine, &hourly);
+        assert_eq!((a2.data.len(), a2.times()), (2, a.times()));
+        assert_eq!(b2.u_values(), b.u_values());
+        // One pair is no comparison
+        let short = hourly.between(60.0, 120.0);
+        assert_eq!(short.len(), 2);
+        assert!(matches!(
+            CurrentSkill::compute(&short, &fine),
+            Err(AnalysisError::TooFewPairedSamples { .. })
+        ));
     }
 
     #[test]
-    fn test_validation_summary() {
-        let station1 = ADCPStation::new("Station1", 8.5, 63.5);
-        let station2 = ADCPStation::new("Station2", 9.0, 64.0);
+    fn statistics_of_a_current() {
+        let w = CurrentTimeSeries::new(
+            &[0.0, 1.0, 2.0, 3.0],
+            &[0.003, 0.0, 0.3, -0.1],
+            &[0.004, -0.02, 0.4, 0.0],
+        );
+        let s = CurrentStatistics::of(&w, None).unwrap();
+        assert_eq!((s.n, s.max_speed), (4, 0.5));
+        assert!((s.mean_speed - (0.005 + 0.02 + 0.5 + 0.1) / 4.0).abs() < 1e-15);
+        assert_eq!((s.under_1_cm_s, s.under_3_cm_s), (0.25, 0.5));
+        assert!((s.residual[0] - 0.203 / 4.0).abs() < 1e-15);
+        assert!((s.residual[1] - 0.384 / 4.0).abs() < 1e-15);
+        assert!(CurrentStatistics::of(&w.between(9.0, 10.0), None).is_none());
+    }
 
-        let times = vec![0.0, 1.0, 2.0, 3.0, 4.0];
-        let u = vec![0.5, 0.3, 0.1, -0.1, 0.2];
-        let v = vec![0.1, 0.2, 0.3, 0.2, 0.1];
+    /// East and north of the tides `ellipses` at `times`.
+    fn tides(ellipses: &[TidalEllipse], times: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let predict = |pick: fn(&TidalEllipse) -> (f64, f64)| {
+            let constants = ellipses.iter().map(|e| {
+                let (amplitude, lag_deg) = pick(e);
+                ReferenceConstant {
+                    name: e.name,
+                    amplitude,
+                    lag_deg,
+                    inferred: false,
+                }
+            });
+            ReferenceFit {
+                mean: 0.0,
+                constants: constants.collect(),
+                r_squared: 1.0,
+                residual_rms: 0.0,
+            }
+            .predict(times)
+        };
+        (predict(|e| e.components().0), predict(|e| e.components().1))
+    }
 
-        let model = CurrentTimeSeries::new(&times, &u, &v);
-        let obs = CurrentTimeSeries::new(&times, &u, &v);
-
-        let result1 = ADCPValidationResult::compute(&station1, &model, &obs);
-        let result2 = ADCPValidationResult::compute(&station2, &model, &obs);
-
-        let summary = ADCPValidationSummary::from_results(vec![result1, result2]);
-
-        assert_eq!(summary.station_results.len(), 2);
-        assert_eq!(summary.n_passing_basic, 2);
-        assert_eq!(summary.n_passing_strict, 2);
+    /// A month's record of two tides over a mean current with a gap in it,
+    /// and a model whose M2 is 20 % weak and turned by 10°: its ellipses are
+    /// the record's but for that, `|ΔW|` is `|0.8 e^{iα} − 1|` of M2's, and
+    /// S2's is 0.
+    #[test]
+    fn a_models_ellipses_are_compared_with_the_records() {
+        let start = 1_749_945_600.0;
+        let m2 = TidalEllipse {
+            name: "M2",
+            major: 0.3,
+            minor: -0.05,
+            inclination_deg: 40.0,
+            lag_deg: 70.0,
+            inferred: false,
+        };
+        let s2 = TidalEllipse {
+            name: "S2",
+            major: 0.1,
+            minor: 0.02,
+            lag_deg: 100.0,
+            ..m2
+        };
+        let weak = TidalEllipse {
+            major: 0.24,
+            minor: -0.04,
+            ..m2.rotated(-10.0)
+        };
+        let series = |every: f64, m2: TidalEllipse, mean: [f64; 2]| {
+            let times: Vec<f64> = (0..=(30.0 * 86_400.0 / every) as usize)
+                .map(|i| start + every * i as f64)
+                .collect();
+            let (u, v) = tides(&[m2, s2], &times);
+            let shifted = |x: Vec<f64>, by: f64| x.iter().map(|x| x + by).collect::<Vec<_>>();
+            CurrentTimeSeries::new(&times, &shifted(u, mean[0]), &shifted(v, mean[1]))
+        };
+        let mut observed = series(600.0, m2, [0.02, 0.0]);
+        for p in &mut observed.data[1000..1300] {
+            p.u = f64::NAN;
+        }
+        let mut record = CurrentRecord::new(ADCPStation::new("rig", 8.5, 63.5), &observed);
+        assert_eq!(record.observed.len(), observed.len() - 300);
+        // A record is fitted as a natural tide, whose month has a K2 to be
+        // inferred beside S2; this one has the two alone
+        let held = ["M2", "S2"];
+        record.fit = HarmonicAnalysis::fit_currents_with_reference(&held, &record.observed, None);
+        // (hourly, as a run's snapshots)
+        let model = series(3600.0, weak, [0.0; 2]);
+        let c = CurrentComparison::compute(&model, &record, &held);
+        let of = |name: &str| c.ellipses.iter().find(|e| e.model.name == name).unwrap();
+        println!("{:?}\n{:?}", of("M2"), c.vs_observations);
+        let a = 10.0_f64.to_radians();
+        let expected = (1.0_f64 + 0.64 - 1.6 * a.cos()).sqrt() * 0.3_f64.hypot(0.05);
+        assert!((of("M2").complex_difference() - expected).abs() < 1e-9);
+        assert!(of("S2").complex_difference() < 1e-9);
+        assert!((of("M2").model.inclination_deg - 50.0).abs() < 1e-6);
+        let v = c.vs_observations.as_ref().unwrap();
+        // 721 hours less the 50 in the gap
+        assert!((670..=672).contains(&v.n), "{}", v.n);
+        assert!(v.veering_deg > 5.0 && v.veering_deg < 10.0);
+        assert!((v.bias[0] + 0.02).abs() < 2e-3 && v.bias[1].abs() < 2e-3);
+        assert!(c.vs_prediction.is_ok());
+        assert!(c.model.unwrap().tidal_share.unwrap() > 0.999);
+        assert_eq!(c.record.unwrap().n, v.n);
     }
 }

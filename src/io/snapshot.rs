@@ -61,7 +61,7 @@ use crate::solver::state::Solution3D;
 use crate::solver::{SWESolution2D, SWEState2D};
 use crate::source::NetCage;
 use crate::time::ModelClock;
-use crate::types::Depth;
+use crate::types::{Depth, ElementIndex};
 use crate::vertical::SigmaGrid;
 
 /// The magic number without its version byte, and the version written.
@@ -744,6 +744,56 @@ impl SnapshotReader {
         Ok(())
     }
 
+    /// The values of frame `i` at the nodes of `element` alone, into
+    /// `frame`: every field, as [`Self::read_frame_into`] on a mesh of that
+    /// one element. A few hundred bytes a frame, whatever the mesh.
+    pub fn read_element_into(
+        &mut self,
+        i: usize,
+        element: ElementIndex,
+        frame: &mut SnapshotFrame,
+    ) -> Result<(), SnapshotError> {
+        if element.as_usize() >= self.header.mesh.n_elements {
+            return Err(SnapshotError::Format(format!(
+                "element {element} of {}",
+                self.header.mesh.n_elements
+            )));
+        }
+        let n = self.header.n_points();
+        let n_nodes = n / self.header.mesh.n_elements;
+        let n_levels = self.header.n_levels();
+        let n_fields = self.header.levels.as_ref().map_or(0, |l| l.fields.len());
+        frame.t = self.time(i)?;
+        frame
+            .surface
+            .resize_with(self.header.surface.len(), Vec::new);
+        frame.layers.resize_with(n_fields, Vec::new);
+        // Where each field starts, and its values per node
+        let mut at = self.frames_start + i as u64 * self.frame_bytes() + 8;
+        for (field, width) in [&mut frame.eta, &mut frame.u, &mut frame.v]
+            .into_iter()
+            .chain(frame.surface.iter_mut())
+            .map(|f| (f, 1))
+            .chain(frame.layers.iter_mut().map(|f| (f, n_levels)))
+        {
+            let len = n_nodes * width;
+            self.file
+                .seek(SeekFrom::Start(at + 4 * (element.as_usize() * len) as u64))?;
+            let bytes = &mut self.bytes[..4 * len];
+            self.file.read_exact(bytes)?;
+            field.clear();
+            field.extend(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&b| f32::from_le_bytes(b)),
+            );
+            at += 4 * (n * width) as u64;
+        }
+        Ok(())
+    }
+
     /// Frame `i`.
     pub fn read_frame(&mut self, i: usize) -> Result<SnapshotFrame, SnapshotError> {
         let mut frame = SnapshotFrame::default();
@@ -1156,6 +1206,27 @@ mod tests {
                 assert_eq!(x, value(f, i) as f32, "field {f}, value {i}");
             }
         }
+        // One element's values alone are its part of the frame's
+        let mut one = SnapshotFrame::default();
+        let last = mesh.n_elements - 1;
+        for k in [0, last] {
+            reader
+                .read_element_into(1, ElementIndex::new(k), &mut one)
+                .unwrap();
+            assert_eq!(one.t, 60.0);
+            let of = |width: usize| {
+                let len = width * ops.n_nodes;
+                k * len..(k + 1) * len
+            };
+            assert_eq!(one.eta, frame.eta[of(1)]);
+            assert_eq!((&one.u[..], &one.v[..]), (&frame.u[of(1)], &frame.v[of(1)]));
+            assert_eq!(one.layers.len(), 4);
+            for (part, whole) in one.layers.iter().zip(&frame.layers) {
+                assert_eq!(part, &whole[of(5)]);
+            }
+        }
+        let beyond = ElementIndex::new(last + 1);
+        assert!(reader.read_element_into(1, beyond, &mut one).is_err());
         // A 2D state does not fit a 3D file
         let q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
         assert!(writer.write_state(0.0, &q, &[]).is_err());

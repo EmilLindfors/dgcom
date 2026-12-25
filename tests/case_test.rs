@@ -458,6 +458,22 @@ fn a_station_is_scored_against_its_gauge() {
     );
     let constants = std::fs::read_to_string(dir.path().join("gauge_constituents.csv")).unwrap();
     assert_eq!(constants.lines().count(), 1 + names.len(), "{constants}");
+    // Its current, half-hourly over the same hours, is the record's turned
+    // by 20°: nothing else differs, and `|e^{iα} − 1| = 2 sin(α/2)` of it is
+    // the difference, of the series as of each constituent
+    let c = report.stations[0].current.as_ref().unwrap();
+    let v = c.run.comparison.vs_observations.as_ref().unwrap();
+    println!("mouth vs its current record: {v:?}");
+    assert_eq!(v.n, 27);
+    assert!((v.veering_deg - 20.0).abs() < 1e-9 && (v.correlation - 1.0).abs() < 1e-12);
+    let turned = 2.0 * 10.0_f64.to_radians().sin();
+    assert!((v.rms_difference / v.rms_reference - turned).abs() < 1e-9);
+    assert!(v.rms_reference > 0.1 && v.speed_rmse < 1e-12);
+    assert!(c.parent.is_none() && report.stations[1].current.is_none());
+    let m2 = &c.run.comparison.ellipses[0];
+    assert_eq!(m2.model.name, "M2");
+    assert!(m2.complex_difference() < 0.5 * m2.record.major, "{m2:?}");
+
     // One day, scored on its hours 3 to 15 (the run's end)
     assert_eq!(g.daily.len(), 1);
     assert_eq!(g.daily[0].n, 13);
@@ -475,18 +491,19 @@ fn a_station_is_scored_against_its_gauge() {
 
 /// The example's case for `hours`, its mouth station scored against a gauge
 /// (the run's own surface 10 cm high at its output hours, a pure M2 for a
-/// month on either side), writing to a directory of its own; and the run
-/// without the gauge.
+/// month on either side) and a current record (the run's own current turned
+/// 20° clockwise), writing to a directory of its own; and the run
+/// without either.
 struct GaugedExample {
     file: CaseFile,
-    /// The gauge's record and the run without it
+    /// The records and the run without them
     inputs: tempfile::TempDir,
     /// The case's output directory
     output: tempfile::TempDir,
 }
 
 impl GaugedExample {
-    /// The case read with `overrides` besides the gauge's.
+    /// The case read with `overrides` besides the records'.
     fn read(&self, overrides: &[&str]) -> Result<CaseFile, dgcom::case::CaseError> {
         let mut all = vec![
             format!("run.duration_hours={}", self.file.case.run.duration_hours),
@@ -503,10 +520,18 @@ impl GaugedExample {
                     .display()
                     .to_string()
             ),
+            current_of(self.inputs.path()),
         ];
         all.extend(overrides.iter().map(|o| o.to_string()));
         CaseFile::read(Path::new(EXAMPLE), &all)
     }
+}
+
+/// The override that scores the mouth's current against the record in
+/// `inputs`.
+fn current_of(inputs: &Path) -> String {
+    let path = inputs.join("current.txt");
+    format!("output.station.0.current={:?}", path.display().to_string())
 }
 
 fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
@@ -529,6 +554,14 @@ fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
     }
     let gauge = inputs.path().join("gauge.txt");
     std::fs::write(&gauge, record).unwrap();
+    let (sin, cos) = 20.0_f64.to_radians().sin_cos();
+    let mut record = String::new();
+    for (i, t) in mouth.time_s.iter().enumerate() {
+        let (u, v) = (mouth.u_m_s[i], mouth.v_m_s[i]);
+        let turned = (u * cos + v * sin, v * cos - u * sin);
+        record += &format!("{} {} {}\n", start_unix + t, turned.0, turned.1);
+    }
+    std::fs::write(inputs.path().join("current.txt"), record).unwrap();
 
     let output = tempfile::tempdir().unwrap();
     let file = CaseFile::read(
@@ -537,6 +570,7 @@ fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
             format!("run.duration_hours={hours}"),
             format!("output.directory={:?}", output.path().display().to_string()),
             format!("output.station.0.gauge={:?}", gauge.display().to_string()),
+            current_of(inputs.path()),
         ],
     )
     .unwrap();
@@ -562,6 +596,9 @@ fn a_finished_run_is_scored_again_from_its_station_records() {
         "gauge_skill.csv",
         "gauge_constituents.csv",
         "gauge_daily.csv",
+        "current_skill.csv",
+        "current_constituents.csv",
+        "current_statistics.csv",
     ];
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     let ran: Vec<String> = files.iter().map(|f| read(f)).collect();
@@ -938,6 +975,101 @@ fn a_3d_runs_stations_are_recorded_at_their_times() {
     // Δt²/8·|η''| = 47²/8 · 0.48 · ω_M2² ≈ 2.6e-6 m
     let tide = largest(&a.eta_m[5..], &b.eta_m[5..]);
     assert!(tide < 5e-6, "|Δη| {tide} after the ramp");
+}
+
+/// A 3D run scores a current at its record's depth from its own snapshots at
+/// its end, and `dgcom score` finds the same files byte for byte: against a
+/// record of still water the difference is the run's own current there, the
+/// flood that fills the channel from rest, which the bed's friction slows
+/// from below: faster than its depth mean 2 m down and slower 19 m down. The
+/// record may be given after the run.
+#[test]
+fn a_3d_run_scores_its_current_at_the_records_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("case.toml");
+    std::fs::write(
+        &path,
+        r#"
+        [run]
+        start = "2025-06-15T00:00:00Z"
+        duration_hours = 1.0
+
+        [mesh]
+        order = 1
+        [mesh.rectangle]
+        x_m = [0.0, 10000.0]
+        y_m = [0.0, 2000.0]
+        nx = 10
+        ny = 2
+        west = "open"
+
+        [bathymetry]
+        depth_m = 20.0
+
+        [[boundary]]
+        tag = "open"
+        [boundary.tide]
+        ramp_hours = 0.5
+        constituents = [{ name = "M2", amplitude_m = 1.0, phase_deg = 270.0 }]
+
+        [three_d]
+        levels = 6
+        profile = [[-10.0, 8.0, 34.0]]
+
+        [output]
+        directory = "out"
+        interval_minutes = 10.0
+        spinup_hours = 0.0
+
+        [[output.station]]
+        name = "rig"
+        x_m = 2100.0
+        y_m = 900.0
+        current = "still.txt"
+        "#,
+    )
+    .unwrap();
+    for depth in [2, 19] {
+        let mut record = format!("# depth: {depth}\n");
+        for i in 0..=6 {
+            record += &format!("{} 0 0\n", 1_749_945_600 + 600 * i);
+        }
+        let name = if depth == 2 { "still.txt" } else { "deep.txt" };
+        std::fs::write(dir.path().join(name), record).unwrap();
+    }
+    let read = |overrides: &[String]| CaseFile::read(&path, overrides).unwrap();
+    let report = read(&[]).run(&mut |_| {}).unwrap();
+    let current = |s: &dgcom::case::StationSeries| {
+        let run = s.current.clone().unwrap().run;
+        let v = run.comparison.vs_observations.unwrap();
+        println!("{}: {v:?}", run.level);
+        assert_eq!(v.n, 7, "every 10 minutes of the hour");
+        (run.level, v.bias[0])
+    };
+    let (level, upper) = current(&report.stations[0]);
+    assert_eq!(level, dgcom::case::CurrentLevel::At(2.0));
+
+    let files = || {
+        [
+            "current_skill.csv",
+            "current_constituents.csv",
+            "current_statistics.csv",
+        ]
+        .map(|f| std::fs::read_to_string(dir.path().join("out").join(f)).unwrap())
+    };
+    let ran = files();
+    let again = read(&[]).score().unwrap();
+    assert_eq!(files(), ran);
+    assert_eq!(current(&again.stations[0]), (level, upper));
+
+    let deep = read(&["output.station.0.current=\"deep.txt\"".to_string()])
+        .score()
+        .unwrap();
+    let (_, lower) = current(&deep.stations[0]);
+    let s = &report.stations[0];
+    let mean = s.u_m_s.iter().sum::<f64>() / 7.0;
+    println!("east: {upper:.4} m/s at 2 m, {lower:.4} at 19 m, depth mean {mean:.4}");
+    assert!(mean > 0.05 && upper > 1.02 * mean && lower < 0.98 * mean);
 }
 
 /// A parent wave model's H_s at its points is linear in time between its
@@ -2597,6 +2729,12 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
         record += &format!("{} {}\n", START_UNIX + t, 0.44 * m2(t));
     }
     std::fs::write(dir.path().join("gauge.txt"), record).unwrap();
+    // ... and a current meter beside it 3 cm/s east: the parent is at rest
+    let mut record = String::from("# depth: 5\n");
+    for i in 0..=6 * hours {
+        record += &format!("{} 0.03 0\n", START_UNIX + 600.0 * i as f64);
+    }
+    std::fs::write(dir.path().join("current.txt"), record).unwrap();
     nested_channel(
         dir.path(),
         "file = \"parent.nc\"\nramp_hours = 2.0\nband_km = 1.0\n\
@@ -2606,6 +2744,7 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
     let read = |x: f64, extra: &[&str]| {
         let mut overrides = vec![
             "output.station.0.gauge=\"gauge.txt\"".to_string(),
+            "output.station.0.current=\"current.txt\"".into(),
             "output.spinup_hours=4.0".into(),
             "output.interval_minutes=10.0".into(),
             format!("output.station.0.x_m={x:?}"),
@@ -2622,6 +2761,7 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
     // At the boundary: what the nesting puts there, output by output
     let domain = read(0.0, &deep).build_domain().unwrap();
     let [own, forced] = domain.stations[0]
+        .records
         .gauge
         .as_ref()
         .unwrap()
@@ -2698,10 +2838,24 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
             "gauge_skill.csv",
             "gauge_constituents.csv",
             "gauge_daily.csv",
+            "current_skill.csv",
+            "current_statistics.csv",
         ]
         .map(|f| std::fs::read_to_string(out.join(f)).unwrap())
     };
     let ran = files();
+    // A 2D run's current and its parent's (hourly) are the depth mean; the
+    // parent, at rest, is as far from the record as the record is fast
+    for row in [
+        "head,run,mean,observations,5,61,",
+        "head,parent,mean,observations,5,11,0.03",
+        "head,run,mean,parent,mean,11,",
+    ] {
+        assert!(ran[3].contains(row), "{row}: {}", ran[3]);
+    }
+    for row in ["head,run,mean,61,", "head,parent,mean,11,0,0,1,1,0,0,"] {
+        assert!(ran[4].contains(row), "{row}: {}", ran[4]);
+    }
     for row in [
         "head,parent,observations,61,",
         "head,run,parent,61,",

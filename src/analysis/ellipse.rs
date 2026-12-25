@@ -39,7 +39,7 @@
 //! the two tidal currents times √2. It weighs errors in axes, inclination and
 //! phase by their effect on the velocity.
 
-use super::{AnalysisError, HarmonicAnalysis, Inference, ReferenceFit};
+use super::{AnalysisError, CurrentTimeSeries, HarmonicAnalysis, Inference, ReferenceFit};
 
 /// A complex number `(re, im)`.
 type Complex = (f64, f64);
@@ -222,6 +222,31 @@ impl HarmonicAnalysis {
         let fit_u = self.fit(times_unix, u)?;
         let fit_v = self.fit(times_unix, v)?;
         Ok(EllipseFit::from_components(fit_u, fit_v))
+    }
+
+    /// The tidal ellipses of a current record that carries `candidates`
+    /// (Unix times): [`Self::fit_with_reference`] of a velocity. What the
+    /// record does not resolve is inferred by theory's rules, with the ratio
+    /// and the lag offset of `reference`'s major axes (a longer record at
+    /// the same place) where it has them, for both components alike.
+    ///
+    /// The lag of an N2, Q1 or P1 that is inferred at equal lag is not aged
+    /// here, as [`Self::with_the_age_of_the_tide`] ages a level's: no
+    /// current record of a year has judged that rule for a current.
+    ///
+    /// # Errors
+    /// As [`Self::fit_with_reference`].
+    pub fn fit_currents_with_reference(
+        candidates: &[&'static str],
+        series: &CurrentTimeSeries,
+        reference: Option<&EllipseFit>,
+    ) -> Result<EllipseFit, AnalysisError> {
+        let times = series.times();
+        Self::of_record(candidates, &times, |rule| rule.or_from_ellipses(reference))?.fit_ellipses(
+            &times,
+            &series.u_values(),
+            &series.v_values(),
+        )
     }
 }
 

@@ -21,9 +21,9 @@ use super::patch::{DomainPatch, WholeMesh};
 use super::schema::{
     AtlasCorrection, AtmosphereSection, BathymetrySection, BedFor3D, BoundarySection, Case,
     FarmSection, GaugeCorrection, MeshSection, Nesting, RasterKind, RiversSection, RunNesting,
-    Sampling, SideTag, Slopes3D,
+    Sampling, SideTag, Slopes3D, Station,
 };
-use super::station_gauge::{ParentFiles, StationGauge};
+use super::station_records::{ParentFiles, StationRecords};
 use super::{CaseError, CaseFile, mesh_position};
 use crate::analysis::HarmonicAnalysis;
 use crate::boundary::{
@@ -176,8 +176,26 @@ pub struct StationProbe {
     pub current_offset_m: f64,
     /// The station's position (x, y in m)
     pub position: [f64; 2],
-    /// The tide gauge it is scored against, and the parent model there
-    pub gauge: Option<StationGauge>,
+    /// What it is scored against, and the parent model there
+    pub records: StationRecords,
+}
+
+/// Where station `s` at `p` samples the current, and how far from it (m):
+/// the nearest point whose bed is `open_water_depth_m` deep, or `p` itself
+/// where that is 0.
+pub(super) fn current_point(
+    locator: &PointLocator2D,
+    ops: &DGOperators2D,
+    bathymetry: &Bathymetry2D,
+    s: &Station,
+    p: [f64; 2],
+) -> Option<(Probe2D, f64)> {
+    let (depth, reach) = (s.open_water_depth_m, s.max_offset_m);
+    if depth > 0.0 {
+        Probe2D::nearest_at_depth(locator, ops, bathymetry, p, depth, reach)
+    } else {
+        Probe2D::at(locator, ops, p).map(|probe| (probe, 0.0))
+    }
 }
 
 impl Domain {
@@ -304,7 +322,7 @@ impl CaseFile {
         // and the bed is blended to theirs across the band
         let mut parents = Vec::new();
         let mut parent_reader = None;
-        let mut parent_files = ParentFiles::default();
+        let mut parent_files = ParentFiles::of(case);
         for b in case.boundaries.iter().filter(|b| in_use(b)) {
             let Some(spec) = &b.nesting else { continue };
             let projection = projection.as_ref().expect("validated: placed");
@@ -470,9 +488,9 @@ impl CaseFile {
                 &mut notes,
             )?,
         };
-        if stations.iter().any(|s| s.gauge.is_some()) {
+        if stations.iter().any(|s| !s.records.is_empty()) {
             notes.push(format!(
-                "gauged stations: the model's record is fitted with the constituents the \
+                "scored stations: the model's record is fitted with the constituents the \
                  boundaries carry and the overtides: {}",
                 HarmonicAnalysis::station_candidates(&tide_constituents).join(" ")
             ));
@@ -888,13 +906,12 @@ impl CaseFile {
             let [x, y] = mesh_position(projection, s.x_m, s.y_m, s.lon, s.lat);
             let (depth, reach) = (s.open_water_depth_m, s.max_offset_m);
             let at = Probe2D::at(&locator, ops, [x, y]);
-            let found = if depth > 0.0 {
-                Probe2D::in_open_water(&locator, ops, bathymetry, [x, y], depth, reach).zip(
-                    Probe2D::nearest_at_depth(&locator, ops, bathymetry, [x, y], depth, reach),
-                )
+            let level = if depth > 0.0 {
+                Probe2D::in_open_water(&locator, ops, bathymetry, [x, y], depth, reach)
             } else {
-                at.clone().map(|probe| ((probe.clone(), 0.0), (probe, 0.0)))
+                at.clone().map(|probe| (probe, 0.0))
             };
+            let found = level.zip(current_point(&locator, ops, bathymetry, s, [x, y]));
             let Some(((level, level_offset_m), (current, current_offset_m))) = found else {
                 return Err(CaseError::Invalid(match at {
                     None => format!(
@@ -924,7 +941,7 @@ impl CaseFile {
                     bed(&current)
                 ));
             }
-            let gauge = self.station_gauge(s, parent_files, notes)?;
+            let records = self.station_records(s, parent_files, notes)?;
             stations.push(StationProbe {
                 name: s.name.clone(),
                 level,
@@ -932,7 +949,7 @@ impl CaseFile {
                 current,
                 current_offset_m,
                 position: [x, y],
-                gauge,
+                records,
             });
         }
         Ok(stations)
