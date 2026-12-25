@@ -223,7 +223,7 @@ On a uniform beach (−4 to +2 m over 1 km, a 0.3 m seiche, 4000 s, Manning 0.02
 
 **Not the cause.** Ponds and slow draining: two coasts (steep at 750 m, and 4 m of relief about −3 m at 375 m) filled to +1.5 m and drained to −1.5 m over 3 h, every node's level compared with its spill level to the sea over the graph of the nodes. No water stood in ponds more than 0.3 m above the sea. On the steep coast every film had run off 1.5 h later, on the other all but 63 m³ of 3,400 m³ after 3 h. A pump: with the rocking stopped after 3 h the films fall below 2 cm/s within 9 h, and the kinetic energy to a hundredth in 12 h.
 
-**Left of P1.2's films:** the 1 m shore element that sets the 3D step. The 0.2 m film on +0.27 m land at (13.228, −4.318) km did not come back on the scored day's bed (0.1 m/s at 5–8 h, 2026-12-25), and two others did ("Films that do not run off, and nodes that do not flood"). The centimetre film at the speed cap at ν = 10 should be gone since viscosity stops at 5 cm (above; not rerun).
+**Left of P1.2's films:** nothing known ("The shores in 3D", below). The 0.2 m film on +0.27 m land at (13.228, −4.318) km did not come back on the scored day's bed (0.1 m/s at 5–8 h, 2026-12-25), and two others did ("Films that do not run off, and nodes that do not flood"). The centimetre film at the speed cap at ν = 10 should be gone since viscosity stops at 5 cm (above; not rerun).
 
 ### A covered sill is a wall too (found and fixed 2026-12-25; P1.2)
 
@@ -274,6 +274,7 @@ With the pits still, the fastest water on the second patch was a film: 0.24 m on
 
   The films that stood ran at up to 2.3 m/s. The two-node shelf is the gate, `a_film_runs_off_a_shelf`. Without friction the two-node film gets off in the old kernel too (1.2 mm after ten minutes).
 - *A dry node 0.66 m below the sea* behind a node 1.7 m deep and one of 16 m floods to the sea's level (`a_dry_node_below_the_sea_floods_over_a_steep_bed`); it stayed dry.
+- *Frøya's whole mesh*, the scored 2D day: nodes standing dry (under 1 cm) more than 0.1 m below the wet water beside them in their element were 55, 69 and 62 at 6, 7 and 8 h, about high water, 34–42 of them by more than 0.3 m and the worst by 0.80, and 16 at low water; now 0 at each.
 - *The shelf cut out of the run* (15 elements, its state at 13 h, Manning 0.025): 95 % of 9,790 m³ left after an hour before, 54 % now; with 0.25 m at rest at the start 70 and 28 %. What is left runs off at the pace of friction (0.05–0.1 m deep, 0.1 m/s).
 - *The patch* loses the film but keeps 0.1 m on the shelf, because its nesting band draws it to the whole run's snapshots, which have the film. A patch cannot show a film gone that its parent has. Nor may its cut lie at the shore: at a face that was cut through a node the parent has dry, the water that now floods the node ran out into the parent's state at 1.2 m/s.
 - *Thacker* P2, L1 of the depth: 5.37 % at 16² and 1.79 % at 32² (5.37 and 1.81 before both fixes); Ritter's dam break 1.527 % (1.520).
@@ -284,6 +285,22 @@ With the pits still, the fastest water on the second patch was a film: 0.24 m on
 **The bed alone bounded**, without the depth that follows, opens nothing on the flood and makes the node before it run: the bed's slope to the dry node pulls at water that cannot pass (1.2 m/s at element 48, where the old kernel had none).
 
 **Not the cause:** the positivity step, which scales a whole element to its mean and could lift sea water onto a shore element's film each time a node dips below zero. Taking the deficit from the wet nodes by their depth instead gave the patch bit for bit the same: no node of that shelf dips.
+
+### The shores in 3D (2026-12-25; P1.2, closed)
+
+The barotropic pass of a 3D run takes the same subcells, so the defects of the last three sections could be there too. Three 1.5 km patches of the scored day about their places, in 3D (20 levels, about 190 P2 elements, nested in NorKyst, no wind and no heat flux; 5–7 minutes on one core for 14–17 model hours), the kernel before and after:
+
+| | before | now |
+|---|---|---|
+| the shelf at −0.28 m about 63.8734°N 8.6059°E, from 12 to 14 h | 0.32 m at 0.74 m/s, not falling | 0.08 → 0.03 m at under 0.07 m/s |
+| water above its spill level on that patch at 14 h | 18,190 m³ | 5,793 m³ |
+| nodes dry more than 0.1 m below the water beside them at 6–8 h, patches 9646 and 63.7798°N | 1 and 1 (by 0.65–0.82 and 0.47–0.69 m) | 0 and 0 |
+| the 17 m pit there, 11–13 h (2D: 2.0 m/s) | ≤ 0.12 m/s | the same |
+| element 9646's pit, 13–17 h (2D: 7–10 m/s) | 0.00 m/s | 0.00 |
+
+So the films were a defect of the 3D runs as well, and are cured; the pits were the 2D runs' alone. The slow forcing does not take the sill's force back: `slow_forcing_into` subtracts the mean flow's advection and Coriolis from the layers', and the pass keeps its pressure and its walls.
+
+**The 1 m shore element that set the 3D step** (element 7507 at (4.2, −13.5) km, 3.1 m/s, 0.24 s, October) was an element of an earlier mesh and bed: today's has nothing between +0.2 m and −20 m there. The 72 h runs since had their step from advection in 14–22 m of water (12 s), and the patches' smallest element step is 104 s. Nothing is left to look for until a run reports a shore element that holds its step.
 
 ### Order N on a generated mesh (found 2026-12-24; P1.7)
 

@@ -94,6 +94,13 @@ At Frøya's Mausund gauge, 5 km around it (322 of 9,848 elements), from the
   state at the cut is linear in time. A tide's ramped front sweeping the
   3D test channel in 15 minutes was 20 mm off at 5-minute frames and 0.9 mm
   at 1-minute frames (`a_3d_patch_nested_in_its_whole_run_replays_it`).
+- **A patch keeps its parent's defects near the cut.** The band draws it to the
+  whole run's state: a film that a new kernel drains stays on the patch if the
+  whole run has it there. For a change at the shore, cut so that the shore in
+  question lies more than `band_km` inside, or rerun the whole case.
+- **Do not cut through a shore that the change floods.** Where the whole run is
+  dry at the cut, the patch's water runs out over that face into the dry state
+  (1.2 m/s in 0.4 m of water at one node; `notes/2d-numerics.md`, P1.2).
 - **A patch reproduces a change's local effect, not its remote one.** Raising
   the bed roughness from 3 to 10 mm, the whole run's change at Kattholmen
   against the 5 km patch's:
