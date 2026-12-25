@@ -1022,6 +1022,25 @@ file = \"parent.nc\"
         let d_heights = at_heights.three_d.as_ref().unwrap();
         assert!(d_heights.equal_heights && d_heights.first_order_shore_flux);
         assert!(!d_heights.shallow_lines);
+        // Levels refined at the bed too (TODO P4.3), off by default
+        assert!(!written.contains("stretching"));
+        let lowest = |case: &Case| {
+            let grid = case.three_d.as_ref().unwrap().sigma_grid();
+            1.0 + grid.sigma_w()[1]
+        };
+        let stretched = |keys: &str| {
+            parse(&three_d(&format!(
+                "{profile}\n[three_d.stretching]\n{keys}"
+            )))
+            .unwrap()
+        };
+        let refined = stretched("");
+        refined.validate().unwrap();
+        assert!(lowest(&case) > 0.35 && lowest(&refined) < 0.15);
+        assert!(lowest(&stretched("theta_b = 0.0")) > 0.35);
+        let resolved = refined.resolved().to_toml();
+        assert!(resolved.contains("hc_over_h = 0.08"), "{resolved}");
+        assert_eq!(parse(&resolved).unwrap(), refined.resolved());
         let lines = parse(&three_d(&format!("{profile}\nshallow_lines = true"))).unwrap();
         lines.validate().unwrap();
         assert!(lines.three_d.as_ref().unwrap().shallow_lines);
@@ -1037,6 +1056,14 @@ file = \"parent.nc\"
                 "top down",
             ),
             (three_d(&format!("{profile}\ntheta_b = 2.0")), "theta_b"),
+            (
+                three_d(&format!("{profile}\n[three_d.stretching]\ntheta_b = 4.0")),
+                "stretching.theta_b must be between 0 and 3",
+            ),
+            (
+                three_d(&format!("{profile}\ntheta_s = 3.0\n[three_d.stretching]")),
+                "theta_s is of the grid",
+            ),
             (three_d(&format!("{profile}\njerlov = \"IX\"")), "jerlov"),
             (
                 three_d(profile).replace(

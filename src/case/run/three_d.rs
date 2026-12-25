@@ -50,7 +50,7 @@ use crate::solver::{
 use crate::source::{CoriolisSource2D, SpongeProfile};
 use crate::time::{ModeSplitIntegrator, SspScheme};
 use crate::types::ElementIndex;
-use crate::vertical::{MeanProfile, SigmaGrid, SongHaidvogelStretching};
+use crate::vertical::{MeanProfile, SigmaGrid};
 
 /// Reference density of the momentum equations (kg/m³)
 const RHO0: f64 = 1025.0;
@@ -89,10 +89,7 @@ impl CaseFile {
 
         // 2. The start
         let nl = d.levels;
-        let sigma = Arc::new(SigmaGrid::new(
-            nl,
-            SongHaidvogelStretching::new(d.theta_s, d.theta_b, d.hc_m),
-        ));
+        let sigma = Arc::new(d.sigma_grid());
         let eos = LinearEOS::default();
         let (mesh, ops) = (&domain.mesh, &domain.ops);
         let (ne, nn) = (mesh.n_elements, ops.n_nodes);
@@ -390,13 +387,6 @@ impl CaseFile {
                 let restart = match domain.patch.as_ref() {
                     Some(patch) if patch.is_whole(restart.state.n_elements) => {
                         self.check_seed(&path, &restart.driver, restart.state.n_nodes, domain)?;
-                        if restart.state.n_levels != nl {
-                            return Err(CaseError::Invalid(format!(
-                                "cannot start the patch from {}: {} levels, the case {nl}",
-                                path.display(),
-                                restart.state.n_levels
-                            )));
-                        }
                         notes.push(restart::seed_note(&path, restart.time, &restart.driver));
                         seeded = true;
                         patch.seed_3d(&restart, fingerprint)

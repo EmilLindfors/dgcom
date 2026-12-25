@@ -1753,7 +1753,6 @@ mod tests {
         use crate::physics::{BottomDrag3D, hydrostatic_3d::SUBCELL_DEPTH_RATIO};
         use crate::solver::SubcellReconstruction::{Bed, BedOnShallowLines};
         use crate::source::BottomFriction2D;
-        use crate::vertical::{SigmaGrid, SongHaidvogelStretching};
         use std::{env::var, path::Path};
 
         // Identical C_d(h) to 3D. The only available velocity is the
@@ -1768,10 +1767,7 @@ mod tests {
         let read = |key| CaseFile::read(Path::new(&var(key).unwrap()), &[]).unwrap();
         let file = read("DGRS_2D");
         let d = read("DGRS_3D").case.three_d.unwrap();
-        let sigma = SigmaGrid::new(
-            d.levels,
-            SongHaidvogelStretching::new(d.theta_s, d.theta_b, d.hc_m),
-        );
+        let sigma = d.sigma_grid();
         let drag = Arc::new(Unsheared(
             BottomDrag3D::log_layer(d.bottom_roughness_m),
             1.0 + sigma.sigma_rho()[0],

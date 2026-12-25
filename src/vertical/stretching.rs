@@ -7,6 +7,7 @@
 //!
 //! - [`UniformStretching`]: Equal spacing in sigma
 //! - [`SongHaidvogelStretching`]: refined at the surface, coarse at the bed
+//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed
 //!
 //! # Example
 //!
@@ -171,8 +172,8 @@ impl SongHaidvogelStretching {
     ///
     /// This is a non-standard Cs function that uses a weighted blend of
     /// surface and bottom components: `Cs = (θs/(θs+θb))*Cs_s + (θb/(θs+θb))*Cs_b`.
-    /// This does not match any standard ROMS Vstretching formula.
-    /// For the standard ROMS Vstretching=4, use [`ROMSVstretching4`].
+    /// This does not match any standard ROMS Vstretching formula; ROMS's
+    /// Vstretching 4 is [`ROMSVstretching4`].
     ///
     /// The formula preserves boundaries: C(-1) = -1, C(0) = 0.
     fn cs_function(&self, sigma: f64) -> f64 {
@@ -249,111 +250,95 @@ impl Stretching for SongHaidvogelStretching {
 }
 
 // =============================================================================
-// ROMS Vstretching 4 (Shchepetkin & McWilliams, 2005)
+// ROMS Vstretching 4
 // =============================================================================
 
-/// ROMS Vstretching option 4 (Shchepetkin & McWilliams, 2005).
-///
-/// This is the standard ROMS stretching function (Vstretching=4), widely used
-/// in operational ocean modeling. It provides better behaved stretching than
-/// the Song-Haidvogel formula, especially for steep bathymetry.
+/// ROMS's stretching with refinement at both ends (`Vstretching = 4`, after
+/// A. Shchepetkin), as `ROMS/Utility/set_scoord.F` has it.
 ///
 /// # Formula
 ///
-/// ```text
-/// C(s) = (1 - b) * Cs + b * Cb
+/// With `s` from −1 (bed) to 0 (surface), uniform in the levels:
 ///
-/// where:
-///   Cs = sinh(θs * s) / sinh(θs)                     (surface component)
-///   Cb = -0.5 + tanh(θb * (s + 0.5)) / (2 * tanh(0.5 * θb))  (bottom component)
-///   b  = (1 - cosh(θs * s)) / (cosh(θs) - 1)         (blending weight)
+/// ```text
+/// C(s) = (1 − cosh(θs s)) / (cosh θs − 1)        θs > 0, else −s²
+/// C(s) ← (exp(θb C(s)) − 1) / (1 − exp(−θb))     θb > 0
+/// σ(s) = (r s + C(s)) / (r + 1)                  r = hc / h
 /// ```
 ///
-/// When θs = 0: Cs = s, b = s (linear).
-/// When θb = 0: Cb = s (linear).
+/// The last line is ROMS's `Vtransform = 2`, `(hc s + h C) / (hc + h)`, at
+/// one ratio of the critical depth `hc` to the depth `h`. In ROMS it varies
+/// with the depth, from even layers in water much shallower than `hc` to
+/// `C`'s in deep water; a [`SigmaGrid`](super::SigmaGrid) has the same shares
+/// in every depth, those of ROMS's grid where `h = hc / r`. `C` alone is
+/// quadratic at the surface, its top layers in the ratio 1 : 3 : 5; the
+/// linear part evens them out.
+///
+/// A layer's centre is midway between its faces, as in every grid here
+/// (ROMS evaluates `C` at the centre's `s`).
 ///
 /// # Parameters
 ///
-/// - `theta_s`: Surface stretching parameter (0 to 10)
-/// - `theta_b`: Bottom stretching parameter (0 to 4)
-///
-/// # Properties
-///
-/// - C(-1) = -1, C(0) = 0 (preserves boundaries)
-/// - Monotonically increasing for valid parameter ranges
-/// - Better separation of surface and bottom control than Song-Haidvogel
-///
-/// # References
-///
-/// - Shchepetkin, A.F. and J.C. McWilliams (2005): The regional oceanic modeling
-///   system (ROMS): a split-explicit, free-surface, topography-following-coordinate
-///   oceanic model. Ocean Modelling, 9, 347-404.
+/// - `theta_s`: surface refinement, 0 to 10
+/// - `theta_b`: bed refinement, 0 to 3 (ROMS's bound: thin layers over a
+///   steep bed raise its r-factor r_x1)
+/// - `hc_over_h`: the linear part's `r`, at least 0
 #[derive(Clone, Copy, Debug)]
 pub struct ROMSVstretching4 {
-    /// Surface stretching parameter (0-10, typical: 5-7).
+    /// Surface refinement (0 to 10).
     pub theta_s: f64,
-    /// Bottom stretching parameter (0-4, typical: 0-2).
+    /// Bed refinement (0 to 3).
     pub theta_b: f64,
+    /// The critical depth over the depth (≥ 0).
+    pub hc_over_h: f64,
 }
 
 impl Default for ROMSVstretching4 {
+    /// The top layer of the 3D runs' [`SongHaidvogelStretching`] (θs 5, θb
+    /// 0.4) and a quarter of its lowest: 0.5 and 5 % of the depth with 20
+    /// levels, against 0.4 and 21 %.
     fn default() -> Self {
         Self {
             theta_s: 5.0,
-            theta_b: 0.4,
+            theta_b: 3.0,
+            hc_over_h: 0.08,
         }
     }
 }
 
 impl ROMSVstretching4 {
     /// Create with custom parameters.
-    pub fn new(theta_s: f64, theta_b: f64) -> Self {
-        Self { theta_s, theta_b }
+    pub fn new(theta_s: f64, theta_b: f64, hc_over_h: f64) -> Self {
+        Self {
+            theta_s,
+            theta_b,
+            hc_over_h,
+        }
     }
 
-    /// Compute the C(s) stretching function (Vstretching=4).
-    fn cs_function(&self, s: f64) -> f64 {
-        // Surface component
-        let cs = if self.theta_s > 0.0 {
-            (self.theta_s * s).sinh() / self.theta_s.sinh()
-        } else {
-            s
-        };
-
-        // Bottom component
-        let cb = if self.theta_b > 0.0 {
-            -0.5 + (self.theta_b * (s + 0.5)).tanh() / (2.0 * (0.5 * self.theta_b).tanh())
-        } else {
-            s
-        };
-
-        // Blending weight
-        let b = if self.theta_s > 0.0 {
+    /// `σ(s)`.
+    fn sigma(&self, s: f64) -> f64 {
+        let surface = if self.theta_s > 0.0 {
             (1.0 - (self.theta_s * s).cosh()) / (self.theta_s.cosh() - 1.0)
         } else {
-            // When theta_s = 0, b = s (linear blending)
-            s
+            -s * s
         };
-
-        (1.0 - b) * cs + b * cb
+        let c = if self.theta_b > 0.0 {
+            (self.theta_b * surface).exp_m1() / -(-self.theta_b).exp_m1()
+        } else {
+            surface
+        };
+        (self.hc_over_h * s + c) / (self.hc_over_h + 1.0)
     }
 }
 
 impl Stretching for ROMSVstretching4 {
     fn compute_sigma(&self, n_levels: usize) -> (Vec<f64>, Vec<f64>) {
-        let n = n_levels;
-
-        // Compute uniform sigma levels
-        let sigma_uniform: Vec<f64> = (0..=n).map(|k| -1.0 + k as f64 / n as f64).collect();
-
-        // Apply stretching function to get sigma_w
-        let sigma_w: Vec<f64> = sigma_uniform.iter().map(|&s| self.cs_function(s)).collect();
-
-        // Cell centers: midpoints in stretched space
-        let sigma_rho: Vec<f64> = (0..n)
-            .map(|k| (sigma_w[k] + sigma_w[k + 1]) / 2.0)
+        let n = n_levels as f64;
+        let sigma_w: Vec<f64> = (0..=n_levels)
+            .map(|k| self.sigma((k as f64 - n) / n))
             .collect();
-
+        let sigma_rho = sigma_w.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
         (sigma_rho, sigma_w)
     }
 
@@ -363,89 +348,8 @@ impl Stretching for ROMSVstretching4 {
 
     fn description(&self) -> String {
         format!(
-            "ROMS Vstretching=4 (theta_s={:.1}, theta_b={:.1})",
-            self.theta_s, self.theta_b
-        )
-    }
-}
-
-// =============================================================================
-// Double Stretching (Surface + Bottom)
-// =============================================================================
-
-/// Double-tanh stretching for surface and bottom boundary layers.
-///
-/// Provides independent control of surface and bottom layer thicknesses.
-/// Useful when you need fine resolution in both boundary layers.
-#[derive(Clone, Copy, Debug)]
-pub struct DoubleTanhStretching {
-    /// Surface layer thickness parameter (0-1).
-    pub surface_frac: f64,
-    /// Bottom layer thickness parameter (0-1).
-    pub bottom_frac: f64,
-    /// Stretching sharpness for surface layer.
-    pub surface_sharpness: f64,
-    /// Stretching sharpness for bottom layer.
-    pub bottom_sharpness: f64,
-}
-
-impl Default for DoubleTanhStretching {
-    fn default() -> Self {
-        Self {
-            surface_frac: 0.1,
-            bottom_frac: 0.1,
-            surface_sharpness: 5.0,
-            bottom_sharpness: 3.0,
-        }
-    }
-}
-
-impl Stretching for DoubleTanhStretching {
-    fn compute_sigma(&self, n_levels: usize) -> (Vec<f64>, Vec<f64>) {
-        let n = n_levels;
-
-        // Compute sigma_w values with double-tanh stretching
-        let sigma_w: Vec<f64> = (0..=n)
-            .map(|k| {
-                let s_uniform = -1.0 + k as f64 / n as f64;
-
-                // Surface stretching: concentrate near sigma = 0
-                let surface_stretch = if self.surface_sharpness > 0.0 {
-                    let arg = self.surface_sharpness * (s_uniform + self.surface_frac);
-                    self.surface_frac * (arg.tanh() / self.surface_sharpness.tanh() - 1.0)
-                } else {
-                    0.0
-                };
-
-                // Bottom stretching: concentrate near sigma = -1
-                let bottom_stretch = if self.bottom_sharpness > 0.0 {
-                    let arg = self.bottom_sharpness * (s_uniform + 1.0 - self.bottom_frac);
-                    -self.bottom_frac * (1.0 - arg.tanh() / self.bottom_sharpness.tanh())
-                } else {
-                    0.0
-                };
-
-                s_uniform + surface_stretch + bottom_stretch
-            })
-            .collect();
-
-        // Cell centers
-        let sigma_rho: Vec<f64> = (0..n)
-            .map(|k| (sigma_w[k] + sigma_w[k + 1]) / 2.0)
-            .collect();
-
-        (sigma_rho, sigma_w)
-    }
-
-    fn name(&self) -> &'static str {
-        "double_tanh"
-    }
-
-    fn description(&self) -> String {
-        format!(
-            "Double-tanh (surface={:.0}%, bottom={:.0}%)",
-            self.surface_frac * 100.0,
-            self.bottom_frac * 100.0
+            "ROMS Vstretching=4 (theta_s={}, theta_b={}, hc/h={})",
+            self.theta_s, self.theta_b, self.hc_over_h
         )
     }
 }
@@ -605,28 +509,9 @@ mod tests {
     }
 
     #[test]
-    fn test_double_tanh_bounds() {
-        let stretching = DoubleTanhStretching::default();
-        let n = 35;
-        let (sigma_rho, sigma_w) = stretching.compute_sigma(n);
-
-        assert_eq!(sigma_rho.len(), n);
-        assert_eq!(sigma_w.len(), n + 1);
-
-        // Check monotonicity
-        for i in 1..=n {
-            assert!(
-                sigma_w[i] > sigma_w[i - 1],
-                "sigma_w should be monotonically increasing"
-            );
-        }
-    }
-
-    #[test]
     fn test_stretching_names() {
         assert_eq!(UniformStretching.name(), "uniform");
         assert_eq!(SongHaidvogelStretching::default().name(), "song_haidvogel");
-        assert_eq!(DoubleTanhStretching::default().name(), "double_tanh");
         assert_eq!(ROMSVstretching4::default().name(), "roms_vstretching4");
     }
 
@@ -634,106 +519,57 @@ mod tests {
     // ROMS Vstretching 4 tests
     // =========================================================================
 
+    /// The faces of ROMS's grid, computed by its formula by hand:
+    /// `cosh 1.5 = 2.352410`, `cosh 3 = 10.067662`, so `C(−½) = −0.149146`
+    /// before the bed's part and `(e^{−0.298293} − 1) / (1 − e^{−2}) =
+    /// −0.298284` after it; with `hc/h = ¼`, `(−⅛ − 0.298284) / 1.25`.
     #[test]
-    fn test_roms_vstretching4_bounds() {
-        let stretching = ROMSVstretching4::new(7.0, 2.0);
-        let n = 35;
-        let (sigma_rho, sigma_w) = stretching.compute_sigma(n);
+    fn roms_vstretching4_is_romss_formula() {
+        let middle = |theta_b: f64, hc_over_h: f64| {
+            let (rho, w) = ROMSVstretching4::new(3.0, theta_b, hc_over_h).compute_sigma(2);
+            assert_eq!((rho.len(), w.len()), (2, 3));
+            assert!((w[0] + 1.0).abs() < 1e-15 && w[2] == 0.0, "{w:?}");
+            w[1]
+        };
+        assert!((middle(0.0, 0.0) + 0.149_146).abs() < 1e-6);
+        assert!((middle(2.0, 0.0) + 0.298_284).abs() < 1e-6);
+        assert!((middle(2.0, 0.25) + 0.338_628).abs() < 1e-6);
+        // Without surface refinement C is −s², and a large hc is uniform
+        let (_, w) = ROMSVstretching4::new(0.0, 0.0, 0.0).compute_sigma(4);
+        assert_eq!(w, [-1.0, -0.5625, -0.25, -0.0625, 0.0]);
+        let (_, w) = ROMSVstretching4::new(5.0, 3.0, 1e9).compute_sigma(4);
+        assert!((0..=4).all(|k| (w[k] - (k as f64 / 4.0 - 1.0)).abs() < 1e-8));
+    }
 
-        assert_eq!(sigma_rho.len(), n);
-        assert_eq!(sigma_w.len(), n + 1);
-
-        // Check boundary values: C(-1) = -1, C(0) = 0
+    /// The levels span the column in order over the parameters' ranges, each
+    /// centre in its layer; the bed's layer thins as `theta_b` grows, and at
+    /// the defaults both ends are finer than the middle.
+    #[test]
+    fn roms_vstretching4_refines_both_ends() {
+        let layers = |theta_s: f64, theta_b: f64, hc_over_h: f64, n: usize| {
+            let (rho, w) = ROMSVstretching4::new(theta_s, theta_b, hc_over_h).compute_sigma(n);
+            assert!((w[0] + 1.0).abs() < 1e-14 && w[n] == 0.0);
+            for k in 0..n {
+                assert!(
+                    w[k] < rho[k] && rho[k] < w[k + 1],
+                    "{theta_s} {theta_b} {k}"
+                );
+            }
+            w.windows(2).map(|w| w[1] - w[0]).collect::<Vec<f64>>()
+        };
+        for theta_s in [0.0, 1.0, 5.0, 10.0] {
+            for hc_over_h in [0.0, 0.1, 1.0] {
+                let bed = [0.0, 1.0, 2.0, 3.0].map(|b| layers(theta_s, b, hc_over_h, 30)[0]);
+                assert!(bed.windows(2).all(|b| b[1] < b[0]), "{theta_s}: {bed:?}");
+            }
+        }
+        let d = ROMSVstretching4::default();
+        let l = layers(d.theta_s, d.theta_b, d.hc_over_h, 20);
+        let thickest = l.iter().copied().fold(0.0, f64::max);
         assert!(
-            (sigma_w[0] - (-1.0)).abs() < TOL,
-            "Bottom should be -1.0, got {}",
-            sigma_w[0]
+            (l[0] - 0.050).abs() < 1e-3 && (l[19] - 0.005).abs() < 1e-3,
+            "{l:?}"
         );
-        assert!(
-            sigma_w[n].abs() < TOL,
-            "Surface should be 0.0, got {}",
-            sigma_w[n]
-        );
-    }
-
-    #[test]
-    fn test_roms_vstretching4_monotonicity() {
-        let stretching = ROMSVstretching4::new(7.0, 2.0);
-        let n = 35;
-        let (sigma_rho, sigma_w) = stretching.compute_sigma(n);
-
-        // Check strict monotonicity
-        for i in 1..=n {
-            assert!(
-                sigma_w[i] > sigma_w[i - 1],
-                "sigma_w should be strictly increasing: sigma_w[{}]={} <= sigma_w[{}]={}",
-                i,
-                sigma_w[i],
-                i - 1,
-                sigma_w[i - 1]
-            );
-        }
-        for i in 1..n {
-            assert!(
-                sigma_rho[i] > sigma_rho[i - 1],
-                "sigma_rho should be strictly increasing"
-            );
-        }
-    }
-
-    #[test]
-    fn test_roms_vstretching4_zero_params() {
-        // With theta_s = 0 and theta_b = 0, should be uniform
-        let stretching = ROMSVstretching4::new(0.0, 0.0);
-        let uniform = UniformStretching;
-
-        let n = 10;
-        let (_, sigma_w_v4) = stretching.compute_sigma(n);
-        let (_, sigma_w_uni) = uniform.compute_sigma(n);
-
-        for i in 0..=n {
-            assert!(
-                (sigma_w_v4[i] - sigma_w_uni[i]).abs() < TOL,
-                "With no stretching, should match uniform: v4={}, uni={}",
-                sigma_w_v4[i],
-                sigma_w_uni[i]
-            );
-        }
-    }
-
-    #[test]
-    fn test_roms_vstretching4_surface_refinement() {
-        // Strong surface stretching, no bottom stretching
-        let stretching = ROMSVstretching4::new(7.0, 0.0);
-        let n = 35;
-        let (_, sigma_w) = stretching.compute_sigma(n);
-
-        // Surface layers should be thinner than bottom layers
-        let surface_spacing = sigma_w[n] - sigma_w[n - 1];
-        let bottom_spacing = sigma_w[1] - sigma_w[0];
-
-        assert!(
-            surface_spacing < bottom_spacing,
-            "Surface stretching should give finer surface resolution: surface={}, bottom={}",
-            surface_spacing,
-            bottom_spacing
-        );
-    }
-
-    #[test]
-    fn test_roms_vstretching4_sigma_rho_between() {
-        let stretching = ROMSVstretching4::new(5.0, 1.0);
-        let n = 20;
-        let (sigma_rho, sigma_w) = stretching.compute_sigma(n);
-
-        for k in 0..n {
-            assert!(
-                sigma_rho[k] > sigma_w[k] && sigma_rho[k] < sigma_w[k + 1],
-                "sigma_rho[{}] should be between sigma_w[{}] and sigma_w[{}]",
-                k,
-                k,
-                k + 1
-            );
-        }
+        assert!(thickest < 0.1 && l[0] < 0.6 * thickest, "{l:?}");
     }
 }
