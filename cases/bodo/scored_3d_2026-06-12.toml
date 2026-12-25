@@ -41,6 +41,7 @@ file = "../../data/bodo_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
+sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
 
 # The 3D bed, [bathymetry.slopes_3d]'s defaults, is a 3D run's by default
 # (thin_depth_m: [three_d]'s)

@@ -165,6 +165,10 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **A `"topobathy"` bed raster must say what level its depths are below: `[bathymetry.raster] sea_datum` (P1.6, 2026-12-25; `notes/inputs-forcing.md` "The key must be stated").** It replaces `sea_datum_m`, which was 0 where a case left it out: every Bodø case, and Kattholmen's 2D farm case, ran in a sea 1.4–1.7 m too shallow without a word.
+  - `"mean_sea_level"` (GEBCO), `"lowest_water"` (a chart datum at the lowest tide: the case's `water_levels_m`, else the tide's at its boundaries) or `{ below_mean_m = 1.434 }` (a gauge's benchmark).
+  - Kattholmen's 2D farm case (`cases/froya/kattholmen_farm.toml`) takes the mesh, the measured depths and the lidar coast of the pen box's parent. The island 100 m west of the farm was missing from its mesh.
+  - The scripts the cases' headers call with `./scripts/…` are executable.
 - **The 3D tracer limiter costs a quarter to 40 % less, to the same bits (`solver/limiters/column_lanes.rs`, P4.5, 2026-12-25; `notes/3d-numerics.md` "What the limiter costs, and what it does to the tide's mixing").** On a 5 km patch of Frøya it was 27 % of the run and is 18 %, and the run is a tenth faster. The steep levels of an element are looked up together with SIMD, and a layer elsewhere is left once its nodes are seen to be within their bounds.
   - Library: `columns_at_height` takes no cursors.
 - **A case file's σ-levels are refined at the bed as well as the surface (`[three_d.stretching]`, P4.3, 2026-12-25; `notes/3d-numerics.md` "The σ-grid at the bed").** Every 3D case run changes. The levels are ROMS's `Vstretching = 4` (`theta_s` 5, `theta_b` 3) with the linear part of its `Vtransform = 2` (`hc_over_h` 0.08). The lowest of 20 layers is 5 % of the depth instead of 21 %, the top one 0.5 % instead of 0.4.

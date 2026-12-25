@@ -96,7 +96,7 @@ file = "../../data/froya_topobathy.tif"  # the parent's raster and cut
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
-sea_datum_m = 1.434                      # chart datum at Mausund, below mean sea level
+sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box, as the parent's
 [bathymetry.raster.soundings]
 file = "../../data/kattholmen_soundings.csv"

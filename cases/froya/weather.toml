@@ -30,7 +30,7 @@ file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
-sea_datum_m = 1.434             # chart datum at Mausund, below mean sea level
+sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 
 [physics]
 coriolis = { f_plane = 1.31e-4 }
