@@ -18,7 +18,7 @@ use crate::source::{CoriolisSource2D, coriolis_parameter};
 use crate::tides::{canonical_name, constituent_period};
 use crate::time::ModelClock;
 use crate::time::{IntegratorInfo, Multirate, StandardIntegrator};
-use crate::vertical::{ROMSVstretching4, SigmaGrid, SongHaidvogelStretching};
+use crate::vertical::{ROMSVstretching4, SigmaGrid};
 
 /// A complete case: what to run, on which domain, forced how, written where.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -59,8 +59,8 @@ pub struct Case {
     /// reach (default: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particles: Option<ParticlesSection>,
-    /// Time stepping.
-    #[serde(default)]
+    /// Time stepping of a 2D run (a 3D run's is `[three_d]`'s).
+    #[serde(default, skip_serializing_if = "NumericsSection::is_default")]
     pub numerics: NumericsSection,
     /// Where the run computes (default: the CPU).
     #[serde(default)]
@@ -1009,11 +1009,9 @@ pub struct AtmosphereSection {
 /// (`crate::time::ModeSplitIntegrator`: barotropic substeps in each 3D
 /// stage).
 ///
-/// - **Vertical grid:** σ-levels stretched toward the surface
-///   (`crate::vertical::SongHaidvogelStretching`: `theta_s`, `theta_b`). The
-///   bed's layers are the thick ones: the lowest of 20 is 21 % of the depth
-///   at the defaults, and the current has no shear within it.
-///   `[three_d.stretching]` refines both ends instead.
+/// - **Vertical grid:** σ-levels refined at the surface and the bed
+///   (`[three_d.stretching]`, `crate::vertical::ROMSVstretching4`): the
+///   lowest of 20 is 5 % of the depth at the defaults, the top one 0.5 %.
 /// - **Physics:** GLS turbulence closure (`mixing`), a linear equation of
 ///   state, a log-layer bottom drag over `bottom_roughness_m` (which replaces
 ///   `[physics] friction`), the shear's Smagorinsky viscosity, the pressure
@@ -1044,24 +1042,10 @@ pub struct AtmosphereSection {
 pub struct ThreeDSection {
     /// σ-layers (at least 2).
     pub levels: usize,
-    /// Surface stretching: larger is finer at the surface and coarser at the
-    /// bed (default 5).
-    #[serde(default = "default_theta_s")]
-    pub theta_s: f64,
-    /// The second term of the stretching (default 0.4). It does not refine
-    /// the bed: the lowest of 20 layers is 20–22 % of the depth over its
-    /// range 0–1.
-    #[serde(default = "default_theta_b")]
-    pub theta_b: f64,
-    /// ROMS's critical depth (m, default 10). The σ-grid does not use it: a
-    /// layer is the same share of every depth.
-    #[serde(default = "default_hc")]
-    pub hc_m: f64,
-    /// `[three_d.stretching]`: σ-levels refined at the bed too, ROMS's
-    /// stretching, in place of `theta_s` and `theta_b` above (default:
-    /// theirs). An experiment, off by default: TODO P4.3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stretching: Option<StretchingSection>,
+    /// `[three_d.stretching]`: how the σ-levels are refined at the surface
+    /// and the bed.
+    #[serde(default)]
+    pub stretching: StretchingSection,
     /// Columns shallower than this are thin (m, default 1).
     #[serde(default = "default_thin_depth_3d")]
     pub thin_depth_m: f64,
@@ -1146,8 +1130,7 @@ pub struct ThreeDSection {
     /// of an element along routes at equal heights instead of along the
     /// σ-levels (on a shore element's own interfaces too; the routes'
     /// climbs in the tracers' vertical scheme), the barotropic mass flux's
-    /// head, a thin column's interfaces and the tracer limiter's columns at
-    /// equal heights. A bed with shores that is not smoothed needs
+    /// head and a thin column's interfaces at equal heights. A bed with shores that is not smoothed needs
     /// `first_order_shore_flux` as well. Needs `[physics] wetting_drying`.
     /// The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1198,18 +1181,13 @@ pub enum Mixing3D {
 }
 
 impl ThreeDSection {
-    /// The σ-grid: `stretching`'s, else that of `theta_s` and `theta_b`.
+    /// The σ-grid: `levels` layers, refined as `stretching` says.
     pub fn sigma_grid(&self) -> SigmaGrid {
-        match self.stretching {
-            Some(r) => SigmaGrid::new(
-                self.levels,
-                ROMSVstretching4::new(r.theta_s, r.theta_b, r.hc_over_h),
-            ),
-            None => SigmaGrid::new(
-                self.levels,
-                SongHaidvogelStretching::new(self.theta_s, self.theta_b, self.hc_m),
-            ),
-        }
+        let r = self.stretching;
+        SigmaGrid::new(
+            self.levels,
+            ROMSVstretching4::new(r.theta_s, r.theta_b, r.hc_over_h),
+        )
     }
 
     /// The CFL number of the 3D step.
@@ -1264,8 +1242,6 @@ impl ThreeDSection {
             return invalid(format!("levels must be at least 2, not {}", self.levels));
         }
         for (key, value) in [
-            ("theta_s", self.theta_s),
-            ("hc_m", self.hc_m),
             ("thin_depth_m", self.thin_depth_m),
             ("bottom_roughness_m", self.bottom_roughness_m),
             ("dt_max_s", self.dt_max_s),
@@ -1278,7 +1254,6 @@ impl ThreeDSection {
             }
         }
         for (key, value) in [
-            ("theta_b", self.theta_b),
             ("shear_smagorinsky", self.shear_smagorinsky),
             ("band_km", self.band_km),
         ] {
@@ -1286,32 +1261,19 @@ impl ThreeDSection {
                 return invalid(format!("{key} must be ≥ 0, not {value}"));
             }
         }
-        if self.theta_b > 1.0 {
-            return invalid(format!("theta_b must be at most 1, not {}", self.theta_b));
-        }
-        if let Some(r) = self.stretching {
-            for (key, value, most) in [
-                ("theta_s", r.theta_s, 10.0),
-                ("theta_b", r.theta_b, 3.0),
-                ("hc_over_h", r.hc_over_h, f64::MAX),
-            ] {
-                if !(0.0..=most).contains(&value) {
-                    let bound = if most < f64::MAX {
-                        format!("between 0 and {most}")
-                    } else {
-                        "≥ 0".into()
-                    };
-                    return invalid(format!("stretching.{key} must be {bound}, not {value}"));
-                }
-            }
-            let unread = [
-                ("theta_s", self.theta_s != default_theta_s()),
-                ("theta_b", self.theta_b != default_theta_b()),
-            ];
-            if let Some((key, _)) = unread.iter().find(|(_, set)| *set) {
-                return invalid(format!(
-                    "{key} is of the grid that [three_d.stretching] replaces: drop one of them"
-                ));
+        let r = self.stretching;
+        for (key, value, most) in [
+            ("theta_s", r.theta_s, 10.0),
+            ("theta_b", r.theta_b, 3.0),
+            ("hc_over_h", r.hc_over_h, f64::MAX),
+        ] {
+            if !(0.0..=most).contains(&value) {
+                let bound = if most < f64::MAX {
+                    format!("between 0 and {most}")
+                } else {
+                    "≥ 0".into()
+                };
+                return invalid(format!("stretching.{key} must be {bound}, not {value}"));
             }
         }
         if self.levels_lts > 16 || self.barotropic_levels > 16 {
@@ -2554,6 +2516,10 @@ impl Integrator {
 }
 
 impl NumericsSection {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// The CFL number: `cfl`, else its default at polynomial order `order`.
     pub fn cfl_at(&self, order: usize) -> f64 {
         self.cfl.unwrap_or_else(|| {
@@ -2902,15 +2868,6 @@ fn default_wave_f_max() -> f64 {
 }
 fn default_wave_neighbours() -> usize {
     2
-}
-fn default_theta_s() -> f64 {
-    5.0
-}
-fn default_theta_b() -> f64 {
-    0.4
-}
-fn default_hc() -> f64 {
-    10.0
 }
 fn default_thin_depth_3d() -> f64 {
     1.0
@@ -3683,12 +3640,17 @@ impl Case {
     }
 
     /// This case with every default stated, as `case.resolved.toml` records
-    /// it: the CFL numbers computed from the order and steppers.
+    /// it: the CFL numbers computed from the order and steppers. It runs
+    /// again as written: a 3D run's steps are `[three_d]`'s, so it has no
+    /// `[numerics]`.
     pub fn resolved(&self) -> Self {
         let mut case = self.clone();
-        case.numerics.cfl = Some(self.numerics.cfl_at(self.mesh.order));
-        if let Some(d) = &mut case.three_d {
-            d.cfl = Some(d.cfl());
+        match &mut case.three_d {
+            Some(d) => {
+                d.cfl = Some(d.cfl());
+                case.numerics = NumericsSection::default();
+            }
+            None => case.numerics.cfl = Some(self.numerics.cfl_at(self.mesh.order)),
         }
         case
     }

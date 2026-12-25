@@ -54,7 +54,9 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
 
 /// The keys of a 3D run's σ-levels, which no restart may change: its columns
 /// are read level by level. (A resumed run's are held by its domain's
-/// fingerprint; a patch has another domain than the whole run.)
+/// fingerprint; a patch has another domain than the whole run.) `theta_s` and
+/// `theta_b` of `[three_d]` itself are in the cases of runs made before
+/// 2026-12-25, on levels refined at the surface alone.
 const SIGMA_LEVELS: &[&str] = &[
     "three_d.levels",
     "three_d.theta_s",

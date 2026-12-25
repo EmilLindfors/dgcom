@@ -107,7 +107,7 @@ On the Frøya coastline day in 3D (`froya_real_data mesh=data/froya_coast.msh �
     - only a sill the flow cannot climb, weighted `w = max(0, 1 − (uₙ²/2g)/δ)` with `δ = B_face − η` the sill above the water: an advancing front lies within the velocity head of its dry neighbour (Thacker: 2.5 cm), a pond metres below its walls. It also keeps the flux continuous where `h*` crosses `h_min`.
   - Lake at rest, the dam break and the shoreline lake are unchanged; SIMD and scalar bit for bit (`test_batched_kernels_are_bit_for_bit`, whose rough shoreline has wet nodes moving against dry ones).
   - **Frøya, 2D on the 3D bed** (`slopes3d=on cliffs3d=off debug_3d=thin=1`, as `output/froya_day/2d_thin1`; `output/froya_day/2d_thin1_wall`): P carries 0.38 m/s at 5–7 h against 1.94 m/s at 5 h; the fastest current over 3 m deep is a real one (0.66 m/s at 37 m). The coastline at rest stays at 2.3e-11 m/s.
-- **Still open: ponds that hold a current the wall does not stop.**
+- **Ponds that hold a current the wall does not stop** (explained 2026-12-25: "A covered sill is a wall too" and "Films that do not run off, and nodes that do not flood" below).
   - **P's copies stay apart.** In 7790 P stands at η = +0.16…+0.18 m (rising), in 7791 at −0.43, with the sound at −0.8. Its 0.38 m/s is almost normal to the shared face (−0.37 m/s into 7790): a steady exchange in which the copies' HLL jump term (−½λ[[h]], 0.6 m) balances the advective flux. 7790's copy lies 0.62 m above its interior sill node (bed −0.44 m, h 0.00–0.01), which should drain it within minutes and does not. Log the face and subcell mass fluxes at P from a snapshot state.
   - **A 2.2 m pond at (−2.153, 6.606) km** (elements 7586/9322, a mid-edge node, its copies within 1 cm) keeps 1.23 m/s at 5–7 h, unchanged by the wall: it flows south over a sill only 6 cm under its water (node 8 of 7586, bed −0.44 m), so it is not walled. A pond at (1.347, −0.887) km (8309–8312) went from 0.35 to 0.68 m/s. Whether these drain a perched flat for hours (physical) or circulate (not) is still to be seen.
   - The bed side (`notes/geometry-mesh.md` "Tidal ponds"): since 2026-10-15 `ponds3d` fills the ponds of up to one element's nodes over the tidal range, P and the 2.2 m pond among them. A 0.2 m film on +0.27 m land at (13.228, −4.318) km still runs at 0.8 m/s at the same η from 5 to 8 h: the kernel's part is open (TODO P1.2).
@@ -223,7 +223,90 @@ On a uniform beach (−4 to +2 m over 1 km, a 0.3 m seiche, 4000 s, Manning 0.02
 
 **Not the cause.** Ponds and slow draining: two coasts (steep at 750 m, and 4 m of relief about −3 m at 375 m) filled to +1.5 m and drained to −1.5 m over 3 h, every node's level compared with its spill level to the sea over the graph of the nodes. No water stood in ponds more than 0.3 m above the sea. On the steep coast every film had run off 1.5 h later, on the other all but 63 m³ of 3,400 m³ after 3 h. A pump: with the rocking stopped after 3 h the films fall below 2 cm/s within 9 h, and the kinetic energy to a hundredth in 12 h.
 
-**Left of P1.2's films**, all from before the 2026-12-23 and -24 changes and all needing the real beds: the 0.2 m film on +0.27 m land at (13.228, −4.318) km of the Frøya coastline bed, 0.8 m/s for hours; and the 1 m shore element that sets the 3D step. The centimetre film at the speed cap at ν = 10 should be gone since viscosity stops at 5 cm (above). Rerun them before anything else is done here.
+**Left of P1.2's films:** nothing known ("The shores in 3D", below). The 0.2 m film on +0.27 m land at (13.228, −4.318) km did not come back on the scored day's bed (0.1 m/s at 5–8 h, 2026-12-25), and two others did ("Films that do not run off, and nodes that do not flood"). The centimetre film at the speed cap at ν = 10 should be gone since viscosity stops at 5 cm (above; not rerun).
+
+### A covered sill is a wall too (found and fixed 2026-12-25; P1.2)
+
+The scored 2D day of 2026-06-12 on the Frøya coastline reached 8 m/s and threw water onto land at +4.7 m, at one node: element 9646's, bed −5.83 m, between land at +1.41 m and a sill at −0.76 m. While the sill was dry the node was still. The rising tide covered it at 14.97 h, and the node went from 0.15 to 0.67 m/s in 4 minutes, 3.1 in 16 and 8 in an hour, with a hole of 0.3 m in the surface. Global steps do the same.
+
+**The cause.** At a bed step the hydrostatic reconstruction passes the `h*` of water above it, with the column's velocity `u`, and gives `½g(h² − h*²)` for the rest whatever `u` is. Where the subcell is open behind, `h u` comes in and `h* u` goes out, the level rises before the step and stops the flow. Between two higher subcells `h* u` is all that comes in, so no level answers to the column's velocity: it keeps what it has and gathers what the surface's slope gives it. The wall's ram pressure of 2026-10-15 acted at dry steps only. A 25 m pit in still water 5 cm deep kept 0.97 of its 1 m/s for ten minutes at an element's centre, and 0.28 at a mid-edge node.
+
+**The fix.** A subcell meets the share `κ = β_l β_r` of a wall's ram pressure `h uₙ(2uₙ + c)` at the end it flows to, `β` the share of its column that the bed beyond that end closes, less the flow's velocity head (`closed_share`; scalar, SIMD, the GPU's kernel, the 3D barotropic pass with either reconstruction). On a smooth bed `β` is `O(Δx²)` and the term `O(Δx³)`; on a slope one end is open and it is zero. The bed-only subcells' energy budget about rest closes to seven digits with it (`test_bed_subcells_exchange_is_skew_about_rest`).
+
+| | before | now |
+|---|---|---|
+| 25 m pit, 1 m/s, its rim 5 cm under water: at an element's centre / a mid-edge node (m/s) | 0.97 / 0.28 after 600 s | 0.094 / 8e-4 after 60 s |
+| element 9646 on a 1.5 km patch, 15–17 h: the patch's largest speed | 7–10 | 0.23–0.31 |
+| a patch about 63.8734°N 8.6059°E (a pit of 17 m), 11–13 h | 1.1–2.0 | 0.31–0.37 |
+| a patch about 63.7798°N 8.8932°E, 7–8 h | 1.5–1.75 | 0.20–0.22 |
+
+(The patches with the next section's fix too.)
+
+Away from those nodes the currents of the first patch move by less than 1.3 cm/s in the first four hours, and the largest real speeds are the same.
+
+**Tried and dropped:** the wall at every covered step, one end enough (`β²`, less ten velocity heads). It stops the pits as well, but takes 24–31 % off the 3D stream over the shoals of `tests/shoal_stream_test.rs`, which is a slope and no pit. With both ends the 2D stream keeps its four digits; the 3D one its transport within 0.8 % (0.0974 → 0.0972 m/s with the default flux, 0.1101 → 0.1092 with the first-order shore flux) and its speed over the shoals within 3 %. Without the velocity head Thacker's bowl costs 6.2 % for 5.4 at 16²: the films at its edge take the bowl's own curvature for sills.
+
+**This was the 2.2 m pond too**, most likely: "over a sill only 6 cm under its water … so it is not walled", 1.23 m/s for hours (above). `ponds3d` has filled it since; not rerun.
+
+### Films that do not run off, and nodes that do not flood (found and fixed 2026-12-25; P1.2)
+
+With the pits still, the fastest water on the second patch was a film: 0.24 m on a shelf at −0.28 m, 0.8 m above the sea, at 0.9 m/s and the same level from 11 to 14 h. The next node of the shelf has the same bed and held 1 mm.
+
+**The cause.** The subcells limit `η` and `h` apart, and the bed at a face is what is left, `η − h`. A film's edge lies below the film and above the sea, so `η` slopes there: the film's face bed falls by as much as the surface does, the next node's rises to the film's surface, and the interface closes on level ground. That was known for a next node that is dry (no slope of `η` there), but the rule ended at the dry threshold of 1 mm: below it the node floods, above it the interface closes. So the node stands at 1 mm and the film stays.
+
+**The same on the flood.** Where the bed rises steeply to a node and gently to a dry one beyond it, `h` has a slope that takes all of the middle node's depth away at the face between the two: the interface is closed whatever the level. Element 48 of the patch about 63.7798°N 8.8932°E has a node at +0.14 m that stood dry with the tide at +0.82 beside it, behind 1.7 m and then 16 m of water; one at the edge of the first patch stood dry 0.57 m under it.
+
+**The fix.** The bed at a face lies between the beds of the two nodes beside it, give or take half the shallower one's depth, and where that lowers it the depth follows the surface, `h = η − B`, up to the node's own (`reconstruct_subcell`; 2D runs, 3D runs with the default subcells, the GPU). It takes the place of the rule for dry neighbours. A dry node stays flat at its own bed, which is what keeps films from climbing ("Films above the tide").
+
+- *A level shelf of two to four nodes between land and lower water* (50 m between nodes, 0.25 m of water on it but for its last node, Manning 0.025), the share of the film left, the shelf's first node on an element face / inside an element:
+
+  | | after 20 min | after 1 h |
+  |---|---|---|
+  | two nodes, before | 95 / 99 % | 88 / 96 % |
+  | now | 9 / 16 | 2 / 5 |
+  | the same bed on elements a quarter and an eighth the length | 7–8 | 3 |
+  | three nodes, before | 30 / 99 | 30 / 98 |
+  | now | 22 / 22 | 11 / 8 |
+  | refined | 14–16 | 6–7 |
+  | four nodes, before | 100 / 35 | 99 / 34 |
+  | now | 24 / 28 | 10 / 12 |
+  | refined | 22–23 | 9–10 |
+
+  The films that stood ran at up to 2.3 m/s. The two-node shelf is the gate, `a_film_runs_off_a_shelf`. Without friction the two-node film gets off in the old kernel too (1.2 mm after ten minutes).
+- *A dry node 0.66 m below the sea* behind a node 1.7 m deep and one of 16 m floods to the sea's level (`a_dry_node_below_the_sea_floods_over_a_steep_bed`); it stayed dry.
+- *Frøya's whole mesh*, the scored 2D day: nodes standing dry (under 1 cm) more than 0.1 m below the wet water beside them in their element were 55, 69 and 62 at 6, 7 and 8 h, about high water, 34–42 of them by more than 0.3 m and the worst by 0.80, and 16 at low water; now 0 at each.
+- *The shelf cut out of the run* (15 elements, its state at 13 h, Manning 0.025): 95 % of 9,790 m³ left after an hour before, 54 % now; with 0.25 m at rest at the start 70 and 28 %. What is left runs off at the pace of friction (0.05–0.1 m deep, 0.1 m/s).
+- *The patch* loses the film but keeps 0.1 m on the shelf, because its nesting band draws it to the whole run's snapshots, which have the film. A patch cannot show a film gone that its parent has. Nor may its cut lie at the shore: at a face that was cut through a node the parent has dry, the water that now floods the node ran out into the parent's state at 1.2 m/s.
+- *Thacker* P2, L1 of the depth: 5.37 % at 16² and 1.79 % at 32² (5.37 and 1.81 before both fixes); Ritter's dam break 1.527 % (1.520).
+- **Strictly between the beds** is as good on all of these, but moves the currents at 20 m deep nodes beside the shore by up to 0.16 m/s: at the lowest node of a line the depth has no slope, the bed takes the surface's, and a strict bound cuts part of the slope's pull there. With half the shallower depth the deep nodes of the patch are the same within 2 mm/s.
+
+**This was pond P too** (above), most likely: "perched 0.62 m above a dry interior sill it should drain over", whose node held 0.00–0.01 m.
+
+**The bed alone bounded**, without the depth that follows, opens nothing on the flood and makes the node before it run: the bed's slope to the dry node pulls at water that cannot pass (1.2 m/s at element 48, where the old kernel had none).
+
+**Not the cause:** the positivity step, which scales a whole element to its mean and could lift sea water onto a shore element's film each time a node dips below zero. Taking the deficit from the wet nodes by their depth instead gave the patch bit for bit the same: no node of that shelf dips.
+
+### The scored day on the new shores (2026-12-25; P1.2)
+
+`cases/froya/scored_2026-06-12.toml`, 24 h, the kernel before "A covered sill is a wall too" against today's. The fastest node of the run was at 7.97 m/s, a pit at 16 h; now 1.46, and no node passes 1.5 m/s in any hourly frame. No node stands dry below the water beside it at high water (55–69). Mausund scores the same (centred 4.24 cm against the observations, r 0.9983), and so do the M2 currents against NorKyst at 2,441 points (median 0.97, RMS difference 6.1 cm/s): the defects were local. In NorKyst's 3–30 m of water the median rises from 0.79 to 0.83. The day on the chart's datum is in `notes/inputs-forcing.md`.
+
+The new kernel costs nothing one can measure: half an hour of that day on four threads, alternating, 39.8, 38.9 and 36.5 s before against 40.0, 36.3 and 36.9 s now.
+
+### The shores in 3D (2026-12-25; P1.2, closed)
+
+The barotropic pass of a 3D run takes the same subcells, so the defects of the last three sections could be there too. Three 1.5 km patches of the scored day about their places, in 3D (20 levels, about 190 P2 elements, nested in NorKyst, no wind and no heat flux; 5–7 minutes on one core for 14–17 model hours), the kernel before and after:
+
+| | before | now |
+|---|---|---|
+| the shelf at −0.28 m about 63.8734°N 8.6059°E, from 12 to 14 h | 0.32 m at 0.74 m/s, not falling | 0.08 → 0.03 m at under 0.07 m/s |
+| water above its spill level on that patch at 14 h | 18,190 m³ | 5,793 m³ |
+| nodes dry more than 0.1 m below the water beside them at 6–8 h, patches 9646 and 63.7798°N | 1 and 1 (by 0.65–0.82 and 0.47–0.69 m) | 0 and 0 |
+| the 17 m pit there, 11–13 h (2D: 2.0 m/s) | ≤ 0.12 m/s | the same |
+| element 9646's pit, 13–17 h (2D: 7–10 m/s) | 0.00 m/s | 0.00 |
+
+So the films were a defect of the 3D runs as well, and are cured; the pits were the 2D runs' alone. The slow forcing does not take the sill's force back: `slow_forcing_into` subtracts the mean flow's advection and Coriolis from the layers', and the pass keeps its pressure and its walls.
+
+**The 1 m shore element that set the 3D step** (element 7507 at (4.2, −13.5) km, 3.1 m/s, 0.24 s, October) was an element of an earlier mesh and bed: today's has nothing between +0.2 m and −20 m there. The 72 h runs since had their step from advection in 14–22 m of water (12 s), and the patches' smallest element step is 104 s. Nothing is left to look for until a run reports a shore element that holds its step.
 
 ### Order N on a generated mesh (found 2026-12-24; P1.7)
 

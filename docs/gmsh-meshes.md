@@ -153,15 +153,18 @@ cargo run --release --bin dgcom -- run cases/froya/storm_2025-10-09.toml
   Both default to twice the coastal size. Coastline segments are that long
   before subdivision, and a narrower feature would be cut by them, or would
   force elements as small as itself.
-- **Coastline segments.** They are resampled at the element size before
-  subdivision. Sides on the box are one straight line each, tagged `open`,
-  and the coastline is `coast`.
+- **Coastline segments.** They are resampled at twice `coast`, and the
+  mesher cuts each in four: in two, then by subdivision. So the coast's own
+  edges are `coast`/2 long, and the elements within 500 m of a 200 m coast
+  126 m across (median). The script states the cut (`setTransfiniteCurve`)
+  and stops if it did not happen: Gmsh 4 made it by itself, Gmsh 5 does not,
+  which left 8,734 quads on Frøya's box instead of 12,500. Sides on the box
+  are one straight line each, tagged `open`, and the coastline is `coast`.
 - **Mesher.** The default is recombination (minimum quality
   `recombine_quality=0.3`) and subdivision, then `smooth=5` Laplace passes,
   with sizes from `coast` at the shore to `far` beyond `dist`, optionally
-  `farm_size` near `farm`. Gmsh's full-quad recombination halves every curve
-  the same way. Its quasi-structured quads (`mesher=qs`) took over 20
-  minutes on the Frøya coastline.
+  `farm_size` near `farm`. Gmsh's quasi-structured quads (`mesher=qs`) took
+  over 20 minutes on the Frøya coastline.
 - **River mouths.** `rivers=<file>` (a river file from
   `examples/norkyst_river_subset.rs`) refines to `river_size` within
   `river_radius` of every mouth inside the box. A river enters an element
@@ -189,6 +192,12 @@ cargo run --release --bin dgcom -- run cases/froya/storm_2025-10-09.toml
   keep_min_water=50 keep_min_island=2000` keeps it and the islets around
   the farm (19 islands in the box against 9; 8,135 quads with
   `farm_size=20 farm_radius=220`).
+- **Tide gauges.** A gauge stands at the shore, where `min_water` fills in
+  the water around it and the resampled coast cuts the corner. `keep=` at the
+  gauges meshes the water the elevation model has there; Chiloé's three at
+  `keep_size=150 keep_radius=600` cost 1 % more elements. What is left is the
+  model's own shore: a station's current is sampled where the bed is 3 m deep
+  (`open_water_depth_m`), and `dgcom check` prints how far off that is.
 - **Check.** Every quad must be convex and oriented like the rest (Laplace
   smoothing can fold elements). The script prints the shortest edges and
   the largest corner angle.

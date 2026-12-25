@@ -74,7 +74,9 @@ src/
 │   │                 # advection upwind/centred/Akima/TVD/limited Akima,
 │   │                 # end layers bounded by their extrapolated gradient),
 │   │                 # (split-form horizontal tracer and momentum
-│   │                 # advection, MomentumAdvectionForm), baroclinic
+│   │                 # advection, MomentumAdvectionForm; the cells below
+│   │                 # the beds beside them held to their stencil's
+│   │                 # range: lone_cells.rs), baroclinic
 │   │                 # PGF (σ-pairs or constant depth, balanced reference),
 │   │                 # 3D horizontal viscosity of the shear
 │   │                 # (BR1 per layer, constant + Smagorinsky),
@@ -92,7 +94,7 @@ src/
 │                     # mode_split (barotropic subcycling)
 │
 │  # ---- 3D vertical layer ----
-├── vertical/         # SigmaGrid, Song-Haidvogel / ROMS Vstretching=4
+├── vertical/         # SigmaGrid, ROMS Vstretching=4 (the cases' grid) / Song-Haidvogel
 ├── physics/          # PhysicsModule trait, SWEPhysics2D(+builder),
 │                     # Hydrostatic3D, vertical mixing (GLS k-ε/k-ω/generic
 │                     # with wave breaking and Charnock roughness, its k, ψ

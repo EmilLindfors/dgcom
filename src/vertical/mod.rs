@@ -25,21 +25,17 @@
 //! Different stretching functions control vertical resolution distribution:
 //!
 //! - [`UniformStretching`]: Equal spacing (for testing)
+//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed (a
+//!   case file's 3D runs)
 //! - [`SongHaidvogelStretching`]: refined at the surface, coarse at the bed
-//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed
 //!
 //! # Example
 //!
 //! ```
-//! use dgcom::vertical::{SigmaGrid, UniformStretching, SongHaidvogelStretching};
+//! use dgcom::vertical::{ROMSVstretching4, SigmaGrid};
 //!
-//! // Create a 35-level grid with ROMS-style stretching
-//! let stretching = SongHaidvogelStretching {
-//!     theta_s: 7.0,   // Strong surface refinement
-//!     theta_b: 0.1,   // (does not refine the bed)
-//!     hc: 250.0,      // (unused)
-//! };
-//! let grid = SigmaGrid::new(35, stretching);
+//! // Create a 35-level grid refined at the surface and the bed
+//! let grid = SigmaGrid::new(35, ROMSVstretching4::default());
 //!
 //! // Convert sigma to physical depth
 //! let eta = 0.5;    // Surface elevation (m)
@@ -81,28 +77,22 @@
 //! grid.z_at_level_batch(10, &eta_all, &h_all, &mut z_out);
 //! ```
 //!
-//! # Norwegian Coastal Applications
+//! # Deep fjords
 //!
-//! For fjord modeling, typical parameters are:
-//!
-//! - 35-40 vertical levels
-//! - Strong surface stretching (theta_s = 5-7) for mixed layer
-//! - Weak bottom stretching (theta_b = 0-1) unless BBL is important
-//! - Critical depth hc = 200-300m for deep fjords
+//! Levels refined at both ends hold the brackish layer at the surface and
+//! the boundary layer at the bed. Twenty of them do what forty of a grid
+//! refined at the surface alone do (`notes/3d-numerics.md`, "The σ-grid at
+//! the bed"); the default is a case file's grid.
 //!
 //! ```
-//! use dgcom::vertical::{SigmaGrid, SongHaidvogelStretching};
+//! use dgcom::vertical::{ROMSVstretching4, SigmaGrid};
 //!
-//! // Norwegian fjord configuration
-//! let fjord_grid = SigmaGrid::new(
-//!     40,
-//!     SongHaidvogelStretching::new(7.0, 0.5, 250.0),
-//! );
+//! let fjord_grid = SigmaGrid::new(40, ROMSVstretching4::default());
 //!
-//! // For 500m deep fjord with 0.3m tidal elevation
+//! // A 500 m deep fjord with the tide at +0.3 m
 //! let z = fjord_grid.z_at_levels(0.3, 500.0);
-//! assert!(z[0] < -450.0);   // Bottom level near seafloor
-//! assert!(z[39] > -5.0);    // Top level near surface
+//! assert!(z[0] < -490.0);   // Bottom level near the bed
+//! assert!(z[39] > -2.0);    // Top level near the surface
 //! ```
 
 mod mean_profile;

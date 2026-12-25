@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#     "gmsh>=4.11",
+#     "gmsh==4.15.0",  # the committed meshes, byte for byte (5.0 meshes curves differently)
 # ]
 # ///
 """
@@ -19,7 +19,7 @@ corner). Physical groups: "coast" (south, east, north), "open" (west),
 "water".
 
 With farm=S the quads at the farm are ≈ S m instead of 20 (the ramp to the
-far size unchanged): `farm=50 out=tests/data/gmsh/fjord_farm_3d.msh` is the
+far size unchanged): `farm=40 out=tests/data/gmsh/fjord_farm_3d.msh` is the
 mesh the viewer's 3D fjord runs on (viz/src/scenario.rs), whose one global
 step the farm's quads set.
 

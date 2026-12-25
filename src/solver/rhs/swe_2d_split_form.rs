@@ -57,7 +57,9 @@
 //!   `h*` are dry, a wet side's flow into the dry bank meets a wall's ram
 //!   pressure (Brufau et al. 2002), unless its velocity head reaches over
 //!   the bank (see [`wall_ram_pressure`]): without it a node walled in by
-//!   higher dry nodes kept its velocity forever;
+//!   higher dry nodes kept its velocity forever. A subcell between two
+//!   higher ones meets it too, their steps dry or covered
+//!   ([`closed_share`]);
 //! - replaces the volume term at the shallow nodes of an element, line by
 //!   line, by a second-order finite-volume update on the GLL subcells
 //!   (Hennemann et al. 2021; Rueda-Ramírez et al. 2021 for the reconstruction),
@@ -162,17 +164,68 @@ pub(super) const ELEMENT_CHUNK: usize = 64;
 ///   sill far above it, and the flux stays continuous where `h*` crosses
 ///   `h_min` (`δ ≤ 0`).
 ///
+/// `dry` is that condition, both `h*` dry. A subcell `closed` at both its ends
+/// along its line ([`closed_share`]) meets at least that share of the wall,
+/// dry or not.
+///
 /// At rest the term vanishes, so lake at rest is kept.
 #[inline(always)]
-fn wall_ram_pressure<T: Lane>(h: T, un: T, sill: T, g: f64) -> T {
+fn wall_ram_pressure<T: Lane>(h: T, un: T, sill: T, dry: T::Mask, closed: T, g: f64) -> T {
     let zero = h.constant(0.0);
     let un = un.max(zero);
     let head = un * un * h.constant(0.5 / g);
-    let ram = (h.constant(1.0) - head / sill)
-        * h
-        * un
-        * (h.constant(2.0) * un + (h.constant(g) * h).sqrt());
-    T::select(sill.greater_than(head), ram, zero)
+    let bank = T::select(
+        dry & sill.greater_than(head),
+        h.constant(1.0) - head / sill,
+        zero,
+    );
+    bank.max(closed) * h * un * (h.constant(2.0) * un + (h.constant(g) * h).sqrt())
+}
+
+/// The share of a subcell's column that higher bed closes at both ends of
+/// it along its line: `κ = β_l β_r`,
+/// `β = min(1, max(0, B' − B − |u|²/2g)/h)` with `B` the bed of the subcell's
+/// face and `B'` that of the face `before` or `after` it across the
+/// interface. A step no higher than the flow's velocity head closes nothing:
+/// the water climbs it (in the films at the edge of Thacker's bowl the bed's
+/// own curvature is such a step; counting it cost 6.2 % for 5.4 at 16²).
+///
+/// **Why it is a wall there.** The Audusse flux passes the `h*` of water
+/// above a step with the column's velocity `u` and returns `½g(h² − h*²)` for
+/// the rest, whatever `u`. Where the subcell is open behind, `h u` comes in
+/// and `h* u` goes out, the level rises before the step and stops the flow.
+/// Closed at both ends it gets `h* u` at the most: no level answers to the
+/// column's velocity, which gathers what the surface's slope along the line
+/// gives it. [`wall_ram_pressure`] saw to this for a dry step only. On the
+/// Frøya coastline a 5 m node between land and a sill 5 cm under the rising
+/// tide reached 8 m/s and threw water onto land at +4.7 m; a 25 m pit in
+/// still water 5 cm deep kept 0.97 of its 1 m/s for ten minutes. So the
+/// column meets the share `κ` of a wall's ram pressure `h uₙ(2uₙ + c)` at the
+/// end it flows to ([`hydrostatic_hll_with`]'s `closed`).
+///
+/// **Order.** On a smooth bed the reconstructed faces leave steps of
+/// `O(Δx²)`: `κ` is `O(Δx⁴)` and its term `O(Δx³)` in the momentum balance.
+/// It is zero on a slope, where one end is open: with the wall at every
+/// covered step, by `β²`, the 3D stream over the shoals of
+/// `tests/shoal_stream_test.rs` lost 24–31 % of its speed on them.
+///
+/// The end nodes of a line have their neighbour element's copy behind them
+/// (open).
+#[inline(always)]
+pub fn closed_share<T: Lane>(
+    before: &SWESide2D<T>,
+    faces: (&SWESide2D<T>, &SWESide2D<T>),
+    after: &SWESide2D<T>,
+    g: f64,
+    h_min: f64,
+) -> T {
+    let (zero, one) = (before.h.constant(0.0), before.h.constant(1.0));
+    let blocked = |face: &SWESide2D<T>, beyond: &SWESide2D<T>| {
+        let head = (face.u * face.u + face.v * face.v) * zero.constant(0.5 / g);
+        let step = (beyond.b - face.b - head).max(zero);
+        (step / face.h.max(zero.constant(h_min))).min(one)
+    };
+    blocked(faces.0, before) * blocked(faces.1, after)
 }
 
 /// Limited slope of one variable at node `ξ` of a subcell spanning
@@ -273,25 +326,36 @@ impl<T: Copy> From<&SWENodeState2D<T>> for SWESide2D<T> {
 /// Face states `(q_L, q_R)` of the subcell `[x_l, x_r]` around node `ξ`, from
 /// a limited linear reconstruction of `h`, `η = h + B`, `u` and `v` between
 /// the nodes `ξ_m < ξ < ξ_p` (second-order Audusse et al. 2004). The bed at
-/// a face is `B = η − h`.
+/// a face is `B = η − h`, held to the ground: between the beds of the two
+/// nodes beside the face, give or take half the shallower one's depth. Where
+/// that lowers it, the depth follows the surface, `h = η − B`, up to the
+/// node's own.
+///
+/// **The bound on the bed.** `η` and `h` are limited apart, so `η − h` can
+/// leave the ground, and an interface between two nodes closes that the
+/// ground leaves open (`notes/2d-numerics.md`, "Films that do not run off"):
+/// - A film's edge or a dry node lies below a deeper node: `η` is monotone
+///   through the thin node's bed while `h` has no slope. The wet node's face
+///   bed falls by up to the whole fall of the surface, the thin node's rises
+///   to the wet node's surface. 0.24 m of water stood on a level shelf of the
+///   Frøya coastline for hours, 0.8 m above the sea, beside a node that held
+///   1 mm.
+/// - The bed rises steeply to a node and gently to a dry one beyond it, both
+///   below the water: `h` falls by the whole of the middle node's depth, to
+///   nothing at the face. The dry node never floods: one stood dry 0.7 m
+///   below the tide.
+///
+/// The bound does nothing at rest, nor where the surface's fall between the
+/// nodes is small against the depth: there the slopes keep their second
+/// order, also at the lowest node of a line, whose depth has none.
 ///
 /// A dry node (shallower than `h_dry`) has no water level: its `η` is its
-/// bed. As a bank above the wet surfaces of the stencil that closes the
-/// interface either way, but below one the node must flood, and a monotone
-/// stencil through its bed sets the limited face value of a wet node to
-/// that bed (the stencil bank, strip, sill) or lifts the dry node's face bed
-/// to the wet neighbour's surface (the stencil high water, dry, low water):
-/// the interface closes, the node never floods, and the bed term of the
-/// tilted subcell pushes the water against it. So `η` is not reconstructed
-/// (zero slope) in a stencil with a dry node below one of its wet surfaces.
-///
-/// Nor is it at a dry node, whose subcell is flat at its own bed. Beside
-/// lower water the limited slope would set its face bed to that water's very
-/// level (the bound of a face value), however high the node: a ripple then
-/// passes the face, and the water is kept at the node's height. On a rough
-/// coast with a node every 375 m the centimetres that got in stood up to
-/// 1.2 m above the highest tide (`notes/2d-numerics.md`, "Films above the
-/// tide").
+/// bed, and its subcell is flat at it. Beside lower water the limited slope
+/// would set its face bed to that water's very level (the bound of a face
+/// value), however high the node: a ripple then passes the face, and the
+/// water is kept at the node's height. On a rough coast with a node every
+/// 375 m the centimetres that got in stood up to 1.2 m above the highest tide
+/// (`notes/2d-numerics.md`, "Films above the tide").
 ///
 /// Every face value lies between the neighbouring node values, so `h ≥ 0` at
 /// faces, and lake at rest (wet nodes at `η₀`, dry nodes with `B ≥ η₀`, so
@@ -312,23 +376,12 @@ pub fn reconstruct_subcell<T: Lane>(
 ) -> (SWESide2D<T>, SWESide2D<T>) {
     let [m, c, p] = nodes;
     let zero = c.h.constant(0.0);
-    let h_dry = c.h.constant(h_dry);
     let eta = [m.eta(), c.eta(), p.eta()];
     let h = [m.h, c.h, p.h];
-    // The highest surface of the stencil's wet nodes
-    let mut wet_surface = c.h.constant(f64::NEG_INFINITY);
-    for (&h, &eta) in h.iter().zip(&eta) {
-        let higher = eta.greater_than(wet_surface);
-        wet_surface = T::select(h.at_least(h_dry) & higher, eta, wet_surface);
-    }
-    // Flat: a dry node, and a stencil with a dry node below that surface
-    let mut flat = c.h.less_than(h_dry);
-    for (&h, &eta) in h.iter().zip(&eta) {
-        flat = flat | (h.less_than(h_dry) & eta.less_than(wet_surface));
-    }
+    let dry = c.h.less_than(c.h.constant(h_dry));
     let inv = SlopeDistances::new(xi, subcell);
     let s_h = limited_slope(h, &inv);
-    let s_eta = T::select(flat, zero, limited_slope(eta, &inv));
+    let s_eta = T::select(dry, zero, limited_slope(eta, &inv));
     let s_u = limited_slope([m.u, c.u, p.u], &inv);
     let s_v = limited_slope([m.v, c.v, p.v], &inv);
     #[cfg(test)]
@@ -343,17 +396,21 @@ pub fn reconstruct_subcell<T: Lane>(
     } else {
         (bed_slope(&nodes, &inv), zero)
     };
-    let at = |x: T| {
+    let at = |x: T, beside: &SWESide2D<T>| {
         let d = x - xi[1];
         let h = (c.h + s_h * d).max(zero);
+        let surface = eta[1] + s_eta * d;
+        let (low, high) = (c.b.min(beside.b), c.b.max(beside.b));
+        let off = c.h.min(beside.h).max(zero) * zero.constant(0.5);
+        let b = (surface - h).max(low - off).min(high + off);
         SWESide2D {
-            h,
+            h: h.max((surface - b).min(c.h)),
             u: c.u + s_u * d,
             v: c.v + s_v * d,
-            b: eta[1] + s_eta * d - h,
+            b,
         }
     };
-    (at(subcell.0), at(subcell.1))
+    (at(subcell.0, &m), at(subcell.1, &p))
 }
 
 /// What the wet/dry subcells reconstruct between the nodes
@@ -515,12 +572,14 @@ pub fn hydrostatic_hll<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> (SWEState2D<T>, SWEState2D<T>) {
-    hydrostatic_hll_with(q_a, q_b, None, q_a.h.none(), m, g, h_min)
+    let open = q_a.h.constant(0.0);
+    hydrostatic_hll_with(q_a, q_b, None, q_a.h.none(), (open, open), m, g, h_min)
 }
 
-/// [`hydrostatic_hll`] for the subcell interfaces of a 3D model's pass: with
-/// a `head`, and with low-Froude momentum damping in the lanes of
-/// `low_froude`. That mask is for bed-only subcell interfaces of elements
+/// [`hydrostatic_hll`] for the interfaces between subcells, whose columns the
+/// bed may close at both ends (`closed`, side a's subcell's and side b's
+/// [`closed_share`]), and with what a 3D model's pass adds: a `head`, and
+/// low-Froude momentum damping in the lanes of `low_froude`. That mask is for bed-only subcell interfaces of elements
 /// whose every node is wet, where a standalone 2D run would use the DG
 /// volume term; elements with a dry node keep full HLL. The faces between
 /// elements take [`hydrostatic_hllc`].
@@ -541,11 +600,12 @@ pub fn hydrostatic_hll_with<T: Lane>(
     q_b: &SWESide2D<T>,
     head: Option<T>,
     low_froude: T::Mask,
+    closed: (T, T),
     m: (T, T),
     g: f64,
     h_min: f64,
 ) -> (SWEState2D<T>, SWEState2D<T>) {
-    on_reconstructed_sides(q_a, q_b, m, g, h_min, |a, b| {
+    on_reconstructed_sides(q_a, q_b, closed, m, g, h_min, |a, b| {
         hll_flux_face_aligned_headed(a, b, head, low_froude, g, h_min)
     })
 }
@@ -564,7 +624,8 @@ pub fn hydrostatic_hllc<T: Lane>(
     g: f64,
     h_min: f64,
 ) -> (SWEState2D<T>, SWEState2D<T>) {
-    on_reconstructed_sides(q_a, q_b, m, g, h_min, |a, b| {
+    let open = q_a.h.constant(0.0);
+    on_reconstructed_sides(q_a, q_b, (open, open), m, g, h_min, |a, b| {
         hllc_flux_face_aligned_headed(a, b, head, g, h_min)
     })
 }
@@ -575,6 +636,7 @@ pub fn hydrostatic_hllc<T: Lane>(
 fn on_reconstructed_sides<T: Lane>(
     q_a: &SWESide2D<T>,
     q_b: &SWESide2D<T>,
+    closed: (T, T),
     m: (T, T),
     g: f64,
     h_min: f64,
@@ -611,16 +673,17 @@ fn on_reconstructed_sides<T: Lane>(
     // Pressure as in F(q)·m = F#(q, q)·m: all of it where HLL is dry
     let hll_dry = a.h.at_most(h_min_v) & b.h.at_most(h_min_v);
     let (h_star_a, h_star_b) = (T::select(hll_dry, zero, a.h), T::select(hll_dry, zero, b.h));
-    // (zero unless a side is dry: two divisions and a square root per side
-    // that most faces do not need)
-    let (wall_a, wall_b) = if T::any(hll_dry) {
-        let wall = |q: &SWESide2D<T>, towards: f64| {
+    // (zero unless a side is dry or closed: two divisions and a square root
+    // per side that most faces do not need)
+    let shut = closed.0.max(closed.1).greater_than(zero);
+    let (wall_a, wall_b) = if T::any(hll_dry | shut) {
+        let wall = |q: &SWESide2D<T>, closed: T, towards: f64| {
             let un = q.u.constant(towards) * (q.u * nx + q.v * ny);
             let sill = b_face - (q.h + q.b);
-            let ram = wall_ram_pressure(q.h, un, sill, g);
-            T::select(hll_dry & q.h.greater_than(h_min_v), ram, zero)
+            let ram = wall_ram_pressure(q.h, un, sill, hll_dry, closed, g);
+            T::select(q.h.greater_than(h_min_v), ram, zero)
         };
-        (wall(q_a, 1.0), wall(q_b, -1.0))
+        (wall(q_a, closed.0, 1.0), wall(q_b, closed.1, -1.0))
     } else {
         (zero, zero)
     };
@@ -1418,9 +1481,21 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             x_left = x_right;
         }
 
+        // What of each subcell's column the bed closes at both ends (the
+        // end nodes are open to the next element)
+        let closed = |a: usize| {
+            if a == 0 || a + 1 == n1 {
+                return 0.0;
+            }
+            let (left, right) = &ws.faces[a];
+            let (before, after) = (&ws.faces[a - 1].1, &ws.faces[a + 1].0);
+            closed_share(before, (left, right), after, g, self.h_min)
+        };
+        let mut closed_a = closed(0);
         for a in 0..n1 - 1 {
             let (ia, ib) = (idx(a), idx(a + 1));
             let m = ws.interfaces[a + 1];
+            let closed_b = closed(a + 1);
             let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
             let h_min = self.h_min;
             #[allow(unused_mut)]
@@ -1429,10 +1504,12 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
                 q_b,
                 head.map(|(head, k, first)| head.subcell(k, first + a)),
                 low_froude,
+                (closed_a, closed_b),
                 m,
                 g,
                 h_min,
             );
+            closed_a = closed_b;
             #[cfg(test)]
             {
                 let h_min = self.h_min;
@@ -2305,12 +2382,12 @@ mod tests {
     #[test]
     fn test_bed_subcells_exchange_is_skew_about_rest() {
         use crate::flux::node_velocity;
-        use crate::solver::rhs::SubcellReconstruction;
         use crate::solver::rhs::subcells::{
             interface_depths, line_metric, line_node, subcell_interfaces, subcell_slot,
             telescoped_interfaces,
         };
         use crate::solver::rhs::swe_2d::{compute_rhs_swe_2d_mass_fluxes_into, face_mass_len};
+        use crate::solver::rhs::{SWESide2D, SubcellReconstruction, reconstruct_subcell_bed};
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
         let h_min = equation.h_min.meters();
@@ -2372,7 +2449,7 @@ mod tests {
                 let eta: Vec<f64> = (0..n).map(|i| q.data[0][i] + bathymetry.data[i]).collect();
                 let mut depths = vec![[0.0; 2]; n_sub];
                 let mut rates = [0.0; 2];
-                let mut jumps = 0.0;
+                let (mut jumps, mut sills) = (0.0, 0.0);
                 for (r, reconstruction) in
                     [SubcellReconstruction::Bed, SubcellReconstruction::State]
                         .into_iter()
@@ -2437,6 +2514,41 @@ mod tests {
                                     affine,
                                     &mut interfaces,
                                 );
+                                // A flow towards a sill meets the share of a
+                                // wall's ram pressure that the beds at both
+                                // ends of its subcell close, 1 − h*/h at each
+                                for a in 1..n1 - 1 {
+                                    let side = |a: usize| {
+                                        let i = k * nn + line_node(n1, dir, line, a);
+                                        let (u, v) = velocity(i);
+                                        let (h, b) = (q.data[0][i], bathymetry.data[i]);
+                                        SWESide2D { h, u, v, b }
+                                    };
+                                    let (xi, w) = (&ops.nodes_1d, &ops.weights_1d);
+                                    let left = w[..a].iter().sum::<f64>() - 1.0;
+                                    let faces = reconstruct_subcell_bed(
+                                        [side(a - 1), side(a), side(a + 1)],
+                                        [xi[a - 1], xi[a], xi[a + 1]],
+                                        (left, left + w[a]),
+                                    );
+                                    let (h_l, h_r) = (faces.0.h, faces.1.h);
+                                    if h_l.min(h_r) <= h_min {
+                                        continue;
+                                    }
+                                    let past = |at: usize, end: usize| {
+                                        depths[subcell_slot(n1, dir, line, at)][end]
+                                    };
+                                    let (past_l, past_r) = (past(a - 1, 1), past(a, 0));
+                                    let share = (1.0 - past_l / h_l) * (1.0 - past_r / h_r);
+                                    let (u, v) = velocity(k * nn + line_node(n1, dir, line, a));
+                                    for (h, at, towards) in [(h_l, a, -1.0), (h_r, a + 1, 1.0)] {
+                                        let (mx, my) = interfaces[at];
+                                        let norm = mx.hypot(my);
+                                        let un = (towards * (u * mx + v * my) / norm).max(0.0);
+                                        sills +=
+                                            w[line] * norm * share * (G * h).sqrt() * h * un * un;
+                                    }
+                                }
                                 for a in 0..n1 - 1 {
                                     let slot = subcell_slot(n1, dir, line, a);
                                     let (mx, my) = interfaces[a + 1];
@@ -2521,6 +2633,8 @@ mod tests {
                     }
                 }
                 let [bed_rate, state_rate] = rates;
+                println!("p={order}, rough={rough}: covered sills {sills:.3e} of {jumps:.3e}");
+                jumps += sills;
                 println!(
                     "p={order}, rough={rough}: the energy's rate {bed_rate:.6e} (bed), \
                      {state_rate:.6e} (state), the jump terms {:.6e}",

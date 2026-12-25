@@ -217,10 +217,24 @@ How much is mixed, by carrying `S = 30 + (T − 9.4)²` as a passive tracer (β 
 
 - **The levels set at most a fifth of the cooling (2026-12-25, a day on 20, 40 and 60 levels of both σ-grids of `notes/3d-numerics.md`, "The σ-grid at the bed").** Within 1 km of land in 18–40 m of water the median T falls by 0.084, 0.152 and 0.103 °C at 2, 5 and 10 m on 60 levels, the same on both grids; by 0.104, 0.176 and 0.124 on today's 20, 16–24 % more; by 0.094, 0.159 and 0.115 on 20 levels refined at the bed too, 5–12 % more. The rest is the horizontal grid's.
 - With 40 levels it is 15 % less (0.107 against 0.126 °C² by hour 9). On 300 m elements the upper water cools more, not less (3 m, hours 6–12: −0.13 to −0.17 °C against −0.03 to −0.05).
-- So the resolved flow sets it: the tide over a rough bed makes steep density fronts at the grid's scale, and whichever term is there takes their variance. That is the grid Reynolds number's mixing of `notes/3d-numerics.md` ("The spurious mixing is set by the grid Reynolds number"), on a coast. Shore elements, subcells, the limiter and the levels are not where to look; only the shear's viscosity moved it down.
+- So the resolved flow sets it: the tide over a rough bed makes steep density fronts at the grid's scale, and whichever term is there takes their variance. That is the grid Reynolds number's mixing of `notes/3d-numerics.md` ("The spurious mixing is set by the grid Reynolds number"), on a coast. Shore elements, subcells, the limiter and the levels are not where to look on that coast; only the shear's viscosity moved it down. (On Frøya's cliffs the shore elements did have a part, below.)
 - The closure adds nothing one can see. Comparing closures (k-ε, generic) on such a run compares little of its mixing.
 
-**For the farms.** The run mixes 11 °C surface water down near the coast at the size of the offset (0.05–0.15 °C at 0–3 m in a day here), so a run colder than an 800 m parent near land may be this. It is not shown for Frøya: the bed is made up, and rougher than most. And colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). So the offset is no defect until the farms say so; what the scores need is the share the start has (hour 0).
+**On Frøya's own bed (2026-12-25).** A 5 km patch of `scored_2026-06-12.toml` about Mausund in 3D (its bed as a 3D case takes it, 20 levels), nested in NorKyst's tide but with NorKyst's mean T and S profile everywhere and always, no wind and no heat flux, 25 h. Mean change of T from the start (°C, medians over the nodes):
+
+| Distance to land, depth | Hours | 0.5 m | 3 m | 10 m |
+|---|---|---|---|---|
+| < 0.5 km, 18–40 m (581 nodes, the farms' kind) | 6–12.5 | −0.05 | −0.09 | −0.03 |
+| | 12.5–25 | −0.12 | −0.17 | −0.15 |
+| < 0.5 km, over 40 m (263) | 12.5–25 | −0.15 | −0.22 | −0.27 |
+| 0.5–1 km, 18–40 m (61) | 12.5–25 | −0.13 | −0.19 | −0.20 |
+| 1–2 km, over 40 m (145) | 12.5–25 | −0.06 | −0.12 | −0.13 |
+
+These are with the shore elements' own shear (`notes/3d-numerics.md`, "The wall inside a shore element", the same day). Before it the farms' kind was at −0.13, −0.19 and −0.17 in the second half and the deep water near land at −0.19, −0.31 and −0.37: a quarter of the cooling there was a wall inside the elements with a dry node, and a tenth of it at the farms' depths.
+
+The pit of the same day (`notes/3d-numerics.md`, "A pit that cooled") changes these by 0.003 °C. Hour 0 of the scored day, on NorKyst's own fields, is 0.00, 0.02 and 0.03 °C colder than NorKyst at 0.5, 3 and 10 m at such nodes: the start has no share to speak of.
+
+**For the farms.** So the tide's mixing on the real bed does most of the 0.2–0.25 °C within a day, near land and not in the open, and the start does none of it. By the table above it is the scheme's at this grid rather than the closure's. Colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). Whether the amount is right only they can say: refining does not settle it, since on 300 m elements the synthetic coast's upper water cooled more, not less.
 
 ## Out of TODO.md (2026-11-15)
 

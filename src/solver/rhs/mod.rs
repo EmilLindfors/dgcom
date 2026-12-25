@@ -17,8 +17,12 @@ mod swe_2d_split_form;
 #[cfg(test)]
 pub(crate) use swe_2d_split_form::probe as probe_2d;
 pub use swe_2d_split_form::{
-    SHALLOW_LINE_DEPTH_FACTOR, SWESide2D, SubcellReconstruction, hydrostatic_hll,
+    SHALLOW_LINE_DEPTH_FACTOR, SWESide2D, SubcellReconstruction, closed_share, hydrostatic_hll,
     hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell, reconstruct_subcell_bed,
+};
+mod lone_cells;
+pub use lone_cells::{
+    CellRates, LoneExchange, growth_of_extremum, hold_lone_extrema, lone_exchange, stands_alone,
 };
 mod mass_flux_head;
 pub use mass_flux_head::MassFluxHead;
@@ -85,8 +89,9 @@ pub use transport_3d::{
     AdvectedTracer, BarotropicFlux, ColumnCells, ColumnScratch, EndLayerShed, LayerTransport,
     MetricForm, MomentumAdvectionForm, UNBOUNDED, VerticalAdvection, advective_divergence_element,
     apply_momentum_transport_3d, apply_tracer_transport_3d, apply_w_point_transport_3d,
-    column_vertical_flux, from_inventory, inverse_pair_sums, inverse_pair_sums_of,
-    subcell_divergence_element, to_inventory, transport_divergence_element, w_cell_thicknesses,
+    column_vertical_flux, from_inventory, inverse_pair_sums, inverse_pair_sums_of, shear_shares,
+    subcell_divergence_element, subcell_layer_fluxes, to_inventory, transport_divergence_element,
+    w_cell_thicknesses,
 };
 
 pub mod viscosity_3d;

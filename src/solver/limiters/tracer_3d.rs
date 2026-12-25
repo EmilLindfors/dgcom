@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use super::column_lanes::{AtHeights, MeanColumn, NodeColumns};
 use crate::mesh::{Bathymetry2D, Mesh2D};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::solver::DGSolution2D;
@@ -14,7 +15,7 @@ use crate::solver::core::blocks::{Blocks, Neighbourhood, Pooled, for_each_block,
 use crate::solver::rhs::UNBOUNDED;
 use crate::solver::rhs::transport_3d::layer_thickness_of;
 use crate::solver::state::Solution3D;
-use crate::types::ElementIndex;
+use crate::types::{ElementIndex, Lane};
 use crate::vertical::SigmaGrid;
 
 /// Physical bounds for tracer concentrations.
@@ -107,7 +108,8 @@ pub struct TracerLimiter3DConfig {
     pub reference: Option<Arc<TracerReferenceProfile>>,
     /// The horizontal Kuzmin limiter takes an element's own column at a
     /// node's height from its nodes' columns at that height, not from its
-    /// layers' means (see [`Self::with_columns_at_heights`]).
+    /// layers' means, if it has a reference (see
+    /// [`Self::with_columns_at_heights`]).
     pub columns_at_heights: bool,
 }
 
@@ -119,7 +121,7 @@ impl Default for TracerLimiter3DConfig {
             average_policy: TracerAveragePolicy3D::default(),
             vertical_column_bounds: false,
             reference: None,
-            columns_at_heights: false,
+            columns_at_heights: true,
         }
     }
 }
@@ -197,12 +199,13 @@ impl TracerLimiter3DConfig {
     }
 
     /// Take an element's own column at a node's height from its nodes'
-    /// columns at that height (off by default; TODO P1.3).
+    /// columns at that height (on by default since 2026-12-25, where the
+    /// limiter has a reference, [`Self::at_heights`]; `false` is a control).
     ///
     /// The horizontal Kuzmin limiter scales a node's departure from its
     /// element's own column at the node's height, and leaves a layer whose
-    /// nodes are all within that column's bounds. By default the column is
-    /// the element's layer means, interpolated between the layers' mean
+    /// nodes are all within that column's bounds. With this off the column
+    /// is the element's layer means, interpolated between the layers' mean
     /// heights. Where a layer of an element spans more height than its
     /// thickness (an element from 2 m to 80 m of water under a pycnocline:
     /// its level 7 lies at 0.4 m in one corner and at 20 m in another), the
@@ -210,15 +213,21 @@ impl TracerLimiter3DConfig {
     /// moves a node in the mixed layer towards the mean of nodes in the
     /// pycnocline (the reference's seiche over the Frøya coastline's 2926
     /// patch: 0.18 °C over the warmest water of the basin; water unlike the
-    /// reference, whose departure is curved in `z`: 3 to 5 °C).
+    /// reference, whose departure is curved in `z`: 3 to 5 °C). At the bed
+    /// it gave the deep corner of a steep element the departure of its
+    /// shallow ones: in the nested Frøya run a node 13 m down, among nodes
+    /// 1 to 11 m down whose water was 1 to 2 °C under the reference, went
+    /// from 9.1 to 6.8 °C within an hour; without a limiter it held 9.3, and
+    /// with this on 9.2 (`notes/3d-numerics.md`, "The limiter that cooled
+    /// the bed").
     ///
     /// With this on, the element's column at a node's height `z` is the
     /// mean over its nodes with water at `z` (weighted by their mass, thin
     /// columns left out) of each node's own column there, from its two
     /// cells around `z`. What a column holds at `z` is bounded twice:
     ///
-    /// - by its two cells' departures from the reference (the default's
-    ///   bounds: the reference at rest is held to round-off), and
+    /// - by its two cells' departures from the reference (the layers'
+    ///   means' bounds: the reference at rest is held to round-off), and
     /// - by its two cells' own values (no water between two cells is warmer
     ///   or saltier than both).
     ///
@@ -255,6 +264,28 @@ impl TracerLimiter3DConfig {
     pub fn with_columns_at_heights(mut self, on: bool) -> Self {
         self.columns_at_heights = on;
         self
+    }
+
+    /// Whether the pass takes the columns at equal heights: the switch, and
+    /// a reference. Beyond a column's end cell the columns at equal heights
+    /// have the reference's shape and nothing else, so without one a
+    /// stratification at rest is not held (a seamount in linearly
+    /// stratified water: 2.7e-4 m/s in 36 h, 7.9e-11 about the layers'
+    /// means, which extrapolate).
+    pub fn at_heights(&self) -> bool {
+        self.columns_at_heights && self.reference.is_some()
+    }
+
+    /// Whether the pass bounds the lowest cells of an element's deep nodes by
+    /// little more than their own values: the horizontal Kuzmin limiter with
+    /// the columns at equal heights. The advection then holds them itself
+    /// ([`crate::solver::rhs::hold_lone_extrema`]).
+    pub fn leaves_lone_cells(&self) -> bool {
+        self.at_heights()
+            && matches!(
+                self.limiter_type,
+                TracerLimiterType3D::HorizontalKuzmin { .. }
+            )
     }
 }
 
@@ -741,7 +772,7 @@ pub fn apply_tracer_limiters_3d(
             let reference = config.reference.as_deref();
             // One copy of the pass for each setting of the switch: read at
             // every level, it cost the pass without it a fifth (`profile_3d`)
-            if config.columns_at_heights {
+            if config.at_heights() {
                 apply_horizontal_kuzmin_fields::<true>(
                     fields,
                     reference,
@@ -1074,6 +1105,35 @@ fn fill_centre_heights(
 }
 
 impl LayerColumns<'_> {
+    /// The inventory weight of a node's layer of the σ-thickness `ds`. A
+    /// thin column weighs nothing and is not limited.
+    fn weight(
+        &self,
+        element: ElementIndex,
+        node: usize,
+        ds: f64,
+        thin: impl Fn(usize) -> bool,
+    ) -> f64 {
+        if thin(node) {
+            return 0.0;
+        }
+        self.geom.node_mass(element.as_usize(), node)
+            * layer_thickness(self.eta, self.bathymetry, element, node, ds)
+    }
+
+    /// Whether `level` rises across the element, but for its `thin` columns,
+    /// by more than [`STEEP_LEVEL`] of the thinnest of its nodes' layers.
+    fn is_steep(&self, element: ElementIndex, level: usize, thin: impl Fn(usize) -> bool) -> bool {
+        let ds = self.sigma.d_sigma()[level];
+        let (mut low, mut high, mut thinnest) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
+        for i in (0..self.n_nodes).filter(|&i| !thin(i)) {
+            let z = self.centre_height(element, i, level);
+            (low, high) = (low.min(z), high.max(z));
+            thinnest = thinnest.min(layer_thickness(self.eta, self.bathymetry, element, i, ds));
+        }
+        high - low > STEEP_LEVEL * thinnest
+    }
+
     /// The height `z = η + D σ` of a node's layer centre.
     fn centre_height(&self, element: ElementIndex, node: usize, level: usize) -> f64 {
         self.centres[index(element.as_usize(), node, level, self.n_nodes, self.n_levels)]
@@ -1149,13 +1209,11 @@ struct KuzminScratch {
     thin: Vec<bool>,
     /// The node's height.
     height: Vec<f64>,
-    /// The nodes' beds, and where each node's height lies in every other
-    /// node's column (`[node][node]`), for the columns at equal heights.
-    beds: Vec<f64>,
-    cursors: Vec<usize>,
     /// The element's levels that take the columns at equal heights
     /// ([`STEEP_LEVEL`]).
     steep: Vec<bool>,
+    /// What they take.
+    at_heights: SteepScratch,
     /// Each tracer's values at the nodes.
     tracers: [KuzminTracerScratch; 2],
 }
@@ -1175,10 +1233,163 @@ struct KuzminTracerScratch {
     bounds: Vec<(f64, f64)>,
     /// The tracer's magnitude, for the bounds' round-off margin.
     scale: Vec<f64>,
-    /// With the columns at equal heights: the element's departures before
-    /// the pass (`[node][level]`), and each node's own element's bounds.
-    input: Vec<f64>,
+}
+
+impl KuzminTracerScratch {
+    fn clear(&mut self) {
+        for buffer in [
+            &mut self.reference,
+            &mut self.value,
+            &mut self.base,
+            &mut self.weight,
+            &mut self.scale,
+        ] {
+            buffer.clear();
+        }
+        self.bounds.clear();
+    }
+}
+
+/// The steep levels of an element: what its nodes find at their heights,
+/// and a layer's values.
+#[derive(Default)]
+struct SteepScratch {
+    columns: AtHeights,
+    beds: Vec<f64>,
+    mass: Vec<f64>,
+    /// The element's departures from the reference before the pass,
+    /// `[node][level]`.
+    departures: [Vec<f64>; 2],
+    /// The current layer of one tracer.
+    layer: KuzminTracerScratch,
+    /// The bounds of the element's own columns at its nodes.
     own_range: Vec<(f64, f64)>,
+}
+
+impl SteepScratch {
+    /// Look up the columns at the heights of element `k`'s nodes on
+    /// `levels`: its own nodes' as they are before the pass (`fields`, the
+    /// element's T and S), and the layers of the elements `patch(i)`.
+    #[allow(clippy::too_many_arguments)]
+    fn look_up<P: Iterator<Item = usize>>(
+        &mut self,
+        levels: std::ops::Range<usize>,
+        k: usize,
+        columns: &LayerColumns,
+        heights: &[f64],
+        tracers: &[KuzminTracer; 2],
+        fields: &[&mut [f64]; 2],
+        thin: impl Fn(usize) -> bool,
+        patch: impl Fn(usize) -> P,
+    ) {
+        let (nn, nl) = (columns.n_nodes, columns.n_levels);
+        self.beds.clear();
+        self.beds.extend((0..nn).map(|i| {
+            let eta = columns.eta.get(k, i);
+            let depth = columns.bathymetry.water_depth(ElementIndex::new(k), i, eta);
+            eta - depth.max(0.0)
+        }));
+        self.mass.clear();
+        self.mass.extend((0..nn).map(|i| match thin(i) {
+            true => 0.0,
+            false => columns.geom.node_mass(k, i),
+        }));
+        let block = k * nn * nl..(k + 1) * nn * nl;
+        let references = tracers.each_ref().map(|t| &t.references[block.clone()]);
+        for (c, departures) in self.departures.iter_mut().enumerate() {
+            departures.clear();
+            departures.extend(fields[c].iter().zip(references[c]).map(|(t, r)| t - r));
+        }
+        let mean = |e: usize| {
+            let column = e * nl..(e + 1) * nl;
+            MeanColumn {
+                heights: &heights[column.clone()],
+                departures: tracers.each_ref().map(|t| &t.averages[column.clone()]),
+                references: tracers.each_ref().map(|t| {
+                    let means = t.reference_averages.as_ref();
+                    &means.expect("the columns at equal heights")[column.clone()]
+                }),
+            }
+        };
+        let nodes = NodeColumns {
+            centres: &columns.centres[block],
+            departures: self.departures.each_ref().map(|d| &d[..]),
+            references,
+            beds: &self.beds,
+            mass: &self.mass,
+            n_levels: nl,
+        };
+        self.columns.fill(levels, nodes, patch, mean);
+    }
+
+    /// Limit tracer `c` on a `level` that was looked up, in the element's
+    /// `field`; whether it was changed ([`kuzmin_layer_alpha_at_heights`]).
+    #[allow(clippy::too_many_arguments)]
+    fn limit(
+        &mut self,
+        k: usize,
+        level: usize,
+        c: usize,
+        columns: &LayerColumns,
+        tracer: &KuzminTracer,
+        field: &mut [f64],
+        thin: impl Fn(usize) -> bool,
+        relaxation: f64,
+    ) -> bool {
+        let (nn, nl) = (columns.n_nodes, columns.n_levels);
+        let layer = &mut self.layer;
+        layer.clear();
+        self.own_range.clear();
+        let mut within = true;
+        for i in 0..nn {
+            let reference = tracer.references[index(k, i, level, nn, nl)];
+            let value = self.departures[c][i * nl + level];
+            // (a thin column has not looked and is not limited)
+            let (mut own, mut own_range, mut bounds) = (value, (value, value), (value, value));
+            if !thin(i) {
+                let at = self.columns.at(i, level);
+                let range = |[lo, hi]: &[Vec<f64>; 2]| (lo[at], hi[at]);
+                own = self.columns.own[c][at];
+                own_range = range(&self.columns.own_range[c]);
+                let (lower, upper) = range(&self.columns.bounds[c]);
+                let scale = field[i * nl + level].abs().max(reference.abs());
+                bounds = relaxed_bounds(lower, upper, relaxation, scale);
+                within &= (bounds.0..=bounds.1).contains(&value);
+            }
+            layer.reference.push(reference);
+            layer.value.push(value);
+            layer.base.push(own);
+            layer.bounds.push(bounds);
+            self.own_range.push(own_range);
+        }
+        if within {
+            return false;
+        }
+        let ds = columns.sigma.d_sigma()[level];
+        let mut departure = 0.0;
+        for i in 0..nn {
+            let weight = columns.weight(ElementIndex::new(k), i, ds, &thin);
+            departure += weight * (layer.value[i] - layer.base[i]);
+            layer.weight.push(weight);
+        }
+        let alpha = kuzmin_layer_alpha_at_heights(
+            departure,
+            &mut layer.base,
+            &layer.value,
+            &layer.weight,
+            &layer.bounds,
+            &self.own_range,
+            &thin,
+        );
+        if alpha >= 1.0 - LIMITER_EPS {
+            return false;
+        }
+        for i in (0..nn).filter(|&i| !thin(i)) {
+            let base = layer.base[i];
+            field[i * nl + level] = layer.reference[i] + base + alpha * (layer.value[i] - base);
+        }
+        true
+    }
 }
 
 /// What the Kuzmin pass reads of one tracer besides its values: the
@@ -1262,33 +1473,6 @@ impl KuzminTracer {
         }
     }
 
-    /// [`Self::column_at`] with the columns at equal heights: the bounds
-    /// `(lower, upper)` that element `e`'s two layers around the height
-    /// give a node whose reference is `at_node`, as departures from it. The
-    /// two layers' mean departures and their mean values each bound; where
-    /// the two intervals do not meet (a node beyond the layers' heights),
-    /// the values do.
-    #[inline]
-    fn column_bounds_at(
-        &self,
-        e: usize,
-        bracket: &HeightBracket,
-        level: usize,
-        n_levels: usize,
-        at_node: f64,
-    ) -> Option<(f64, f64)> {
-        let column = e * n_levels..(e + 1) * n_levels;
-        if !self.averages[column.start + level].is_finite() {
-            return None;
-        }
-        let means = &self.averages[column.clone()];
-        let references = &self
-            .reference_averages
-            .as_ref()
-            .expect("the columns at equal heights")[column];
-        Some(pair_bounds_at(bracket, means, references, at_node))
-    }
-
     /// Element `e`'s column at the height `bracket` was found for (its
     /// `level`), if it has water there: its value and the means of its two
     /// layers bracketing that height.
@@ -1344,10 +1528,10 @@ impl KuzminTracer {
 /// layer's mean height, `T̂_i` is the layer's mean and `m = 0`: the classic
 /// limiter.
 ///
-/// A layer whose nodes are all within their own column's bounds is left
-/// before its patches are read: those bounds are within every patch's, so
-/// `α = 1`. This about halves the Kuzmin pass's cost (`profile_3d`: 2.2 →
-/// 1.2 ms for `T` and `S` on 1024 P2 elements × 20 levels).
+/// A layer whose nodes are all within their bounds has `α = 1` and is left
+/// before those are whole: a node's patch is read only until its bounds so
+/// far hold it. (On steep levels most layers have a node outside; there the
+/// columns of all levels are looked up at once, `column_lanes`.)
 ///
 /// Both tracers go through one pass: where each column's layer means bracket
 /// a node's height is the same for both, and is found once.
@@ -1424,9 +1608,8 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                 patches,
                 thin,
                 height,
-                beds,
-                cursors,
                 steep,
+                at_heights,
                 tracers: tracer_scratch,
             } = &mut **scratch;
             let mut stats = TracerLimiter3DStats::default();
@@ -1444,56 +1627,6 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
             // Most elements have none
             let any_thin = thin.iter().any(|&t| t);
             let thin = |i: usize| any_thin && thin[i];
-            // The levels that rise across the element by more than a layer
-            // take the columns at equal heights, the others the layers' means
-            steep.clear();
-            if AT_HEIGHTS {
-                steep.extend(
-                    columns
-                        .sigma
-                        .d_sigma()
-                        .iter()
-                        .enumerate()
-                        .take(n_levels)
-                        .map(|(level, &ds)| {
-                            let (mut low, mut high, mut thinnest) =
-                                (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
-                            for i in (0..n_nodes).filter(|&i| !thin(i)) {
-                                let z = columns.centre_height(element, i, level);
-                                (low, high) = (low.min(z), high.max(z));
-                                thinnest = thinnest.min(layer_thickness(
-                                    columns.eta,
-                                    columns.bathymetry,
-                                    element,
-                                    i,
-                                    ds,
-                                ));
-                            }
-                            high - low > STEEP_LEVEL * thinnest
-                        }),
-                );
-            }
-            let steep = |level: usize| AT_HEIGHTS && steep[level];
-            let (beds, cursors) = (&mut *beds, &mut *cursors);
-            if (0..n_levels).any(steep) {
-                // The element's columns as they are before the pass (the
-                // layers below a node's have been limited when it is read)
-                beds.clear();
-                beds.extend((0..n_nodes).map(|i| {
-                    let eta = columns.eta.get(k, i);
-                    eta - columns.bathymetry.water_depth(element, i, eta).max(0.0)
-                }));
-                cursors.clear();
-                cursors.resize(n_nodes * n_nodes, 0);
-                let block = k * n_nodes * n_levels;
-                for (c, scratch) in tracer_scratch.iter_mut().enumerate() {
-                    let references = &tracers[c].references[block..block + n_nodes * n_levels];
-                    scratch.input.clear();
-                    scratch
-                        .input
-                        .extend(fields[c].iter().zip(references).map(|(t, r)| t - r));
-                }
-            }
             let vertices = mesh.element_vertex_indices(element);
             // The union of the element's vertex patches
             patches.clear();
@@ -1504,204 +1637,173 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                     }
                 }
             }
-
-            for (level, &ds) in columns.sigma.d_sigma().iter().enumerate().take(n_levels) {
-                // The tracers with water in this layer, and of those the ones
-                // with a node outside its own column's bounds alone (which its
-                // patch's contain, the element being in every patch): only
-                // they can be limited, and only they read the patches
-                let present = tracers
+            // A node's patch: a vertex's own, any other node's (P2 and up)
+            // the union
+            let patch_of = |i: usize| match node_to_vertex(i, columns.ops.n_1d) {
+                Some(local_vertex) => mesh.elements_at_vertex(vertices[local_vertex]),
+                None => &patches[..],
+            };
+            // The tracers with water in a layer
+            let present = |level: usize| {
+                tracers
                     .each_ref()
-                    .map(|t| t.averages[k * n_levels + level].is_finite());
+                    .map(|t| t.averages[k * n_levels + level].is_finite())
+            };
+
+            // The levels that rise across the element by more than a layer
+            // take the columns at equal heights, the others the layers' means
+            steep.clear();
+            if AT_HEIGHTS {
+                steep.extend((0..n_levels).map(|level| columns.is_steep(element, level, thin)));
+            }
+            if let Some(first) = steep.iter().position(|&s| s) {
+                let last = steep.iter().rposition(|&s| s).expect("one is");
+                at_heights.look_up(
+                    first..last + 1,
+                    k,
+                    columns,
+                    heights,
+                    &tracers,
+                    &fields,
+                    thin,
+                    |i| patch_of(i).iter().copied().filter(|&e| e != k),
+                );
+                for level in (first..=last).filter(|&level| steep[level]) {
+                    for c in (0..2).filter(|&c| present(level)[c]) {
+                        let field = &mut *fields[c];
+                        let tracer = &tracers[c];
+                        if at_heights.limit(k, level, c, columns, tracer, field, thin, relaxation) {
+                            stats.record_limited(COMPONENTS[c]);
+                        }
+                    }
+                }
+            }
+
+            // Element `e`'s column at the height `z` of a node of `level`:
+            // its bounds, into the `range` of each tracer that is `wanted`
+            let widen = |range: &mut [(f64, f64); 2],
+                         wanted: [bool; 2],
+                         (e, z, level): (usize, f64, usize)| {
+                let bracket = bracket_at(e, z, level);
+                for c in (0..2).filter(|&c| wanted[c]) {
+                    if let Some((value, a, b)) = tracers[c].column_at(e, &bracket, level, n_levels)
+                    {
+                        let (lo, hi) = range[c];
+                        range[c] = (lo.min(value.min(a).min(b)), hi.max(value.max(a).max(b)));
+                    }
+                }
+            };
+            for (level, &ds) in columns.sigma.d_sigma().iter().enumerate().take(n_levels) {
+                if AT_HEIGHTS && steep[level] {
+                    continue;
+                }
+                let present = present(level);
                 if !present.iter().any(|&p| p) {
                     continue;
                 }
-                let at_heights = steep(level);
+                // The tracers with a node that is not seen to lie within its
+                // bounds: only they can be limited. The bounds only widen
+                // from one column of the patch to the next, so the first
+                // few, the element's own before the others, mostly settle a
+                // node
+                let mut limit = [false; 2];
+                for i in (0..n_nodes).filter(|&i| !thin(i)) {
+                    let mut out = [0, 1].map(|c| present[c] && !limit[c]);
+                    let z = columns.centre_height(element, i, level);
+                    let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 2];
+                    let others = patch_of(i).iter().copied().filter(|&e| e != k);
+                    for e in std::iter::once(k).chain(others) {
+                        widen(&mut range, out, (e, z, level));
+                        for c in 0..2 {
+                            if !out[c] || range[c].0 > range[c].1 {
+                                continue;
+                            }
+                            let field = fields[c][local(i, level)];
+                            let reference =
+                                tracers[c].references[index(k, i, level, n_nodes, n_levels)];
+                            let scale = field.abs().max(reference.abs());
+                            let (lower, upper) = range[c];
+                            let (lo, hi) = relaxed_bounds(lower, upper, relaxation, scale);
+                            out[c] = !(lo..=hi).contains(&(field - reference));
+                        }
+                        if out == [false; 2] {
+                            break;
+                        }
+                    }
+                    limit = [0, 1].map(|c| limit[c] || out[c]);
+                    if limit == present {
+                        break;
+                    }
+                }
+                if limit == [false; 2] {
+                    continue;
+                }
+
                 height.clear();
                 for scratch in tracer_scratch.iter_mut() {
-                    for buffer in [
-                        &mut scratch.reference,
-                        &mut scratch.value,
-                        &mut scratch.base,
-                        &mut scratch.weight,
-                        &mut scratch.scale,
-                    ] {
-                        buffer.clear();
-                    }
-                    scratch.own_range.clear();
+                    scratch.clear();
                 }
                 // The element's own column at each node's height, `T̂_i`
                 let mut weight_sum = [0.0; 2];
                 let mut departure = [0.0; 2];
-                let mut within_own = [true; 2];
                 for i in 0..n_nodes {
                     let z = columns.centre_height(element, i, level);
                     let bracket = bracket_at(k, z, level);
                     height.push(z);
-                    // A thin column weighs nothing and is not limited
-                    let node_weight = if thin(i) {
-                        0.0
-                    } else {
-                        columns.geom.node_mass(k, i)
-                            * layer_thickness(columns.eta, columns.bathymetry, element, i, ds)
-                    };
-                    // The element's own column at the node's height: its
-                    // nodes' columns there, or its layers' means
-                    let at_height = at_heights.then(|| {
-                        let inputs = [0, 1].map(|c| &tracer_scratch[c].input[..]);
-                        let references = [0, 1].map(|c| {
-                            let block = k * n_nodes * n_levels;
-                            &tracers[c].references[block..block + n_nodes * n_levels]
-                        });
-                        columns_at_height(
-                            &columns.centres[k * n_nodes * n_levels..][..n_nodes * n_levels],
-                            beds,
-                            |j| (!thin(j)).then(|| columns.geom.node_mass(k, j)),
-                            inputs,
-                            references,
-                            Some(&mut cursors[i * n_nodes..(i + 1) * n_nodes]),
-                            (i, level),
-                            n_levels,
-                        )
-                    });
-                    for c in 0..2 {
-                        if !present[c] {
-                            continue;
-                        }
-                        let (tracer, scratch, field) =
-                            (&tracers[c], &mut tracer_scratch[c], &*fields[c]);
-                        let (own, lower, upper) = match at_height {
-                            Some(at_height) => at_height[c],
-                            None => tracer
-                                .column_at(k, &bracket, level, n_levels)
-                                .expect("the layer has water"),
-                        };
+                    let node_weight = columns.weight(element, i, ds, thin);
+                    for c in (0..2).filter(|&c| limit[c]) {
+                        let (tracer, scratch) = (&tracers[c], &mut tracer_scratch[c]);
+                        let (own, ..) = tracer
+                            .column_at(k, &bracket, level, n_levels)
+                            .expect("the layer has water");
                         let node_reference =
                             tracer.references[index(k, i, level, n_nodes, n_levels)];
-                        let node_value = field[local(i, level)] - node_reference;
-                        let node_scale = field[local(i, level)].abs().max(node_reference.abs());
-                        let (lo, hi) = relaxed_bounds(
-                            own.min(lower).min(upper),
-                            own.max(lower).max(upper),
-                            relaxation,
-                            node_scale,
-                        );
-                        within_own[c] &= thin(i) || (lo..=hi).contains(&node_value);
+                        let field = fields[c][local(i, level)];
+                        let node_value = field - node_reference;
                         weight_sum[c] += node_weight;
                         departure[c] += node_weight * (node_value - own);
                         scratch.reference.push(node_reference);
                         scratch.value.push(node_value);
                         scratch.base.push(own);
                         scratch.weight.push(node_weight);
-                        scratch.scale.push(node_scale);
-                        if at_heights {
-                            scratch
-                                .own_range
-                                .push((own.min(lower).min(upper), own.max(lower).max(upper)));
-                        }
+                        scratch.scale.push(field.abs().max(node_reference.abs()));
                     }
-                }
-                let limit = [0, 1].map(|c| present[c] && !within_own[c]);
-                if !limit.iter().any(|&l| l) {
-                    continue;
                 }
                 // The bounds: every vertex within its own patch's, every other
-                // node (P2 and up) within the union's. Each column's range at
-                // a node's height, widened by `relaxation` and by round-off
-                // relative to the tracer's scale
-                for (c, scratch) in tracer_scratch.iter_mut().enumerate() {
-                    if limit[c] {
-                        scratch.bounds.clear();
-                    }
-                }
+                // node within the union's. Each column's range at a node's
+                // height, widened by `relaxation` and by round-off relative
+                // to the tracer's scale
                 for i in 0..n_nodes {
-                    let patch = match node_to_vertex(i, columns.ops.n_1d) {
-                        Some(local_vertex) => mesh.elements_at_vertex(vertices[local_vertex]),
-                        None => &patches[..],
-                    };
                     let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 2];
-                    if at_heights {
-                        // The element's own bounds are its columns' at the
-                        // node's height
-                        for c in 0..2 {
-                            if limit[c] {
-                                range[c] = tracer_scratch[c].own_range[i];
-                            }
-                        }
+                    for &e in patch_of(i) {
+                        widen(&mut range, limit, (e, height[i], level));
                     }
-                    for &e in patch.iter().filter(|&&e| !(at_heights && e == k)) {
-                        let bracket = bracket_at(e, height[i], level);
-                        for c in 0..2 {
-                            if !limit[c] {
-                                continue;
-                            }
-                            let column = if at_heights {
-                                tracers[c].column_bounds_at(
-                                    e,
-                                    &bracket,
-                                    level,
-                                    n_levels,
-                                    tracer_scratch[c].reference[i],
-                                )
-                            } else {
-                                tracers[c]
-                                    .column_at(e, &bracket, level, n_levels)
-                                    .map(|(value, a, b)| (value.min(a).min(b), value.max(a).max(b)))
-                            };
-                            if let Some((lower, upper)) = column {
-                                let (lo, hi) = range[c];
-                                range[c] = (lo.min(lower), hi.max(upper));
-                            }
-                        }
-                    }
-                    for c in 0..2 {
-                        if limit[c] {
-                            let scratch = &mut tracer_scratch[c];
-                            let (bound_min, bound_max) = range[c];
-                            scratch.bounds.push(relaxed_bounds(
-                                bound_min,
-                                bound_max,
-                                relaxation,
-                                scratch.scale[i],
-                            ));
-                        }
+                    for c in (0..2).filter(|&c| limit[c]) {
+                        let scratch = &mut tracer_scratch[c];
+                        let (lower, upper) = range[c];
+                        let bounds = relaxed_bounds(lower, upper, relaxation, scratch.scale[i]);
+                        scratch.bounds.push(bounds);
                     }
                 }
 
-                for c in 0..2 {
-                    if !limit[c] {
-                        continue;
-                    }
+                for c in (0..2).filter(|&c| limit[c]) {
                     let KuzminTracerScratch {
                         reference,
                         value,
                         base,
                         weight,
                         bounds,
-                        own_range,
                         ..
                     } = &mut tracer_scratch[c];
-                    let alpha = if at_heights {
-                        kuzmin_layer_alpha_at_heights(
-                            departure[c],
-                            base,
-                            value,
-                            weight,
-                            bounds,
-                            own_range,
-                            thin,
-                        )
-                    } else {
-                        kuzmin_layer_alpha(
-                            departure[c],
-                            weight_sum[c],
-                            base,
-                            value,
-                            weight,
-                            bounds,
-                            thin,
-                        )
-                    };
+                    let alpha = kuzmin_layer_alpha(
+                        departure[c],
+                        weight_sum[c],
+                        base,
+                        value,
+                        weight,
+                        bounds,
+                        thin,
+                    );
                     if alpha >= 1.0 - LIMITER_EPS {
                         continue;
                     }
@@ -1733,19 +1835,18 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
 ///
 /// `centres` are the nodes' cell heights, `inputs` the tracers' departures
 /// from their `references` at the cells (all `[node][level]`), `beds` the
-/// nodes' beds. `cursors` (one per node, for this `i`) hold where the last
-/// height of `i` lay in each column: zeros before `i`'s bottom level, and
-/// the levels of `i` in rising order after.
+/// nodes' beds.
 ///
 /// Beyond a column's end cell's centre (but in its water) there is no
 /// second cell: the column's value is the cell's departure (the
 /// reference's shape through the cell), brought between the cell's own
 /// value and the node's (no new value: uniform water is itself, the
-/// reference at rest is the reference), and that value is both its bounds.
+/// reference at rest is the reference), and that value is both its bounds
+/// ([`value_beyond`]).
 ///
-/// The slices are the element's. Without cursors (the GPU processes
-/// levels independently), find the same pair by binary search.
-#[allow(clippy::too_many_arguments)]
+/// The slices are the element's. The GPU's limiter calls this on its own
+/// arrays; the pass here takes all of a node's levels together, to the same
+/// bits (`column_lanes`).
 #[inline]
 pub fn columns_at_height(
     centres: &[f64],
@@ -1753,7 +1854,6 @@ pub fn columns_at_height(
     mass: impl Fn(usize) -> Option<f64>,
     inputs: [&[f64]; 2],
     references: [&[f64]; 2],
-    mut cursors: Option<&mut [usize]>,
     (i, level): (usize, usize),
     n_levels: usize,
 ) -> [(f64, f64, f64); 2] {
@@ -1770,17 +1870,9 @@ pub fn columns_at_height(
             continue;
         }
         let column = &centres[j * n_levels..][..n_levels];
-        let m = if let Some(cursors) = &mut cursors {
-            let cursor = &mut cursors[j];
-            while *cursor + 2 < n_levels && z >= column[*cursor + 1] {
-                *cursor += 1;
-            }
-            *cursor
-        } else {
-            // Count interior centres at or below z. Equal heights advance
-            // the cursor too, and one or two layers have no interior.
-            column[1..top.max(1)].partition_point(|&height| z >= height)
-        };
+        // Count the interior centres at or below z: one or two layers have
+        // none
+        let m = column[1..top.max(1)].partition_point(|&height| z >= height);
         total += mass;
         for c in 0..2 {
             let (departure, reference) =
@@ -1788,14 +1880,8 @@ pub fn columns_at_height(
             let at_node = references[c][i * n_levels + level];
             let (value, lower, upper) = if top == 0 || z < column[0] || z > column[top] {
                 let end = if top == 0 || z < column[0] { 0 } else { top };
-                let d = departure[end];
-                // The cell's own value and the node's, about the reference
-                // at the node's height
-                let (cell, node) = (
-                    d + reference[end] - at_node,
-                    inputs[c][i * n_levels + level],
-                );
-                let value = d.max(cell.min(node)).min(cell.max(node));
+                let node = inputs[c][i * n_levels + level];
+                let value = value_beyond(departure[end], reference[end], at_node, node);
                 (value, value, value)
             } else {
                 let spacing = column[m + 1] - column[m];
@@ -1827,6 +1913,16 @@ pub fn columns_at_height(
         });
     }
     sums.map(|[value, lower, upper]| (value / total, lower / total, upper / total))
+}
+
+/// A column's value at a height in its water beyond its end cell's centre:
+/// that cell's `departure`, brought between the cell's own value (the
+/// departure plus its `reference`, less the reference `at_node`) and the
+/// node's departure `node`.
+#[inline(always)]
+pub fn value_beyond(departure: f64, reference: f64, at_node: f64, node: f64) -> f64 {
+    let cell = departure + reference - at_node;
+    departure.max(cell.min(node)).min(cell.max(node))
 }
 
 /// The bounds `(lower, upper)` that a column's two layers around a height
@@ -1867,17 +1963,15 @@ pub fn pair_bounds_at(
 /// cells' (a reference monotone between them: `I_d` has an end at or above
 /// the lower value and one at or below the upper). Where they do not, the
 /// values bound.
-#[inline]
-pub fn bounds_of_pair(departures: (f64, f64), references: (f64, f64)) -> (f64, f64) {
+#[inline(always)]
+pub fn bounds_of_pair<L: Lane>(departures: (L, L), references: (L, L)) -> (L, L) {
     let (a, b) = departures;
     let (at_a, at_b) = (a + references.0, b + references.1);
-    let (value_lo, value_hi) = (at_a.min(at_b), at_a.max(at_b));
-    let (lo, hi) = (a.min(b).max(value_lo), a.max(b).min(value_hi));
-    if lo <= hi {
-        (lo, hi)
-    } else {
-        (value_lo, value_hi)
-    }
+    let (value_lo, value_hi) = (Lane::min(at_a, at_b), Lane::max(at_a, at_b));
+    let lo = Lane::max(Lane::min(a, b), value_lo);
+    let hi = Lane::min(Lane::max(a, b), value_hi);
+    let meet = lo.at_most(hi);
+    (L::select(meet, lo, value_lo), L::select(meet, hi, value_hi))
 }
 
 /// Where a column's layer-mean heights (bottom first) bracket a height `z`,
@@ -1920,6 +2014,20 @@ pub struct HeightBracket {
 }
 
 impl HeightBracket {
+    /// The lower layer of the pair around `z` ([`Self::find`]).
+    #[inline(always)]
+    pub fn lower_layer(heights: &[f64], z: f64, level: usize) -> usize {
+        let n = heights.len();
+        let mut lo = level.min(n.saturating_sub(2));
+        while lo > 0 && z < heights[lo] {
+            lo -= 1;
+        }
+        while lo + 2 < n && z > heights[lo + 1] {
+            lo += 1;
+        }
+        lo
+    }
+
     /// Where the layer-mean `heights` of a column bracket `z`, searching
     /// from `level`'s pair (a node's own layer: the search is short).
     #[inline]
@@ -1933,13 +2041,7 @@ impl HeightBracket {
                 single: true,
             };
         }
-        let mut lo = level.min(n - 2);
-        while lo > 0 && z < heights[lo] {
-            lo -= 1;
-        }
-        while lo + 2 < n && z > heights[lo + 1] {
-            lo += 1;
-        }
+        let lo = Self::lower_layer(heights, z, level);
         let spacing = heights[lo + 1] - heights[lo];
         Self {
             lo,
@@ -2574,46 +2676,6 @@ mod tests {
     /// [`bounds_of_pair`]: the two cells' departures and their own values
     /// both bound; where the two do not meet, the values do.
     #[test]
-    fn independent_height_search_matches_the_rising_cursors() {
-        // The middle column meets the others both at and between their
-        // centres, and extends beyond the shallow column's end centres.
-        // With a constant reference the two bounds expose which pair
-        // the search chose even at an exact tie.
-        for nl in [1, 2, 3, 5, 20, 64] {
-            let beds = [-2.0, -1.0, -0.5];
-            let centres: Vec<_> = beds
-                .iter()
-                .flat_map(|&bed| (0..nl).map(move |l| bed * (nl - l) as f64 / nl as f64))
-                .collect();
-            let temp: Vec<_> = (0..centres.len()).map(|i| (i * i) as f64).collect();
-            let salt: Vec<_> = temp.iter().rev().copied().collect();
-            let reference = vec![0.0; centres.len()];
-            for i in 0..beds.len() {
-                let mut cursors = [0; 3];
-                for level in 0..nl {
-                    let sample = |from| {
-                        columns_at_height(
-                            &centres,
-                            &beds,
-                            |j| Some((j + 1) as f64),
-                            [&temp, &salt],
-                            [&reference; 2],
-                            from,
-                            (i, level),
-                            nl,
-                        )
-                    };
-                    assert_eq!(
-                        sample(None),
-                        sample(Some(&mut cursors)),
-                        "node {i}, level {level} of {nl}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn the_bounds_of_a_pair_are_where_departures_and_values_meet() {
         let check = |bounds: (f64, f64), expected: (f64, f64)| {
             assert!(
@@ -2791,18 +2853,17 @@ mod tests {
         )
     }
 
-    /// With the columns at equal heights the limiter leaves water at rest
-    /// over a straddle, at any fraction of the reference's stratification:
-    /// every node is within what its element's columns hold at its height.
+    /// The limiter leaves water at rest over a straddle, at any fraction of
+    /// the reference's stratification: every node is within what its
+    /// element's columns hold at its height.
     #[test]
-    fn the_limiter_at_heights_leaves_water_at_rest_over_a_straddle() {
+    fn the_limiter_leaves_water_at_rest_over_a_straddle() {
         let (mesh, ops, geom, bathymetry, sigma, reference) = straddle();
         let config = TracerLimiter3DConfig::horizontal_kuzmin(
             TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
             1.0,
         )
-        .with_reference_profile(reference.clone())
-        .with_columns_at_heights(true);
+        .with_reference_profile(reference.clone());
         for fraction in [0.0, 0.25, 0.5, 1.0] {
             let mut state =
                 straddle_state((&mesh, &ops, &bathymetry, &sigma), &reference, fraction);
@@ -2813,8 +2874,64 @@ mod tests {
             );
             assert!(
                 dt < 1e-12 && ds < 1e-12,
-                "fraction {fraction} of the stratification, at rest: the limiter at heights \
-                 moved T by {dt:.3e} °C and S by {ds:.3e} ({limited} layers)"
+                "fraction {fraction} of the stratification, at rest: the limiter moved T by \
+                 {dt:.3e} °C and S by {ds:.3e} ({limited} layers)"
+            );
+        }
+    }
+
+    /// Regression (P4.3, 2026-12-25): the limiter keeps the range of water of
+    /// another stratification than the reference's while the scheme makes
+    /// small overshoots in it (here 0.05 °C before each of 40 passes over a
+    /// straddle). About the layers' means, the default until then and the
+    /// control, it takes that water out of its range by itself: a nested
+    /// Frøya run's bed corner went from 9.1 to 6.8 °C in an hour, in water
+    /// of 9.
+    #[test]
+    fn the_limiter_keeps_the_range_of_water_unlike_its_reference() {
+        let (mesh, ops, geom, bathymetry, sigma, reference) = straddle();
+        let config = TracerLimiter3DConfig::horizontal_kuzmin(
+            TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+            1.0,
+        )
+        .with_reference_profile(reference.clone());
+        let range = |t: &[f64]| {
+            t.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| {
+                    (a.min(t), b.max(t))
+                })
+        };
+        for fraction in [0.0, 0.25, 0.5] {
+            let [at_heights, on_layers] = [true, false].map(|on| {
+                let config = config.clone().with_columns_at_heights(on);
+                let mut state =
+                    straddle_state((&mesh, &ops, &bathymetry, &sigma), &reference, fraction);
+                let (coldest, warmest) = range(&state.temp);
+                for pass in 0..40 {
+                    for (at, t) in state.temp.iter_mut().enumerate() {
+                        *t += 0.05 * (0.37 * at as f64 + 1.9 * f64::from(pass)).sin();
+                    }
+                    one_pass(
+                        (&mesh, &ops, &geom, &bathymetry, &sigma),
+                        &config,
+                        &mut state,
+                    );
+                }
+                let (lo, hi) = range(&state.temp);
+                (coldest - lo).max(hi - warmest)
+            });
+            // Measured 0.044, 0.010 and 0.011 °C against 1.15, 1.04 and 0.87
+            println!(
+                "fraction {fraction}: {at_heights:.3} °C beyond the water's range, \
+                 {on_layers:.3} about the layers' means"
+            );
+            assert!(
+                at_heights < 0.06,
+                "fraction {fraction}: the limiter took the water {at_heights:.3} °C out of its range"
+            );
+            assert!(
+                on_layers > 0.5,
+                "the control, fraction {fraction}: {on_layers:.3} °C about the layers' means"
             );
         }
     }
@@ -2917,10 +3034,10 @@ mod tests {
     /// water at rest. With the columns at equal heights the heat is kept to
     /// round-off, and what the limiter takes off the node goes to the
     /// element's nodes at that node's height, never to a node at another:
-    /// those are at their columns' values and have no room. The default
-    /// takes the overshoot down by a shift of the layer's every node, the
-    /// ones in the mixed layer included: the control, which makes water
-    /// warmer than the basin's warmest.
+    /// those are at their columns' values and have no room. About the
+    /// layers' means the limiter takes the overshoot down by a shift of the
+    /// layer's every node, the ones in the mixed layer included: the
+    /// control, which makes water warmer than the basin's warmest.
     ///
     /// (Two of the overshoots stay whole, by the rule and not by the
     /// fixture: beside the shallow element a node 19 m down is bounded by
@@ -2940,9 +3057,9 @@ mod tests {
         let heights = straddle_heights((&mesh, &ops, &bathymetry, &sigma));
         let warmest = rest.temp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let coldest = rest.temp.iter().copied().fold(f64::INFINITY, f64::min);
-        // (the worst the default does to another node, over the cases, and
+        // (the worst the control does to another node, over the cases, and
         // how many of the overshoots the limiter at heights took down)
-        let (mut default_beyond, mut taken) = (0.0_f64, 0);
+        let (mut control_beyond, mut taken) = (0.0_f64, 0);
         for (node, level, excess) in [(4, 6, 0.5), (0, 3, -0.4), (4, 9, 0.3), (1, 7, -0.4)] {
             let at = index(1, node, level, ops.n_nodes, n_levels);
             for at_heights in [true, false] {
@@ -2981,7 +3098,7 @@ mod tests {
                     );
                     taken += usize::from(left < 0.5);
                 } else {
-                    default_beyond = default_beyond.max(beyond);
+                    control_beyond = control_beyond.max(beyond);
                 }
             }
         }
@@ -2990,9 +3107,9 @@ mod tests {
             "the limiter at heights took {taken} of 4 overshoots down"
         );
         assert!(
-            default_beyond > 0.1,
+            control_beyond > 0.1,
             "the control: the default's shift made no value beyond the water's range \
-             ({default_beyond:.3e} °C)"
+             ({control_beyond:.3e} °C)"
         );
     }
 

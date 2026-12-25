@@ -57,7 +57,9 @@ use dgcom::vertical::depth_average;
 use crate::limiter::Limiter3D;
 use crate::listed::{On, is_member, listed_index};
 use crate::swe2d::{Gpu, N1, NN, face_node};
-use crate::three_d::{COLUMN_BLOCK, LEVEL_BLOCK, NSUB, OPEN, SLOTS, Statics3D, WALL, launch};
+use crate::three_d::{
+    COLUMN_BLOCK, LEVEL_BLOCK, NSUB, OPEN, SLOTS, Statics3D, Transport3D, WALL, launch,
+};
 
 // =============================================================================
 // Kernels
@@ -2104,6 +2106,23 @@ impl StageHooks3D {
         self.inventories_of(s, merged, &out.values, inv, false, on)?;
         self.dry_inventories(s, merged, &out.values, inv, on)?;
         self.mask(s, out, on)
+    }
+
+    /// [`Limiter3D::hold_lone_extrema`] of these hooks' tracer limiter, if
+    /// any.
+    pub fn hold_lone_extrema(
+        &self,
+        transport: &Transport3D,
+        rates: [&DeviceBuffer<f64>; 2],
+        implicit: Option<&DeviceBuffer<f64>>,
+        values: &State3D,
+        rhs: [&mut DeviceBuffer<f64>; 2],
+        on: On<'_>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        match &self.limiter {
+            Some(limiter) => limiter.hold_lone_extrema(transport, rates, implicit, values, rhs, on),
+            None => Ok(()),
+        }
     }
 
     /// `Hydrostatic3D::post_stage` of `values` on the elements of `on`: the

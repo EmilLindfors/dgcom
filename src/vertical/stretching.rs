@@ -6,23 +6,21 @@
 //! # Available Stretching Functions
 //!
 //! - [`UniformStretching`]: Equal spacing in sigma
+//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed (a
+//!   case file's 3D runs)
 //! - [`SongHaidvogelStretching`]: refined at the surface, coarse at the bed
-//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed
 //!
 //! # Example
 //!
 //! ```
-//! use dgcom::vertical::{SigmaGrid, UniformStretching, SongHaidvogelStretching};
+//! use dgcom::vertical::{ROMSVstretching4, SigmaGrid, UniformStretching};
 //!
 //! // Uniform spacing
 //! let uniform = SigmaGrid::new(35, UniformStretching);
 //!
-//! // ROMS-style stretching with surface refinement
-//! let stretched = SigmaGrid::new(35, SongHaidvogelStretching {
-//!     theta_s: 7.0,   // Strong surface stretching
-//!     theta_b: 0.1,   // (does not refine the bed)
-//!     hc: 250.0,      // (unused)
-//! });
+//! // Refined at the surface and the bed
+//! let stretched = SigmaGrid::new(35, ROMSVstretching4::default());
+//! assert!(stretched.sigma_w()[1] < uniform.sigma_w()[1]);
 //! ```
 
 /// Trait for vertical stretching functions.
@@ -94,7 +92,7 @@ impl Stretching for UniformStretching {
 }
 
 // =============================================================================
-// Song-Haidvogel Stretching (ROMS Default)
+// Song-Haidvogel Stretching
 // =============================================================================
 
 /// Surface-stretched σ-levels with Song and Haidvogel's parameters.
@@ -104,7 +102,8 @@ impl Stretching for UniformStretching {
 /// share of the depth at `theta_s` 5 and `theta_b` 0.4 is 21 % with 20 levels
 /// and 26 % with 16 (`the_lowest_layer_is_the_thickest`), against 5 and 6 %
 /// for uniform levels; the current has no shear within it
-/// (`notes/3d-numerics.md`, "The σ-grid at the bed").
+/// (`notes/3d-numerics.md`, "The σ-grid at the bed"). Case files' 3D runs
+/// had it until 2026-12-25; fixtures written on it still do.
 ///
 /// # Parameters
 ///
@@ -294,9 +293,9 @@ pub struct ROMSVstretching4 {
 }
 
 impl Default for ROMSVstretching4 {
-    /// The top layer of the 3D runs' [`SongHaidvogelStretching`] (θs 5, θb
-    /// 0.4) and a quarter of its lowest: 0.5 and 5 % of the depth with 20
-    /// levels, against 0.4 and 21 %.
+    /// The grid of a case file's 3D runs: with 20 levels the top layer is
+    /// 0.5 % of the depth and the lowest 5 % ([`SongHaidvogelStretching`] at
+    /// θs 5 and θb 0.4: 0.4 and 21 %).
     fn default() -> Self {
         Self {
             theta_s: 5.0,

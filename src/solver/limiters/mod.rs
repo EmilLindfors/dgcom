@@ -8,6 +8,7 @@
 //! - [`LimiterChain2D`]: Compose multiple limiters
 //! - [`StandardLimiter2D`]: Zero-cost dispatch enum
 
+mod column_lanes;
 mod limiters_1d;
 mod standard;
 mod swe_2d;

@@ -428,6 +428,59 @@ mod tests {
         assert_eq!(parse(&resolved.to_toml()).unwrap(), resolved);
     }
 
+    /// What a run writes as `case.resolved.toml` runs again as written, for
+    /// every case here: a 3D one was refused for the `[numerics]` it had been
+    /// given (the CFL number of a 2D run, which a 3D run does not take).
+    #[test]
+    fn every_case_runs_again_as_resolved() {
+        fn cases_in(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    cases_in(&path, found);
+                } else if path.extension().is_some_and(|e| e == "toml") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        cases_in(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("cases"),
+            &mut files,
+        );
+        let mut in_3d = 0;
+        for file in &files {
+            let name = file.display();
+            let text = std::fs::read_to_string(file).unwrap();
+            let case = parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            // (Without the `netcdf` feature a case that needs it is refused,
+            // and so is its resolved form)
+            let verdict = |case: &Case| case.validate().map_err(|e| e.to_string());
+            assert!(
+                verdict(&case).is_ok() || !cfg!(feature = "netcdf"),
+                "{name}"
+            );
+            let resolved = case.resolved();
+            let text = resolved.to_toml();
+            let again = parse(&text).unwrap_or_else(|e| panic!("{name}, resolved: {e}"));
+            assert_eq!(verdict(&again), verdict(&case), "{name}, resolved");
+            assert_eq!(again, resolved, "{name}");
+            assert_eq!(again.resolved(), resolved, "{name}");
+            assert_eq!(
+                text.contains("[numerics]"),
+                case.three_d.is_none(),
+                "{name}"
+            );
+            if case.three_d.is_some() {
+                in_3d += 1;
+                // As an older build wrote it (a restart holds the text)
+                let older = format!("{text}\n[numerics]\nintegrator = \"ssp_rk43\"\ncfl = 1.359\n");
+                assert_eq!(parse(&older).unwrap().resolved(), resolved, "{name}");
+            }
+        }
+        assert!(files.len() > 10 && in_3d > 3, "{} cases", files.len());
+    }
+
     #[test]
     fn json_reads_the_same_schema() {
         let case = parse(MINIMAL).unwrap();
@@ -980,9 +1033,10 @@ file = \"parent.nc\"
         let case = parse(&three_d(profile)).unwrap();
         case.validate().unwrap();
         let d = case.three_d.as_ref().unwrap();
+        let grid = d.stretching;
         assert_eq!(
-            (d.theta_s, d.theta_b, d.hc_m, d.thin_depth_m),
-            (5.0, 0.4, 10.0, 1.0)
+            (grid.theta_s, grid.theta_b, grid.hc_over_h, d.thin_depth_m),
+            (5.0, 3.0, 0.08, 1.0)
         );
         assert_eq!((d.cfl(), d.dt_max_s, d.barotropic_cfl), (4.0, 60.0, 2.0));
         assert_eq!((d.barotropic_levels, d.levels_lts), (2, 0));
@@ -1025,8 +1079,7 @@ file = \"parent.nc\"
         let d_heights = at_heights.three_d.as_ref().unwrap();
         assert!(d_heights.equal_heights && d_heights.first_order_shore_flux);
         assert!(!d_heights.shallow_lines);
-        // Levels refined at the bed too (TODO P4.3), off by default
-        assert!(!written.contains("stretching"));
+        // The levels are refined at the bed too
         let lowest = |case: &Case| {
             let grid = case.three_d.as_ref().unwrap().sigma_grid();
             1.0 + grid.sigma_w()[1]
@@ -1037,13 +1090,12 @@ file = \"parent.nc\"
             )))
             .unwrap()
         };
-        let refined = stretched("");
-        refined.validate().unwrap();
-        assert!(lowest(&case) > 0.35 && lowest(&refined) < 0.15);
+        assert!(lowest(&case) < 0.15);
+        assert_eq!(stretched(""), case);
         assert!(lowest(&stretched("theta_b = 0.0")) > 0.35);
-        let resolved = refined.resolved().to_toml();
+        let resolved = case.resolved().to_toml();
         assert!(resolved.contains("hc_over_h = 0.08"), "{resolved}");
-        assert_eq!(parse(&resolved).unwrap(), refined.resolved());
+        assert_eq!(parse(&resolved).unwrap(), case.resolved());
         let lines = parse(&three_d(&format!("{profile}\nshallow_lines = true"))).unwrap();
         lines.validate().unwrap();
         assert!(lines.three_d.as_ref().unwrap().shallow_lines);
@@ -1058,14 +1110,9 @@ file = \"parent.nc\"
                 three_d("profile = [[-20.0, 8.0, 34.0], [0.0, 12.0, 32.0]]"),
                 "top down",
             ),
-            (three_d(&format!("{profile}\ntheta_b = 2.0")), "theta_b"),
             (
                 three_d(&format!("{profile}\n[three_d.stretching]\ntheta_b = 4.0")),
                 "stretching.theta_b must be between 0 and 3",
-            ),
-            (
-                three_d(&format!("{profile}\ntheta_s = 3.0\n[three_d.stretching]")),
-                "theta_s is of the grid",
             ),
             (three_d(&format!("{profile}\njerlov = \"IX\"")), "jerlov"),
             (

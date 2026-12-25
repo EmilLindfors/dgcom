@@ -94,7 +94,8 @@ use crate::solver::rhs::{
     TracerBoundaryCondition3D, VerticalAdvection, ViscosityScratch3D, apply_coriolis_3d,
     apply_horizontal_viscosity_3d, apply_momentum_transport_3d, apply_w_point_transport_3d,
     compute_momentum_rhs_3d, compute_transport_rhs_3d, element_dt_viscous_swe_2d,
-    largest_horizontal_viscosity_3d, viscous_dt, viscous_metric, w_cell_thicknesses,
+    hold_lone_extrema, largest_horizontal_viscosity_3d, viscous_dt, viscous_metric,
+    w_cell_thicknesses,
 };
 use crate::solver::state::SWE_VAR_H;
 use crate::solver::state::Solution3D;
@@ -798,7 +799,7 @@ where
     /// - the stratification's depth-mean force along such a line is the
     ///   adjoint of those cut fluxes, each pair working against the sum of
     ///   its cuts' mean pressure differences, with the columns' own depths
-    ///   (`baroclinic`'s `subcell_mean_term`): the exchange of pseudo-energy
+    ///   (`baroclinic`'s `subcell_interface_term`): the exchange of pseudo-energy
     ///   with the reference's advection stays exact;
     /// - the step's bound on the reference's waves counts every node of the
     ///   line in a cut's flux ([`ReferenceFields::sloping_level_rate`]).
@@ -933,9 +934,10 @@ where
     /// The tracer limiter takes an element's own column at a node's height
     /// from its nodes' columns at that height, on the levels that rise
     /// across the element by more than a layer
-    /// ([`TracerLimiter3DConfig::with_columns_at_heights`]; off by
-    /// default). It is a setting of the limiter's configuration: call it
-    /// after [`Self::with_tracer_limiter`], which replaces that.
+    /// ([`TracerLimiter3DConfig::with_columns_at_heights`]; on by default,
+    /// `false` is a control). It is a setting of the limiter's
+    /// configuration: call it after [`Self::with_tracer_limiter`], which
+    /// replaces that.
     pub fn with_limiter_at_heights(mut self, on: bool) -> Self {
         self.tracer_limiter.columns_at_heights = on;
         self
@@ -949,17 +951,18 @@ where
     /// ([`Self::with_shore_routes`]),
     /// with the routes' climbs in the tracers' vertical scheme
     /// ([`Self::with_net_vertical_flux`]),
-    /// the 2D mass flux's head ([`Self::with_mass_flux_head`]), a thin
+    /// the 2D mass flux's head ([`Self::with_mass_flux_head`]) and a thin
     /// column's interfaces at equal heights
-    /// ([`Self::with_thin_interfaces_at_heights`]) and the limiter's columns
-    /// at equal heights ([`Self::with_limiter_at_heights`]: call this after
-    /// [`Self::with_tracer_limiter`]). The routes need a reference
-    /// ([`Self::with_reference_profile`]). The six run on the GPU too
+    /// ([`Self::with_thin_interfaces_at_heights`]). The routes need a
+    /// reference ([`Self::with_reference_profile`]) and the tracer
+    /// limiter's columns at equal heights
+    /// ([`Self::with_limiter_at_heights`], its default). They run on the
+    /// GPU too
     /// (`gpu/`, since 2026-12-10); the shore elements' exchange
     /// ([`Self::with_first_order_shore_flux`], also needed on an unsmoothed
     /// bed with shores) runs on both backends.
     ///
-    /// `false` takes the six back from a model whose pairs are routed and
+    /// `false` takes them back from a model whose pairs are routed and
     /// leaves any other as it is (its form and the other pieces, if they
     /// were set one by one).
     ///
@@ -977,14 +980,12 @@ where
                 .with_net_vertical_flux(true)
                 .with_mass_flux_head(true)
                 .with_thin_interfaces_at_heights(true)
-                .with_limiter_at_heights(true)
         } else if self.pressure_gradient == PressureGradientForm::EqualHeights {
             self.with_pressure_gradient(PressureGradientForm::SigmaPairs)
                 .with_shore_routes(false)
                 .with_net_vertical_flux(false)
                 .with_mass_flux_head(false)
                 .with_thin_interfaces_at_heights(false)
-                .with_limiter_at_heights(false)
         } else {
             self
         }
@@ -1224,9 +1225,10 @@ where
     /// column shallower than [`Self::SUBCELL_DEPTH_RATIO`] times `depth`
     /// (`SWEPhysics2D::subcell_depth`), and the layers follow it where it
     /// did so throughout the step: an element whose columns are not thin but
-    /// not twice as deep moves its layers on the subcells too, each with its
-    /// share of the barotropic flux, and exchanges no baroclinic transport
-    /// within itself (its faces exchange both).
+    /// not twice as deep moves its layers on the subcells too. Between two
+    /// columns that are not thin a subcell interface exchanges the layers'
+    /// own transports, corrected to the barotropic flux as at the faces
+    /// ([`crate::solver::rhs::subcell_layer_fluxes`]).
     ///
     /// Where the pass still kept an element's balance only as a whole (it
     /// switched to the subcells during the step, or the positivity limiter
@@ -2289,6 +2291,13 @@ where
                     elements,
                 );
             }
+            // The cells the horizontal limiter has little or nothing to bound
+            // by, before the rivers bring their water
+            if self.tracer_limiter.leaves_lone_cells() {
+                crate::profiling::scope("3d: lone cells", || {
+                    self.hold_lone_extrema(state, barotropic, rhs, elements)
+                });
+            }
             crate::profiling::scope("3d: turbulence advection", || {
                 self.turbulence_transport_rhs(state, transport, barotropic, rhs, elements)
             });
@@ -2310,6 +2319,62 @@ where
             columns.relax_tracers(state, &self.bathymetry, &self.sigma, rhs, thin);
         }
         self.zero_thin_momentum(state, rhs, elements);
+    }
+
+    /// [`crate::solver::rhs::hold_lone_extrema`] on the tracer tendencies as
+    /// [`Self::compute_transport_rhs_into`] has them before its rivers' and
+    /// its nesting's: a layer thickens by its share of `∂η/∂t`, less what the
+    /// rivers bring it, and by the implicit part's share of `Ω`, which these
+    /// tendencies leave out.
+    fn hold_lone_extrema(
+        &self,
+        state: &Solution3D,
+        barotropic: BarotropicFlux,
+        rhs: &mut Solution3D,
+        elements: Blocks,
+    ) {
+        let (nn, nl) = (state.n_nodes, state.n_levels);
+        let split = self.implicit_vertical_advection.as_ref().map(|_| {
+            self.implicit_split
+                .lock()
+                .expect("Failed to lock implicit_split")
+        });
+        let implicit = split.as_deref().map(|split| {
+            if split.tracers {
+                &split.omega_tracers[..]
+            } else {
+                &split.omega[..]
+            }
+        });
+        let d_sigma = self.sigma.d_sigma();
+        let thickness_rates = |k: usize, i: usize, out: &mut [f64]| {
+            let node = k * nn + i;
+            out.fill(0.0);
+            if let Some(rivers) = barotropic.rivers {
+                rivers.add_layer_rates(k, i, out);
+            }
+            for (l, (rate, &ds)) in out.iter_mut().zip(d_sigma).enumerate() {
+                *rate = ds * barotropic.eta_rate[node] - *rate;
+                if let Some(omega) = implicit {
+                    let bottom = node * (nl + 1) + l;
+                    *rate += omega[bottom + 1] - omega[bottom];
+                }
+            }
+        };
+        hold_lone_extrema(
+            [&mut rhs.temp, &mut rhs.salt],
+            state,
+            thickness_rates,
+            barotropic.euler_dt,
+            &self.mesh,
+            &self.ops,
+            &self.geom,
+            &self.sigma,
+            &self.bathymetry,
+            &self.boundaries,
+            self.min_column_depth,
+            elements,
+        );
     }
 
     /// Overwrite `rhs.tke` and `rhs.gls` with the inventory tendencies of the
@@ -3256,9 +3321,9 @@ where
     /// kernel's subcells (`SWE2DRhsConfig::subcells`: in a 3D model
     /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths; `f64::NEG_INFINITY` if the
     /// 2D module has no subcells). Such an element moves its layers through
-    /// the subcell interfaces with their barotropic shares, thin or not, so
-    /// the force has no term between the pairs of its nodes and the step's
-    /// bound is the subcell interfaces' there
+    /// the subcell interfaces, a column of it thin or not, so the force goes
+    /// along those and not the pairs of its nodes, and the step's bound is
+    /// theirs
     /// ([`crate::solver::rhs::subcells::on_subcells`]).
     pub fn subcell_depth(&self) -> f64 {
         self.swe_physics
