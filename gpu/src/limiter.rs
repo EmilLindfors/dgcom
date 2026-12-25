@@ -26,9 +26,9 @@
 //!   the means' pre-pass keeps them, the element's other levels being
 //!   limited by other threads), the patches' bounds from their layers'
 //!   means of the departures and of the reference (`pair_bounds_at`), and
-//!   `kuzmin_layer_alpha_at_heights`. The CPU walks each node's place in
-//!   the other columns up from level to level. Independent GPU threads
-//!   find the same brackets by binary search.
+//!   `kuzmin_layer_alpha_at_heights`. The CPU takes all of a node's levels
+//!   through the other columns together, to the same bits (dgcom's
+//!   `column_lanes`).
 //!
 //! - **The lone cells** ([`kernels_limiter::hold_lone_extrema`], a thread per
 //!   element and level): not a pass over the values but the advection's part
@@ -388,7 +388,6 @@ pub mod kernels_limiter {
                     },
                     [&inputs[0][block.clone()], &inputs[1][block.clone()]],
                     [&references[0][block.clone()], &references[1][block.clone()]],
-                    None,
                     (i, level),
                     nl,
                 );
