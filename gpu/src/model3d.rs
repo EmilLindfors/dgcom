@@ -44,7 +44,7 @@
 //! viscosity once per step keeps the step start's tendency on the device and
 //! adds it at every stage (4.5j; global steps only, as on the CPU). The
 //! scheme at equal heights (`Hydrostatic3D::with_equal_heights`, TODO P1.3)
-//! runs here, each of its six pieces in the kernels of the term it changes:
+//! runs here, each of its pieces in the kernels of the term it changes:
 //! the pairs' routes and the shore elements' own (`baroclinic`, `three_d`,
 //! `bound3d`), their climbs in the tracers' vertical volume (`three_d`,
 //! `vertical`), the mass flux's head (`baroclinic` writes it at the slow
@@ -2143,7 +2143,7 @@ where
                 &vals.eta,
                 fields,
                 [&mut rate.temp, &mut rate.salt],
-                Interface::DonorBesideThin,
+                Interface::Supported,
                 on,
             ));
             if let Some(implicit) = implicit {
@@ -2209,6 +2209,18 @@ where
                 }
             }
         }
+        // The cells the tracer limiter has little or nothing to bound by
+        let implicit_omega = implicit
+            .as_ref()
+            .map(|i| i.tracers.as_ref().map_or(&i.implicit, |t| &t.implicit));
+        cuda(hooks.hold_lone_extrema(
+            transport,
+            [&pass.flux.eta_rate, &pass.flux.euler_dt],
+            implicit_omega,
+            vals,
+            [&mut rate.temp, &mut rate.salt],
+            on,
+        ));
         // The river water's tracers
         if let Some([conc_t, conc_s]) = river_conc {
             cuda(transport.river_sources(&mut rate.temp, conc_t));

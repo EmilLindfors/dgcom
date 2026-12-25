@@ -34,6 +34,7 @@ URL="https://vannstand.kartverket.no/tideapi.php?tide_request=locationdata"
 URL+="&lat=${LAT}&lon=${LON}&fromtime=${FROM}T00:00&totime=${TO}T00:00"
 URL+="&datatype=${DATATYPE}&refcode=msl&lang=en&interval=${INTERVAL}&dst=0&tzone=0"
 
+mkdir -p "$(dirname "$OUT")"
 XML="$(curl -sf -m 300 "$URL")"
 CODE="$(echo "$XML" | sed -n 's/.*<location [^>]*code="\([^"]*\)".*/\1/p' | head -1)"
 if [ -z "$CODE" ]; then

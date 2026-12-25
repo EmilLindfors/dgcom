@@ -204,7 +204,9 @@ and `D′ = η − B′` and their ratio `κ = D/D′`, three rules make them on
   of water denser by ρ′ all through, the layers feel `−g D′(ρ′/ρ₀)∇η`, and κ
   times it is what the flow's own depth of that water feels. Where a shore shuts
   a part of a column to the flow, that part is the flow's, on its own bed, and the
-  layers' force is the adjoint of the same (`solver::rhs::baroclinic`).
+  layers' force is the adjoint of the same. The shear that crosses there is the
+  layers', over their depths, in the transport and the force alike
+  (`solver::rhs::baroclinic`).
 - **One drag, on the flow's own speed.** Without shear the depth-mean flow has the
   2D model's friction, `C_d |U/D| U/D`. The layers' rate `r = C_d|u_b|` is taken
   at `r′ = min(1, κ⁻³) r` and the depth mean's part of it at `max(κ, κ⁻²) r′`.
@@ -269,7 +271,10 @@ The Frøya box of `cases/froya/nested.toml` (59 × 45 km, 500 m elements, 2D,
 nested in NorKyst-800 from 15 June 2025), 15 h on each bed against the same run
 on 250 m elements: hours 3 to 15, more than 4.5 km from the open boundary. "Off"
 is the rms error on 1.5 km blocks. The skerries are the three boxes of the next
-sections.
+sections. All tides of this document are from the code just before the shores
+changed on 2026-12-25 (`CHANGELOG.md`: a sheared current passes an element with a
+dry node, a covered sill is a wall, films run off, and the tracers' limits), which
+moves every run near land.
 
 | Bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
 |---|---|---|---|---|---|---|---|

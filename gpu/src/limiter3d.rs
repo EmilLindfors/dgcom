@@ -15,14 +15,21 @@
 //! them (every value moved by up to 1 %). Mutants it must catch, and timed
 //! at Chiloé's size (96,000 P2 elements × 20 levels). (`stage3d` has the
 //! limiter in a stage's values.)
+//!
+//! And the cells it leaves to the advection (`hold_lone_extrema`): on each
+//! of the fixtures with a node, or two side by side, of its elements lowered
+//! by half their depth, inventory tendencies without order, with the implicit
+//! part of a volume through the σ-surfaces and without, and mutants.
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use cuda_core::DeviceBuffer;
+use dgcom::solver::rhs::hold_lone_extrema;
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{
     Blocks, TracerAveragePolicy3D, TracerBounds, TracerLimiter3DConfig, TracerLimiter3DStats,
-    TracerLimiterType3D, apply_tracer_limiters_3d,
+    TracerLimiterType3D, TracerReferenceProfile, apply_tracer_limiters_3d,
 };
 
 use crate::gate::{self, Bar};
@@ -31,7 +38,7 @@ use crate::limiter::{Limiter3D, VertexPatches};
 use crate::listed::On;
 use crate::stage3d::{Snapshots, report, report_mutant};
 use crate::swe2d::{Gpu, NN, ORDER};
-use crate::three_d::Statics3D;
+use crate::three_d::{Statics3D, Transport3D};
 use crate::transport3d::{Fixture, LEVELS, Shape};
 
 /// The case runner's limiter (`case::run::three_d`): Kuzmin about the
@@ -113,6 +120,151 @@ fn on_device(
     Ok(snapshots(&host))
 }
 
+/// `Hydrostatic3D::hold_lone_extrema` on `shape`'s fixture, CPU against
+/// device, on holes at an element's centre, on a face of it or both (no rivers:
+/// `step3d` has them). Whether they agree to the bit and every mutant is
+/// caught.
+fn hold_gate(
+    gpu: &Arc<Gpu>,
+    label: &str,
+    shape: Shape,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut fx = Fixture::new(shape);
+    let (ne, nl) = (fx.n_elements(), LEVELS);
+    let state = stage_state(&fx);
+    for k in 0..ne {
+        let holes: &[usize] = [&[NN / 2][..], &[1], &[NN / 2 - 1, NN / 2], &[]][k % 4];
+        for idx in holes.iter().map(|hole| k * NN + hole) {
+            let depth = state.eta.data[idx] - fx.bathymetry.data[idx];
+            fx.bathymetry.data[idx] -= 0.5 * depth.max(0.0);
+        }
+    }
+    let implicit: Vec<f64> = (0..ne * NN * (nl + 1))
+        .map(|n| 1e-4 * (0.53 * n as f64).sin())
+        .collect();
+    // Tendencies about those of a uniform tracer
+    let rates = |field: &[f64], phase: f64| -> Vec<f64> {
+        field
+            .iter()
+            .enumerate()
+            .map(|(n, c)| {
+                let ds = fx.sigma.d_sigma()[n % nl];
+                c * ds * fx.eta_rate[n / nl] + 1e-3 * (0.917 * n as f64 + phase).sin()
+            })
+            .collect()
+    };
+    let start = [rates(&state.temp, 0.0), rates(&state.salt, 1.0)];
+    let named = |[t, s]: [Vec<f64>; 2]| -> Snapshots {
+        vec![("held rate T".into(), t), ("held rate S".into(), s)]
+    };
+    let on_cpu = |split: bool| {
+        let mut held = start.clone();
+        let [t, s] = &mut held;
+        hold_lone_extrema(
+            [t, s],
+            &state,
+            |k, i, out| {
+                let bottom = (k * NN + i) * (nl + 1);
+                for (l, (rate, &ds)) in out.iter_mut().zip(fx.sigma.d_sigma()).enumerate() {
+                    *rate = ds * fx.eta_rate[k * NN + i];
+                    if split {
+                        *rate += implicit[bottom + l + 1] - implicit[bottom + l];
+                    }
+                }
+            },
+            &fx.euler_dt,
+            &fx.mesh,
+            &fx.ops,
+            &fx.geom,
+            &fx.sigma,
+            &fx.bathymetry,
+            &fx.boundaries,
+            fx.min_column_depth,
+            Blocks::All(ne),
+        );
+        held
+    };
+    let st = &gpu.stream;
+    let transport = Transport3D::new(gpu, fx.statics(gpu)?, fx.min_column_depth, None)?;
+    let patches = VertexPatches::of(&fx.mesh);
+    let values = State3D::upload(gpu, &state)?;
+    let eta_rate = DeviceBuffer::from_host(st, &fx.eta_rate)?;
+    let euler_dt = DeviceBuffer::from_host(st, &fx.euler_dt)?;
+    let short: Vec<f64> = fx.euler_dt.iter().map(|dt| 0.1 * dt).collect();
+    let short_dt = DeviceBuffer::from_host(st, &short)?;
+    let no_rate = DeviceBuffer::from_host(st, &vec![0.0; ne * NN])?;
+    let implicit_omega = DeviceBuffer::from_host(st, &implicit)?;
+    // The fixture may have no reference, which the switch needs
+    let config = case_runner_config(&fx);
+    let config = if config.reference.is_some() {
+        config
+    } else {
+        config.with_reference_profile(Arc::new(TracerReferenceProfile::from_fn(
+            -1e3,
+            10.0,
+            2,
+            |_| (8.0, 33.0),
+        )))
+    };
+    let on_device = |config: &TracerLimiter3DConfig,
+                     thin: f64,
+                     rates: [&DeviceBuffer<f64>; 2],
+                     split: bool|
+     -> Result<Snapshots, Box<dyn std::error::Error>> {
+        let limiter = Limiter3D::new(gpu, transport.statics(), &patches, config, thin)?;
+        let mut t = DeviceBuffer::from_host(st, &start[0])?;
+        let mut s = DeviceBuffer::from_host(st, &start[1])?;
+        limiter.hold_lone_extrema(
+            &transport,
+            rates,
+            split.then_some(&implicit_omega),
+            &values,
+            [&mut t, &mut s],
+            On::ALL,
+        )?;
+        Ok(named([t.to_host_vec(st)?, s.to_host_vec(st)?]))
+    };
+    let cpu = on_cpu(true);
+    let changed = cpu
+        .iter()
+        .zip(&start)
+        .map(|(held, start)| held.iter().zip(start).filter(|(a, b)| a != b).count())
+        .sum::<usize>();
+    println!("{label}: the lone cells' extrema held, {changed} of the tendencies changed");
+    let cpu = named(cpu);
+    let thin = fx.min_column_depth;
+    let rates = [&eta_rate, &euler_dt];
+    let mut same = changed > 0;
+    same &= report(&cpu, &on_device(&config, thin, rates, true)?);
+    same &= report(
+        &named(on_cpu(false)),
+        &on_device(&config, thin, rates, false)?,
+    );
+    let layers = config.clone().with_columns_at_heights(false);
+    for (what, device) in [
+        (
+            "the layers' thickening without the implicit part",
+            on_device(&config, thin, rates, false)?,
+        ),
+        (
+            "the layers' thickening without the free surface's",
+            on_device(&config, thin, [&no_rate, &euler_dt], true)?,
+        ),
+        (
+            "the bound over a tenth of the step",
+            on_device(&config, thin, [&eta_rate, &short_dt], true)?,
+        ),
+        (
+            "nothing held (the limiter along the layers)",
+            on_device(&layers, thin, rates, true)?,
+        ),
+    ] {
+        same &= report_mutant(what, &cpu, &device);
+    }
+    println!("  {}", gate::verdict(label, same));
+    Ok(same)
+}
+
 /// `patches` with `edit` applied to each vertex's elements (the union kept).
 fn edited_vertex_patches(
     patches: &VertexPatches,
@@ -173,8 +325,8 @@ fn gate(
             TracerLimiter3DConfig::bounds(NARROW),
         ),
         (
-            "the case runner's, its columns at equal heights",
-            case_runner.clone().with_columns_at_heights(true),
+            "the case runner's, its columns the layers' means",
+            case_runner.clone().with_columns_at_heights(false),
         ),
     ];
     let mut same = true;
@@ -259,25 +411,25 @@ fn gate(
                 run(&case_runner, &patches, 0.0)?,
             ));
         }
-        // The columns at equal heights (the CPU's, `cpus[3]`)
-        let at_heights = &configs[3].1;
+        // The columns the layers' means (the CPU's, `cpus[3]`)
+        let on_layers = &configs[3].1;
         runs.push((
-            "the columns along the layers, not at equal heights",
+            "the columns at equal heights, not along the layers",
             &cpus[3],
             run(&case_runner, &patches, thin)?,
         ));
         runs.push((
-            "at equal heights, each vertex patch without its last element",
+            "along the layers, each vertex patch without its last element",
             &cpus[3],
-            run(at_heights, &short, thin)?,
+            run(on_layers, &short, thin)?,
         ));
         runs.push((
-            "at equal heights, no reference",
+            "along the layers, no reference",
             &cpus[3],
             run(
                 &TracerLimiter3DConfig {
                     reference: None,
-                    ..at_heights.clone()
+                    ..on_layers.clone()
                 },
                 &patches,
                 thin,
@@ -285,9 +437,9 @@ fn gate(
         ));
         if n_thin > 0 {
             runs.push((
-                "at equal heights, the thin columns limited",
+                "along the layers, the thin columns limited",
                 &cpus[3],
-                run(at_heights, &patches, 0.0)?,
+                run(on_layers, &patches, 0.0)?,
             ));
         }
         for (what, cpu, device) in runs {
@@ -428,7 +580,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut failed = Vec::new();
     for (label, shape, mutants) in cases {
-        if !gate(gpu, label, shape, mutants)? {
+        let same = gate(gpu, label, shape, mutants)?;
+        if !hold_gate(gpu, label, shape)? || !same {
             failed.push(label);
         }
     }

@@ -655,7 +655,7 @@ start = "run"
 
 [three_d]
 levels = 10
-hc_m = 5.0
+stretching = {{ theta_b = 2.0 }}
 dt_max_s = 47.0
 profile = [[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]
 
@@ -763,7 +763,10 @@ fn a_3d_box_takes_its_parent_runs_columns_at_its_own_layer_depths() {
     // The box's σ-grid, as its case builds it
     let sigma = SigmaGrid::new(
         10,
-        dgcom::vertical::SongHaidvogelStretching::new(5.0, 0.4, 5.0),
+        dgcom::vertical::ROMSVstretching4 {
+            theta_b: 2.0,
+            ..Default::default()
+        },
     );
     let nn = ops.n_nodes;
     let (mut checked, mut below, mut largest) = (0, 0, 0.0_f64);

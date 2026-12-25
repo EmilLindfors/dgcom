@@ -307,7 +307,6 @@ pub mod kernels_bound {
                 &element,
                 &stratification[k * NN * nl..(k + 1) * NN * nl],
                 sigma_rho,
-                d_sigma,
                 buoyancy,
                 min_column_depth,
                 &mut scratch,

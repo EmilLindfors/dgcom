@@ -63,7 +63,7 @@ fn assert_regime(outcome: &Outcome, steps_per_cycle: usize, cycles: usize) {
 /// value is a mean, with weights that are not negative, of values the
 /// water held before; and a dry node keeps its value, or takes that of the
 /// water passing its cell. The other columns' own range moves with the
-/// weather (here to 9.0–11.2 °C from 8.25–11.0 °C).
+/// weather (here to 11.05 °C from 8.25–11.0 °C).
 ///
 /// Measured: no thin or dry column outside that range by any amount (5.5 °C
 /// and 1.14 in S before), the volume kept to 3.3e-13.
@@ -84,15 +84,12 @@ fn thin_and_dry_columns_stay_in_range_on_a_sunlit_flat() {
         s < 1e-9,
         "a thin or dry column's salinity left the range the others have had by {s:.3e}"
     );
-    // The weather acted on the others: their range is not the start's
-    let others = |j: usize| {
-        let mut range = outcome.ranges.0[tidal_flat::SHALLOW][j];
-        range.merge(outcome.ranges.0[tidal_flat::DEEP][j]);
-        range
-    };
+    // The weather acted: the basin's heat is not its start's (2.9e-2 of it,
+    // measured)
     assert!(
-        others(0).outside(outcome.initial[0]) > 0.05,
-        "test regime: the weather did not move the temperature"
+        outcome.drift[1] > 1e-2,
+        "test regime: the weather moved the heat by {:.2e} alone",
+        outcome.drift[1]
     );
     assert!(
         outcome.drift[0] < 1e-12,

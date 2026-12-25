@@ -1126,6 +1126,7 @@ mod tests {
                             &side(j, hb),
                             None,
                             true,
+                            (0.0, 0.0),
                             m,
                             G,
                             h_min,
@@ -4389,8 +4390,42 @@ mod tests {
     /// at rest). Now each node keeps its departure from the mean, and the
     /// temperature at every node stays its initial profile's at the node's
     /// height to within the seiche's heave of the σ-levels.
+    ///
+    /// The reference stratification is the state's own (the model's
+    /// default). Where the water is stratified more than the reference
+    /// (1.25 times, twice), or there is none, the tracers cross the subcell
+    /// interfaces nearer the donor's value
+    /// ([`crate::solver::rhs::transport_3d::supported_interface_value`]),
+    /// which mixes along the σ-levels, at most as much as upwind.
     #[test]
     fn a_steep_stratified_shore_keeps_its_stratification() {
+        // Measured 5.2e-4 °C about its own reference or a stronger one
+        // (largest speed 2.9e-3 m/s; 4.8e-4 before the shore elements moved
+        // their layers on the subcells); with the element means alone 0.12 °C
+        // (1.8e-2 m/s)
+        for (reference, tolerance) in [
+            (Some(1.0), 1e-3),
+            (Some(1.5), 1e-3),
+            // Measured 3.0e-3, 7.5e-3 and 7.8e-3 °C
+            (Some(0.8), 4e-3),
+            (Some(0.5), 1e-2),
+            (None, 1e-2),
+        ] {
+            let deviation = steep_shore_drift(reference);
+            println!("reference {reference:?}: {deviation:.2e} °C");
+            assert!(
+                deviation < tolerance,
+                "about {reference:?} of its stratification: it moved by {deviation:.3e} °C at a \
+                 node's height"
+            );
+        }
+    }
+
+    /// The largest departure (°C) of the stratification of
+    /// [`a_steep_stratified_shore_keeps_its_stratification`] from its
+    /// initial profile, about a reference of `reference` times its strength
+    /// (or none).
+    fn steep_shore_drift(reference: Option<f64>) -> f64 {
         let length = 1000.0;
         let mesh = Arc::new(Mesh2D::uniform_rectangle(0.0, length, 0.0, 200.0, 5, 1));
         let ops = Arc::new(DGOperators2D::new(2));
@@ -4427,6 +4462,14 @@ mod tests {
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
         let eos = LinearEOS::default();
         let profile = |z: f64| eos.t0 + 0.02 * (z + 50.0);
+        let physics = match reference {
+            Some(strength) => physics.with_reference_profile(
+                TracerReferenceProfile::from_smooth_fn(-100.0, 1.0, 400, |z| {
+                    (eos.t0 + strength * (profile(z) - eos.t0), eos.s0)
+                }),
+            ),
+            None => physics,
+        };
         let mut state = Solution3D::new(mesh.n_elements, nn, nl);
         for k in 0..mesh.n_elements {
             for i in 0..nn {
@@ -4459,18 +4502,8 @@ mod tests {
                 }
             }
         });
-        let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
-        println!(
-            "steep shore: T off its profile by {deviation:.2e} °C, largest speed {speed:.2e} m/s"
-        );
         assert!(shoreline > 0, "test regime: no shallow water at the shore");
-        // Measured 5.3e-4 °C (largest speed 2.9e-3 m/s; 4.8e-4 before the shore
-        // elements moved their layers on the subcells); with the element
-        // means alone 0.12 °C (1.8e-2 m/s), with upwind on the subcells 8e-3 °C
-        assert!(
-            deviation < 1e-3,
-            "the stratification moved by {deviation:.3e} °C at a node's height"
-        );
+        deviation
     }
 
     /// Regression (Frøya, TODO P4.5, 2026-11-27): a column that has just
@@ -4776,9 +4809,8 @@ mod tests {
     /// Probe (TODO P1.3): `DGRS_ROUTES` gives a gate's physics, which has
     /// no reference of its own, the reference `profile` (`(T, S)` at a
     /// height): `0` with the σ-pairs (the control), `1` with the pairs at
-    /// equal heights (the routes), `2` with the routes and the limiter's
-    /// columns at equal heights, `3` with the routes' climbs in the vertical
-    /// scheme besides. Unset, the physics as the gate has it.
+    /// equal heights (the routes), `3` with the routes' climbs in the
+    /// vertical scheme besides. Unset, the physics as the gate has it.
     macro_rules! probed_routes {
         ($physics:expr, $profile:expr) => {{
             use crate::solver::rhs::PressureGradientForm;
@@ -4799,7 +4831,6 @@ mod tests {
                         .with_reference_profile(reference)
                         .with_pressure_gradient(form)
                         .with_net_vertical_flux(routes == 3)
-                        .with_limiter_at_heights(routes >= 2)
                 }
             }
         }};
@@ -6638,8 +6669,8 @@ mod tests {
         /// are shallow columns
         lift: f64,
         /// `Hydrostatic3D::with_equal_heights`: the routes with their
-        /// climbs in the vertical scheme, the mass flux's head, a thin
-        /// column's interfaces and the limiter's columns at equal heights
+        /// climbs in the vertical scheme, the mass flux's head and a thin
+        /// column's interfaces at equal heights
         equal_heights: bool,
         /// The runs' tracer limiter ([`production_limiter`])
         limiter: bool,
@@ -6778,17 +6809,16 @@ mod tests {
         }
         physics.update_density(&mut state);
         // Probes (P1.3): DGRS_LIMITER=1 is the runs' tracer limiter
-        // (horizontal Kuzmin about the reference)
-        // (DGRS_LIMITER=2: with its columns at equal heights)
+        // (horizontal Kuzmin about the reference), DGRS_LIMITER=2 the
+        // same with its columns the layers' means
         let limiter = env_or("DGRS_LIMITER", f64::from(u8::from(options.limiter)));
         let physics = if limiter != 0.0 {
             physics
                 .with_tracer_limiter(production_limiter(reference.clone()))
-                .with_limiter_at_heights(limiter == 2.0)
+                .with_limiter_at_heights(limiter != 2.0)
         } else {
             physics
         };
-        // (after the limiter, whose columns it sets at equal heights)
         let physics = if options.equal_heights {
             physics.with_equal_heights(true)
         } else {
@@ -7654,9 +7684,9 @@ mod tests {
     /// The first-order shore flux where an element's shallowest column lies
     /// between the thin depth and twice it. Such an element is on the 2D
     /// kernel's subcells (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`) and moves
-    /// its layers with their barotropic shares, with no thin column in it.
-    /// The force must then take its depth-mean term along the subcell
-    /// interfaces there and not the pairs' volume term, which has no
+    /// its layers through their interfaces, with no thin column in it.
+    /// The force must then go along the subcell interfaces there and not
+    /// the pairs, which have no
     /// transport to be the adjoint of (`subcells::on_subcells`; with the
     /// switch or without since 2026-11-29).
     ///
@@ -7879,15 +7909,18 @@ mod tests {
     /// at 2.2 m/s) the elements whose pairs the routes take keep T and S
     /// near the range of their start, with the scheme at equal heights and
     /// the runs' limiter. Measured over every step of the first 5 min (5 s
-    /// steps): 9.4e-2 °C and 3.9e-2 in S at the most (the bed that is
-    /// smoothed, with σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted:
-    /// 0.15 °C and 7e-2.
+    /// steps): 6.8e-2 °C and 3.0e-2 in S at the most (9.4e-2 and 3.9e-2
+    /// until the advection held the cells below the beds beside them,
+    /// `rhs::hold_lone_extrema`, 2026-12-25; the bed that is smoothed, with
+    /// σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted: 0.15 °C and
+    /// 7e-2.
     ///
     /// The control is the same scheme with the routes' climbs at the central
     /// value of their two cells beside `Ω` at the vertical scheme's
     /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
-    /// review): 1.0 °C and 0.42, in a cell at the pycnocline's base of an
-    /// element with columns of 6 to 59 m. Asserted: over 0.5 °C. The shore
+    /// review): 0.22 °C and 0.16 (1.0 and 0.42 in a cell at the
+    /// pycnocline's base of an element with columns of 6 to 59 m, until
+    /// that cell was held). Asserted: outside the scheme's bounds. The shore
     /// routes are not taken then, whatever
     /// [`Hydrostatic3D::with_shore_routes`] says (asserted: the same run
     /// to the bit). Their climbs at central values, explicit beside a split
@@ -7958,8 +7991,9 @@ mod tests {
             "the control (central climbs) so far: {:?}",
             control[1].most_outside_off_subcells
         );
+        let [t, s] = control[1].most_outside_off_subcells;
         assert!(
-            control[1].most_outside_off_subcells[0] > 0.5,
+            t > 0.15 && s > 0.07,
             "the control: the climbs at central values keep the range ({:?})",
             control[1]
         );

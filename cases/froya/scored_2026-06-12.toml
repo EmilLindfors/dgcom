@@ -48,6 +48,7 @@ file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
+sea_datum_m = 1.434             # chart datum at Mausund, below mean sea level
 
 [bathymetry.slopes_3d]
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`

@@ -29,8 +29,10 @@ case's `[mesh] gmsh`.
    the water) would block the through-flow that the Mausund comparison showed
    a coarse bed already chokes (TODO P3.1).
 3. Islands smaller than `min_island` (m²) are dropped, coastlines are
-   simplified and then resampled at the coastal element size, so that no
-   boundary segment is much shorter than the elements next to it.
+   simplified and then resampled at twice the coastal size `coast`. The
+   mesher cuts every segment in four (two, then subdivision), so the coast's
+   own edges are `coast`/2 long and the elements on them ≈ 0.6 `coast`
+   across (126 m within 500 m of a 200 m coast).
 4. Gmsh meshes the water with a size field growing from `coast` (m) at the
    coastline to `far` (m) `dist` metres offshore, optionally refined to
    `farm_size` within `farm_radius` of `farm=lon,lat`, further to
@@ -54,7 +56,9 @@ case's `[mesh] gmsh`.
    That is for the parent of a nested box (a farm's pen box nested in a
    farm-scale run, `docs/nesting-in-a-run.md`): the islands that shape the
    flow at the box's faces must be in the parent's mesh, where `min_land`
-   and `min_island` would drop them. Recombination and
+   and `min_island` would drop them. It is also for tide gauges, which stand at
+   the shore: with the coast kept around a gauge the water the elevation
+   model has there is meshed, and the station is sampled nearer to it. Recombination and
    subdivision give an all-quad mesh (sizes here are after subdivision).
    Recombination only pairs triangles into quads of quality at least
    `recombine_quality` (0.3); the other triangles become three quads each on
@@ -472,6 +476,13 @@ def main(opts):
         gmsh.option.setNumber(
             "Mesh.RecombineMinimumQuality", float(opts.get("recombine_quality", 0.3))
         )
+        # Every coastline segment in two before subdivision, so in four after
+        # it. Gmsh 4 did this to a curve of one element by itself (blossom
+        # recombination wanted an odd number of points on it); Gmsh 5 leaves
+        # it whole, and the coast's elements came out twice as long (8,734
+        # quads at Frøya against 12,490)
+        for line in coast_lines:
+            gmsh.model.mesh.setTransfiniteCurve(line, 3)
     gmsh.option.setNumber("Mesh.ElementOrder", 1)
     gmsh.model.mesh.generate(2)
     smoothing = int(opts.get("smooth", 5 if subdivide else 0))
@@ -484,6 +495,11 @@ def main(opts):
     gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
     gmsh.option.setNumber("Mesh.Binary", 1)
     gmsh.write(out)
+    if subdivide:
+        # The sizes above hold only if Gmsh cut the coast as it was told to
+        cuts = {len(gmsh.model.mesh.getElements(1, line)[1][0]) for line in coast_lines}
+        if cuts != {4}:
+            sys.exit(f"coastline segments of {sorted(cuts)} element edges, not 4 (Gmsh {gmsh.__version__})")
     types, tags, _ = gmsh.model.mesh.getElements(2)
     node_tags, coords, _ = gmsh.model.mesh.getNodes()
     xyz = dict(zip(node_tags, coords.reshape(-1, 3)))

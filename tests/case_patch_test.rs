@@ -462,8 +462,7 @@ fn a_patch_starts_from_the_3d_run_over(bed: &str) {
     // else, as many as they are: refused, though the case says that it
     // changes them on purpose
     for (change, key) in [
-        ("three_d.stretching.theta_b=3.0", "three_d.stretching"),
-        ("three_d.theta_s=4.0", "three_d.theta_s"),
+        ("three_d.stretching.theta_b=2.0", "three_d.stretching"),
         ("three_d.levels=8", "three_d.levels"),
     ] {
         let mut extra = extra.clone();

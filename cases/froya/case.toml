@@ -40,6 +40,7 @@ file = "../../data/froya_topobathy.tif"
 kind = "topobathy"              # land heights and depths in one grid
 fill_zero_holes = true          # the model marks missing depths with 0
 land_elevation_m = 5.0          # land is capped here: it never floods
+sea_datum_m = 1.434             # chart datum at Mausund, below mean sea level
 
 [physics]
 coriolis = { f_plane = 1.31e-4 }

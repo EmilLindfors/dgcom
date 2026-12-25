@@ -111,7 +111,6 @@ viscosity_m2_s = 0.05
 
 [three_d]
 levels = 16
-hc_m = 5.0
 levels_lts = 3                           # the pen's quads step at 1/8 of the far ones'
 barotropic_levels = 4
 # Only where the parent gives no columns (a 2D parent): NorKyst's cell, mean

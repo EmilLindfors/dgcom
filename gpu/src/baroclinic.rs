@@ -22,8 +22,8 @@
 //! one is for diagnostics) and the linear equation of state (the case
 //! runner's). The kernels take one thread per column (the reference, the
 //! pressure integrals), per element (the displacements, the reference
-//! advection's totals), per subcell interface (the depth-mean force's
-//! column sums) or per element and level (the force, the reference's
+//! advection's totals), per subcell interface (the pressure differences and
+//! their column sums) or per element and level (the force, the reference's
 //! advection), as `three_d.rs`.
 
 // As `three_d.rs`: the device loops index arrays by the loop variable.
@@ -37,7 +37,6 @@ use cuda_host::cuda_module;
 use dgcom::mesh::Mesh2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::physics::{EquationOfState, LinearEOS};
-use dgcom::solver::rhs::PressureGradientForm;
 use dgcom::solver::rhs::baroclinic::{
     BalancedReference, CHORD_FLOOR, ColumnPressure, ColumnReference, ElementReference, PairEnd,
     ReferenceColumn, ShorePairing, column_pressure, element_displacement,
@@ -48,6 +47,7 @@ use dgcom::solver::rhs::routes::add_climb;
 use dgcom::solver::rhs::subcells::{
     deep_lines, is_deep_line, line_interface_depths, line_node, side_at_rest, subcell_slot,
 };
+use dgcom::solver::rhs::{PressureGradientForm, shear_shares};
 use dgcom::solver::{ReferenceProfileView, TracerReferenceProfile};
 use dgcom::source::CoriolisSource2D;
 use dgcom::types::ElementIndex;
@@ -412,23 +412,26 @@ pub mod kernels_baroclinic {
         );
     }
 
-    /// The column sums `Σ_l Δσ_l Δp_l` of the pressure differences along
-    /// every subcell interface between two columns that are not thin, in an
-    /// element on the subcells (a column under `subcell_depth`;
-    /// `subcell_mean_term`'s; about the
-    /// reference, with the element's displacement), one thread per
+    /// The pressure differences `Δp_l` along every subcell interface between
+    /// two columns that are not thin, in an element on the subcells (a
+    /// column under `subcell_depth`; `subcell_interface_term`'s; about the
+    /// reference, with the element's displacement, or without one:
+    /// `density` empty, about `rho_ref`), into `sub_dp`
+    /// (`[interface][level]`), and their column sums `Σ_l Δσ_l Δp_l` into
+    /// `sub_mean`, one thread per
     /// interface (`k·NSUB + slot`); the others' are left as they are
     /// (nothing reads them). The σ-pairs' differences, or with `routed`
     /// (`ReferenceFields::shore_routes`) each level's along its route, as
-    /// the layers' shares of the flux cross the interface: the σ-pairs
+    /// the layers' fluxes cross the interface: the σ-pairs
     /// differences of its hops (`pressure_differences` at equal heights).
     #[kernel]
-    pub fn subcell_means(
+    pub fn subcell_differences(
         nl: u32,
         n: u32,
         routed: u32,
         min_column_depth: f64,
         subcell_depth: f64,
+        rho_ref: f64,
         eta: &[f64],
         bed: &[f64],
         rho: &[f64],
@@ -438,6 +441,7 @@ pub mod kernels_baroclinic {
         at_level: &[f64],
         sigma_rho: &[f64],
         d_sigma: &[f64],
+        mut sub_dp: DisjointSlice<f64>,
         mut sub_mean: DisjointSlice<f64>,
     ) {
         let t = thread::index_1d().get();
@@ -457,7 +461,11 @@ pub mod kernels_baroclinic {
         if !(wet(i) && wet(j)) {
             return;
         }
-        let kappa = displacement[k];
+        let kappa = if density.is_empty() {
+            0.0
+        } else {
+            displacement[k]
+        };
         let end = |c: usize, l: usize| {
             pair_end(
                 c,
@@ -467,31 +475,33 @@ pub mod kernels_baroclinic {
                 bed,
                 sigma_rho,
                 rho,
-                0.0,
+                rho_ref,
                 density,
                 stratification,
                 at_level,
             )
         };
-        let mean = if routed == 0 {
-            (0..nl)
-                .map(|l| sigma_pair_difference(end(i, l), end(j, l), kappa) * d_sigma[l])
-                .sum::<f64>()
-        } else {
-            (0..nl)
-                .map(|l| {
-                    let hops = route_hops(i, j, l, nl, sigma_rho, eta, bed, &mut [l, l]);
-                    let mut dp = 0.0;
-                    for h in 0..4 {
-                        let (ta, tb, flux) = hops[h];
-                        if flux != 0.0 {
-                            dp += flux * sigma_pair_difference(end(i, ta), end(j, tb), kappa);
-                        }
+        let mut mean = 0.0;
+        for l in 0..nl {
+            let dp = if routed == 0 {
+                sigma_pair_difference(end(i, l), end(j, l), kappa)
+            } else {
+                let hops = route_hops(i, j, l, nl, sigma_rho, eta, bed, &mut [l, l]);
+                let mut dp = 0.0;
+                for h in 0..4 {
+                    let (ta, tb, flux) = hops[h];
+                    if flux != 0.0 {
+                        dp += flux * sigma_pair_difference(end(i, ta), end(j, tb), kappa);
                     }
-                    dp * d_sigma[l]
-                })
-                .sum::<f64>()
-        };
+                }
+                dp
+            };
+            mean += dp * d_sigma[l];
+            // SAFETY: thread t alone writes interface t's levels.
+            unsafe {
+                *sub_dp.get_unchecked_mut(t * nl + l) = dp;
+            }
+        }
         // SAFETY: thread t alone writes interface t.
         unsafe {
             *sub_mean.get_unchecked_mut(t) = mean;
@@ -506,7 +516,7 @@ pub mod kernels_baroclinic {
     /// `line_interface_depths` over the bed-alone subcells, `h_min` the 2D
     /// equation's), for every interface between two columns that are not
     /// thin of an element on the subcells or with a thin column
-    /// (`subcell_mean_term` and the bound's `sloping_level_rate` read no
+    /// (`subcell_interface_term` and the bound's `sloping_level_rate` read no
     /// other). One thread per element and GLL line (`k·2N1 + dir·N1 + line`);
     /// the others' shares are left as they are.
     #[kernel]
@@ -646,15 +656,14 @@ pub mod kernels_baroclinic {
     }
 
     /// The head of the barotropic pass's mass flux across every subcell
-    /// interface (`MassFluxHead::set_subcell` in `subcell_mean_term`, after
-    /// `clear_subcells`): about a reference (`referenced`), the column sum
-    /// `sub_mean` of `subcell_means` over `ρ₀` between two columns that are
+    /// interface (`MassFluxHead::set_subcell` in `subcell_interface_term`,
+    /// after `clear_subcells`): the column sum
+    /// `sub_mean` of `subcell_differences` over `ρ₀` between two columns that are
     /// not thin of an element on the subcells; zero at every other
     /// interface. One thread per interface (`k·NSUB + slot`).
     #[kernel]
     pub fn subcell_heads(
         n: u32,
-        referenced: u32,
         min_column_depth: f64,
         subcell_depth: f64,
         rho0: f64,
@@ -672,7 +681,7 @@ pub mod kernels_baroclinic {
         let shallow = |c: usize| eta[c] - bed[c] < subcell_depth;
         let shore = !(k * NN..(k + 1) * NN).all(wet) || (k * NN..(k + 1) * NN).any(shallow);
         let (i, j, _) = interface_nodes(slot);
-        let head = if referenced != 0 && shore && wet(k * NN + i) && wet(k * NN + j) {
+        let head = if shore && wet(k * NN + i) && wet(k * NN + j) {
             sub_mean[t] / rho0
         } else {
             0.0
@@ -686,8 +695,8 @@ pub mod kernels_baroclinic {
     /// `compute_momentum_rhs_3d`'s velocity tendencies, one thread per
     /// element and level (`k·nl + l`): the σ-pairs pressure gradient
     /// (`pressure_gradient_element`: the volume term in an element not on
-    /// the subcells (no column under `subcell_depth`), about a reference the
-    /// subcell interfaces' depth-mean term in one on them, the lifted
+    /// the subcells (no column under `subcell_depth`), the
+    /// subcell interfaces' term in one on them, the lifted
     /// pressure jumps across its faces to other
     /// elements) times `scale` (`−g/ρ₀`), the balanced reference's
     /// correction (empty: none), and Coriolis (`f` per node), overwriting
@@ -695,17 +704,17 @@ pub mod kernels_baroclinic {
     /// is about `rho_ref`.
     ///
     /// With `sub_share` (`interface_shares`; empty: none) the depth-mean
-    /// term at each node is times its side's share `h*/D` of the interface
+    /// part of the interfaces' term at each node is times its side's share `h*/D` of the interface
     /// (`ShorePairing::InterfaceDepths`). When `line_affine` is present,
-    /// a line with no shallow node takes the adjoint of the pairs' fluxes
-    /// through its cuts, using the columns' own transports.
+    /// the depth mean on a line with no shallow node takes the adjoint of the
+    /// pairs' fluxes through its cuts, using the columns' own transports.
     ///
     /// `routed` (`PressureGradientForm::EqualHeights`): the volume term's
     /// pairs at equal heights, each pair's difference the sum over its
     /// route's hops of the σ-pairs differences between the hops' levels
     /// (`pressure_differences`; dgcom's `route_of` in the two columns'
     /// heights, found from the level itself). The faces keep the σ-pairs.
-    /// The interfaces use the differences from `subcell_means`, including
+    /// The interfaces use the differences from `subcell_differences`, including
     /// the shore routes when enabled.
     #[kernel]
     pub fn pressure_gradient(
@@ -737,6 +746,7 @@ pub mod kernels_baroclinic {
         fnode: &[[f64; 3]],
         across: &[u32],
         lift: &[f64],
+        sub_dp: &[f64],
         sub_mean: &[f64],
         sub_share: &[[f64; 2]],
         balanced_x: &[f64],
@@ -844,9 +854,9 @@ pub mod kernels_baroclinic {
                     }
                 }
             }
-        } else if reference {
-            // `subcell_mean_term`: the interfaces between columns that are
-            // not thin, in the CPU's order
+        } else {
+            // `subcell_interface_term`: the interfaces between columns that
+            // are not thin, in the CPU's order
             let deep = if line_affine.is_empty() {
                 0
             } else {
@@ -856,7 +866,37 @@ pub mod kernels_baroclinic {
             for dir in 0..2 {
                 #[unroll]
                 for line in 0..N1 {
-                    if is_deep_line(deep, N1, dir, line) {
+                    let pairs = is_deep_line(deep, N1, dir, line);
+                    #[unroll]
+                    for a in 0..N1 - 1 {
+                        let (i, j) = (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
+                        if wet[i] && wet[j] {
+                            let slot = k * NSUB + subcell_slot(N1, dir, line, a);
+                            let m = sub_metric[slot];
+                            let (dp, mean) = (sub_dp[slot * nl + l], sub_mean[slot]);
+                            let depth = |i: usize| eta[k * NN + i] - bed[k * NN + i];
+                            let shear = shear_shares(depth(i), depth(j));
+                            // What each end's depth-mean velocity carries:
+                            // none of it here on a line of pairs (below), the
+                            // interface's depth of water with the shares
+                            let flow = if pairs {
+                                [0.0, 0.0]
+                            } else if sub_share.is_empty() {
+                                [1.0, 1.0]
+                            } else {
+                                sub_share[slot]
+                            };
+                            let fi = 0.5 * w[line] / mass[k * NN + i]
+                                * (shear[0] * dp + (flow[0] - shear[0]) * mean);
+                            let fj = 0.5 * w[line] / mass[k * NN + j]
+                                * (shear[1] * dp + (flow[1] - shear[1]) * mean);
+                            px[i] += fi * m[0];
+                            py[i] += fi * m[1];
+                            px[j] += fj * m[0];
+                            py[j] += fj * m[1];
+                        }
+                    }
+                    if pairs {
                         // Each pair works against the sum of the mean
                         // pressure differences of all the cuts it crosses.
                         let mut summed = [0.0; N1];
@@ -887,29 +927,6 @@ pub mod kernels_baroclinic {
                                 px[j] += sj * mx;
                                 py[j] += sj * my;
                             }
-                        }
-                        continue;
-                    }
-                    #[unroll]
-                    for a in 0..N1 - 1 {
-                        let (i, j) = (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
-                        if wet[i] && wet[j] {
-                            let slot = k * NSUB + subcell_slot(N1, dir, line, a);
-                            let m = sub_metric[slot];
-                            let half = 0.5 * w[line] * sub_mean[slot];
-                            let mut si = half / mass[k * NN + i];
-                            let mut sj = half / mass[k * NN + j];
-                            if !sub_share.is_empty() {
-                                // Each node's velocity moves the interface's
-                                // depth of water, not its own column's
-                                let share = sub_share[slot];
-                                si *= share[0];
-                                sj *= share[1];
-                            }
-                            px[i] += si * m[0];
-                            py[i] += si * m[1];
-                            px[j] += sj * m[0];
-                            py[j] += sj * m[1];
                         }
                     }
                 }
@@ -1766,6 +1783,8 @@ pub struct Baroclinic3D {
     at_level: DeviceBuffer<f64>,
     /// The subcell interfaces' column sums of the pressure differences
     pub(crate) sub_mean: DeviceBuffer<f64>,
+    /// The pressure differences they are the sums of, `[interface][level]`
+    pub(crate) sub_dp: DeviceBuffer<f64>,
     /// The barotropic flux through a shore element's subcell interfaces
     /// that the depth-mean force is the adjoint of (`ReferenceFields::shore`)
     shore: ShorePairing,
@@ -1893,6 +1912,7 @@ impl Baroclinic3D {
             balanced,
             at_level: zeros(n)?,
             sub_mean: zeros(ne * NSUB)?,
+            sub_dp: zeros(ne * NSUB * sigma.n_levels())?,
             shore: setup.shore,
             sub_share: DeviceBuffer::zeroed(
                 stream,
@@ -2072,7 +2092,6 @@ impl Baroclinic3D {
                 st,
                 launch(n_sub, COLUMN_BLOCK),
                 n_sub as u32,
-                u32::from(self.fields.is_some()),
                 self.min_column_depth,
                 self.subcell_depth,
                 self.rho0,
@@ -2095,7 +2114,7 @@ impl Baroclinic3D {
     }
 
     /// [`Self::momentum`]'s first part: every column's pressure at its
-    /// levels, and (about a reference) the subcell interfaces' column sums.
+    /// levels, and the subcell interfaces' differences and column sums.
     pub(crate) fn pressures(
         &mut self,
         statics: &Statics3D,
@@ -2109,7 +2128,6 @@ impl Baroclinic3D {
         let nl = s.n_levels as u32;
         // The columns of `on`'s elements (a pass's with their neighbours)
         let n_columns = on.count(s.n_elements) * NN;
-        let referenced = self.fields.is_some();
         let (density, stratification, displacement) = match &self.fields {
             Some(f) => (&f.density, &f.stratification, &f.displacement),
             None => (&self.none, &self.none, &self.none),
@@ -2133,28 +2151,28 @@ impl Baroclinic3D {
                 &s.d_sigma,
                 &mut self.at_level,
             )?;
-            if referenced {
-                let n_sub = s.n_elements * NSUB;
-                m.subcell_means(
-                    st,
-                    launch(n_sub, COLUMN_BLOCK),
-                    nl,
-                    n_sub as u32,
-                    u32::from(self.routed && self.shore_routes),
-                    self.min_column_depth,
-                    self.subcell_depth,
-                    eta,
-                    &s.bed,
-                    rho,
-                    density,
-                    stratification,
-                    displacement,
-                    &self.at_level,
-                    &s.sigma_rho,
-                    &s.d_sigma,
-                    &mut self.sub_mean,
-                )?;
-            }
+            let n_sub = s.n_elements * NSUB;
+            m.subcell_differences(
+                st,
+                launch(n_sub, COLUMN_BLOCK),
+                nl,
+                n_sub as u32,
+                u32::from(self.routed && self.shore_routes),
+                self.min_column_depth,
+                self.subcell_depth,
+                self.rho0,
+                eta,
+                &s.bed,
+                rho,
+                density,
+                stratification,
+                displacement,
+                &self.at_level,
+                &s.sigma_rho,
+                &s.d_sigma,
+                &mut self.sub_dp,
+                &mut self.sub_mean,
+            )?;
         }
         self.interface_shares(statics, eta)
     }
@@ -2273,6 +2291,7 @@ impl Baroclinic3D {
                 &s.fnode,
                 &s.across,
                 &s.lift,
+                &self.sub_dp,
                 &self.sub_mean,
                 &self.sub_share,
                 balanced_x,

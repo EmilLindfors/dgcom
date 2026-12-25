@@ -688,8 +688,8 @@ const QUIET: Terms = Terms {
     ..Terms::CASE_RUNNER
 };
 
-/// [`QUIET`] with the scheme at equal heights, all six pieces
-/// (`Hydrostatic3D::with_equal_heights`).
+/// [`QUIET`] with the scheme at equal heights
+/// (`Hydrostatic3D::with_equal_heights` and the limiter's default).
 const EQUAL_HEIGHTS: Terms = Terms {
     routes: Some(true),
     head: true,

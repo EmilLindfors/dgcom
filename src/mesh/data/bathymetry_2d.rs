@@ -501,7 +501,7 @@ pub struct WallLandLowering {
 /// pairs below it grew (the Frøya coastline mesh: 2.6 m beside 28.5 m inside
 /// one element, e-folding 43 min), so [`Self::for_pycnocline`] takes the
 /// pycnocline's bottom itself. Steps to land need no bound: a thin
-/// column exchanges no baroclinic transport, and its element moves the
+/// column exchanges no baroclinic transport, and its element moves its
 /// layers on the 2D wet/dry kernel's subcells (land beside 300 m holds at
 /// 1e-10 m/s for a day once the wet pairs are smoothed; see
 /// [`Bathymetry2D::smooth_element_slopes`]).
@@ -978,9 +978,9 @@ impl Bathymetry2D {
     /// wall nodes are land, by 2 m in the median. An element of water whose
     /// wall nodes stand on such land is partly dry at every water level
     /// (1016 of its 12,101 elements at mean sea level): it carries the
-    /// `WetDry` subcells, the steep dry–wet pair that sets the shoreline
-    /// time step, and no baroclinic pressure in 3D, for a strip of land a
-    /// fraction of a node spacing wide that the mesh puts outside its coast
+    /// `WetDry` subcells and the steep dry–wet pair that sets the shoreline
+    /// time step, for a strip of land a fraction of a node spacing wide that
+    /// the mesh puts outside its coast
     /// anyway. Lowered, the wall stands in the water in front of it.
     ///
     /// Take `level` below the lowest water: an element that dries off its
@@ -1385,8 +1385,8 @@ impl Bathymetry2D {
     /// held the 3D step below 0.4 s for hours of each high water, with the
     /// deep nodes' surface layers at 24–30 m/s against a depth mean of
     /// 0.03 m/s (TODO P1.3). Land beside deep water is the stable case
-    /// (an element with a dry node moves its layers on the 2D wet/dry
-    /// kernel's subcells and has no baroclinic exchange); the x–z slices
+    /// (a dry node exchanges no baroclinic transport with the others of its
+    /// element); the x–z slices
     /// let 0.5–5 m of water beside 21–40 m hold and beside 60 m grow
     /// ([`ElementSlopeBound`]). ROMS-type models mask such cells as land.
     ///
