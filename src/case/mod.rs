@@ -57,7 +57,9 @@ mod particles;
 mod patch;
 mod run;
 pub mod schema;
+mod station_current;
 mod station_gauge;
+mod station_records;
 
 use std::path::{Path, PathBuf};
 
@@ -67,11 +69,14 @@ pub use domain::{Domain, ParentWavePoints, StationProbe, WaveDomain};
 pub use particles::{TrackReport, TrackedZone};
 pub use patch::DomainPatch;
 pub use run::{
-    CaseDevice, DeviceCallback3D, DeviceRun, DeviceRun3D, DeviceRunReport, DeviceRunReport3D,
-    FarmReport, FarmRun, MeshReport, Progress, RunReport, ScoreReport, StateView3D, StationSeries,
+    CaseDevice, CurrentScore, DeviceCallback3D, DeviceRun, DeviceRun3D, DeviceRunReport,
+    DeviceRunReport3D, FarmReport, FarmRun, MeshReport, Progress, RunReport, ScoreReport,
+    ScoredCurrent, StateView3D, StationSeries,
 };
 pub use schema::*;
+pub use station_current::{CurrentLevel, ParentCurrent, StationCurrent};
 pub use station_gauge::StationGauge;
+pub use station_records::StationRecords;
 
 /// The mesh position of a validated case's point: `x` and `y` (m), or
 /// longitude and latitude through the placed mesh's `projection`.
@@ -930,9 +935,11 @@ file = \"parent.nc\"
                  gauge = \"g.txt\"\n"
             )
         };
-        // A gauge's record is in UTC
-        let err = parse(&tide(2.0)).unwrap().validate().unwrap_err();
-        assert!(err.to_string().contains("run.start"), "{err}");
+        // A gauge's record is in UTC, and so is a current's
+        for text in [tide(2.0), tide(2.0).replace("gauge =", "current =")] {
+            let err = parse(&text).unwrap().validate().unwrap_err();
+            assert!(err.to_string().contains("run.start"), "{err}");
+        }
         let started = |text: String| {
             text.replace(
                 "duration_hours = 1.0",

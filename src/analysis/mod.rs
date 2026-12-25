@@ -4,6 +4,7 @@
 //! - Decomposing tidal time series into constituent harmonics using least-squares fitting
 //! - Comparing model results against observations
 //! - Validating model output against tide gauge observations
+//! - Scoring a current against a measured record ([`CurrentComparison`])
 //! - A net pen's exchange with the water around it in a 3D run ([`NetExchange`])
 //! - A fish farm's current, the drag on it and its wake against the same run
 //!   without it ([`FarmWake`])
@@ -63,8 +64,8 @@ mod stability;
 mod tide_gauge;
 
 pub use adcp::{
-    ADCPStation, ADCPValidationResult, ADCPValidationSummary, CurrentPoint, CurrentTimeSeries,
-    CurrentValidationMetrics,
+    ADCPStation, CurrentComparison, CurrentPoint, CurrentRecord, CurrentSkill, CurrentStatistics,
+    CurrentTimeSeries, EllipseDifference,
 };
 pub use ellipse::{EllipseFit, TidalEllipse};
 pub use error::AnalysisError;

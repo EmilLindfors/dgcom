@@ -6,7 +6,7 @@
 //! # Available Stretching Functions
 //!
 //! - [`UniformStretching`]: Equal spacing in sigma
-//! - [`SongHaidvogelStretching`]: ROMS-style surface/bottom clustering
+//! - [`SongHaidvogelStretching`]: refined at the surface, coarse at the bed
 //!
 //! # Example
 //!
@@ -19,8 +19,8 @@
 //! // ROMS-style stretching with surface refinement
 //! let stretched = SigmaGrid::new(35, SongHaidvogelStretching {
 //!     theta_s: 7.0,   // Strong surface stretching
-//!     theta_b: 0.1,   // Weak bottom stretching
-//!     hc: 250.0,      // Critical depth (m)
+//!     theta_b: 0.1,   // (does not refine the bed)
+//!     hc: 250.0,      // (unused)
 //! });
 //! ```
 
@@ -96,11 +96,14 @@ impl Stretching for UniformStretching {
 // Song-Haidvogel Stretching (ROMS Default)
 // =============================================================================
 
-/// Song-Haidvogel vertical stretching function.
+/// Surface-stretched σ-levels with Song and Haidvogel's parameters.
 ///
-/// This is the default stretching function used in ROMS and other
-/// sigma-coordinate ocean models. It allows independent control of
-/// resolution near the surface and bottom.
+/// Not their function, nor any of ROMS's: see `cs_function`. It refines the
+/// surface and makes the layers at the bed the thick ones. The lowest layer's
+/// share of the depth at `theta_s` 5 and `theta_b` 0.4 is 21 % with 20 levels
+/// and 26 % with 16 (`the_lowest_layer_is_the_thickest`), against 5 and 6 %
+/// for uniform levels; the current has no shear within it
+/// (`notes/3d-numerics.md`, "The σ-grid at the bed").
 ///
 /// # Parameters
 ///
@@ -108,14 +111,12 @@ impl Stretching for UniformStretching {
 ///   - 0 = no surface stretching
 ///   - 7 = strong surface refinement (typical for mixed layer)
 ///
-/// - `theta_b`: Bottom stretching parameter (0 to 4)
-///   - 0 = no bottom stretching
-///   - 2 = moderate bottom refinement (typical for BBL)
+/// - `theta_b`: Weight and shape of the second term, `tanh(θ_b (s + 1))`. It
+///   is steepest at the bed, so it does not refine it: alone it makes the
+///   lowest layer thicker than a uniform one, more so the larger it is.
 ///
-/// - `hc`: Critical depth (meters)
-///   - Controls the depth at which stretching transitions
-///   - Typical values: 10-250 m
-///   - Larger values = more uniform in shallow water
+/// - `hc`: Critical depth (meters) of ROMS's transform. Unused: `SigmaGrid`
+///   gives a layer the same share of every depth.
 ///
 /// # References
 ///
@@ -131,8 +132,8 @@ impl Stretching for UniformStretching {
 /// // Norwegian coastal configuration
 /// let stretching = SongHaidvogelStretching {
 ///     theta_s: 7.0,   // Strong surface refinement for mixed layer
-///     theta_b: 0.1,   // Weak bottom refinement
-///     hc: 250.0,      // Critical depth
+///     theta_b: 0.1,   // (does not refine the bed)
+///     hc: 250.0,      // (unused)
 /// };
 /// let grid = SigmaGrid::new(35, stretching);
 /// ```
@@ -140,9 +141,9 @@ impl Stretching for UniformStretching {
 pub struct SongHaidvogelStretching {
     /// Surface stretching parameter (0-10, typical: 5-7).
     pub theta_s: f64,
-    /// Bottom stretching parameter (0-4, typical: 0-2).
+    /// The second term's parameter (0-4, typical: 0-2); no bed refinement.
     pub theta_b: f64,
-    /// Critical depth in meters (typical: 10-250).
+    /// Critical depth in meters; unused.
     pub hc: f64,
 }
 
@@ -187,8 +188,8 @@ impl SongHaidvogelStretching {
             sigma
         };
 
-        // Bottom stretching: clusters levels near bottom (sigma = -1)
-        // Use tanh function: Cb = tanh(theta_b * (s + 1)) / tanh(theta_b) - 1
+        // The second term, coarsest at the bottom (sigma = -1), where the
+        // tanh is steepest: Cb = tanh(theta_b * (s + 1)) / tanh(theta_b) - 1
         //
         // At s = 0:  Cb = 0
         // At s = -1: Cb = -1
@@ -546,6 +547,26 @@ mod tests {
             surface_spacing,
             bottom_spacing
         );
+    }
+
+    /// The bed is the coarse end at every `theta_b`, with the 3D runs' levels
+    /// and defaults too.
+    #[test]
+    fn the_lowest_layer_is_the_thickest() {
+        let lowest = |theta_s: f64, theta_b: f64, n: usize| {
+            let (_, w) = SongHaidvogelStretching::new(theta_s, theta_b, 10.0).compute_sigma(n);
+            let layers: Vec<f64> = w.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(
+                layers.windows(2).all(|l| l[0] > l[1]),
+                "{theta_b}: {layers:?}"
+            );
+            layers[0]
+        };
+        assert!((lowest(5.0, 0.4, 20) - 0.211).abs() < 1e-3);
+        assert!((lowest(5.0, 0.4, 16) - 0.257).abs() < 1e-3);
+        for theta_b in [0.1, 1.0, 4.0] {
+            assert!(lowest(0.0, theta_b, 20) > 0.05, "{theta_b}");
+        }
     }
 
     #[test]

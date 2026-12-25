@@ -1008,8 +1008,10 @@ pub struct AtmosphereSection {
 /// (`crate::time::ModeSplitIntegrator`: barotropic substeps in each 3D
 /// stage). The defaults are `examples/froya_real_data.rs levels=N tide3d=1`'s.
 ///
-/// - **Vertical grid:** Song & Haidvogel (1994) stretching (`theta_s`,
-///   `theta_b`, `hc_m`).
+/// - **Vertical grid:** σ-levels stretched toward the surface
+///   (`crate::vertical::SongHaidvogelStretching`: `theta_s`, `theta_b`). The
+///   bed's layers are the thick ones: the lowest of 20 is 21 % of the depth
+///   at the defaults, and the current has no shear within it.
 /// - **Physics:** GLS turbulence closure (`mixing`), a linear equation of
 ///   state, a log-layer bottom drag over `bottom_roughness_m` (which replaces
 ///   `[physics] friction`), the shear's Smagorinsky viscosity, the pressure
@@ -1040,13 +1042,17 @@ pub struct AtmosphereSection {
 pub struct ThreeDSection {
     /// σ-layers (at least 2).
     pub levels: usize,
-    /// Song–Haidvogel surface stretching (default 5).
+    /// Surface stretching: larger is finer at the surface and coarser at the
+    /// bed (default 5).
     #[serde(default = "default_theta_s")]
     pub theta_s: f64,
-    /// Song–Haidvogel bottom stretching (default 0.4).
+    /// The second term of the stretching (default 0.4). It does not refine
+    /// the bed: the lowest of 20 layers is 20–22 % of the depth over its
+    /// range 0–1.
     #[serde(default = "default_theta_b")]
     pub theta_b: f64,
-    /// Depth of the near-surface resolution (m, default 10).
+    /// ROMS's critical depth (m, default 10). The σ-grid does not use it: a
+    /// layer is the same share of every depth.
     #[serde(default = "default_hc")]
     pub hc_m: f64,
     /// Columns shallower than this are thin (m, default 1).
@@ -2505,8 +2511,8 @@ pub struct OutputSection {
     /// intervals are part of the run, to round-off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station_interval_minutes: Option<f64>,
-    /// When the gauge scores start (hours; default: the longest ramp of the
-    /// forcing, when it is fully on).
+    /// When the stations' scores start (hours; default: the longest ramp of
+    /// the forcing, when it is fully on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spinup_hours: Option<f64>,
     /// The whole state in the viewer's snapshot format,
@@ -2683,6 +2689,26 @@ pub struct Station {
     /// good or bad ones, which a file cut for the run cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gauge_parent: Option<PathBuf>,
+    /// A measured record to score the station's current against after
+    /// `output.spinup_hours`: a current meter's or one ADCP bin's, with its
+    /// `depth` (m below mean sea level) in the header, or a depth mean
+    /// without one (the format of [`crate::io::read_adcp_file`]; needs
+    /// `run.start`). A station has one record: a mooring with meters at 5 and
+    /// 15 m is two stations. The skill against the observations and their
+    /// tide, the tidal ellipses against the record's, and the statistics that
+    /// a site survey prints ([`crate::analysis::CurrentComparison`]) go into
+    /// `current_skill.csv`, `current_constituents.csv` and
+    /// `current_statistics.csv`.
+    ///
+    /// A 3D run is scored at the record's depth, from the frames of its
+    /// snapshots (`output.snapshot`, every `interval_minutes`): a mooring's
+    /// meter stays at its level while the surface rises and falls, and one
+    /// deeper than the run's bed there is held against the lowest layer. A
+    /// 2D run has the depth mean alone, from `stations.csv`. In a nested
+    /// case the parent's current is scored beside the run's: at the same
+    /// depth in a 3D run, its depth mean in a 2D one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<PathBuf>,
 }
 
 fn default_open_water_depth() -> f64 {
@@ -3423,11 +3449,13 @@ impl Case {
                     s.name
                 ));
             }
-            if s.gauge.is_some() && self.run.start.is_none() {
-                return invalid(format!(
-                    "station {:?}: a gauge's record is in UTC, which needs run.start",
-                    s.name
-                ));
+            for (what, record) in [("gauge", &s.gauge), ("current", &s.current)] {
+                if record.is_some() && self.run.start.is_none() {
+                    return invalid(format!(
+                        "station {:?}: a {what}'s record is in UTC, which needs run.start",
+                        s.name
+                    ));
+                }
             }
         }
         if let Some(h) = o.spinup_hours

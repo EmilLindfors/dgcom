@@ -48,6 +48,21 @@
 - [ ] rx0/rx1 diagnostics and ROMS-style bathymetry smoothing. r_x0 is done in 2D (`Bathymetry2D::max_rx0`, volume-preserving `smooth_rx0`, 2026-09-29, P1.3). Still open: r_x1 (Haney number), which needs the σ levels, and an r_x1 bound for the 3D grid.
 - [ ] Vtransform 2 + the true Vstretching 4. `ROMSVstretching4` is not ROMS Vs4, and `hc` is unused; Ω must use ∇·(Hz·u) once Hz varies horizontally.
 
+- [ ] **The σ-grid at the bed (P4.3; measured 2026-12-25, found while scoring currents at a depth).** Every 3D run's σ-levels are `SongHaidvogelStretching` with θ_s 5 and θ_b 0.4, which was documented as "ROMS default with surface/bottom clustering". It clusters at the surface only. Its bottom term `tanh(θ_b (s + 1))` is steepest at the bed, so it is coarsest there, and `hc` is unused. The docs now say so, and `the_lowest_layer_is_the_thickest` holds the figures.
+  - **Lowest layer, share of the depth:** 21.1 % with 20 levels, 25.7 % with 16, 54 % with 6 (the top one 0.4, 0.5, 1.6 %); 20–22 % for any θ_b in 0–1. That is 12.7 m in 60 m of water. Song & Haidvogel's own function at the same parameters and `hc` = 10 m has 7.3 m there, ROMS's Vstretching 4 10.2, uniform levels 3.0.
+  - **What it does to a tide** (a channel 60 km by 4 km, 30 m deep, uniform water, M2 1.5 m, z₀ 3 mm, k-ε, 27 h, the last M2 period; M2 speed in cm/s 12.5 km from the mouth, against 80 nearly uniform levels):
+
+    | levels | lowest layer | 1 m above the bed | 2 m | 5 m | 10 m | 25 m | depth mean |
+    |---|---|---|---|---|---|---|---|
+    | 80, nearly uniform | 0.4 m | 21.4 | 24.3 | 28.1 | 31.1 | 34.4 | 31.3 |
+    | 20, nearly uniform | 1.5 m | 21.0 | 23.8 | 28.0 | 31.1 | 34.4 | 31.3 |
+    | 20, the default | 6.3 m | 26.2 | 26.2 | 27.4 | 30.6 | 34.2 | 31.3 |
+    | 16, the default | 7.7 m | 27.0 | 27.0 | 27.6 | 30.5 | 34.1 | 31.3 |
+
+    So the depth mean does not move (continuity sets it here, not friction), from 5 m above the bed it is 1–3 % slow, and below that it is 8 % (2 m) and 22 % (1 m) fast. Not measured: stratified water, a flow that friction sets, the turbulence and the tracers at the bed.
+  - **Where it matters:** a meter near the bed (Olausskjæret's at 62 m, 2 m above the bed, and at 42 m in 64 m of water: the lowest layer is 13.5 m there), what settles from the cages, and the resolution under a pycnocline.
+  - **To decide:** a grid that refines both ends at the same 16–20 levels. ROMS's true Vstretching 4 does it without `hc` (`C = (1 − cosh θ_s s)/(cosh θ_s − 1)`, then `(exp(θ_b C) − 1)/(1 − exp(−θ_b))`): with θ_s 3 and θ_b 2–3 the lowest of 20 layers is 5.6–3.1 % and the top one 0.3–0.4 %. The crate's other two do not: `ROMSVstretching4` has 35–39 % at the bed (θ_b 0.4–4; only `gpu/src/transport3d.rs`'s gate uses it), and `DoubleTanhStretching`, unused, runs from σ = −1.33 to −0.05 at its defaults, so it does not span the column; replace both. A new grid changes every 3D run, on the GPU too, and the step's bound: one nested day of Frøya on it against the kept one, before the window of P3.1 is run.
+
 ### P4.5 Remaining 3D physics and numerics
 - [x] **The lock exchange with a bottom drag** (2026-12-12, found in the review of PR #317 on 2026-12-09). The P1 lock exchange starts with a 5 °C jump in an 8 km channel 20 m deep, 32 elements along it, ten levels, 30 s steps, horizontal Kuzmin limiting and vertical viscosity 1e-4 m²/s. With `BottomDrag3D::log_layer(0.003)` it reached 12.969 °C in the bed layer of element 21 at 3 h, 0.469 °C above the warm reservoir. This happened with both 2D kernels, at 10 s steps too and without a reference (0.466 °C).
   - **Before the fix.** With drag, the 3 h excess was 0.469 °C with `LimitedAkima` (the default), 0.491 with `Akima`, 0.308 with `Centred`, 0.273 with `Tvd` and 7.4e-13 with `Upwind`. Without drag, limited Akima, Akima and centred all held to 7.4e-13 °C. With drag and the default scheme, P2 reached 0.52 °C excess at 3 h (peak 0.81), 64 elements 0.85, 20 levels 0.05 (peak 0.10), a quadratic drag coefficient of 0.0025 gave 0.096 (peak 0.22) and removing the limiter gave 1.6 (peak 2.4). Raising viscosity to 1e-2 m²/s removed the excess and cut peak speed from 0.34 to 0.13 m/s. Zero viscosity gave 0.43 °C excess.

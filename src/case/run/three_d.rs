@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use super::{
     CaseDevice, DeviceRun3D, H_VELOCITY, Output, Progress, RunReport, StateView3D, StationSample,
-    WaterReached, boundary_conditions, restart, score_gauges, summarize, volume,
+    WaterReached, boundary_conditions, restart, summarize, volume,
 };
 use crate::boundary::{
     ColumnContext3D, DeepReference, Nesting3D, NestingBand3D, OceanColumnsOptions,
@@ -647,18 +647,13 @@ impl CaseFile {
         barotropic(&state, &mut q);
         notes.extend(restarts.map(|r| r.note()));
         let mut stations = output.finish();
-        if let Some(clock) = &clock {
-            score_gauges(
-                &domain.tide_constituents,
-                domain.stations.iter().map(|s| s.gauge.as_ref()),
-                &mut stations,
-                clock,
-                3600.0 * case.spinup_hours(),
-            );
-            if stations.iter().any(|s| s.gauge.is_some()) {
-                super::write_gauge_scores(&self.output_dir(), &stations)?;
-            }
-        }
+        let records: Vec<_> = domain.stations.iter().map(|s| &s.records).collect();
+        self.score_stations(
+            &domain.tide_constituents,
+            &records,
+            &mut stations,
+            &mut notes,
+        )?;
         notes.push(format!(
             "{} barotropic substeps in the last step, {} negative-depth clips",
             ran.last_substeps, ran.clips
