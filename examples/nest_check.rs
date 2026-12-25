@@ -17,8 +17,16 @@
 //!
 //! ```text
 //! cargo run --release --example nest_check -- <box run dir | .dgsnap> <parent .dgsnap> \
-//!     [depth=5] [strip=w,s,e,n] [points=name:lon,lat;…] [from_h=0] [to_h=] [away=lon,lat,radius_m]
+//!     [depth=5] [strip=w,s,e,n] [points=name:lon,lat;…] [from_h=0] [to_h=] [away=lon,lat,radius_m] \
+//!     [transport=1]
 //! ```
+//!
+//! `transport` is the largest factor by which the parent's velocity is
+//! scaled to its transport over the box's bed (`transport_scaling`; 1: the
+//! velocity as it is). Give it for a box nested with one, and for a box or
+//! a parent on two beds (`[bathymetry.slopes_3d] layers_only`): their
+//! snapshots hold the layers' depth means, their tide's transport over the
+//! layers' bed, which is not another bed's velocity.
 //!
 //! `away` leaves the nodes within `radius_m` of a point out of the
 //! differences (a pen the box resolves and the parent does not). The
@@ -73,7 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: nest_check <box run dir | .dgsnap> <parent .dgsnap> [depth=5] \
                  [strip=w,s,e,n] [points=name:lon,lat;…] [from_h=0] [to_h=] \
-                 [away=lon,lat,radius_m]";
+                 [away=lon,lat,radius_m] [transport=1]";
     let mut inputs = args.iter().filter(|a| !a.contains('='));
     let (child_path, parent_path) = (inputs.next().ok_or(usage)?, inputs.next().ok_or(usage)?);
     let options: HashMap<&str, &str> = args.iter().filter_map(|a| a.split_once('=')).collect();
@@ -81,6 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(options.get(key).map_or(Ok(default), |s| s.parse())?)
     };
     let depth = number("depth", 5.0)?;
+    let transport = number("transport", 1.0)?;
     let (from, to) = (
         3600.0 * number("from_h", 0.0)?,
         3600.0 * number("to_h", f64::INFINITY)?,
@@ -124,6 +133,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let nest = RunNestOptions {
         same_mesh: SameMesh::IfSo,
+        transport_scaling: (transport > 1.0).then_some(transport),
         ..RunNestOptions::default()
     };
 

@@ -71,6 +71,7 @@
 use std::sync::{Arc, Mutex, Once};
 
 use crate::boundary::{Nesting3D, SWEBoundaryCondition2D};
+use crate::io::domain_fingerprint_3d;
 use crate::mesh::Mesh2D;
 use crate::mesh::data::Bathymetry2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
@@ -1339,6 +1340,7 @@ where
             state,
             &self.mesh,
             &self.bathymetry,
+            self.barotropic_bathymetry(),
             &self.sigma,
             &self.ops,
             &self.geom,
@@ -2044,6 +2046,7 @@ where
             ops: &self.ops,
             geom: &self.geom,
             bathymetry: &self.bathymetry,
+            flow_bed: self.barotropic_bathymetry(),
             sigma: &self.sigma,
             coriolis: &self.coriolis,
             temp_bc: &*self.temp_bc,
@@ -2545,8 +2548,9 @@ where
     /// power iteration's approach from below.
     pub const SLOPING_LEVEL_MARGIN: f64 = SLOPING_LEVEL_MARGIN;
 
-    /// The step element `k`'s sloping levels allow `scheme`, given the
-    /// bound `rate` on their frequency
+    /// The step element `k`'s sloping levels allow `scheme`, with the
+    /// depth-mean flow on `flow_bed` ([`Self::barotropic_bathymetry`]) and
+    /// given the bound `rate` on their frequency
     /// ([`ReferenceFields::sloping_level_rate`]): with the measured
     /// frequency if the bound comes within [`SLOPING_LEVEL_SLACK`] of the
     /// step `needed` of it (the step the other bounds allow), with the
@@ -2566,6 +2570,7 @@ where
         state: &Solution3D,
         k: usize,
         reference: &ReferenceFields,
+        flow_bed: Option<&Bathymetry2D>,
         rate: f64,
         scheme: SspScheme,
         needed: f64,
@@ -2574,7 +2579,8 @@ where
         // An element on the subcells (a thin column, or one under twice the
         // thin depth): the barotropic pass's flow, on the bound
         let nn = state.n_nodes;
-        let depth = |i: usize| state.eta.data[k * nn + i] - self.bathymetry.data[k * nn + i];
+        let own = &flow_bed.unwrap_or(&self.bathymetry).data;
+        let depth = |i: usize| state.eta.data[k * nn + i] - own[k * nn + i];
         let any_thin = (0..nn).any(|i| self.is_thin(state, k * nn + i))
             || on_subcells((0..nn).map(depth), self.subcell_depth());
         let limit = sloping_level_limit(scheme);
@@ -2589,6 +2595,7 @@ where
                 &self.ops,
                 &self.geom,
                 &self.bathymetry,
+                flow_bed,
                 &self.sigma,
                 self.g / self.rho0,
                 self.min_column_depth,
@@ -2603,6 +2610,7 @@ where
                 &self.ops,
                 &self.geom,
                 &self.bathymetry,
+                flow_bed,
                 &self.sigma,
                 self.g / self.rho0,
                 self.min_column_depth,
@@ -2626,6 +2634,7 @@ where
     pub fn sloping_frequencies(&self, state: &Solution3D) -> Vec<SlopingFrequencies> {
         let per_element = state.n_nodes * state.n_levels;
         let mut scratch = vec![0.0; SLOPING_SCRATCH * per_element];
+        let flow_bed = self.barotropic_bathymetry();
         self.with_reference_fields(state, |reference| {
             let Some(reference) = reference else {
                 return Vec::new();
@@ -2642,6 +2651,7 @@ where
                             &self.ops,
                             &self.geom,
                             &self.bathymetry,
+                            flow_bed,
                             &self.sigma,
                             buoyancy,
                             thin,
@@ -2655,6 +2665,7 @@ where
                             &self.ops,
                             &self.geom,
                             &self.bathymetry,
+                            flow_bed,
                             &self.sigma,
                             buoyancy,
                             thin,
@@ -2668,6 +2679,7 @@ where
                             &self.ops,
                             &self.geom,
                             &self.bathymetry,
+                            flow_bed,
                             &self.sigma,
                             buoyancy,
                             thin,
@@ -2718,7 +2730,8 @@ where
 
     /// Element `k`'s rates of [`Self::compute_dt`]: the largest
     /// `(|u| + c₁)/h` and `|Ω|/H_z` over its nodes that are not thin, and
-    /// what makes up the first at the node that sets it. `net_vertical`
+    /// what makes up the first at the node that sets it. `flow_bed`: the
+    /// depth-mean flow's ([`Self::barotropic_bathymetry`]). `net_vertical`
     /// (`[element]`, or empty): the rates of the water the tracers' vertical
     /// scheme carries with the routes' climbs in it
     /// ([`Self::with_net_vertical_flux`]), which the vertical rate is at
@@ -2728,6 +2741,7 @@ where
         state: &Solution3D,
         k: usize,
         reference: Option<&ReferenceFields>,
+        flow_bed: Option<&Bathymetry2D>,
         net_vertical: &[f64],
         scratch: &mut [f64],
     ) -> ElementRates {
@@ -2740,6 +2754,7 @@ where
                 &self.ops,
                 &self.geom,
                 &self.bathymetry,
+                flow_bed,
                 &self.sigma,
                 self.g / self.rho0,
                 self.min_column_depth,
@@ -2816,13 +2831,15 @@ where
         let scratch = SLOPING_SCRATCH * state.n_nodes * state.n_levels;
         let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
+        let flow_bed = self.barotropic_bathymetry();
         self.with_reference_fields(state, |reference| {
             for_each_block(
                 ne,
                 [&mut out[..], &mut vertical[..], &mut sloping_levels[..]],
                 || vec![0.0; scratch],
                 |scratch, k, [dt, vertical, sloping_levels]| {
-                    let rates = self.element_rates(state, k, reference, net_vertical, scratch);
+                    let rates =
+                        self.element_rates(state, k, reference, flow_bed, net_vertical, scratch);
                     dt[0] = cfl / rates.wave / order_factor;
                     vertical[0] = rates.vertical;
                     sloping_levels[0] = rates.sloping_levels;
@@ -2857,10 +2874,9 @@ where
                     bound = bound.min(1.0 / f).min(courant * ssp * (1.0 / vertical[k]));
                     if let Some(reference) = reference {
                         let rate = sloping_levels[k];
-                        bound =
-                            bound.min(self.sloping_level_step(
-                                state, k, reference, rate, scheme, bound, scratch,
-                            ));
+                        bound = bound.min(self.sloping_level_step(
+                            state, k, reference, flow_bed, rate, scheme, bound, scratch,
+                        ));
                     }
                     dt[0] = bound;
                 },
@@ -2923,7 +2939,7 @@ where
         let order_factor = (self.ops.order as f64 + 1.0).powi(2);
         (0..self.mesh.n_elements)
             .map(|k| {
-                let r = self.element_rates(state, k, None, &[], &mut []);
+                let r = self.element_rates(state, k, None, None, &[], &mut []);
                 ElementStep {
                     dt: cfl / r.wave / order_factor,
                     speed: r.speed,
@@ -2957,6 +2973,7 @@ where
         let mut sloping_rates = vec![0.0; ne];
         let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
+        let flow_bed = self.barotropic_bathymetry();
         let [advection, vertical, coriolis] = self.with_reference_fields(state, |reference| {
             reduce_blocks(
                 ne,
@@ -2968,7 +2985,7 @@ where
                         vertical: vertical_rate,
                         sloping_levels,
                         ..
-                    } = self.element_rates(state, k, reference, net_vertical, scratch);
+                    } = self.element_rates(state, k, reference, flow_bed, net_vertical, scratch);
                     sloping_rate[0] = sloping_levels;
                     let f = self
                         .mesh
@@ -3050,6 +3067,7 @@ where
                         state,
                         k,
                         reference,
+                        flow_bed,
                         sloping_rates[k],
                         scheme,
                         needed,
@@ -3113,14 +3131,7 @@ where
         rates.clear();
         if transport.net_vertical_flux && transport.equal_heights {
             rates.resize(ne, 0.0);
-            let (eta, bed) = (&state.eta.data, &self.bathymetry.data);
-            transport.net_vertical_rates_into(
-                &self.ops,
-                &self.geom,
-                |idx| eta[idx] - bed[idx],
-                self.subcell_depth(),
-                &mut rates,
-            );
+            self.net_vertical_rates_of(state, transport, &mut rates);
         }
         drop(rates);
         let omega: &[f64] = &transport.omega;
@@ -3204,15 +3215,31 @@ where
         });
         let mut rates = lock();
         rates.resize(state.n_elements, 0.0);
+        self.net_vertical_rates_of(state, &transport, &mut rates);
+        rates
+    }
+
+    /// [`LayerTransport::net_vertical_rates_into`] of `state`'s own
+    /// transports `transport`.
+    fn net_vertical_rates_of(
+        &self,
+        state: &Solution3D,
+        transport: &LayerTransport,
+        rates: &mut [f64],
+    ) {
         let (eta, bed) = (&state.eta.data, &self.bathymetry.data);
+        let own = &self
+            .barotropic_bathymetry()
+            .unwrap_or(&self.bathymetry)
+            .data;
         transport.net_vertical_rates_into(
             &self.ops,
             &self.geom,
             |idx| eta[idx] - bed[idx],
+            |idx| eta[idx] - own[idx],
             self.subcell_depth(),
-            &mut rates,
+            rates,
         );
-        rates
     }
 
     /// Drop the rates of [`Self::net_vertical_rates`]: the next bound of the
@@ -3306,6 +3333,17 @@ where
         let own = self.swe_physics.bathymetry.as_deref()?;
         let one = std::ptr::eq(own, &*self.bathymetry) || own.data == self.bathymetry.data;
         (!one).then_some(own)
+    }
+
+    /// [`domain_fingerprint_3d`] of this physics' mesh, beds and levels:
+    /// what a restart holds and has to match.
+    pub fn domain_fingerprint(&self) -> u64 {
+        domain_fingerprint_3d(
+            &self.mesh,
+            &self.bathymetry.data,
+            self.barotropic_bathymetry().map(|b| &b.data[..]),
+            &self.sigma,
+        )
     }
 }
 

@@ -340,6 +340,21 @@ fn channel_3d(dir: &Path, minutes: f64, extra: &[String]) -> CaseFile {
 
 /// [`channel_3d`] over the bed `bathymetry` (the section's lines).
 fn channel_3d_over(dir: &Path, bathymetry: &str, minutes: f64, extra: &[String]) -> CaseFile {
+    let layers = "[three_d]\n\
+                  levels = 6\n\
+                  dt_max_s = 47.0\n\
+                  profile = [[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]";
+    channel_over(dir, bathymetry, layers, minutes, extra)
+}
+
+/// ... with the layers of the section `layers`, in 2D without one.
+fn channel_over(
+    dir: &Path,
+    bathymetry: &str,
+    layers: &str,
+    minutes: f64,
+    extra: &[String],
+) -> CaseFile {
     let path = dir.join("case.toml");
     std::fs::write(
         &path,
@@ -365,10 +380,7 @@ fn channel_3d_over(dir: &Path, bathymetry: &str, minutes: f64, extra: &[String])
             ramp_hours = 0.25
             constituents = [{{ name = "M2", amplitude_m = 0.5 }}]
 
-            [three_d]
-            levels = 6
-            dt_max_s = 47.0
-            profile = [[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]
+            {layers}
 
             [output]
             directory = "out"
@@ -391,11 +403,23 @@ fn channel_3d_over(dir: &Path, bathymetry: &str, minutes: f64, extra: &[String])
 }
 
 /// A 3D channel's tide (as `case_test`'s resumed 3D run), its last 3 km
-/// started from the whole run's restart at 30 minutes, walled.
+/// started from the whole run's restart at 30 minutes, walled. So with a bed
+/// of the depth-mean flow's own asked for where the bed is within the slope
+/// bound and the two are one (regression 2026-12-25: the restart it made of
+/// the whole run's was refused, as another domain's).
 #[test]
 fn a_patch_starts_from_the_whole_3d_runs_restart() {
+    for bed in [
+        "depth_m = 20.0",
+        "depth_m = 20.0\nslopes_3d = { layers_only = true }",
+    ] {
+        a_patch_starts_from_the_3d_run_over(bed);
+    }
+}
+
+fn a_patch_starts_from_the_3d_run_over(bed: &str) {
     let whole_dir = tempfile::tempdir().unwrap();
-    let whole_file = channel_3d(whole_dir.path(), 30.0, &[]);
+    let whole_file = channel_3d_over(whole_dir.path(), bed, 30.0, &[]);
     let whole = whole_file.run(&mut |_| {}).unwrap();
     let restart = whole_dir.path().join("out").join("channel.restart");
     assert_eq!(dgcom::io::Restart3D::read(&restart).unwrap().time, 1800.0);
@@ -405,7 +429,7 @@ fn a_patch_starts_from_the_whole_3d_runs_restart() {
     let mut extra = patch_overrides(k, 2.5, "wall");
     extra.push(format!("restart.from={:?}", restart.display().to_string()));
     extra.push("output.directory=\"patch\"".into());
-    let file = channel_3d(dir.path(), 45.0, &extra);
+    let file = channel_3d_over(dir.path(), bed, 45.0, &extra);
     let domain = file.build_domain().unwrap();
     assert_eq!(
         domain.mesh.n_elements, 6,
@@ -496,6 +520,9 @@ fn a_3d_patch_nested_in_its_whole_run_replays_it() {
 /// transport they make over its own. The channel's head falls from 120 m at
 /// the mouth to 20 m, bounded to 5 % on either side of an element's mean
 /// for the layers: the flow's bed is 0.50 to 1.12 times as deep.
+///
+/// A 2D patch of the case is on the flow's bed, and takes their transport
+/// too (regression 2026-12-25: it took their speeds).
 #[test]
 fn a_3d_patch_over_two_beds_replays_its_whole_run() {
     let bed = "ramp = { from_m = [0.0, 0.0], to_m = [10000.0, 0.0], depth_m = [120.0, 20.0] }\n\
@@ -526,8 +553,39 @@ fn a_3d_patch_over_two_beds_replays_its_whole_run() {
             .unwrap()
     };
     let in_run = format!("mesh.patch.whole_run={:?}", snapshot.display().to_string());
-    let nested = patch("open", &[in_run]);
+    let nested = patch("open", std::slice::from_ref(&in_run));
     let walled = patch("wall", &[]);
+
+    // The case without its layers
+    let dir = tempfile::tempdir().unwrap();
+    let mut o = patch_overrides(k, 2.5, "open");
+    o.push(in_run);
+    let file = channel_over(dir.path(), bed, "", 60.0, &o);
+    let flat = file.build_domain().unwrap();
+    let says = "patch: it takes the whole run's transport, not its velocity";
+    assert!(
+        flat.notes.iter().any(|n| n.starts_with(says)),
+        "{:?}",
+        flat.notes
+    );
+    let elements = &flat.patch.as_ref().unwrap().whole_elements;
+    let nn = domain.ops.n_nodes;
+    let of_patch = |bed: &[f64]| -> Vec<f64> {
+        let nodes = elements.iter().flat_map(|&e| e * nn..(e + 1) * nn);
+        nodes.map(|i| bed[i]).collect()
+    };
+    assert_eq!(flat.bathymetry.data, of_patch(&own.data), "the flow's bed");
+    let flat = file.run_on(&flat, &mut |_| {}).unwrap();
+    let (eta_2d, speed_2d, _) = record_gap(&whole.stations, &flat.stations, "head");
+    println!(
+        "2D head: |Δη| ≤ {:.3} mm, |Δū| ≤ {:.3} mm/s",
+        1e3 * eta_2d,
+        1e3 * speed_2d
+    );
+    // 0.73 mm and 0.10 mm/s (2026-12-25); with the frames' speeds in place
+    // of their transport 10.2 mm and 0.6 mm/s
+    assert!(eta_2d < 2e-3 && speed_2d < 1e-3, "{eta_2d}, {speed_2d}");
+
     let (eta, speed, n) = record_gap(&whole.stations, &nested.stations, "head");
     let (eta_wall, speed_wall, _) = record_gap(&whole.stations, &walled.stations, "head");
     println!(

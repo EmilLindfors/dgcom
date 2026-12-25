@@ -631,7 +631,8 @@ pub struct Slopes3D {
     #[serde(default = "default_true")]
     pub fill_ponds: bool,
     /// The lowest water at which a pond is looked for (m above mean sea
-    /// level, default −1.43).
+    /// level, default −1.43); with `layers_only` also the lowest level at
+    /// which the depth-mean flow's shoals keep two thin depths of water.
     #[serde(default = "default_pond_low_water")]
     pub pond_low_water_m: f64,
     /// The highest water (m above mean sea level, default 2): where the
@@ -684,11 +685,16 @@ impl Slopes3D {
     }
 
     /// The least depth (m under mean sea level) of the depth-mean flow's own
-    /// bed over resolved layers ([`Self::layers_only`]): at the lowest water
-    /// it is still off the 2D kernel's subcells, which take an element with
-    /// a node shallower than two thin depths.
-    pub fn flow_depth(&self, thin_depth: f64) -> f64 {
-        crate::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * thin_depth
+    /// bed over resolved layers ([`Self::layers_only`]): down to a level of
+    /// `pond_low_water_m` it is still off the 2D kernel's subcells, which
+    /// take an element with a node shallower than two of the run's thin
+    /// depths (`three_d.thin_depth_m`; this table's own, where that is the
+    /// larger). At a level two thin depths lower still its shoals are dry
+    /// under the layers.
+    pub fn flow_depth(&self, three_d: Option<&ThreeDSection>) -> f64 {
+        let thin = three_d.map_or(0.0, |d| d.thin_depth_m);
+        let thin = self.thin_depth(three_d).max(thin);
+        crate::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * thin
             + (-self.pond_low_water_m).max(0.0)
     }
 

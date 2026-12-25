@@ -48,7 +48,7 @@ use crate::solver::{
     TracerReferenceProfile,
 };
 use crate::source::{CoriolisSource2D, SpongeProfile};
-use crate::time::{ModeSplitIntegrator, SspScheme};
+use crate::time::{ModeSplitIntegrator, SspScheme, TwoBeds};
 use crate::types::ElementIndex;
 use crate::vertical::{MeanProfile, SigmaGrid, SongHaidvogelStretching};
 
@@ -166,10 +166,9 @@ impl CaseFile {
         // Started from the parent run's state (`boundary.run.start = "run"`):
         // the mean of its columns is then the reference, as a parent
         // model's is
-        let from_run = domain
-            .run_start
-            .as_ref()
-            .map(|start| start_from_run(start, mesh, ops, &sigma, bed, thin, &mut state));
+        let from_run = domain.run_start.as_ref().map(|start| {
+            start_from_run(start, mesh, ops, &sigma, [bed, flow_bed], thin, &mut state)
+        });
         let in_run = |idx: usize| from_run.as_ref().is_some_and(|(_, columns)| columns[idx]);
         let mean = match &from_run {
             Some((_, columns)) if columns.contains(&true) => MeanProfile::of(
@@ -388,8 +387,7 @@ impl CaseFile {
                     .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
                 // The domain before any output is touched (`Simulation3D::resume`
                 // checks it again)
-                let own_bed = domain.flow_bed.as_ref().map(|b| b.data.as_slice());
-                let fingerprint = crate::io::domain_fingerprint_3d(mesh, bed, own_bed, &sigma);
+                let fingerprint = physics.domain_fingerprint();
                 let restart = match domain.patch.as_ref() {
                     Some(patch) if patch.is_whole(restart.state.n_elements) => {
                         self.check_seed(&path, &restart.driver, restart.state.n_nodes, domain)?;
@@ -704,12 +702,17 @@ impl CaseFile {
 /// columns there (a 2D run, or dry in it) a depth-uniform current under the
 /// tracers `state` has. A thinner column takes the level, at rest. Returns
 /// the number of nodes started and, per node, whether it took columns.
+///
+/// The run's velocity is the depth-mean flow's, over its own bed `flow_bed`
+/// (the layers' `bed` where they are one): the layers, `D′` deep for its
+/// `D`, take `D/D′` of it as their depth mean and carry its transport
+/// ("Two beds" in [`crate::time::mode_split`]).
 fn start_from_run(
     start: &RunParent,
     mesh: &crate::mesh::Mesh2D,
     ops: &crate::operators::DGOperators2D,
     sigma: &SigmaGrid,
-    bed: &[f64],
+    [bed, flow_bed]: [&[f64]; 2],
     thin: f64,
     state: &mut Solution3D,
 ) -> (usize, Vec<bool>) {
@@ -717,10 +720,13 @@ fn start_from_run(
     let (mut u, mut v, mut temp, mut salt) =
         (vec![0.0; nl], vec![0.0; nl], vec![0.0; nl], vec![0.0; nl]);
     let (mut started, mut with_columns) = (0, vec![false; bed.len()]);
-    for (idx, &b) in bed.iter().enumerate() {
-        let Some((eta, (ubar, vbar))) = start.state_at(idx, 0.0, b) else {
+    for (idx, (&b, &own)) in bed.iter().zip(flow_bed).enumerate() {
+        let Some((eta, (u_run, v_run))) = start.state_at(idx, 0.0, own) else {
             continue;
         };
+        // (exactly one over one bed)
+        let over = TwoBeds::new(eta - b, eta - own).exchange;
+        let (ubar, vbar) = (over * u_run, over * v_run);
         let column = idx * nl..(idx + 1) * nl;
         state.eta.data[idx] = eta.max(b);
         if eta - b < thin {

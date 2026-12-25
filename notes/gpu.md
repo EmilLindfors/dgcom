@@ -1365,8 +1365,11 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 - `Vertical3D::drag_rates`: the layers' rates times `layer_drag`, and the pass's own bottom rate (`pass_drag · exchange · r′`) beside them; `BarotropicPass3D::column_drag` times `pass_drag`.
 - `forcing.rs`'s slow forcing: everything but the stresses times `exchange`, and no `G` where either depth is thin.
 - The pass's start (`to_transport` over the 2D module's bed) and its end (the filtered depth back over the layers' bed where the two differ). The 2D kernels have the 2D module's own bed already.
+- The pressure force's shores: which elements are on the subcells, their lines on the pairs, `h*` and the shares `h*/D` over the 2D module's bed (`Rhs3DConfig::flow_bed`), the elements' `net_vertical` rates by the same test, and the step's bound with `SlopingElement::mean_gain` = √(D/D′).
 
-The CPU's gates to mirror: `a_flow_over_its_own_bed_is_the_model_on_that_bed`, `beach_tracers_are_constant_and_conserved_over_two_beds`, `a_pycnocline_at_rest_settles_over_two_beds`.
+The CPU's gates to mirror: `a_flow_over_its_own_bed_is_the_model_on_that_bed`, `beach_tracers_are_constant_and_conserved_over_two_beds`, `a_pycnocline_at_rest_settles_over_two_beds`, `a_steep_shore_settles_with_its_flow_on_the_bed_that_is_not_smoothed`, and the identity's gate in `solver::rhs::baroclinic` over two beds.
+
+The CPU functions that `gpu/` calls got an argument with that (2026-12-25): `BalancedReference::new` and `Rhs3DConfig` the flow's bed (`None`: a device has one), `net_vertical_rates_into` the flow's depths (the columns' own). `gpu/src/momentum3d.rs` and `transport3d.rs` pass them, **not compiled**. To rerun: `dgcom-gpu momentum3d` and `transport3d`, bit for bit without contraction as before.
 
 ## On the RTX PRO 6000: what to run and what to record
 

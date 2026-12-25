@@ -734,7 +734,28 @@ file = \"parent.nc\"
             panic!("{:?}", two.bathymetry.slopes_3d)
         };
         assert!(s.layers_only);
-        assert!((s.flow_depth(1.0) - 3.43).abs() < 1e-12);
+        // ... of the columns the run resolves, or of the table's own where
+        // those are the deeper (regression 2026-12-25: a table's shallower
+        // thin depth put the flow's shoals on the 2D kernel's subcells)
+        let flow_depth = |table: &str, thin: f64| {
+            let case = parse(&format!(
+                "{}\n[three_d]\nlevels = 4\nthin_depth_m = {thin}\n",
+                with(&format!("layers_only = true\n{table}"))
+            ))
+            .unwrap();
+            let s = case.bathymetry.slopes_3d_for(true).unwrap();
+            s.flow_depth(case.three_d.as_ref())
+        };
+        for (table, thin, depth) in [
+            ("", 1.0, 3.43),
+            ("thin_depth_m = 0.1", 1.0, 3.43),
+            ("thin_depth_m = 2.0", 1.0, 5.43),
+            ("pond_low_water_m = 0.5", 1.0, 2.0),
+        ] {
+            let got = flow_depth(table, thin);
+            assert!((got - depth).abs() < 1e-12, "{table}: {got} m");
+        }
+        assert!((s.flow_depth(None) - 1.63).abs() < 1e-12);
         // A switched-off step is not checked
         parse(&with("raise_cliffs = false\ncliff_depth_m = 0.05"))
             .unwrap()

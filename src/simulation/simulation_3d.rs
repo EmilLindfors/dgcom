@@ -17,7 +17,7 @@
 //! the uninterrupted run's do; its first callback repeats the restart's time.
 
 use crate::boundary::SWEBoundaryCondition2D;
-use crate::io::{DriverData, Restart3D, RestartError, domain_fingerprint_3d};
+use crate::io::{DriverData, Restart3D, RestartError};
 use crate::mesh::Mesh2D;
 use crate::physics::eos::EquationOfState;
 use crate::physics::hydrostatic_3d::Hydrostatic3D;
@@ -523,7 +523,7 @@ where
             s.n_elements, s.n_nodes, s.n_levels, expected.0, expected.1, expected.2
         )));
     }
-    let domain = domain_of(physics);
+    let domain = physics.domain_fingerprint();
     if restart.domain != domain {
         return Err(RestartError::Domain(format!(
             "its mesh, bed or σ-grid differ (fingerprint {:016x}, this run {domain:016x})",
@@ -653,21 +653,6 @@ where
     }
 }
 
-/// The fingerprint of `physics`' domain ([`domain_fingerprint_3d`]).
-fn domain_of<EOS, MIX, BC>(physics: &Hydrostatic3D<EOS, MIX, BC>) -> u64
-where
-    EOS: EquationOfState,
-    MIX: VerticalMixing,
-    BC: SWEBoundaryCondition2D,
-{
-    domain_fingerprint_3d(
-        &physics.mesh,
-        &physics.bathymetry.data,
-        physics.barotropic_bathymetry().map(|b| &b.data[..]),
-        &physics.sigma,
-    )
-}
-
 /// The restart of a run of `physics` at `state` and time `t`, with the
 /// integrator's slow forcing `slow_forcing`
 /// ([`ModeSplitIntegrator::slow_forcing_record`]): what
@@ -686,7 +671,7 @@ where
 {
     Restart3D {
         time: t,
-        domain: domain_of(physics),
+        domain: physics.domain_fingerprint(),
         state: state.clone(),
         slow_forcing,
         reference_profile: physics.reference_profile().cloned(),
@@ -7597,6 +7582,60 @@ mod tests {
             assert!(
                 history[1] < history[0] && rise <= 1e-9,
                 "thin depth {thin} m: the pseudo-energy went {history:?} of its start, rising \
+                 by {rise:.2e} over a step"
+            );
+        }
+    }
+
+    /// TODO P1.3 gate (the review of 2026-12-25): what
+    /// `[bathymetry.slopes_3d] layers_only` makes of a steep shore settles.
+    /// The layers of [`shore_patch`] lie on its bed smoothed for the
+    /// pycnocline, its depth mean on the bed as it is, with the layers'
+    /// shores and 3.43 m of water elsewhere (two thin depths of 1 m under
+    /// the low water): 0.10 to 2.80 times as deep. The shore elements'
+    /// interfaces carry the depth mean alone
+    /// (`Hydrostatic3D::with_first_order_shore_flux`), on every line or on
+    /// those with a shallow node (`Hydrostatic3D::with_shallow_lines`, 55
+    /// lines on the pairs). The pseudo-energy falls with every step.
+    ///
+    /// Measured (2026-12-25): 0.3429 of the start at 2 h on both, over one
+    /// bed (the layers') 0.3429 and 0.3428. This does not tell the force
+    /// that is the adjoint of the pass from one that reads its shores on the
+    /// layers' bed: that settles alike over 6 h (0.2737 and 0.2744, on one
+    /// bed 0.2736 and 0.2734). The identity's gate in
+    /// `solver::rhs::baroclinic` does.
+    #[test]
+    fn a_steep_shore_settles_with_its_flow_on_the_bed_that_is_not_smoothed() {
+        for lines in [false, true] {
+            let options = PatchOptions {
+                thin: 1.0,
+                first_order_shore_flux: true,
+                shallow_lines: lines,
+                smoothed_for: Some(19.0),
+                ..PatchOptions::default()
+            };
+            let (mut physics, rest) = patch_physics(shore_patch(), None, options);
+            let mut own = shore_patch().1;
+            own.n_elements = physics.mesh.n_elements;
+            let (mesh, ops, geom) = (&physics.mesh, &physics.ops, &physics.geom);
+            own.compute_gradients(ops, geom);
+            own.share_shores(mesh, ops, geom, &physics.bathymetry, 3.43);
+            let (least, most) = own
+                .data
+                .iter()
+                .zip(&physics.bathymetry.data)
+                .filter(|(_, layers)| **layers < 0.0)
+                .map(|(own, layers)| own / layers)
+                .fold((f64::INFINITY, 0.0_f64), |(lo, hi), r| {
+                    (lo.min(r), hi.max(r))
+                });
+            assert!(least < 0.2 && most > 2.5, "test regime: {least} to {most}");
+            physics.swe_physics.bathymetry = Some(Arc::new(own));
+            let (history, rise, _) =
+                pseudo_energy_history_with(&physics, &rest, 30.0, &[0.5, 1.0], SspScheme::Rk43);
+            assert!(
+                history[1] < history[0] && history[0] < 0.5 && rise <= 1e-9,
+                "shallow lines {lines}: the pseudo-energy went {history:?} of its start, rising \
                  by {rise:.2e} over a step"
             );
         }

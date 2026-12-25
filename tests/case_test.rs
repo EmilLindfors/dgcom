@@ -224,10 +224,14 @@ fn a_resumed_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
 /// uninterrupted run does, bit for bit: its stations (interpolated between
 /// steps across the restart) and its snapshot file. The restarts fall on the
 /// first field output at or after each quarter hour (20, 30, 50 and 60
-/// minutes), where the steps land.
+/// minutes), where the steps land. So does a run whose depth-mean flow is on
+/// a bed of its own (`[bathymetry.slopes_3d] layers_only`), and one that
+/// asks for that over a bed within the slope bound, where the two are one:
+/// it is then the run without (regression 2026-12-25: its restart was
+/// refused, as another domain's).
 #[test]
 fn a_resumed_3d_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
-    let case = |dir: &Path, minutes: f64, extra: &[&str]| {
+    let case = |dir: &Path, bathymetry: &str, minutes: f64, extra: &[&str]| {
         let path = dir.join("case.toml");
         std::fs::write(
             &path,
@@ -245,7 +249,7 @@ fn a_resumed_3d_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
                 west = "open"
 
                 [bathymetry]
-                depth_m = 20.0
+                {bathymetry}
 
                 [[boundary]]
                 tag = "open"
@@ -281,30 +285,49 @@ fn a_resumed_3d_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
         )
         .unwrap()
     };
-    let whole = tempfile::tempdir().unwrap();
-    let uninterrupted = case(whole.path(), 60.0, &[]).run(&mut |_| {}).unwrap();
-    assert!(
+    // 120 m at the mouth to 20 m at the head, more than the bound's 5 %
+    // within an element
+    let sloping = "ramp = { from_m = [0.0, 0.0], to_m = [10000.0, 0.0], depth_m = [120.0, 20.0] }\n\
+                   slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
+    let runs = [
+        ("depth_m = 20.0", false),
+        ("depth_m = 20.0\nslopes_3d = { layers_only = true }", false),
+        (sloping, true),
+    ]
+    .map(|(bed, two_beds)| {
+        let whole = tempfile::tempdir().unwrap();
+        let file = case(whole.path(), bed, 60.0, &[]);
+        let domain = file.build_domain().unwrap();
+        let apart = |own: &dgcom::mesh::Bathymetry2D| own.data != domain.bathymetry.data;
+        assert_eq!(domain.flow_bed.as_ref().is_some_and(|b| apart(b)), two_beds);
+        let uninterrupted = file.run_on(&domain, &mut |_| {}).unwrap();
+        assert!(
+            uninterrupted
+                .notes
+                .iter()
+                .any(|n| n.starts_with("restarts every 0.25 h: 4 written, the last at 1.00 h")),
+            "{:?}",
+            uninterrupted.notes
+        );
+        let stopped = tempfile::tempdir().unwrap();
+        case(stopped.path(), bed, 36.0, &[])
+            .run(&mut |_| {})
+            .unwrap();
+        let restart = stopped.path().join("out").join("channel.restart");
+        assert_eq!(dgcom::io::Restart3D::read(&restart).unwrap().time, 1800.0);
+        let from = format!("restart.from={:?}", restart.display().to_string());
+        let resumed = case(stopped.path(), bed, 60.0, &[&from])
+            .run(&mut |_| {})
+            .unwrap();
+        assert_eq!(uninterrupted.stations[0].time_s.len(), 13);
+        assert_same_records(&uninterrupted.stations, &resumed.stations);
+        for name in ["channel.dgsnap", "stations.csv"] {
+            let read = |dir: &Path| std::fs::read(dir.join("out").join(name)).unwrap();
+            assert!(read(whole.path()) == read(stopped.path()), "{name} differs");
+        }
         uninterrupted
-            .notes
-            .iter()
-            .any(|n| n.starts_with("restarts every 0.25 h: 4 written, the last at 1.00 h")),
-        "{:?}",
-        uninterrupted.notes
-    );
-    let stopped = tempfile::tempdir().unwrap();
-    case(stopped.path(), 36.0, &[]).run(&mut |_| {}).unwrap();
-    let restart = stopped.path().join("out").join("channel.restart");
-    assert_eq!(dgcom::io::Restart3D::read(&restart).unwrap().time, 1800.0);
-    let from = format!("restart.from={:?}", restart.display().to_string());
-    let resumed = case(stopped.path(), 60.0, &[&from])
-        .run(&mut |_| {})
-        .unwrap();
-    assert_eq!(uninterrupted.stations[0].time_s.len(), 13);
-    assert_same_records(&uninterrupted.stations, &resumed.stations);
-    for name in ["channel.dgsnap", "stations.csv"] {
-        let read = |dir: &Path| std::fs::read(dir.join("out").join(name)).unwrap();
-        assert!(read(whole.path()) == read(stopped.path()), "{name} differs");
-    }
+    });
+    assert_same_records(&runs[0].stations, &runs[1].stations);
 }
 
 /// `dgcom mesh`: the example's mesh goes to Gmsh with its boundary tags

@@ -395,11 +395,17 @@ impl CaseFile {
                         .map(|t| t.boundary_tag())
                         .collect(),
                 };
+                // The bed of a depth-mean flow: beside the layers' in 3D,
+                // and in 2D the bed a run on two beds has its tide on
+                let own = flow_bed.as_ref().or(match case.three_d {
+                    None => self.flow_depth().map(|_| &bathymetry),
+                    Some(_) => None,
+                });
                 let child = RunChild {
                     mesh: &mesh,
                     ops: &ops,
                     bed: &bathymetry.data,
-                    flow_bed: flow_bed.as_ref().map(|b| b.data.as_slice()),
+                    flow_bed: own.map(|b| b.data.as_slice()),
                     whole_elements: patch.as_ref().map(|cut| cut.whole_elements.as_slice()),
                     projection,
                     clock: case.clock()?,
@@ -944,10 +950,10 @@ impl CaseFile {
     }
 
     /// The case's tide against a 3D bed taken by default
-    /// ([`default_3d_bed_tide_warning`]).
+    /// ([`bed_for_3d_tide_warning`]).
     fn check_3d_bed_tide(case: &Case, atlases: &[(SideTag, TidalAtlas)], notes: &mut Vec<String>) {
         let atlases: Vec<&TidalAtlas> = atlases.iter().map(|(_, a)| a).collect();
-        notes.extend(default_3d_bed_tide_warning(
+        notes.extend(bed_for_3d_tide_warning(
             &case.bathymetry,
             case.three_d.is_some(),
             &atlases,
@@ -1416,8 +1422,7 @@ impl CaseFile {
     fn flow_depth(&self) -> Option<f64> {
         let three_d = self.case.three_d.as_ref();
         let spec = self.case.bathymetry.slopes_3d_for(three_d.is_some())?;
-        spec.layers_only
-            .then(|| spec.flow_depth(spec.thin_depth(three_d)))
+        spec.layers_only.then(|| spec.flow_depth(three_d))
     }
 
     /// The mesh `m` and the case's bed on it, the way the example builds
@@ -1912,11 +1917,19 @@ fn run_nest_notes(parent: &RunParent, path: &Path, nest: &RunNesting) -> Vec<Str
     );
     let hours = format!("{:.3}–{:.3} h", s.first / 3600.0, s.last / 3600.0);
     if s.same_mesh {
-        return vec![format!(
+        let mut notes = vec![format!(
             "patch: nested in the whole run's snapshots {}: {} frames over {hours} at {band}",
             path.display(),
             s.frames
         )];
+        if let Some((min, median, max)) = s.depth_ratios {
+            notes.push(format!(
+                "patch: it takes the whole run's transport, not its velocity: that run's \
+                 still-water depth over this depth-mean flow's at the open faces' nodes \
+                 {min:.2}–{max:.2}, median {median:.2}"
+            ));
+        }
+        return notes;
     }
     let mut notes = vec![format!(
         "nested in the run's snapshots {}: {} frames over {hours} of this run's time{} at \
@@ -1971,8 +1984,6 @@ fn run_nest_notes(parent: &RunParent, path: &Path, nest: &RunNesting) -> Vec<Str
     notes
 }
 
-/// The longitude/latitude box around a placed mesh, with a margin of 2 % of
-/// its size.
 /// The length made walls against the boundary's, as the notes give it
 /// (`max_closed` is a share of the length).
 fn closed_length(coverage: &BoundaryCoverage) -> String {
@@ -1984,6 +1995,8 @@ fn closed_length(coverage: &BoundaryCoverage) -> String {
     )
 }
 
+/// The longitude/latitude box around a placed mesh, with a margin of 2 % of
+/// its size.
 fn mesh_window(mesh: &Mesh2D, projection: &LocalProjection) -> GeoBoundingBox {
     let (mut lat_min, mut lat_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut lon_min, mut lon_max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -2039,23 +2052,27 @@ fn open_tags(mesh: &Mesh2D) -> Result<Vec<SideTag>, CaseError> {
     Ok(tags)
 }
 
-/// A 3D bed taken by default (`slopes_3d` left out) against the case's
-/// tide. Its defaults raise cliff shores to +2 m and fill ponds from
-/// −1.43 m (Mausund's tides), a band of 3.43 m. A tide whose range (twice
-/// its tidal atlases' largest sum of amplitudes) is wider than that floods
-/// the raised shores at high water, or leaves ponds below the band, so the
-/// run is warned to set the levels. Frøya's and Bodø's NorKyst atlases give
+/// A 3D bed taken by default (`slopes_3d` left out), or with the depth-mean
+/// flow on a bed of its own (`layers_only`), against the case's tide. The
+/// defaults raise cliff shores to +2 m and fill ponds from −1.43 m
+/// (Mausund's tides), a band of 3.43 m. A tide whose range (twice its tidal
+/// atlases' largest sum of amplitudes) is wider than that floods the raised
+/// shores at high water, or leaves ponds below the band, and the flow's own
+/// shoals ([`Slopes3D::flow_depth`]) are nearly dry below the band and dry
+/// two thin depths under it, beneath layers that are not. So the run is
+/// warned to set the levels. Frøya's and Bodø's NorKyst atlases give
 /// 2.8–3.3 m. A case without an atlas (a parent model's tide alone) is not
 /// checked: the run's note gives the levels.
-fn default_3d_bed_tide_warning(
+fn bed_for_3d_tide_warning(
     b: &BathymetrySection,
     three_d: bool,
     atlases: &[&TidalAtlas],
 ) -> Option<String> {
-    if b.slopes_3d != BedFor3D::Default {
+    let spec = b.slopes_3d_for(three_d).filter(|_| three_d)?;
+    let default = b.slopes_3d == BedFor3D::Default;
+    if !default && !spec.layers_only {
         return None;
     }
-    let spec = b.slopes_3d_for(three_d)?;
     let range = 2.0
         * atlases
             .iter()
@@ -2064,10 +2081,19 @@ fn default_3d_bed_tide_warning(
     (range > spec.high_water_m - spec.pond_low_water_m).then(|| {
         format!(
             "warning: the tide's range is up to {range:.2} m (twice the tidal atlas's largest sum \
-             of amplitudes), wider than the default 3D bed's {} to +{} m (Mausund's tides): set \
+             of amplitudes), wider than the {}3D bed's {} to +{} m{}: set \
              [bathymetry.slopes_3d] pond_low_water_m and high_water_m to this coast's lowest and \
-             highest astronomical tides",
-            spec.pond_low_water_m, spec.high_water_m
+             highest astronomical tides{}",
+            if default { "default " } else { "" },
+            spec.pond_low_water_m,
+            spec.high_water_m,
+            if default { " (Mausund's tides)" } else { "" },
+            if spec.layers_only {
+                " (at pond_low_water_m the depth-mean flow's shoals have two thin depths of \
+                 water left; further down they fall dry beneath the layers)"
+            } else {
+                ""
+            }
         )
     })
 }
@@ -2116,18 +2142,28 @@ mod tests {
         let large = atlas(&[("M2", 1.9), ("S2", 0.6), ("N2", 0.4)]);
 
         let default = case("");
-        assert_eq!(default_3d_bed_tide_warning(&default, true, &[&froya]), None);
-        let warning = default_3d_bed_tide_warning(&default, true, &[&froya, &large]).unwrap();
+        assert_eq!(bed_for_3d_tide_warning(&default, true, &[&froya]), None);
+        let warning = bed_for_3d_tide_warning(&default, true, &[&froya, &large]).unwrap();
         assert!(warning.contains("up to 5.80 m"), "{warning}");
         assert!(warning.contains("-1.43 to +2 m"), "{warning}");
         // No 3D bed, or one the case set: nothing to say
-        assert_eq!(
-            default_3d_bed_tide_warning(&default, false, &[&large]),
-            None
-        );
+        assert_eq!(bed_for_3d_tide_warning(&default, false, &[&large]), None);
         let set = case("slopes_3d = { high_water_m = 3.5, pond_low_water_m = -3.5 }");
-        assert_eq!(default_3d_bed_tide_warning(&set, true, &[&large]), None);
+        assert_eq!(bed_for_3d_tide_warning(&set, true, &[&large]), None);
         let off = case("slopes_3d = false");
-        assert_eq!(default_3d_bed_tide_warning(&off, true, &[&large]), None);
+        assert_eq!(bed_for_3d_tide_warning(&off, true, &[&large]), None);
+        // The depth-mean flow on a bed of its own: its shoals are as deep as
+        // the lowest water the table names, by default Mausund's
+        let two = case("slopes_3d = { layers_only = true }");
+        assert_eq!(bed_for_3d_tide_warning(&two, true, &[&froya]), None);
+        assert_eq!(bed_for_3d_tide_warning(&two, false, &[&large]), None);
+        let warning = bed_for_3d_tide_warning(&two, true, &[&large]).unwrap();
+        assert!(
+            warning.contains("they fall dry beneath the layers"),
+            "{warning}"
+        );
+        let two =
+            case("slopes_3d = { layers_only = true, high_water_m = 3.5, pond_low_water_m = -3.5 }");
+        assert_eq!(bed_for_3d_tide_warning(&two, true, &[&large]), None);
     }
 }

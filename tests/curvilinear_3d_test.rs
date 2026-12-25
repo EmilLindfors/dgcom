@@ -219,6 +219,7 @@ impl Case {
             state,
             &self.mesh,
             &self.bathymetry,
+            None,
             &self.sigma,
             &self.ops,
             &self.geom,

@@ -4370,11 +4370,19 @@ impl TwoBeds {
     };
 
     /// For a column `layers` deep on the layers' bed and `own` deep on the
-    /// 2D module's; [`Self::ONE`] where either has no water.
+    /// 2D module's. A pass that is dry over the layers takes nothing from
+    /// them (`κ = 0`), and their drag is their own; [`Self::ONE`] without
+    /// layers.
     #[inline]
     pub fn new(layers: f64, own: f64) -> Self {
-        if !(layers > 0.0 && own > 0.0) {
+        if layers <= 0.0 {
             return Self::ONE;
+        }
+        if own <= 0.0 {
+            return Self {
+                exchange: 0.0,
+                ..Self::ONE
+            };
         }
         let k = own / layers;
         let inverse_square = 1.0 / (k * k);
@@ -4654,8 +4662,14 @@ mod tests {
             }
         }
         assert!(control < -1.0, "the control takes energy: {control}");
-        for (layers, own) in [(7.0, 7.0), (0.0, 3.0), (3.0, 0.0), (-1.0, -2.0)] {
+        for (layers, own) in [(7.0, 7.0), (0.0, 3.0), (-1.0, -2.0)] {
             assert_eq!(TwoBeds::new(layers, own), TwoBeds::ONE);
+        }
+        // A pass that is dry over the layers takes nothing, as one that is
+        // nearly dry takes nearly nothing
+        for own in [0.0, -0.5] {
+            assert_eq!(TwoBeds::new(3.0, own).exchange, 0.0);
+            assert_eq!(TwoBeds::new(3.0, own).layer_drag, 1.0);
         }
     }
 

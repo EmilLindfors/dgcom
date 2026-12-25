@@ -1481,7 +1481,8 @@ fn gate(
         // subcell depth), a mutant
         let depth = |idx: usize| fx.state.eta.data[idx] - fx.bathymetry.data[idx];
         let mut rates = vec![0.0; ne];
-        layers.net_vertical_rates_into(&fx.ops, &fx.geom, depth, fx.subcell_depth, &mut rates);
+        let subcells = fx.subcell_depth;
+        layers.net_vertical_rates_into(&fx.ops, &fx.geom, depth, depth, subcells, &mut rates);
         let mut columns = DeviceBuffer::<f64>::zeroed(&gpu.stream, ne * NN)?;
         let mut of_elements = |subcell_depth: f64| -> Result<Vec<f64>, Box<dyn std::error::Error>> {
             transport.net_vertical_rates(&device.eta, subcell_depth, &mut columns)?;
