@@ -32,7 +32,10 @@ use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{ConstantMixing, Forcing, Hydrostatic3D, LinearEOS, PhysicsBuilder};
 use dgcom::solver::rhs::{MetricForm, PressureGradientForm, compute_pressure_gradient};
 use dgcom::solver::state::Solution3D;
-use dgcom::solver::{DGSolution2D, SWEFormulation2D, TracerLimiter3DConfig, TracerLimiterType3D};
+use dgcom::solver::{
+    DGSolution2D, SWEFormulation2D, TracerLimiter3DConfig, TracerLimiterType3D,
+    TracerReferenceProfile,
+};
 use dgcom::source::CoriolisSource2D;
 use dgcom::time::ModeSplitIntegrator;
 use dgcom::types::ElementIndex;
@@ -807,6 +810,72 @@ fn a_stratified_seamount_at_rest_stays_at_rest_on_distorted_elements() {
     let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
     println!("seamount at rest on distorted elements: {speed:.3e} m/s after 36 h");
     assert!(speed < 1e-9, "the seamount spun up {speed:.3e} m/s in 36 h");
+}
+
+/// The deepest node of an element alone below the beds of the rest (a hole
+/// 25 m deep at one node of a bed that slopes between −35 and −65 m), under a
+/// stratification that is the same everywhere and a current over it: no water
+/// colder or saltier than the start's is made there. The horizontal limiter
+/// compares columns at equal heights, where this node has only itself, so
+/// the advection holds it (`hold_lone_extrema`): 6.0e-4 °C and 3.6e-4 in 3 h,
+/// against 6.5e-2 °C and 3.9e-2 without.
+#[test]
+fn a_current_over_a_hole_makes_no_water_colder_than_there_is() {
+    let (length, depth, slope, hole) = (2000.0, 50.0, 15.0, 25.0);
+    let mesh = distorted_mesh(length, length, 6, 6, true);
+    // The centre of an element in the middle of the domain
+    let pit = mesh.reference_to_physical(ElementIndex::new(14), 0.0, 0.0);
+    let case = Case::new(
+        mesh,
+        2,
+        SigmaGrid::new(10, UniformStretching),
+        move |x, y| {
+            let r = (x - pit[0]).hypot(y - pit[1]);
+            let bed = -depth - slope * (2.0 * PI * x / length).sin();
+            if r < 1.0 { bed - hole } else { bed }
+        },
+    );
+    let profile = |z: f64| (8.0 + 2.5 * (z / 20.0).exp(), 34.5 - 1.5 * (z / 20.0).exp());
+    let physics = case
+        .physics(LinearEOS::default(), ConstantMixing::new(1e-3, 0.0), 0.0)
+        .with_tracer_limiter(
+            TracerLimiter3DConfig {
+                limiter_type: TracerLimiterType3D::HorizontalKuzmin { relaxation: 1.0 },
+                ..TracerLimiter3DConfig::default()
+            }
+            .with_columns_at_heights(true)
+            .with_reference_profile(Arc::new(TracerReferenceProfile::from_fn(
+                -80.0, 1.0, 82, profile,
+            ))),
+        );
+    let mut state = case.state(
+        &physics,
+        |_, _| 0.0,
+        |_, _, z, _| {
+            let (t, s) = profile(z);
+            [0.3, 0.0, t, s]
+        },
+    );
+    let least = |f: &[f64]| f.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = |f: &[f64]| f.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (coldest, saltiest) = (least(&state.temp), most(&state.salt));
+    let heat = case.inventory(&state, &state.temp);
+    let (mut colder, mut saltier) = (0.0_f64, 0.0_f64);
+    run(&physics, &mut state, 20.0, 540, |s, _| {
+        colder = max_or_nan([colder, coldest - least(&s.temp)]);
+        saltier = max_or_nan([saltier, most(&s.salt) - saltiest]);
+    });
+    let drift = (case.inventory(&state, &state.temp) - heat).abs() / heat;
+    println!("hole: {colder:.3e} °C colder, {saltier:.3e} saltier, heat {drift:.1e}");
+    assert!(
+        colder < 5e-3,
+        "water {colder:.3e} °C colder than the coldest"
+    );
+    assert!(
+        saltier < 3e-3,
+        "water {saltier:.3e} saltier than the saltiest"
+    );
+    assert!(drift < 1e-12, "the heat drifted by {drift:.3e} (relative)");
 }
 
 /// A smooth tracer carried by a uniform current over a flat bed through a

@@ -94,7 +94,8 @@ use crate::solver::rhs::{
     TracerBoundaryCondition3D, VerticalAdvection, ViscosityScratch3D, apply_coriolis_3d,
     apply_horizontal_viscosity_3d, apply_momentum_transport_3d, apply_w_point_transport_3d,
     compute_momentum_rhs_3d, compute_transport_rhs_3d, element_dt_viscous_swe_2d,
-    largest_horizontal_viscosity_3d, viscous_dt, viscous_metric, w_cell_thicknesses,
+    hold_lone_extrema, largest_horizontal_viscosity_3d, viscous_dt, viscous_metric,
+    w_cell_thicknesses,
 };
 use crate::solver::state::SWE_VAR_H;
 use crate::solver::state::Solution3D;
@@ -2289,6 +2290,13 @@ where
                     elements,
                 );
             }
+            // The cells the horizontal limiter has no bound for but their own
+            // value, before the rivers bring theirs
+            if self.tracer_limiter.leaves_lone_nodes() {
+                crate::profiling::scope("3d: lone nodes", || {
+                    self.hold_lone_extrema(state, barotropic, rhs, elements)
+                });
+            }
             crate::profiling::scope("3d: turbulence advection", || {
                 self.turbulence_transport_rhs(state, transport, barotropic, rhs, elements)
             });
@@ -2310,6 +2318,61 @@ where
             columns.relax_tracers(state, &self.bathymetry, &self.sigma, rhs, thin);
         }
         self.zero_thin_momentum(state, rhs, elements);
+    }
+
+    /// [`crate::solver::rhs::hold_lone_extrema`] on the tracer tendencies as
+    /// [`Self::compute_transport_rhs_into`] has them before its rivers' and
+    /// its nesting's: a layer thickens by its share of `∂η/∂t`, less what the
+    /// rivers bring it, and by the implicit part's share of `Ω`, which these
+    /// tendencies leave out.
+    fn hold_lone_extrema(
+        &self,
+        state: &Solution3D,
+        barotropic: BarotropicFlux,
+        rhs: &mut Solution3D,
+        elements: Blocks,
+    ) {
+        let (nn, nl) = (state.n_nodes, state.n_levels);
+        let split = self.implicit_vertical_advection.as_ref().map(|_| {
+            self.implicit_split
+                .lock()
+                .expect("Failed to lock implicit_split")
+        });
+        let implicit = split.as_deref().map(|split| {
+            if split.tracers {
+                &split.omega_tracers[..]
+            } else {
+                &split.omega[..]
+            }
+        });
+        let d_sigma = self.sigma.d_sigma();
+        let thickness_rates = |k: usize, i: usize, out: &mut [f64]| {
+            let node = k * nn + i;
+            out.fill(0.0);
+            if let Some(rivers) = barotropic.rivers {
+                rivers.add_layer_rates(k, i, out);
+            }
+            for (l, (rate, &ds)) in out.iter_mut().zip(d_sigma).enumerate() {
+                *rate = ds * barotropic.eta_rate[node] - *rate;
+                if let Some(omega) = implicit {
+                    let bottom = node * (nl + 1) + l;
+                    *rate += omega[bottom + 1] - omega[bottom];
+                }
+            }
+        };
+        hold_lone_extrema(
+            [&mut rhs.temp, &mut rhs.salt],
+            state,
+            thickness_rates,
+            &self.mesh,
+            &self.ops,
+            &self.geom,
+            &self.sigma,
+            &self.bathymetry,
+            &self.boundaries,
+            self.min_column_depth,
+            elements,
+        );
     }
 
     /// Overwrite `rhs.tke` and `rhs.gls` with the inventory tendencies of the

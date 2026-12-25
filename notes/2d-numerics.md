@@ -286,6 +286,10 @@ With the pits still, the fastest water on the second patch was a film: 0.24 m on
 
 **Not the cause:** the positivity step, which scales a whole element to its mean and could lift sea water onto a shore element's film each time a node dips below zero. Taking the deficit from the wet nodes by their depth instead gave the patch bit for bit the same: no node of that shelf dips.
 
+### The scored day on the new shores (2026-12-25; P1.2)
+
+`cases/froya/scored_2026-06-12.toml`, 24 h, the kernel before "A covered sill is a wall too" against today's. The fastest node of the run was at 7.97 m/s, a pit at 16 h; now 1.46, and no node passes 1.5 m/s in any hourly frame. No node stands dry below the water beside it at high water (55–69). Mausund scores the same (centred 4.24 cm against the observations, r 0.9983), and so do the M2 currents against NorKyst at 2,441 points (median 0.97, RMS difference 6.1 cm/s): the defects were local. In NorKyst's 3–30 m of water the median rises from 0.79 to 0.83. The day on the chart's datum is in `notes/inputs-forcing.md`.
+
 ### The shores in 3D (2026-12-25; P1.2, closed)
 
 The barotropic pass of a 3D run takes the same subcells, so the defects of the last three sections could be there too. Three 1.5 km patches of the scored day about their places, in 3D (20 levels, about 190 P2 elements, nested in NorKyst, no wind and no heat flux; 5–7 minutes on one core for 14–17 model hours), the kernel before and after:

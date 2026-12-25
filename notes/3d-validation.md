@@ -220,7 +220,18 @@ How much is mixed, by carrying `S = 30 + (T − 9.4)²` as a passive tracer (β 
 - So the resolved flow sets it: the tide over a rough bed makes steep density fronts at the grid's scale, and whichever term is there takes their variance. That is the grid Reynolds number's mixing of `notes/3d-numerics.md` ("The spurious mixing is set by the grid Reynolds number"), on a coast. Shore elements, subcells, the limiter and the levels are not where to look; only the shear's viscosity moved it down.
 - The closure adds nothing one can see. Comparing closures (k-ε, generic) on such a run compares little of its mixing.
 
-**For the farms.** The run mixes 11 °C surface water down near the coast at the size of the offset (0.05–0.15 °C at 0–3 m in a day here), so a run colder than an 800 m parent near land may be this. It is not shown for Frøya: the bed is made up, and rougher than most. And colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). So the offset is no defect until the farms say so; what the scores need is the share the start has (hour 0).
+**On Frøya's own bed (2026-12-25).** A 5 km patch of `scored_2026-06-12.toml` about Mausund in 3D (its bed as a 3D case takes it, 20 levels), nested in NorKyst's tide but with NorKyst's mean T and S profile everywhere and always, no wind and no heat flux, 25 h. Mean change of T from the start (°C, medians over the nodes):
+
+| Distance to land, depth | Hours | 0.5 m | 3 m | 10 m |
+|---|---|---|---|---|
+| < 0.5 km, 18–40 m (581 nodes, the farms' kind) | 6–12.5 | −0.06 | −0.11 | −0.02 |
+| | 12.5–25 | −0.13 | −0.19 | −0.16 |
+| 0.5–1 km, 18–40 m (61) | 12.5–25 | −0.12 | −0.18 | −0.19 |
+| 1–2 km, over 40 m (145) | 12.5–25 | −0.06 | −0.12 | −0.15 |
+
+The pit of the same day (`notes/3d-numerics.md`, "A pit that cooled") changes these by 0.003 °C. Hour 0 of the scored day, on NorKyst's own fields, is 0.00, 0.02 and 0.03 °C colder than NorKyst at 0.5, 3 and 10 m at such nodes: the start has no share to speak of.
+
+**For the farms.** So the tide's mixing on the real bed does most of the 0.2–0.25 °C within a day, near land and not in the open, and the start does none of it. By the table above it is the scheme's at this grid rather than the closure's. Colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). Whether the amount is right only they can say; a finer grid mixes less in the synthetic coast's bed layers and more in its upper water, so it is no judge.
 
 ## Out of TODO.md (2026-11-15)
 

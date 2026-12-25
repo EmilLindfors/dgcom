@@ -30,6 +30,14 @@
 //!   the other columns up from level to level. Independent GPU threads
 //!   find the same brackets by binary search.
 //!
+//! - **The lone cells** ([`kernels_limiter::hold_lone_extrema`], a thread per
+//!   element and level): not a pass over the values but the advection's part
+//!   of the limiter at equal heights. An element's deepest node stands alone
+//!   below the beds of the others, where the limiter has no bound for it but
+//!   its own value; there its tracers' advective tendencies may not drive an
+//!   extremum further (dgcom's `solver::rhs::lone_nodes`, whose `lone_node`
+//!   and `lone_exchange` the kernel runs).
+//!
 //! The thin columns (shallower than the model's minimum column depth) are
 //! left alone and weigh nothing, as on the CPU. The vertical column bounds
 //! are not on the device (the case runner does not set them). The limiter
@@ -53,6 +61,7 @@ use dgcom::solver::limiters::tracer_3d::{
     relaxed_bounds,
 };
 use dgcom::solver::rhs::transport_3d::layer_thickness_of;
+use dgcom::solver::rhs::{lone_exchange, lone_node};
 use dgcom::solver::{
     ReferenceProfileView, TracerAveragePolicy3D, TracerLimiter3DConfig, TracerLimiterType3D,
 };
@@ -61,8 +70,8 @@ use dgcom::types::ElementIndex;
 use crate::baroclinic::ProfileDevice;
 use crate::hooks::State3D;
 use crate::listed::{On, listed_index};
-use crate::swe2d::{Gpu, N1, NN};
-use crate::three_d::{LEVEL_BLOCK, Statics3D, launch};
+use crate::swe2d::{Gpu, N1, NN, face_node};
+use crate::three_d::{LEVEL_BLOCK, OPEN, Statics3D, Transport3D, WALL, launch};
 
 // =============================================================================
 // Kernels
@@ -615,6 +624,130 @@ pub mod kernels_limiter {
             }
         }
     }
+
+    /// `hold_lone_extrema`, one thread per element and level: where the
+    /// layer's cell of the element's lowest node lies below the beds of its
+    /// other nodes that are not thin, and holds the least or the largest
+    /// value of its stencil, the growth of that extremum is taken out of its
+    /// inventory tendency (`rhs_t`, `rhs_s`) by dgcom's `lone_exchange` with
+    /// the layer's other nodes. The layer thickens by its share of `∂η/∂t`,
+    /// less the rivers' water (`river_offsets` empty: none), and by the
+    /// implicit part `implicit` of the volume through its σ-surfaces, which
+    /// the tendencies leave out (empty: none).
+    #[kernel]
+    pub fn hold_lone_extrema(
+        nl: u32,
+        n: u32,
+        listed: &[u32],
+        thin_depth: f64,
+        eta: &[f64],
+        bed: &[f64],
+        mass: &[f64],
+        sigma_rho: &[f64],
+        d_sigma: &[f64],
+        across: &[u32],
+        eta_rate: &[f64],
+        implicit: &[f64],
+        river_offsets: &[u32],
+        river_by_element: &[u32],
+        river_q: &[f64],
+        river_share: &[f64],
+        river_weights: &[f64],
+        temp: &[f64],
+        salt: &[f64],
+        mut rhs_t: DisjointSlice<f64>,
+        mut rhs_s: DisjointSlice<f64>,
+    ) {
+        let t = thread::index_1d().get();
+        if t >= n as usize {
+            return;
+        }
+        let nl = nl as usize;
+        // (of the elements `listed`; empty: of every element)
+        let (k, l) = (listed_index(t / nl, listed, 1), t % nl);
+        let water = |j: usize| eta[k * NN + j] - bed[k * NN + j] >= thin_depth;
+        let Some((i, others)) = lone_node(NN, |j| {
+            if water(j) {
+                Some(bed[k * NN + j])
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        let col = k * NN + i;
+        if eta[col] + sigma_rho[l] * (eta[col] - bed[col]) >= others {
+            return;
+        }
+        // The same point in the elements beside this one
+        let mut beside = [WALL; 2];
+        let mut n_beside = 0;
+        for f in 0..4 {
+            for fi in 0..N1 {
+                if face_node(f, fi) != i {
+                    continue;
+                }
+                let other = across[(k * 4 + f) * N1 + fi];
+                if other == OPEN {
+                    return;
+                }
+                if other != WALL {
+                    beside[n_beside] = other;
+                    n_beside += 1;
+                }
+            }
+        }
+        // `∂H_z/∂t` as the tendencies have it
+        let mut source = 0.0;
+        if !river_offsets.is_empty() {
+            for slot in river_offsets[k] as usize..river_offsets[k + 1] as usize {
+                let r = river_by_element[slot] as usize;
+                let rate = river_q[r] * river_share[r * NN + i];
+                source += river_weights[(r * NN + i) * nl + l] * rate;
+            }
+        }
+        let mut thickness_rate = d_sigma[l] * eta_rate[col] - source;
+        if !implicit.is_empty() {
+            let bottom = col * (nl + 1) + l;
+            thickness_rate += implicit[bottom + 1] - implicit[bottom];
+        }
+        let node_mass = |j: usize| if water(j) { mass[k * NN + j] } else { 0.0 };
+        let fields = [temp, salt];
+        let tendencies = [rhs_t.as_mut_ptr(), rhs_s.as_mut_ptr()];
+        for c in 0..2 {
+            let (field, rhs) = (fields[c], tendencies[c]);
+            let value = |j: usize| field[(k * NN + j) * nl + l];
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            if l > 0 {
+                let below = field[col * nl + l - 1];
+                (low, high) = (low.min(below), high.max(below));
+            }
+            if l + 1 < nl {
+                let above = field[col * nl + l + 1];
+                (low, high) = (low.min(above), high.max(above));
+            }
+            for b in 0..n_beside {
+                let there = field[beside[b] as usize * nl + l];
+                (low, high) = (low.min(there), high.max(there));
+            }
+            // SAFETY: thread t alone touches element layer t of either
+            // tendency.
+            unsafe {
+                let rate = *rhs.add(col * nl + l);
+                if let Some((growth, exchange)) =
+                    lone_exchange(i, NN, value, node_mass, (low, high), rate, thickness_rate)
+                {
+                    *rhs.add(col * nl + l) -= growth;
+                    for j in 0..NN {
+                        if j != i && water(j) {
+                            *rhs.add((k * NN + j) * nl + l) +=
+                                exchange * (value(j) - value(i)).abs();
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // =============================================================================
@@ -793,6 +926,64 @@ impl Limiter3D {
             kuzmin,
             none_u32: DeviceBuffer::zeroed(st, 0)?,
         })
+    }
+
+    /// `Hydrostatic3D::hold_lone_extrema` on the elements of `on`: the
+    /// extrema of `values`' T and S at the cells the Kuzmin limiter at equal
+    /// heights bounds by their own value alone, kept from growing by their
+    /// inventory tendencies `rhs` (the advection's, with the water no
+    /// transport carried, before the rivers' and the nesting's). `transport`
+    /// is the one they were formed with (its rivers), `eta_rate` its `∂η/∂t`
+    /// and `implicit` the part of its volume through the σ-surfaces that
+    /// they leave out. Nothing without that limiter
+    /// (`TracerLimiter3DConfig::leaves_lone_nodes`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hold_lone_extrema(
+        &self,
+        transport: &Transport3D,
+        eta_rate: &DeviceBuffer<f64>,
+        implicit: Option<&DeviceBuffer<f64>>,
+        values: &State3D,
+        [rhs_t, rhs_s]: [&mut DeviceBuffer<f64>; 2],
+        on: On<'_>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(kz) = self.kuzmin.as_ref().filter(|kz| kz.at_heights) else {
+            return Ok(());
+        };
+        let s = transport.statics();
+        let n = on.count(s.n_elements) * s.n_levels;
+        let [river_offsets, river_by_element] = transport.river_tables();
+        let [river_q, river_share, river_weights] = transport.river_values();
+        // SAFETY: every buffer is sized for this mesh and these levels; the
+        // tendencies are no input; the listed elements are distinct.
+        unsafe {
+            self.gpu.module_limiter.hold_lone_extrema(
+                &self.gpu.stream,
+                launch(n, LEVEL_BLOCK),
+                s.n_levels as u32,
+                n as u32,
+                on.listed(&self.none_u32),
+                self.thin_depth,
+                &values.eta,
+                &s.bed,
+                &s.mass,
+                &s.sigma_rho,
+                &s.d_sigma,
+                &s.across,
+                eta_rate,
+                implicit.unwrap_or(&kz.none),
+                river_offsets,
+                river_by_element,
+                river_q,
+                river_share,
+                river_weights,
+                &values.temp,
+                &values.salt,
+                rhs_t,
+                rhs_s,
+            )?;
+        }
+        Ok(())
     }
 
     /// Limit `values`' T and S (under their `η`) on the elements of `on`:

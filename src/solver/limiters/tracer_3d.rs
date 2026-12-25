@@ -274,6 +274,18 @@ impl TracerLimiter3DConfig {
     pub fn at_heights(&self) -> bool {
         self.columns_at_heights && self.reference.is_some()
     }
+
+    /// Whether the pass bounds an element's lowest cells by their own value
+    /// alone: the horizontal Kuzmin limiter with the columns at equal
+    /// heights. The advection then holds them itself
+    /// ([`crate::solver::rhs::hold_lone_extrema`]).
+    pub fn leaves_lone_nodes(&self) -> bool {
+        self.at_heights()
+            && matches!(
+                self.limiter_type,
+                TracerLimiterType3D::HorizontalKuzmin { .. }
+            )
+    }
 }
 
 /// A horizontally uniform stratification `T(z)`, `S(z)`, linear between

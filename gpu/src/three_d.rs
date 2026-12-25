@@ -2653,14 +2653,16 @@ impl Transport3D {
     }
 
     /// The rivers' tables, or empty buffers for none.
-    fn river_tables(&self) -> [&DeviceBuffer<u32>; 2] {
+    pub(crate) fn river_tables(&self) -> [&DeviceBuffer<u32>; 2] {
         match &self.rivers {
             Some(r) => [&r.tables.offsets, &r.tables.by_element],
             None => [&self.none_u32, &self.none_u32],
         }
     }
 
-    fn river_values(&self) -> [&DeviceBuffer<f64>; 3] {
+    /// The rivers' discharges, their nodes' shares of them and their
+    /// levels' weights, or empty buffers for none.
+    pub(crate) fn river_values(&self) -> [&DeviceBuffer<f64>; 3] {
         match &self.rivers {
             Some(r) => [&r.q, &r.tables.share, &r.weights],
             None => [&self.none, &self.none, &self.none],

@@ -2205,6 +2205,18 @@ where
                 }
             }
         }
+        // The cells the tracer limiter has no bound for but their own value
+        let implicit_omega = implicit
+            .as_ref()
+            .map(|i| i.tracers.as_ref().map_or(&i.implicit, |t| &t.implicit));
+        cuda(hooks.hold_lone_extrema(
+            transport,
+            &pass.flux.eta_rate,
+            implicit_omega,
+            vals,
+            [&mut rate.temp, &mut rate.salt],
+            on,
+        ));
         // The river water's tracers
         if let Some([conc_t, conc_s]) = river_conc {
             cuda(transport.river_sources(&mut rate.temp, conc_t));
