@@ -1358,6 +1358,10 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 
 `transport_3d::shore_hop_value` limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. To rerun: `dgcom-gpu transport3d` (the fixtures against the CPU, bit for bit without contraction) and the judges.
 
+## The jump a shore interface carries: not run on a device yet (P4.3 / P4.5, 2026-12-25)
+
+T, S and the turbulence cross a subcell element's interfaces between two columns that are not thin at `transport_3d::supported_interface_value` (`notes/3d-numerics.md`, "A hole that cooled"), no longer at the mean of the two. `advect_horizontal` has the rule behind a new bit of `donor` (`SUPPORTED`) and takes the two fields' reference profiles (empty: none), as `route_correction` does; `Interface::Supported` is what the callers pass, and with shore routes `advect_tracers_horizontal` takes `DonorBesideThin`, whose central edges the routes replace. The function is shared with the CPU, so the kernel should mirror its bits. Written without a device or the toolchain: **not compiled**. To run: `dgcom-gpu transport3d` (its new mutant leaves the mean of the two in place on the beach) and the judges; every fixture with a shore changes its numbers with the CPU's.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:

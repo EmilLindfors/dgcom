@@ -909,6 +909,9 @@ enum Mutant {
     NoReferenceAdvection,
     /// T and S at the central value beside thin columns, not the donor's
     CentralTracers,
+    /// T and S at the central value between the columns of a subcell element
+    /// that are not thin, whatever their reference supports
+    UnsupportedJumps,
     /// T's boundary condition the interior's value
     ExtrapolatedT,
     /// No river water in T
@@ -1086,10 +1089,10 @@ impl Device {
                 &self.eta,
                 fields,
                 [&mut *rhs_t, &mut *rhs_s],
-                if mutant == Mutant::CentralTracers {
-                    Interface::Central
-                } else {
-                    Interface::DonorBesideThin
+                match mutant {
+                    Mutant::CentralTracers => Interface::Central,
+                    Mutant::UnsupportedJumps => Interface::DonorBesideThin,
+                    _ => Interface::Supported,
                 },
                 On::ALL,
             )?;
@@ -1588,6 +1591,11 @@ fn gate(
             shape.beach,
             Mutant::CentralTracers,
             "T at the central value beside thin columns",
+        ),
+        (
+            shape.beach,
+            Mutant::UnsupportedJumps,
+            "T at the central value between a shore element's deeper columns",
         ),
         (
             shape.channel,

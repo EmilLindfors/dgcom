@@ -4245,8 +4245,42 @@ mod tests {
     /// at rest). Now each node keeps its departure from the mean, and the
     /// temperature at every node stays its initial profile's at the node's
     /// height to within the seiche's heave of the σ-levels.
+    ///
+    /// The reference stratification is the state's own (the model's
+    /// default). Where the water is stratified more than the reference
+    /// (1.25 times, twice), or there is none, the tracers cross the subcell
+    /// interfaces nearer the donor's value
+    /// ([`crate::solver::rhs::transport_3d::supported_interface_value`]),
+    /// which mixes along the σ-levels, at most as much as upwind.
     #[test]
     fn a_steep_stratified_shore_keeps_its_stratification() {
+        // Measured 5.2e-4 °C about its own reference or a stronger one
+        // (largest speed 2.9e-3 m/s; 4.8e-4 before the shore elements moved
+        // their layers on the subcells); with the element means alone 0.12 °C
+        // (1.8e-2 m/s)
+        for (reference, tolerance) in [
+            (Some(1.0), 1e-3),
+            (Some(1.5), 1e-3),
+            // Measured 3.0e-3, 7.5e-3 and 7.8e-3 °C
+            (Some(0.8), 4e-3),
+            (Some(0.5), 1e-2),
+            (None, 1e-2),
+        ] {
+            let deviation = steep_shore_drift(reference);
+            println!("reference {reference:?}: {deviation:.2e} °C");
+            assert!(
+                deviation < tolerance,
+                "about {reference:?} of its stratification: it moved by {deviation:.3e} °C at a \
+                 node's height"
+            );
+        }
+    }
+
+    /// The largest departure (°C) of the stratification of
+    /// [`a_steep_stratified_shore_keeps_its_stratification`] from its
+    /// initial profile, about a reference of `reference` times its strength
+    /// (or none).
+    fn steep_shore_drift(reference: Option<f64>) -> f64 {
         let length = 1000.0;
         let mesh = Arc::new(Mesh2D::uniform_rectangle(0.0, length, 0.0, 200.0, 5, 1));
         let ops = Arc::new(DGOperators2D::new(2));
@@ -4283,6 +4317,14 @@ mod tests {
         let (nn, nl) = (ops.n_nodes, sigma.n_levels());
         let eos = LinearEOS::default();
         let profile = |z: f64| eos.t0 + 0.02 * (z + 50.0);
+        let physics = match reference {
+            Some(strength) => physics.with_reference_profile(
+                TracerReferenceProfile::from_smooth_fn(-100.0, 1.0, 400, |z| {
+                    (eos.t0 + strength * (profile(z) - eos.t0), eos.s0)
+                }),
+            ),
+            None => physics,
+        };
         let mut state = Solution3D::new(mesh.n_elements, nn, nl);
         for k in 0..mesh.n_elements {
             for i in 0..nn {
@@ -4315,18 +4357,8 @@ mod tests {
                 }
             }
         });
-        let speed = max_or_nan(state.u.iter().zip(&state.v).map(|(u, v)| u.hypot(*v)));
-        println!(
-            "steep shore: T off its profile by {deviation:.2e} °C, largest speed {speed:.2e} m/s"
-        );
         assert!(shoreline > 0, "test regime: no shallow water at the shore");
-        // Measured 5.3e-4 °C (largest speed 2.9e-3 m/s; 4.8e-4 before the shore
-        // elements moved their layers on the subcells); with the element
-        // means alone 0.12 °C (1.8e-2 m/s), with upwind on the subcells 8e-3 °C
-        assert!(
-            deviation < 1e-3,
-            "the stratification moved by {deviation:.3e} °C at a node's height"
-        );
+        deviation
     }
 
     /// Regression (Frøya, TODO P4.5, 2026-11-27): a column that has just

@@ -80,7 +80,9 @@ use dgcom::solver::rhs::subcells::{
     line_metric, line_node, outer_neighbour, subcell_interfaces, subcell_slot,
     telescoped_interfaces,
 };
-use dgcom::solver::rhs::transport_3d::{open_height_share, pair_flux, shore_hop_value};
+use dgcom::solver::rhs::transport_3d::{
+    open_height_share, pair_flux, shore_hop_value, supported_interface_value,
+};
 use dgcom::solver::rhs::{
     Boundaries3D, ColumnCells, ColumnScratch, DeviceTracerBC3D, EndLayerShed, ExteriorField,
     FaceExterior, MetricForm, UNBOUNDED, VerticalAdvection, column_vertical_flux,
@@ -116,11 +118,14 @@ pub const NSUB: usize = 2 * N1 * (N1 - 1);
 /// subcell interfaces (`LayerTransport::subcell_elements`) ...
 pub(crate) const SUBCELL: u32 = 1;
 /// `advect_horizontal`'s subcell interfaces: the donor's value beside a
-/// thin column (else the central one), and none between a thin column and
-/// one that is not (`thin_exchange` takes them, cell to cell: a thin
-/// column's interfaces at equal heights).
+/// thin column (else the central one), none between a thin column and one
+/// that is not (`thin_exchange` takes them, cell to cell: a thin column's
+/// interfaces at equal heights), and between two columns that are not thin
+/// the donor's with half the jump the reference supports
+/// (`supported_interface_value`, else the central one).
 const DONOR: u32 = 1;
 const AT_HEIGHTS: u32 = 2;
+const SUPPORTED: u32 = 4;
 /// ... without the pass's interface fluxes (`LayerTransport::fallback`) ...
 const FALLBACK: u32 = 2;
 /// ... and its volume sources move water between its nodes (fallback, or
@@ -1006,7 +1011,9 @@ pub mod kernels3d {
     /// the split-form volume term in the averaged or the conservative metric
     /// form (`advective_divergence_levels`), in a subcell element the
     /// subcell interfaces' fluxes of `φ` (the donor's value beside a thin
-    /// column if `donor & DONOR`, else the central one; none between a thin
+    /// column if `donor & DONOR`, `supported_interface_value` about the
+    /// field's reference (empty: none) between two columns that are not thin
+    /// if `donor & SUPPORTED`, else the central one; none between a thin
     /// column and one that is not if `donor & AT_HEIGHTS`: `thin_exchange`
     /// takes those) and
     /// `subcell_divergence_element` of `q φ` (`LayerContext::flux_divergence`);
@@ -1039,6 +1046,8 @@ pub mod kernels3d {
         sub: &[f64],
         phi_a: &[f64],
         phi_b: &[f64],
+        reference_a: &[f64],
+        reference_b: &[f64],
         ext_slots_a: &[u32],
         ext_a: &[f64],
         bc_kind_a: u32,
@@ -1123,10 +1132,10 @@ pub mod kernels3d {
             // Each field on its own, as `LayerContext::flux_divergence`
             #[unroll]
             for field in 0..2 {
-                let (phi, f_star) = if field == 0 {
-                    (&pa, &f_star_a)
+                let (phi, reference, f_star) = if field == 0 {
+                    (&pa, reference_a, &f_star_a)
                 } else {
-                    (&pb, &f_star_b)
+                    (&pb, reference_b, &f_star_b)
                 };
                 let mut interface = [0.0; NSUB];
                 #[unroll]
@@ -1145,6 +1154,14 @@ pub mod kernels3d {
                                 0.0
                             } else if donor & DONOR != 0 && (thin_a || thin_b) {
                                 flux * if flux >= 0.0 { phi[ia] } else { phi[ib] }
+                            } else if donor & SUPPORTED != 0 {
+                                let chord = if reference.is_empty() {
+                                    0.0
+                                } else {
+                                    reference[(k * NN + ib) * nf + l]
+                                        - reference[(k * NN + ia) * nf + l]
+                                };
+                                flux * supported_interface_value(flux, [phi[ia], phi[ib]], chord)
                             } else {
                                 flux * 0.5 * (phi[ia] + phi[ib])
                             };
@@ -2450,8 +2467,13 @@ pub struct Advected<'a> {
 pub enum Interface {
     /// The central value (the momentum)
     Central,
-    /// The donor's value beside a thin column (the tracers, the turbulence)
+    /// The donor's value beside a thin column, the central one between two
+    /// that are not (tracers whose routes then take the place of those
+    /// edges)
     DonorBesideThin,
+    /// The donor's value beside a thin column, `supported_interface_value`
+    /// between two that are not (the tracers, the turbulence)
+    Supported,
 }
 
 /// The tracers along the pairs' routes (pairs at equal heights, dgcom's
@@ -2889,8 +2911,9 @@ impl Transport3D {
                 n as u32,
                 on.listed(&self.none_u32),
                 u32::from(overwrite),
-                u32::from(interface == Interface::DonorBesideThin) * DONOR
-                    + u32::from(self.thin_at_heights) * AT_HEIGHTS,
+                u32::from(interface != Interface::Central) * DONOR
+                    + u32::from(self.thin_at_heights) * AT_HEIGHTS
+                    + u32::from(interface == Interface::Supported) * SUPPORTED,
                 &self.kinds,
                 &self.thin,
                 &s.averaged,
@@ -2909,6 +2932,8 @@ impl Transport3D {
                 &self.subcell,
                 fields[0].field,
                 fields[1].field,
+                fields[0].reference.unwrap_or(&self.none),
+                fields[1].reference.unwrap_or(&self.none),
                 ext_slots_a,
                 ext_a,
                 bc_kind_a,
@@ -2931,7 +2956,7 @@ impl Transport3D {
                     u32::from(w_points),
                     n_columns as u32,
                     on.listed(&self.none_u32),
-                    u32::from(interface == Interface::DonorBesideThin),
+                    u32::from(interface != Interface::Central),
                     &self.kinds,
                     &self.thin,
                     &s.jinv,
@@ -2983,7 +3008,10 @@ impl Transport3D {
 
     /// Horizontal tracer tendencies at the last stage's surface `eta`.
     /// For routed pairs this also fills [`Self::omega_tracers`] from the
-    /// same hops. Call before splitting either vertical volume.
+    /// same hops. Call before splitting either vertical volume. Where the
+    /// tracers cross a subcell element's own interfaces along their routes,
+    /// [`Interface::Supported`] is [`Interface::DonorBesideThin`]: the edges
+    /// the routes take the place of are central.
     pub fn advect_tracers_horizontal(
         &mut self,
         eta: &DeviceBuffer<f64>,
@@ -2992,6 +3020,14 @@ impl Transport3D {
         interface: Interface,
         on: On<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let interface = match interface {
+            Interface::Supported
+                if self.routes.is_some() && self.shore_routes && self.statics.n_levels >= 2 =>
+            {
+                Interface::DonorBesideThin
+            }
+            interface => interface,
+        };
         let [rhs_a, rhs_b] = rhs;
         self.advect_horizontal(
             fields,
@@ -3141,7 +3177,7 @@ impl Transport3D {
         self.advect_horizontal(
             [&advected[0], &advected[1]],
             [&mut *rhs_a, &mut *rhs_b],
-            Interface::DonorBesideThin,
+            Interface::Supported,
             true,
             true,
             on,

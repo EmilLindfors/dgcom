@@ -78,9 +78,11 @@
 //! inventory form: in split form within the elements
 //! ([`advective_divergence_element`], which the 3D model's energy balance
 //! over sloping σ-levels needs; on the subcell interfaces of a subcell
-//! element central between two columns that are not thin, with the
-//! hops of its routes into another level limited by [`shore_hop_value`], and
-//! the donor's value beside a thin one), upwind in `C` on the face fluxes, and on `Ω`
+//! element the donor's value beside a thin column, and between two columns
+//! that are not thin the donor's with half the jump that the reference
+//! stratification supports, [`supported_interface_value`]; along its routes
+//! the central one, with the hops into another level limited by
+//! [`shore_hop_value`]), upwind in `C` on the face fluxes, and on `Ω`
 //! by one of the [`VerticalAdvection`] schemes (by default fourth-order
 //! Akima under a TVD limiter, [`VerticalAdvection::LimitedAkima`]).
 //!
@@ -2389,13 +2391,17 @@ fn advect_fields<const N: usize>(
                     }
                 }
             } else {
+                let interface = if shore_routed(transport) {
+                    InterfaceValue::DonorBesideThin
+                } else {
+                    InterfaceValue::Supported
+                };
                 for (t, rhs_k) in rhs_k.iter_mut().enumerate() {
                     for l in 0..nl {
                         let inflow = |f, fi, node, tag, interior, flux| {
                             inflow(t, f, fi, node, tag, interior, flux, l)
                         };
-                        let field = fields[t].0;
-                        let interface = InterfaceValue::DonorBesideThin;
+                        let field = (fields[t].0, fields[t].1);
                         let div = context.flux_divergence(
                             transport, k, l, field, true, interface, inflow, scratch,
                         );
@@ -2411,7 +2417,7 @@ fn advect_fields<const N: usize>(
                         k,
                         transport,
                         fields.map(|(tracer, ..)| tracer),
-                        InterfaceValue::DonorBesideThin,
+                        interface,
                         &mut rhs_k,
                     );
                 }
@@ -3132,7 +3138,14 @@ pub fn apply_momentum_transport_3d(
                         };
                         let interface = InterfaceValue::Central;
                         let div = context.flux_divergence(
-                            transport, k, l, field, split, interface, inflow, scratch,
+                            transport,
+                            k,
+                            l,
+                            (field, None),
+                            split,
+                            interface,
+                            inflow,
+                            scratch,
                         );
                         for (i, &d) in div.iter().enumerate() {
                             rhs_k[i * nl + l] -= d;
@@ -3319,15 +3332,75 @@ impl WCellBlock {
 /// leaves a node takes the node's own concentration and changes none, and
 /// the node's new value is the mean of its own and of what flowed in,
 /// weighted by their volumes.
+///
+/// A column that is not thin runs away as well where it lasts: the bed cell
+/// of a hole in a narrow sound (Frøya, bed −19 m between nodes at −11, −4
+/// and −2 m and rest on land) gave its water to the warmer cells beside it
+/// at the mean of the two for hours, got it back from above, and cooled
+/// from 8.1 to 3.9 °C in water no colder than 7.1. So between two columns
+/// that are not thin a tracer crosses at the donor's value and half of what
+/// the reference stratification supports of the jump
+/// ([`supported_interface_value`]): central where the water is stratified
+/// like the reference, whose vertical advection makes up for the
+/// difference, and the donor's where it is not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InterfaceValue {
     /// `½(C_a + C_b)` on every interface (the momentum: thin columns are at
     /// rest for it and take no tendency).
     Central,
     /// The donor's value on an interface beside a thin column, the central
-    /// one between two columns that are not thin (the tracers and the
-    /// turbulence).
+    /// one between two columns that are not thin (tracers whose routes then
+    /// take the place of those edges, [`shore_route_correction`]).
     DonorBesideThin,
+    /// The donor's value on an interface beside a thin column,
+    /// [`supported_interface_value`] between two columns that are not thin
+    /// (the tracers and the turbulence).
+    Supported,
+}
+
+/// What the reference stratification supports of a tracer's `jump` between
+/// two cells across which the reference jumps by `chord`: the reference's
+/// jump less the tracer's departure from it,
+///
+/// ```text
+///     sgn(chord) max(0, |chord| − |jump − chord|).
+/// ```
+///
+/// All of a jump between none and the reference's; past the reference's
+/// less the farther, down to nothing at twice it; nothing of a jump the
+/// other way or where the reference has none.
+#[inline]
+pub fn supported_jump(jump: f64, chord: f64) -> f64 {
+    let kept = (chord.abs() - (jump - chord).abs()).max(0.0);
+    if chord >= 0.0 { kept } else { -kept }
+}
+
+/// The value a tracer crosses a subcell interface with, out of its cell `a`
+/// for a positive `flux` and out of `b` for a negative one: the donor's and
+/// half the jump to the receiver that the reference supports,
+/// `C* = C_D + ½ `[`supported_jump`]`(C_R − C_D, C̄_R − C̄_D)`, with `chord`
+/// the reference's `C̄_b − C̄_a` (0 without a reference: the donor's value).
+///
+/// - Along a σ-level that cuts steeply through the reference's own
+///   stratification (or a weaker copy of it, or with an offset) it is the
+///   central value, to round-off: the flux of the reference that
+///   [`crate::solver::rhs::add_reference_advection`] turns into the pressure
+///   gradient's adjoint. The donor's value alone mixes a steep shore's
+///   stratification along the σ-levels (by 8e-3 °C under a 1 cm seiche).
+/// - A cell farther from its neighbour than twice the reference's jump gives
+///   its water at its own value, so that what leaves it changes none and
+///   every other flux draws it towards the others' values. Keeping the
+///   reference's jump there (the minmod of the two, as on
+///   [`shore_hop_value`]'s short hops) still cooled the hole above to
+///   6.3 °C.
+/// - The departure from the central value is a product of the flux and the
+///   tracer's departure from the reference: second order about a fluid at
+///   rest in it.
+/// - A uniform tracer crosses at its value, to the bit.
+#[inline]
+pub fn supported_interface_value(flux: f64, [a, b]: [f64; 2], chord: f64) -> f64 {
+    let kept = 0.5 * supported_jump(b - a, chord);
+    if flux >= 0.0 { a + kept } else { b - kept }
 }
 
 /// The share of a flux through the top `fraction` of a column's depth
@@ -3404,9 +3477,9 @@ fn thin_interface_exchange<const N: usize>(
                             let at_a = field[(k * nn + ia) * nl + la];
                             let at_b = field[(k * nn + ib) * nl + lb];
                             let value = match interface {
-                                InterfaceValue::DonorBesideThin if flux >= 0.0 => at_a,
-                                InterfaceValue::DonorBesideThin => at_b,
                                 InterfaceValue::Central => 0.5 * (at_a + at_b),
+                                _ if flux >= 0.0 => at_a,
+                                _ => at_b,
                             };
                             rhs[ia * nl + la] -= out_a * flux * value;
                             rhs[ib * nl + lb] += in_b * flux * value;
@@ -3764,15 +3837,16 @@ impl LayerContext<'_> {
     /// with `φ↑` upwind of `F_l`. On inflow through an open face `φ↑` is
     /// `inflow(face, face_node, node, tag, interior value, F_l)`, with `node`
     /// the face node's `[element][node]` index. In a subcell element `φ`
-    /// crosses the subcell interfaces at `interface`'s value. Written to
-    /// (and returned from) `scratch.div`.
+    /// crosses the subcell interfaces at `interface`'s value, about its
+    /// `reference` if it has one. Written to (and returned from)
+    /// `scratch.div`.
     #[allow(clippy::too_many_arguments)]
     fn flux_divergence<'s>(
         &self,
         transport: &ElementTransport,
         k: usize,
         l: usize,
-        field: &[f64],
+        (field, reference): (&[f64], Option<&[f64]>),
         split: bool,
         interface: InterfaceValue,
         inflow: impl Fn(usize, usize, usize, BoundaryTag, f64, f64) -> f64,
@@ -3817,13 +3891,13 @@ impl LayerContext<'_> {
         }
         if transport.subcell_element {
             // Through the subcell interfaces the 2D wet/dry kernel moves the
-            // water through. Between two columns that are not thin, with the
-            // central value: no diffusion along σ-levels that cut steeply
-            // through the stratification (upwind moved a steep shore's
-            // stratification by 8e-3 °C). Beside a thin column a tracer
-            // takes the donor's value (see `InterfaceValue`)
+            // water through, with the value of `InterfaceValue`
             let n1 = ops.n_1d;
-            let donor = interface == InterfaceValue::DonorBesideThin;
+            let donor = interface != InterfaceValue::Central;
+            let supported = interface == InterfaceValue::Supported;
+            let chord = |a: usize, b: usize| {
+                reference.map_or(0.0, |c| c[(k * nn + b) * nl + l] - c[(k * nn + a) * nl + l])
+            };
             for dir in 0..2 {
                 for line in 0..n1 {
                     for a in 0..n1 - 1 {
@@ -3837,6 +3911,12 @@ impl LayerContext<'_> {
                             0.0
                         } else if donor && (thin_a || thin_b) {
                             flux * if flux >= 0.0 { phi[ia] } else { phi[ib] }
+                        } else if supported {
+                            flux * supported_interface_value(
+                                flux,
+                                [phi[ia], phi[ib]],
+                                chord(ia, ib),
+                            )
                         } else {
                             flux * 0.5 * (phi[ia] + phi[ib])
                         };
@@ -4827,6 +4907,107 @@ mod tests {
                         "flux {flux}, receiver {receiving}, level {level}: change {}",
                         rate - expected
                     );
+                }
+            }
+        }
+    }
+
+    /// All of a jump up to the reference's, less beyond it, none from twice
+    /// it, against it or without one; and the interface's value is the same
+    /// from either side, a uniform tracer's its own to the bit.
+    #[test]
+    fn an_interface_keeps_the_jump_its_reference_supports() {
+        let shares = [
+            (-1.0, 0.0),
+            (0.0, 0.0),
+            (0.5, 0.5),
+            (1.0, 1.0),
+            (1.25, 0.75),
+            (1.75, 0.25),
+            (2.0, 0.0),
+            (5.0, 0.0),
+        ];
+        for chord in [-1.5, 0.25] {
+            for (jump, kept) in shares {
+                assert_eq!(supported_jump(jump * chord, chord), kept * chord);
+                let (a, b) = (8.0, 8.0 + jump * chord);
+                let half = 0.5 * kept * chord;
+                assert_eq!(supported_interface_value(2.0, [a, b], chord), a + half);
+                assert_eq!(supported_interface_value(-2.0, [a, b], chord), b - half);
+                assert_eq!(supported_interface_value(2.0, [b, a], -chord), b - half);
+            }
+            assert_eq!(supported_interface_value(1.0, [0.1, 0.1], chord), 0.1);
+            assert_eq!(supported_interface_value(1.0, [chord, 7.0], 0.0), chord);
+        }
+    }
+
+    /// Regression (Frøya, TODO P4.3, 2026-12-25): the bed cell of a hole
+    /// gave its water to the warmer, shallower cells beside it at the mean
+    /// of the two and cooled to 3.9 °C in water no colder than 7.1. A cell
+    /// that departs from its neighbour by twice the reference's jump along
+    /// the σ-level, or against it, keeps its value whatever the neighbour
+    /// holds; within the reference's jump the interface is central.
+    #[test]
+    fn a_hole_does_not_export_its_neighbours_warmth() {
+        let mut case = Case::closed();
+        let (nl, n1) = (case.sigma.n_levels(), case.ops.n_1d);
+        case.state.eta.data.fill(0.0);
+        case.du_subcell[..subcell_interfaces(n1)].fill(0.0);
+        // Out of the hole into the column beside it, on either side
+        for (hole, beside, flux) in [(0, 1, 2.0), (1, 0, -2.0)] {
+            case.du_subcell[subcell_slot(n1, 0, 0, 0)] = flux;
+            case.bathymetry.data[hole] = -90.0;
+            case.bathymetry.data[beside] = -45.0;
+            let transport = case.transport();
+            assert!(transport.subcell_elements[0]);
+            // Warmer upwards
+            let sigma_rho = case.sigma.sigma_rho();
+            let reference: Vec<f64> = (0..case.state.temp.len())
+                .map(|at| 8.0 - 0.02 * sigma_rho[at % nl] * case.bathymetry.data[at / nl])
+                .collect();
+            let chord = |l: usize| reference[beside * nl + l] - reference[hole * nl + l];
+            // The tendencies of a tracer at 8 °C but beside the hole, warmer
+            // there by `jump` reference jumps
+            let rates = |jump: f64, reference: Option<&[f64]>| {
+                let mut tracer = vec![8.0; case.state.temp.len()];
+                for l in 0..nl {
+                    tracer[beside * nl + l] += jump * chord(l);
+                }
+                let mut rhs = vec![f64::NAN; tracer.len()];
+                apply_tracer_transport_3d(
+                    [AdvectedTracer {
+                        rhs: &mut rhs,
+                        tracer: &tracer,
+                        bc: &ExtrapolationTracerBC3D,
+                        exterior: None,
+                        reference,
+                        range: UNBOUNDED,
+                    }],
+                    &transport,
+                    &case.mesh,
+                    &case.ops,
+                    &case.geom,
+                    &case.boundaries,
+                    VerticalAdvection::default(),
+                    case.mesh.n_elements.into(),
+                );
+                assert!(case.integral(&rhs).abs() < 1e-6, "the inventory");
+                rhs[hole * nl..][..nl].to_vec()
+            };
+            let own = rates(0.0, Some(&reference));
+            let central = rates(1.0, Some(&reference));
+            for (jump, kept) in [(-1.0, 0.0), (0.5, 0.5), (1.5, 0.5), (2.5, 0.0), (20.0, 0.0)] {
+                let (about, without) = (rates(jump, Some(&reference)), rates(jump, None));
+                for l in 0..nl {
+                    let half = central[l] - own[l];
+                    assert!(half < -1e-8, "test regime: the central flux exports warmth");
+                    let error = (about[l] - own[l]) - kept * half;
+                    assert!(
+                        error.abs() < 1e-9 * half.abs(),
+                        "flux {flux}, {jump} reference jumps, level {l}: {error:.1e}"
+                    );
+                    // Without a reference: the donor's value
+                    assert!((without[l] - own[l]).abs() < 1e-9 * half.abs());
                 }
             }
         }

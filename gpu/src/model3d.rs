@@ -2139,7 +2139,7 @@ where
                 &vals.eta,
                 fields,
                 [&mut rate.temp, &mut rate.salt],
-                Interface::DonorBesideThin,
+                Interface::Supported,
                 on,
             ));
             if let Some(implicit) = implicit {
