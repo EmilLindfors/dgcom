@@ -487,9 +487,9 @@ mod tests {
         conveyance_depth(samples.iter().copied())
     }
 
-    /// `n` samples with depths spread over `decades` factors of ten about
+    /// `n` samples with depths spread over `octuples` factors of eight about
     /// 10 m, from a small congruential generator.
-    fn scattered(n: usize, decades: f64, seed: u64) -> Vec<(f64, f64)> {
+    fn scattered(n: usize, octuples: f64, seed: u64) -> Vec<(f64, f64)> {
         let mut state = seed;
         let mut uniform = || {
             state = state
@@ -500,7 +500,7 @@ mod tests {
         (0..n)
             .map(|_| {
                 let x = uniform() - 0.4;
-                (0.5 + uniform(), 10.0 * (decades * x).exp2().powi(3))
+                (0.5 + uniform(), 10.0 * (octuples * x).exp2().powi(3))
             })
             .collect()
     }
@@ -531,8 +531,8 @@ mod tests {
     /// and arithmetic means on either side.
     #[test]
     fn the_conveyance_depth_is_dual_and_between_the_wiener_bounds() {
-        for (seed, decades) in [(1, 0.2), (2, 1.0), (3, 3.0), (4, 6.0)] {
-            let bed = scattered(200, decades, seed);
+        for (seed, octuples) in [(1, 0.2), (2, 1.0), (3, 3.0), (4, 6.0)] {
+            let bed = scattered(200, octuples, seed);
             let h = depth_of(&bed);
             let map = |f: &dyn Fn(f64) -> f64| -> Vec<(f64, f64)> {
                 bed.iter().map(|&(w, d)| (w, f(d))).collect()

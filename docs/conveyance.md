@@ -177,14 +177,26 @@ sections.
 | 3D bed, volume (today's) | 30 % | 54 % | ×1.00 | 55 % | 64 % | **×1.48** | ×0.95 |
 | 3D bed, conveyance | **24 %** | **50 %** | ×1.07 | **44 %** | **58 %** | **×1.18** | ×1.02 |
 
+The same half day in the 3D model, six layers of uniform water, against the same
+2D run on 250 m elements:
+
+| 3D model | Bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
+|---|---|---|---|---|---|---|---|---|
+| as it is by default | 3D bed, volume (today's) | 29 % | 53 % | ×0.90 | 53 % | 63 % | **×1.45** | ×0.86 |
+| | 3D bed, conveyance | **24 %** | **49 %** | ×0.95 | **43 %** | **57 %** | **×1.10** | ×0.93 |
+| with `shallow_lines` | 3D bed, volume | 29 % | 51 % | ×0.96 | 52 % | 60 % | **×1.44** | ×0.91 |
+| | 3D bed, conveyance | **23 %** | **47 %** | ×1.02 | **42 %** | **55 %** | **×1.15** | ×0.98 |
+| | projected, no slope bound (control) | 13 % | 24 % | ×0.90 | 22 % | 27 % | ×0.94 | ×0.82 |
+
 - **On the 3D bed the transports' error falls by a fifth** and the currents' by
-  7–10 %. The stream over the skerry field, which today's bed makes half as
-  strong again, is 18 % too strong.
+  7–10 %, in both models. The stream over the skerry field, which today's bed
+  makes nearly half as strong again, is left 10–18 % too strong.
 - **On the bed as projected the switch changes next to nothing** at 500 m here.
-- **The slope bound is still the largest error.** The best bed within it is twice
-  as far off as a bed without it. The identity says as much before any run: the
-  least change within the bound takes this box's tide at rest 40 % off, the
-  volume's exchanges 47 %.
+- **The slope bound is still the largest error**, in both models. The best bed
+  within it is twice as far off as a bed without it, and the 3D model on a bed
+  without it is as close as the 2D model (the control; uniform water needs no
+  bound). The identity says as much before any run: the least change within the
+  bound takes this box's tide at rest 40 % off, the volume's exchanges 47 %.
 
 At rest, against the raster itself (`∇·(h ∇η) = 0` on its 50 m pixels, over the
 whole box, west–east and south–north; "×" is the transport along the raster's):
@@ -261,11 +273,13 @@ the three boxes; "transport" is the whole channel's.
   Froan it is itself 12 % off, and there the two beds' transports come out alike
   (20 and 19 % at 500 m, 26 and 28 % at 750 m). The 3D beds' do not (68 and
   46 %, 89 and 53 %).
-- **Today's 3D runs hide half of it.** The 3D model without `shallow_lines`
+- **At 750 m today's 3D model hides half of it.** Without `shallow_lines` it
   loses transport over shoals (`notes/geometry-mesh.md`, "Tidal transport across
   a shoal"), and the bed's excess covers part of that loss, so the mean speed
   comes out right for two wrong reasons. With the conveyance kept and that loss
-  still there, currents are up to 35 % too weak. Turn the two on together.
+  still there, currents in these boxes are up to 35 % too weak: turn the two on
+  together on such elements. On the whole coast at 500 m (above) the new bed is
+  the better one with the lines and without them.
 
 ### A parent's bed
 
