@@ -1008,8 +1008,10 @@ pub struct AtmosphereSection {
 /// (`crate::time::ModeSplitIntegrator`: barotropic substeps in each 3D
 /// stage). The defaults are `examples/froya_real_data.rs levels=N tide3d=1`'s.
 ///
-/// - **Vertical grid:** Song & Haidvogel (1994) stretching (`theta_s`,
-///   `theta_b`, `hc_m`).
+/// - **Vertical grid:** σ-levels stretched toward the surface
+///   (`crate::vertical::SongHaidvogelStretching`: `theta_s`, `theta_b`). The
+///   bed's layers are the thick ones: the lowest of 20 is 21 % of the depth
+///   at the defaults, and the current has no shear within it.
 /// - **Physics:** GLS turbulence closure (`mixing`), a linear equation of
 ///   state, a log-layer bottom drag over `bottom_roughness_m` (which replaces
 ///   `[physics] friction`), the shear's Smagorinsky viscosity, the pressure
@@ -1040,13 +1042,17 @@ pub struct AtmosphereSection {
 pub struct ThreeDSection {
     /// σ-layers (at least 2).
     pub levels: usize,
-    /// Song–Haidvogel surface stretching (default 5).
+    /// Surface stretching: larger is finer at the surface and coarser at the
+    /// bed (default 5).
     #[serde(default = "default_theta_s")]
     pub theta_s: f64,
-    /// Song–Haidvogel bottom stretching (default 0.4).
+    /// The second term of the stretching (default 0.4). It does not refine
+    /// the bed: the lowest of 20 layers is 20–22 % of the depth over its
+    /// range 0–1.
     #[serde(default = "default_theta_b")]
     pub theta_b: f64,
-    /// Depth of the near-surface resolution (m, default 10).
+    /// ROMS's critical depth (m, default 10). The σ-grid does not use it: a
+    /// layer is the same share of every depth.
     #[serde(default = "default_hc")]
     pub hc_m: f64,
     /// Columns shallower than this are thin (m, default 1).
