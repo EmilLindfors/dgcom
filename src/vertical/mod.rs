@@ -26,7 +26,7 @@
 //!
 //! - [`UniformStretching`]: Equal spacing (for testing)
 //! - [`SongHaidvogelStretching`]: refined at the surface, coarse at the bed
-//! - [`DoubleTanhStretching`]: Independent control of boundary layers
+//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed
 //!
 //! # Example
 //!
@@ -111,6 +111,4 @@ mod stretching;
 
 pub use mean_profile::{MeanProfile, mean_profile_at};
 pub use sigma::{SigmaGrid, depth_average};
-pub use stretching::{
-    DoubleTanhStretching, ROMSVstretching4, SongHaidvogelStretching, Stretching, UniformStretching,
-};
+pub use stretching::{ROMSVstretching4, SongHaidvogelStretching, Stretching, UniformStretching};

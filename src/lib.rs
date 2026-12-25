@@ -245,8 +245,7 @@ pub use simulation::{Simulation, SimulationConfig, SimulationResult};
 
 // Vertical coordinate types (for 3D)
 pub use vertical::{
-    DoubleTanhStretching, ROMSVstretching4, SigmaGrid, SongHaidvogelStretching, Stretching,
-    UniformStretching,
+    ROMSVstretching4, SigmaGrid, SongHaidvogelStretching, Stretching, UniformStretching,
 };
 
 // Strongly-typed domain types

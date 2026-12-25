@@ -22,6 +22,9 @@ All notable changes to this project should be documented in this file.
 
 ### Added
 
+- **σ-levels refined at the bed too: `[three_d.stretching]` (P4.3, 2026-12-25; `notes/3d-numerics.md` "The σ-grid at the bed").** ROMS's `Vstretching = 4` (`theta_s` 5, `theta_b` 3) with the linear part of its `Vtransform = 2` (`hc_over_h` 0.08), off by default: runs without the section keep their levels, bit for bit.
+  - The lowest of 20 layers is 5 % of the depth instead of 21 %, the top one 0.5 % instead of 0.4. In a 30 m channel M2 is within 3 % of 80 levels' from 1 m above the bed up (the default: 22 % fast at 1 m, 8 % at 2 m). In stratified water it halves the error in the lowest 2 m, and has a larger one 5 m above the bed.
+  - A restart is read only on the levels it was made on. A patch started from the whole run's restart took `restart.changes` for the σ-grid's keys too, and with as many levels read its columns as the new grid's; it is refused now.
 - **A station's current is scored against a measured record: `[[output.station]] current` (P3.1, 2026-12-25; `notes/validation.md` "A station's current against its record").** A run at its end, and `dgcom score` afterwards from the finished run, score it against a current meter's or an ADCP bin's record: vector RMS difference, bias, speed, the complex correlation and the angle that the current is turned by; the tidal ellipses with `|ΔW|`; and the statistics that a site survey prints. They write `current_skill.csv`, `current_constituents.csv` and `current_statistics.csv`, and a nested run's parent is scored beside it.
   - A 3D run is scored at the record's depth, from its snapshots, so runs that are finished can be scored too. A 2D run has the depth mean.
   - Records may be in cm/s: `# units: cm/s` was ignored and read as m/s. A file without a position no longer sits at 0° N, 0° E, and one with speed and direction columns is refused.
@@ -143,6 +146,7 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **`ROMSVstretching4` is ROMS's function (P4.3, 2026-12-25).** It was a blend of its own, with 35–39 % of the depth in the lowest of 20 layers. It takes a third parameter, `hc_over_h`, and the defaults are the case section's. No run used it; the GPU's 3D transport gate has it for its stretched levels.
 - **The bed's lowest and highest water are the case's own tide: `[bathymetry] water_levels_m` (P8.12, #219, 2026-12-24; `notes/tech-debt.md` "Norway out of the core").** The 3D bed raised cliff shores to +2 m and filled ponds from −1.43 m, one coast's tides, in every case that did not say otherwise. One key, `[lowest, highest]` in metres above mean sea level, replaces `slopes_3d.pond_low_water_m`, `slopes_3d.high_water_m` and `wall_low_water_m`.
   - Left out, it is the tide at the open boundaries: the sum of the amplitudes of a `[boundary.tide]`, an atlas or a parent's atlas. A bed that needs the levels in a case without such a tide is an error.
   - A finished run is warned when its water went more than a thin column beyond the levels: a basin that amplifies the tide, or a surge. Levels narrower than the boundary's tide, and a raster's `land_elevation_m` no higher than the highest water, are warned of before the run.
@@ -424,6 +428,7 @@ All notable changes to this project should be documented in this file.
 
 ### Removed
 
+- **`DoubleTanhStretching` (P4.3, 2026-12-25):** unused, and its levels ran from σ = −1.33 to −0.05.
 - **The collocated `Standard` formulation of the 2D equations and everything only it used (P6, `notes/tech-debt.md` "One 2D discretization", 2026-12-24), about 4,000 lines.** Case files do not change: they ran `WetDry` already.
   - `SWEFormulation2D` is `EntropyConservative`, `EntropyStable` and `WetDry`, and **`WetDry` is the default everywhere** (`SWE2DRhsConfig::new`, `PhysicsBuilder::swe_2d`). It was `Standard` over a flat bed and `EntropyStable` over a sloping one unless wetting and drying was on, so a library user's default run changes; a fully wet element is flux differencing in both.
   - Its fluxes between elements: `with_flux_type`, `StandardFlux2D`, `SWEFluxType2D`, `NumericalFlux2D`, `roe_flux_swe_2d`, `hll_flux_swe_2d`, `rusanov_flux_swe_2d`, `compute_flux_swe_2d`. A formulation has one flux: the entropy-stable one, or `WetDry`'s HLLC.

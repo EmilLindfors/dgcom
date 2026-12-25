@@ -53,6 +53,16 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "restart",
 ];
 
+/// The keys of a 3D run's σ-levels, which no restart may change: its columns
+/// are read level by level. (A resumed run's are held by its domain's
+/// fingerprint; a patch has another domain than the whole run.)
+const SIGMA_LEVELS: &[&str] = &[
+    "three_d.levels",
+    "three_d.theta_s",
+    "three_d.theta_b",
+    "three_d.stretching",
+];
+
 /// A restart a run resumes from: its file, its time and the driver's data
 /// (the state goes to the run).
 pub(super) struct Resumed {
@@ -83,7 +93,8 @@ impl CaseFile {
     /// Refuse a restart to start this case's patch from unless the whole
     /// run wrote it: its case this one without `[mesh.patch]` (beyond
     /// [`RESUME_MAY_CHANGE`] and `restart.changes`), at the mesh's order
-    /// (`n_nodes` nodes per element).
+    /// (`n_nodes` nodes per element) and on the case's σ-levels, whatever
+    /// `restart.changes` names.
     pub(super) fn check_seed(
         &self,
         path: &Path,
@@ -98,7 +109,22 @@ impl CaseFile {
                 domain.ops.n_nodes
             )));
         }
-        self.check_against(path, driver, &["mesh.patch"])
+        self.check_against(path, driver, &["mesh.patch"])?;
+        let theirs = RunCase::parse(driver.text("case").unwrap_or_default())?;
+        let differ = theirs.differences(
+            &flatten_resolved(&self.case),
+            |key| SIGMA_LEVELS.iter().any(|p| covers(p, key)),
+            "the whole run",
+        );
+        if !differ.is_empty() {
+            return Err(CaseError::Invalid(format!(
+                "cannot start the patch from {}: its σ-levels are not the case's ({}), and \
+                 columns are not moved to other levels. Start the patch at time 0 instead",
+                path.display(),
+                differ.join("; ")
+            )));
+        }
+        Ok(())
     }
 
     /// Refuse a restart written by a run whose resolved case differs from

@@ -18,6 +18,7 @@ use crate::source::{CoriolisSource2D, coriolis_parameter};
 use crate::tides::{canonical_name, constituent_period};
 use crate::time::ModelClock;
 use crate::time::{IntegratorInfo, Multirate, StandardIntegrator};
+use crate::vertical::{ROMSVstretching4, SigmaGrid, SongHaidvogelStretching};
 
 /// A complete case: what to run, on which domain, forced how, written where.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1012,6 +1013,7 @@ pub struct AtmosphereSection {
 ///   (`crate::vertical::SongHaidvogelStretching`: `theta_s`, `theta_b`). The
 ///   bed's layers are the thick ones: the lowest of 20 is 21 % of the depth
 ///   at the defaults, and the current has no shear within it.
+///   `[three_d.stretching]` refines both ends instead.
 /// - **Physics:** GLS turbulence closure (`mixing`), a linear equation of
 ///   state, a log-layer bottom drag over `bottom_roughness_m` (which replaces
 ///   `[physics] friction`), the shear's Smagorinsky viscosity, the pressure
@@ -1055,6 +1057,11 @@ pub struct ThreeDSection {
     /// layer is the same share of every depth.
     #[serde(default = "default_hc")]
     pub hc_m: f64,
+    /// `[three_d.stretching]`: σ-levels refined at the bed too, ROMS's
+    /// stretching, in place of `theta_s` and `theta_b` above (default:
+    /// theirs). An experiment, off by default: TODO P4.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretching: Option<StretchingSection>,
     /// Columns shallower than this are thin (m, default 1).
     #[serde(default = "default_thin_depth_3d")]
     pub thin_depth_m: f64,
@@ -1147,6 +1154,36 @@ pub struct ThreeDSection {
     pub equal_heights: bool,
 }
 
+/// `[three_d.stretching]`: ROMS's `Vstretching = 4`
+/// ([`crate::vertical::ROMSVstretching4`]). At the defaults the lowest of 20
+/// layers is 5 % of the depth and the top one 0.5 %.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StretchingSection {
+    /// Surface refinement, 0 to 10 (default 5).
+    pub theta_s: f64,
+    /// Bed refinement, 0 to 3 (default 3).
+    pub theta_b: f64,
+    /// ROMS's critical depth over the depth: the linear part, which keeps
+    /// the top layers from thinning quadratically (default 0.08).
+    pub hc_over_h: f64,
+}
+
+impl Default for StretchingSection {
+    fn default() -> Self {
+        let ROMSVstretching4 {
+            theta_s,
+            theta_b,
+            hc_over_h,
+        } = ROMSVstretching4::default();
+        Self {
+            theta_s,
+            theta_b,
+            hc_over_h,
+        }
+    }
+}
+
 /// `[three_d] mixing`: the GLS closure (Umlauf & Burchard 2003).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1161,6 +1198,20 @@ pub enum Mixing3D {
 }
 
 impl ThreeDSection {
+    /// The σ-grid: `stretching`'s, else that of `theta_s` and `theta_b`.
+    pub fn sigma_grid(&self) -> SigmaGrid {
+        match self.stretching {
+            Some(r) => SigmaGrid::new(
+                self.levels,
+                ROMSVstretching4::new(r.theta_s, r.theta_b, r.hc_over_h),
+            ),
+            None => SigmaGrid::new(
+                self.levels,
+                SongHaidvogelStretching::new(self.theta_s, self.theta_b, self.hc_m),
+            ),
+        }
+    }
+
     /// The CFL number of the 3D step.
     pub fn cfl(&self) -> f64 {
         self.cfl.unwrap_or(match self.scheme {
@@ -1237,6 +1288,31 @@ impl ThreeDSection {
         }
         if self.theta_b > 1.0 {
             return invalid(format!("theta_b must be at most 1, not {}", self.theta_b));
+        }
+        if let Some(r) = self.stretching {
+            for (key, value, most) in [
+                ("theta_s", r.theta_s, 10.0),
+                ("theta_b", r.theta_b, 3.0),
+                ("hc_over_h", r.hc_over_h, f64::MAX),
+            ] {
+                if !(0.0..=most).contains(&value) {
+                    let bound = if most < f64::MAX {
+                        format!("between 0 and {most}")
+                    } else {
+                        "≥ 0".into()
+                    };
+                    return invalid(format!("stretching.{key} must be {bound}, not {value}"));
+                }
+            }
+            let unread = [
+                ("theta_s", self.theta_s != default_theta_s()),
+                ("theta_b", self.theta_b != default_theta_b()),
+            ];
+            if let Some((key, _)) = unread.iter().find(|(_, set)| *set) {
+                return invalid(format!(
+                    "{key} is of the grid that [three_d.stretching] replaces: drop one of them"
+                ));
+            }
         }
         if self.levels_lts > 16 || self.barotropic_levels > 16 {
             return invalid("levels_lts and barotropic_levels are at most 16".into());
