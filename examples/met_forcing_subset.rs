@@ -8,7 +8,7 @@
 //! at sea level, and what the surface heat and freshwater fluxes need: the
 //! 2 m air temperature and relative humidity, the downwelling shortwave and
 //! longwave radiation and the precipitation. `AtmosphereReader::from_file`
-//! reads it directly (`froya_real_data met=<file>`).
+//! reads it directly (a case's `[atmosphere] files`).
 //!
 //! The analysis stores radiation and precipitation as integrals over the
 //! hour ending at the file's time. They are written as fluxes at the

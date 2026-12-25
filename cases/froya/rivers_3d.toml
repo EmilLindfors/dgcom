@@ -18,10 +18,6 @@
 #   cargo run --release --example norkyst_river_subset -- \
 #       bbox=8.0,63.6,9.2,64.0 start=2025-06-15 days=3 out=data/froya_rivers.nc
 #   dgcom run cases/froya/rivers_3d.toml
-#
-# This case reproduces `examples/froya_real_data.rs
-# norkyst=data/froya_norkyst_3d.nc levels=20 tide3d=1
-# rivers=data/froya_rivers.nc` bit for bit (`notes/case-files.md`).
 
 [run]
 name = "froya_rivers_3d"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Samply profiling script for dgcom examples
+# Samply profiling script for a case or an example
 #
 # Samply is a modern sampling profiler with an excellent web UI.
 # It's often easier to use than perf/flamegraph on Linux.
@@ -7,28 +7,21 @@
 # Prerequisites:
 #   cargo install samply
 #
-# Usage:
-#   ./scripts/samply.sh froya_real_data
-#   ./scripts/samply.sh froya_real_data netcdf
+# Usage (a case file, or an example's name, then its own options; see profile_target.sh):
+#   ./scripts/samply.sh cases/tidal_channel/three_d.toml --set run.duration_hours=1.0
+#   ./scripts/samply.sh advection_1d
+#   CARGO_FLAGS="--no-default-features --features parallel,simd" ./scripts/samply.sh <case.toml>
 
 set -euo pipefail
 
-EXAMPLE="${1:-froya_real_data}"
-FEATURES="${2:-}"
+source "$(dirname "${BASH_SOURCE[0]}")/profile_target.sh"
 
 echo "========================================"
 echo "  Samply Profiling"
 echo "========================================"
-echo "  Example:  $EXAMPLE"
-echo "  Features: ${FEATURES:-none}"
+echo "  Running:  $NAME ${RUN_ARGS[*]:-}"
 echo "========================================"
 echo
-
-# Build feature flags
-FEATURE_FLAGS=""
-if [ -n "$FEATURES" ]; then
-    FEATURE_FLAGS="--features $FEATURES"
-fi
 
 # Check if samply is installed
 if ! command -v samply &> /dev/null; then
@@ -38,10 +31,7 @@ if ! command -v samply &> /dev/null; then
 fi
 
 # Build the example first
-echo "Building..."
-cargo build --profile profiling --example "$EXAMPLE" $FEATURE_FLAGS
-
-BINARY="target/profiling/examples/$EXAMPLE"
+build_target
 
 if [ ! -f "$BINARY" ]; then
     echo "Error: Binary not found at $BINARY"
@@ -52,4 +42,4 @@ echo
 echo "Starting samply (will open browser UI)..."
 echo
 
-samply record "$BINARY"
+samply record "$BINARY" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}

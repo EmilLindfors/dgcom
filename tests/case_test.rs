@@ -2263,7 +2263,7 @@ fn the_shipped_cases_read() {
 }
 
 // ---------------------------------------------------------------------------
-// The bed treatments of `froya_real_data`: wall land, the 3D bed
+// The bed treatments of a case: wall land, the 3D bed
 // ---------------------------------------------------------------------------
 
 /// A fjord over `BAY`, south to north: a 25 m shelf, a 60 m basin, a strip
@@ -2414,7 +2414,7 @@ fn a_3d_run_on_a_raster_bed_takes_the_3d_bed_by_default() {
     assert!(!has(&flat, "smoothed for 3D"), "{flat:?}");
 }
 
-/// `[bathymetry.slopes_3d]` is `froya_real_data slopes3d=on`: the library's
+/// `[bathymetry.slopes_3d]` is the library's
 /// element slopes, cliff shores and tidal ponds, in its order, each
 /// followed by the isolated wet nodes raised, on the raster's bed.
 #[test]
@@ -2476,7 +2476,7 @@ fn the_3d_bed_is_the_librarys_in_the_examples_order() {
     assert_eq!(smoothed.bathymetry.data, only.data);
 }
 
-/// `lower_wall_land` is `froya_real_data wall_land=lower`: a channel whose
+/// `lower_wall_land`: a channel whose
 /// bed rises to +1 m at its north wall has the wall's land lowered to the
 /// water beside it, before anything else is done to the bed.
 #[test]

@@ -11,8 +11,8 @@
 Visualize VTU output from dgcom shallow water simulations.
 
 Usage:
-    uv run scripts/visualize_vtu.py output/froya/froya_0006.vtu
-    uv run scripts/visualize_vtu.py output/froya/  # All frames
+    uv run scripts/visualize_vtu.py cases/tidal_channel/output/tidal_channel/vtk/tidal_channel_0006.vtu
+    uv run scripts/visualize_vtu.py cases/tidal_channel/output/tidal_channel/vtk/  # All frames
 """
 
 import sys

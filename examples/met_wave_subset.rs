@@ -1,6 +1,6 @@
 //! Wave spectra for a model domain from MET Norway's MyWave WAM 800 m
 //! (OPeNDAP → NetCDF), for the open boundary of the spectral wave model
-//! (TODO F.4 forcing; `froya_real_data wave_spectra=<file>`).
+//! (TODO F.4 forcing; a case's `[waves.spectra]`).
 //!
 //! MET's coastal wave model runs at 800 m in five areas (Finnmark `c0`, Nord-
 //! Norge `c1`, Midt-Norge `c2`, Vestlandet `c3`, Skagerrak `c4`), twice a day

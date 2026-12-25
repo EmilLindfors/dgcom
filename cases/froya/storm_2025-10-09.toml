@@ -19,10 +19,8 @@
 #   dgcom run cases/froya/storm_2025-10-09.toml
 #
 # (`met_wave_subset` fetches the latest forecast; this one is of
-# 2025-10-08.) This case is `froya_real_data mesh=data/froya_coast.msh lts=8
-# start=2025-10-09T00:00:00Z met=… wave_coupling=10 wave_mesh=60,45
-# implicit=1 wave_spectra=…` bit for bit (`notes/case-files.md`); the run is
-# measured against WAM at its points in `notes/waves.md` ("A storm at Frøya").
+# 2025-10-08.) The run is measured against WAM at its points in
+# `notes/waves.md` ("A storm at Frøya").
 # A day took 66 min on 24 threads, three quarters of it the waves.
 
 [run]

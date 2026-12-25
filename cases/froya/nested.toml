@@ -13,8 +13,7 @@
 #       bbox=8.0,63.6,9.2,64.0 start=2025-06-15 hours=72 out=data/froya_norkyst.nc
 #   dgcom run cases/froya/nested.toml
 #
-# This case reproduces `examples/froya_real_data.rs norkyst=data/froya_norkyst.nc`
-# bit for bit (`notes/case-files.md`). For NorKyst's tide as it is, drop
+# For NorKyst's tide as it is, drop
 # `[boundary.nesting.gauge]`; to correct it without a gauge, use
 # `correction = "theory"` with an atlas made with
 # `norkyst_boundary_tides ratios=` (`notes/boundaries-nesting.md`).

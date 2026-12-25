@@ -536,7 +536,7 @@ fn details(entry: &Entry) -> String {
                 |c| format!("Starts {} UTC.", c.format(0.0)),
             );
             format!(
-                "Frames of `froya_real_data mesh=data/froya_coast.msh`, replayed on the \
+                "Frames of an older Frøya run on data/froya_coast.msh, replayed on the \
                  Frøya scenario built as the run was. {clock} Saving writes froya.dgsnap \
                  next to them, a tenth of their size."
             )

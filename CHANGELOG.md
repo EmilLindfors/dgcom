@@ -22,6 +22,9 @@ All notable changes to this project should be documented in this file.
 
 ### Added
 
+- **A case's models for a tool of one's own: `CaseFile::with_model_3d`, `rest_model_3d` and `wave_model` (P8.2, 2026-12-25; `notes/case-files.md` "P8.2: the example retired").** The 3D model as `dgcom run` steps it, the same at rest inside walls with nothing forcing it, and the wave model uncoupled (`CaseModel3D`, `CaseWaves`). The run is made of the same calls, bit for bit as before.
+  - `examples/diagnose_3d.rs <case.toml>`: what a case's 3D scheme does at rest (or as the run steps it), with parts of it switched off. `examples/profile_waves.rs <case.toml>`: the cost of its wave step and what bounds the substeps.
+  - `DG_PROFILE=1` lists the time of a 2D run's step too. `scripts/flamegraph.sh`, `perf-stat.sh` and `samply.sh` take a case file (or an example) and its options; the build's flags are in `CARGO_FLAGS`.
 - **σ-levels refined at the bed too: `[three_d.stretching]` (P4.3, 2026-12-25; `notes/3d-numerics.md` "The σ-grid at the bed").** ROMS's `Vstretching = 4` (`theta_s` 5, `theta_b` 3) with the linear part of its `Vtransform = 2` (`hc_over_h` 0.08), off by default: runs without the section keep their levels, bit for bit.
   - The lowest of 20 layers is 5 % of the depth instead of 21 %, the top one 0.5 % instead of 0.4. In a 30 m channel M2 is within 3 % of 80 levels' from 1 m above the bed up (the default: 22 % fast at 1 m, 8 % at 2 m). In stratified water it halves the error in the lowest 2 m, and has a larger one 5 m above the bed.
   - On a synthetic rough coast 20 of its levels are as near a 60-level run as 40 of the default's (M2 within 1.4–1.7 cm/s near land at every depth, where 20 of the default's are 2.3–4.3 off), and cost what 20 do.
@@ -147,6 +150,7 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **`examples/froya_real_data.rs` is gone (P8.2, 2026-12-25).** Its runs are case files and its diagnostics are the tools above; `notes/case-files.md` has a table from its options to the keys. `scripts/dgsnap_check.py`, `norkyst_current_comparison.py` and `wave_buoy_skill.py` read a case run's outputs instead of its files.
 - **`ROMSVstretching4` is ROMS's function (P4.3, 2026-12-25).** It was a blend of its own, with 35–39 % of the depth in the lowest of 20 layers. It takes a third parameter, `hc_over_h`, and the defaults are the case section's. No run used it; the GPU's 3D transport gate has it for its stretched levels.
 - **The bed's lowest and highest water are the case's own tide: `[bathymetry] water_levels_m` (P8.12, #219, 2026-12-24; `notes/tech-debt.md` "Norway out of the core").** The 3D bed raised cliff shores to +2 m and filled ponds from −1.43 m, one coast's tides, in every case that did not say otherwise. One key, `[lowest, highest]` in metres above mean sea level, replaces `slopes_3d.pond_low_water_m`, `slopes_3d.high_water_m` and `wall_low_water_m`.
   - Left out, it is the tide at the open boundaries: the sum of the amplitudes of a `[boundary.tide]`, an atlas or a parent's atlas. A bed that needs the levels in a case without such a tide is an error.

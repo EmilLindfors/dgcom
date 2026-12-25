@@ -5,11 +5,11 @@
 //!   from ≈ 450 m to ≈ 20 m at a fish farm in the middle. The bed deepens from 30 m at
 //!   the head to 150 m at the mouth; an M2 tide enters through a characteristic open
 //!   boundary, and Coriolis, Manning friction and two net cages act on the flow.
-//! - [`Scenario::froya`] is Frøya–Smøla–Hitra as `examples/froya_real_data.rs` runs it
-//!   on the coastline-fitted mesh (`mesh=`): the bed from Kartverket's topobathy model,
+//! - [`Scenario::froya`] is Frøya–Smøla–Hitra with the forcing of
+//!   `cases/froya/case.toml` on the coastline-fitted mesh: the bed from Kartverket's topobathy model,
 //!   projected onto the nodes, and NorKyst-800 boundary tides from the tidal atlas
 //!   (`BoundaryTides`), on a clock starting 2025-06-15. The data files are those of the
-//!   example (untracked, in `data/`; see `notes/inputs-forcing.md` and
+//!   case (untracked, in `data/`; see `notes/inputs-forcing.md` and
 //!   `notes/validation.md` for how to fetch them).
 //! - [`Scenario::farm_channel`] is the stratified tidal channel of `examples/farm_3d.rs`,
 //!   run by the 3D model ([`ThreeD`]): 6 km long (periodic along it), 600 m wide and

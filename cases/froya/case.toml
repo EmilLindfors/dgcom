@@ -19,10 +19,8 @@
 #   ./scripts/kartverket_gauge.sh Mausund 63.869331 8.665231 2024-07-01 2025-07-01
 #   dgcom run cases/froya/case.toml
 #
-# This case reproduces `examples/froya_real_data.rs` (its 2D tide, the
-# default) bit for bit (`notes/case-files.md`). Without a gauge, drop
-# `[boundary.atlas.gauge]`, or correct the atlas from theory instead
-# (`correction = "theory"`).
+# Without a gauge, drop `[boundary.atlas.gauge]`, or correct the atlas from
+# theory instead (`correction = "theory"`).
 
 [run]
 name = "froya"

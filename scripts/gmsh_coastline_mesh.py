@@ -12,8 +12,8 @@
 # ///
 """
 Coastline-fitted all-quad mesh of a coastal domain from an elevation model
-(Kartverket's topobathy model from scripts/kartverket_topobathy.sh), for
-examples/froya_real_data.rs (`mesh=`).
+(Kartverket's topobathy model from scripts/kartverket_topobathy.sh), for a
+case's `[mesh] gmsh`.
 
 1. Land is where the model is above 0 m. Water not connected to the edge of
    the box (lakes, and sea pockets cut off at this resolution) becomes land.

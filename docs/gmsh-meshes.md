@@ -131,8 +131,9 @@ let physics = builder.with_cage_drag(drag).build();
 
 `scripts/gmsh_coastline_mesh.py` meshes the water of a lon/lat box from an
 elevation model with land heights and depths (Kartverket's topobathy model,
-`scripts/kartverket_topobathy.sh`). `froya_real_data mesh=<file>` runs on the
-result, with the bed L2-projected from the same model:
+`scripts/kartverket_topobathy.sh`). A case runs on the result (`[mesh] gmsh`,
+in place of `[mesh.geographic]`'s grid), with the bed L2-projected from the
+same model (`[bathymetry.raster]`); `cases/froya/storm_2025-10-09.toml` does:
 
 ```bash
 uv run scripts/gmsh_coastline_mesh.py [coast=200] [far=1500] [dist=6000] \
@@ -140,7 +141,7 @@ uv run scripts/gmsh_coastline_mesh.py [coast=200] [far=1500] [dist=6000] \
     [farm_size=50] [farm_radius=1000] [rivers=<file>] [river_size=50] \
     [river_radius=1000] [river_min_water=2·river_size] [keep=lon,lat] \
     [keep_size=25] [keep_radius=1000] [out=data/froya_coast.msh]
-cargo run --release --example froya_real_data -- mesh=data/froya_coast.msh lts=8
+cargo run --release --bin dgcom -- run cases/froya/storm_2025-10-09.toml
 ```
 
 - **Coastline.** The 0 m contour of the model. Water not connected to the
@@ -235,12 +236,13 @@ Frøya perimeter (≈ 10 min over OPeNDAP, netCDF build):
 uv run scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95 out=data/mausund_coast.msh
 cargo run --release --example norkyst_boundary_tides -- bbox=8.45,63.78,8.90,63.95 \
     start=2025-06-01 days=30 out=data/mausund_boundary_tides.txt
-cargo run --release --no-default-features --features parallel,simd --example froya_real_data -- \
-    mesh=data/mausund_coast.msh bbox=8.45,63.78,8.90,63.95 \
-    tides=data/mausund_boundary_tides.txt tide_transport=3 lts=8 hours=72 ramp_hours=3
 ```
 
-Use `tide_transport=3`: the sub-box's sides cross the skerries in 20–45 m of
+A case on it takes the mesh (`[mesh] gmsh`), its box's centre as the origin
+(`[mesh] origin = { lon = 8.675, lat = 63.865 }`), the atlas
+(`[boundary.atlas]`) and `local_time_stepping_levels = 8`.
+
+Use the atlas's `transport_scaling = 3.0`: the sub-box's sides cross the skerries in 20–45 m of
 water, where the bed is on average 0.6 of NorKyst's smoothed one, and
 NorKyst's velocity unscaled pushes too little transport through them. At
 Mausund (hours 24–72 from 2025-06-15) the centred RMSE against the gauge's
@@ -249,9 +251,8 @@ tidal prediction is 8.1 cm without scaling and 4.2 cm with it (M2 0.96× →
 sub-domain is for relative comparisons (a bed or scheme change against a
 baseline), not for the absolute skill.
 
-The `bbox=` of the run must be the mesh's: both centre the local projection
-on it. For `scripts/norkyst_current_comparison.py` pass the same centre
-(`lat0=63.865 lon0=8.675`).
+The case's origin must be the mesh's, the centre of its box: both place the
+local projection there.
 
 A case can also cut such a sub-domain out of its own mesh, without
 meshing it again: `[mesh.patch]` (`bbox`, or `element`/`center` and

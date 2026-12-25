@@ -5,12 +5,13 @@
 # ///
 """
 H_s skill of the spectral wave model at wave buoys (TODO F.4), against the
-buoys' hourly means (`scripts/e39_buoy_series.py`), for one or more runs of
-`froya_real_data wave_coupling=… wave_spectra=… wave_stations=NAME:LON,LAT;…`
-(their `wave_points.txt`), with the parent wave model at its nearest point as
-the baseline (the spectra file of `scripts/nora3_wave_spectra.py`).
+buoys' hourly means (`scripts/e39_buoy_series.py`), for one or more runs of a
+case with `[waves]` and an `[[output.station]]` at each buoy, named as it is
+(the `stations.csv` of their output directories), with the parent wave model at
+its nearest point as the baseline (the spectra file of
+`scripts/nora3_wave_spectra.py`).
 
-The model's samples (every `station_minutes`) are averaged over the same
+The model's samples (every `output.station_interval_minutes`) are averaged over the same
 hours [t, t + 1 h) as the buoys'. Scores the hours from `after` up to `until` of model time:
 bias, RMSE, scatter index SI = RMSE / mean observed, and the correlation r;
 T_p and the mean direction (coming from) are reported as means and the mean
@@ -21,6 +22,7 @@ Usage:
         start=2024-01-31T00:00:00Z runs=swan:output/alesund_swan,wam:output/alesund_wam \\
         [parent=data/alesund_nora3_spectra.nc] [after=12] [until=HOURS] [max_km=5]
 """
+import csv
 import math
 import sys
 from datetime import datetime, timezone
@@ -30,18 +32,16 @@ import netCDF4
 import numpy as np
 
 
-def read_points(path: Path):
-    """Station name → (times [s], H_s, T_p, from) from a wave_points.txt."""
-    lines = path.read_text().splitlines()
-    labels = next(l for l in lines if l.startswith("# points:"))[len("# points:"):]
-    labels = [s.strip() for s in labels.split(";") if s.strip()]
-    rows = np.array([[float(x) for x in l.split()] for l in lines if l and not l.startswith("#")])
+def read_stations(path: Path):
+    """Station name → (times [s], H_s, T_p, from) from a run's stations.csv."""
     out = {}
-    for i, label in enumerate(labels):
-        name = label.split(" (")[0]
-        c = 1 + 4 * i
-        out[name] = (rows[:, 0], rows[:, c], rows[:, c + 2], rows[:, c + 3])
-    return out
+    with path.open(newline="") as f:
+        for row in csv.DictReader(f):
+            if "hs_m" not in row:
+                sys.exit(f"{path}: a run without waves")
+            out.setdefault(row["station"], []).append(
+                [float(row[c]) for c in ("time_s", "hs_m", "tp_s", "wave_from_deg")])
+    return {name: tuple(np.array(rows).T) for name, rows in out.items()}
 
 
 def hourly(times, values, hours, circular=False):
@@ -89,7 +89,7 @@ def main() -> None:
         obs.setdefault(name, {"lon": float(lon), "lat": float(lat), "rows": []})["rows"].append(
             (when, float(hm0), float(tp), float(mdir)))
     runs = [r.split(":", 1) for r in args["runs"].split(",")]
-    series = {name: read_points(Path(d) / "wave_points.txt") for name, d in runs}
+    series = {name: read_stations(Path(d) / "stations.csv") for name, d in runs}
 
     parent = None
     if "parent" in args:

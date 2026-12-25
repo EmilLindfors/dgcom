@@ -8,7 +8,7 @@
 //! read. A snapshot file read on demand holds only the frames around the shown time:
 //! its reading thread samples every frame at the probe instead
 //! ([`crate::playback::Playback::series`]), so the trace has all of them. A gauge often lies in a shoreline element, which the mesh may not resolve
-//! (a perched pocket, or dry); as `examples/froya_real_data.rs` does, the trace then
+//! (a perched pocket, or dry); so the trace then
 //! samples the nearest node of an element whose every node is at least
 //! [`MIN_DEPTH`] deep, and its title says how far away.
 //!

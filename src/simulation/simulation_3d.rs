@@ -6201,8 +6201,8 @@ mod tests {
     }
 
     /// The 22 elements of the Frøya coastline mesh within 400 m of its
-    /// element 11048 (`tests/data/froya_terrace_patch.txt`, written by
-    /// `froya_real_data … slopes3d=on debug_3d=around=11048:400,export=…`):
+    /// element 11048 (`tests/data/froya_terrace_patch.txt`, a patch
+    /// fixture as `examples/diagnose_3d.rs export=` writes them):
     /// terraces the per-element smoothing made (22.6, 30.6, 41 m) beside a
     /// shore element with one dry node, walls around. The mesh, and the bed
     /// with its gradient per element node.
@@ -6220,8 +6220,7 @@ mod tests {
 
     /// The 52 elements of the Frøya coastline mesh within 1500 m of its
     /// element 2926 on the bed that is not smoothed
-    /// (`tests/data/froya_shore_patch_2926.txt`, written by
-    /// `froya_real_data … slopes3d=off debug_3d=around=2926:1500,export=…`),
+    /// (`tests/data/froya_shore_patch_2926.txt`),
     /// walls around: steep shore elements, among them its element 17 with
     /// nodes from 71 m of water to land, where the full mesh grew at rest
     /// (TODO P1.3; `notes/geometry-mesh.md`, "The shore elements'
@@ -6232,8 +6231,7 @@ mod tests {
 
     /// The 12 elements of the Frøya coastline mesh within 350 m of its
     /// element 9092 on the bed that is not smoothed
-    /// (`tests/data/froya_shore_patch_9092.txt`, written by
-    /// `froya_real_data … slopes3d=off debug_3d=around=9092:350,export=…`),
+    /// (`tests/data/froya_shore_patch_9092.txt`),
     /// walls around: seven shore elements, 0 to 104 m of water inside one,
     /// among them two side by side (its elements 2 and 6, the mesh's 9092
     /// and 9097) where the full mesh grew at rest from 43 h with the mass
@@ -6249,7 +6247,7 @@ mod tests {
         crate::mesh::parse_patch_fixture(text).expect("the patch fixture")
     }
 
-    /// The summer pycnocline of `froya_real_data levels=N`: T 4 °C warmer
+    /// Frøya's summer pycnocline: T 4 °C warmer
     /// and S 1.5 psu fresher above ≈ 15 m, 0.002 °C/m below.
     fn summer_pycnocline(eos: &LinearEOS, z: f64) -> (f64, f64) {
         let step = 0.5 * (1.0 + ((z + 15.0) / 4.0).tanh());
@@ -6467,7 +6465,8 @@ mod tests {
     }
 
     /// A patch fixture at rest under [`summer_pycnocline`] as
-    /// `froya_real_data` sets it up (20 stretched levels, P2, constant mixing,
+    /// `examples/diagnose_3d.rs` sets a case up with its `constant` and
+    /// `nolimiter` switches (20 stretched levels, P2, constant mixing,
     /// no limiter, the pycnocline as the reference stratification), with the
     /// vertical tracer scheme `scheme` (the default if none): the physics and
     /// the state at rest.

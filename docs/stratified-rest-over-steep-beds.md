@@ -119,7 +119,7 @@ After the r_x0 0.15 smoothing, the coastline mesh still grew from ≈ 4.5 h on, 
 
 ### Harness
 
-`froya_real_data … debug_3d=…,dump=PREFIX` writes the state at rest, `gap=` steps before the end, and at the end (`PREFIX.{init,prev,end}.bin`, with `PREFIX.geom.bin`). `seed=PREFIX:AMP` starts a run from rest plus the grown mode, scaled to a largest speed of AMP. On the 95-element patch `around=11048:1500` a seeded test takes 39 s of wall time for 2 model hours. It shows the e-folding from the first step, instead of after 4.5 h of round-off. `deep=` sets the gradient below the pycnocline and `vadv=` the vertical tracer scheme. `scripts/mode3d_dump.py PREFIX` reads the dumps.
+(This document's commands ran `examples/froya_real_data.rs`, retired on 2026-12-25: `examples/diagnose_3d.rs` now has its `debug_3d=` switches, on any case, and `notes/case-files.md`, "The example retired", says what each of its options became.) `froya_real_data … debug_3d=…,dump=PREFIX` writes the state at rest, `gap=` steps before the end, and at the end (`PREFIX.{init,prev,end}.bin`, with `PREFIX.geom.bin`). `seed=PREFIX:AMP` starts a run from rest plus the grown mode, scaled to a largest speed of AMP. On the 95-element patch `around=11048:1500` a seeded test takes 39 s of wall time for 2 model hours. It shows the e-folding from the first step, instead of after 4.5 h of round-off. `deep=` sets the gradient below the pycnocline and `vadv=` the vertical tracer scheme. `scripts/mode3d_dump.py PREFIX` reads the dumps.
 
 ### The mode
 
@@ -1088,7 +1088,7 @@ rough beds).
 
 **The cure** has three parts. The first two are behind
 `Hydrostatic3D::with_first_order_shore_flux` (off by default; the case
-file's `[three_d] first_order_shore_flux`, `froya_real_data debug_3d=shore1`);
+file's `[three_d] first_order_shore_flux`);
 the third is the default's too.
 
 1. **Subcells that are first order in the departure from rest.** The
@@ -1537,7 +1537,7 @@ left its range by 1.2 to 16 °C at rest. That is why the 3D bed is smoothed
 The scheme at equal heights takes the pairs' fluxes between nodes at nearly
 one height instead. It has six pieces, each behind its own switch of
 `Hydrostatic3D` and all of them behind `with_equal_heights` (a case file's
-`[three_d] equal_heights`, `froya_real_data debug_3d=heights`): the routes,
+`[three_d] equal_heights`): the routes,
 the mass flux's head, a thin column's interfaces at equal heights, the
 limiter's columns at equal heights, the routes' climbs in the tracers'
 vertical scheme and the routes on a shore element's own interfaces. All
@@ -2204,7 +2204,7 @@ to 7.3e-2 °C): the limiter hides what the bound is for.
 
 *The climbs in the implicit split* (2026-12-09). The runs' adaptive
 implicit vertical advection (`Hydrostatic3D::with_implicit_vertical_advection`,
-`physics::implicit_advection`; `froya_real_data` has it on) advects the
+`physics::implicit_advection`; every 3D case has it on) advects the
 part of `Ω` beyond an outflow Courant number of 0.4 implicitly, first-order
 upwind, after every stage, and the step's vertical bound is then not
 applied. The climbs are no part of `Ω`: a split of `Ω` alone left them

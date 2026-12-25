@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::time_loop::{self, StepLength, TimeStepper};
 use crate::physics::PhysicsModule;
+use crate::profiling::scope;
 use crate::time::{
     Integrable, LocalTimeStepping, MultirateStats, MultirateStepper, SspScheme, StageWorkspace,
     TimeIntegrator,
@@ -474,8 +475,9 @@ where
         match self.multirate.as_mut() {
             Some((local, stepper)) => {
                 let mesh = self.physics.mesh();
-                let fitted =
-                    stepper.assign_levels(*local, mesh, state, self.cfl, config.dt_max, Some(left));
+                let fitted = scope("step: compute_dt", || {
+                    stepper.assign_levels(*local, mesh, state, self.cfl, config.dt_max, Some(left))
+                });
                 let stable = config.capped(stepper.stable_step());
                 StepLength {
                     stable,
@@ -483,7 +485,9 @@ where
                 }
             }
             None => {
-                let dt = self.physics.compute_dt_ssp(state, self.cfl, self.scheme);
+                let dt = scope("step: compute_dt", || {
+                    self.physics.compute_dt_ssp(state, self.cfl, self.scheme)
+                });
                 let stable = config.capped(dt);
                 StepLength {
                     stable,
@@ -499,14 +503,20 @@ where
         // so no RHS evaluation sees an unlimited state.
         let physics = self.physics;
         match self.multirate.as_mut().or(self.fused.as_mut()) {
-            Some((local, stepper)) => stepper.step(*local, state, t, dt),
+            Some((local, stepper)) => {
+                scope("step: fused stages", || stepper.step(*local, state, t, dt));
+            }
             None => self.integrator.step_with_relaxation(
                 state,
                 dt,
                 t,
-                |s, time, out| physics.compute_rhs_into(s, time, out),
-                |stage, from, dt| physics.implicit_damping(stage, from, dt),
-                |s| physics.post_process(s),
+                |s, time, out| scope("step: rhs", || physics.compute_rhs_into(s, time, out)),
+                |stage, from, dt| {
+                    scope("step: implicit damping", || {
+                        physics.implicit_damping(stage, from, dt)
+                    });
+                },
+                |s| scope("step: post_process", || physics.post_process(s)),
                 &mut self.stages,
             ),
         }

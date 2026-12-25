@@ -2,7 +2,7 @@
 //!
 //! Two kinds of output replay:
 //! - A snapshot file (`dgcom::io::SnapshotWriter`, `.dgsnap`), as
-//!   `examples/froya_real_data.rs snapshot_minutes=N` writes it: f32 η, u, v per node,
+//!   `dgcom run` writes it: f32 η, u, v per node,
 //!   with the mesh, the bed, the clock and the stations in its header; a 3D file
 //!   (`examples/farm_3d.rs snapshot=`, or a live 3D run saved by the viewer) adds the
 //!   σ-grid and u, v, T on every level, which become the snapshots' [`Layers`]. The
@@ -128,7 +128,7 @@ impl Replay {
     /// ([`folder_clock`]), if it wrote one.
     ///
     /// The nodes must be the scenario's. A different bed is the run's own (e.g.
-    /// smoothed for 3D, `froya_real_data slopes3d=on`): the scenario takes it.
+    /// smoothed for 3D): the scenario takes it.
     pub fn vtu(dir: &Path, scenario: &mut Scenario) -> Result<Self, Box<dyn Error>> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
             .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -849,7 +849,7 @@ fn tail(path: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 /// The run's own record of η at the station within [`STATION_REACH`] of `at` (mesh
-/// metres), from the `station_*.txt` files `froya_real_data` writes into `dir`: its
+/// metres), from the `station_*.txt` files a run older than the case files left in `dir`: its
 /// name and (Unix time, η). The run samples every step at the nearest submerged node,
 /// as the trace does, so this is the trace at the solver's resolution (10 min at
 /// Frøya) where hourly VTU frames clip the peaks.
@@ -894,7 +894,7 @@ pub type StationRecord = (String, Vec<(f64, f64)>);
 /// How far (m) a run's station may be from the trace's point to stand for it.
 const STATION_REACH: f64 = 500.0;
 
-/// The clock of the `froya_real_data` run in `dir`, from the `Clock: t = 0 at … UTC`
+/// The clock of the run in `dir` (one older than the case files), from the `Clock: t = 0 at … UTC`
 /// line of its `clock.txt` (written since 2026-10-20) or of its `run.log`.
 pub fn folder_clock(dir: &Path) -> Option<ModelClock> {
     ["clock.txt", "run.log"].iter().find_map(|name| {
@@ -910,7 +910,7 @@ pub fn folder_clock(dir: &Path) -> Option<ModelClock> {
 mod tests {
     use super::*;
 
-    /// `froya_real_data`'s `clock.txt` dates its frames; a `run.log` still does.
+    /// A run's `clock.txt` dates its frames; a `run.log` still does.
     #[test]
     fn a_folders_clock_is_its_clock_file_or_its_log() {
         let dir = std::env::temp_dir().join(format!("dg-viz-clock-{}", std::process::id()));

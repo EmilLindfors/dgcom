@@ -12,7 +12,7 @@
 //!
 //! Scenarios ([`scenario`]): the farm fjord of `examples/local_time_stepping_farm.rs`,
 //! Frøya–Smøla–Hitra on the coastline mesh with NorKyst-800 boundary tides, as
-//! `examples/froya_real_data.rs` runs it (its data files in `../data/`), or the
+//! `cases/froya/case.toml` forces it (its data files in `../data/`), or the
 //! stratified farm channel of `examples/farm_3d.rs` or the farm fjord in 3D: there
 //! the water shows the depth-mean current or any σ-layer's ([`layers`]), a sheet
 //! at the strongest stratification of every column shows the pycnocline, halocline or thermocline ([`stratification`]), and lice larvae, faeces
@@ -48,13 +48,14 @@
 //! - `--replay FILE|DIR` play back a run instead of running the solver ([`replay`]),
 //!   shown linear in time between its frames; the rate defaults to an hour per
 //!   second, and the status shows the run's UTC date when the run has a clock.
-//!   - A snapshot file (`froya_real_data snapshot_minutes=N` writes
-//!     `<output>/froya.dgsnap`) carries its mesh and bed: no scenario is built, and
+//!   - A snapshot file (`dgcom run` writes
+//!     `<output>/<case>.dgsnap`) carries its mesh and bed: no scenario is built, and
 //!     the close-up is its first station. Its frames are read as they are shown, so
 //!     a run of any length (15 days of 10-minute frames are ≈ 3 GB at Frøya) plays
 //!     and seeks without `--memory`, and the trace has every frame.
-//!   - A directory of VTU frames, the `froya_NNNN.vtu` of `examples/froya_real_data.rs`
-//!     with `mesh=data/froya_coast.msh`, e.g. `--replay ../output/froya_15d_k1o1`. The
+//!   - A directory of VTU frames, the `froya_NNNN.vtu` of runs older than the case
+//!     files (`examples/froya_real_data.rs` with `mesh=data/froya_coast.msh`, retired in
+//!     2026-12), e.g. `--replay ../output/froya_15d_k1o1`. The
 //!     scenario (Frøya unless `--scenario` says otherwise) must be built as the run
 //!     was: the frames' nodes and bed are checked against it. Frames are read in
 //!     parallel on `--threads`; the clock comes from the run's `run.log`.
@@ -70,7 +71,7 @@
 //!   domain on a real coast, placed by its projection (Frøya, or a snapshot file with
 //!   `projection=` metadata) [`../data/froya_topobathy.tif` if present]. `--terrain-margin F` how far around the mesh, in mesh extents [0.25];
 //!   `--origin LAT,LON` the point the mesh's local projection is about, for snapshot
-//!   files written before they carried it (`froya_real_data`: its `bbox=` centre,
+//!   files written before they carried it (Frøya's: its box's centre,
 //!   63.8,8.6 by default)
 //! - `--site FILE` a fish farm site (`scripts/fiskeridir_site.sh`, e.g.
 //!   `../data/sites/14042.txt`) on the map ([`site`]): its frame, moorings, feed raft
@@ -114,8 +115,7 @@
 //!   instead of letting it follow the field in round steps
 //! - `--colour speed|elevation|hs|tp|dissipation|salinity|temperature` what the
 //!   water's colour shows at the start (C cycles it; hs, tp and dissipation are a
-//!   run's waves: a snapshot file of a coupled wave run, `froya_real_data
-//!   wave_coupling=`; salinity and temperature a 3D run's, of the shown layer or the
+//!   run's waves: a snapshot file of a case with `[waves]`; salinity and temperature a 3D run's, of the shown layer or the
 //!   depth mean: a river's fresh water mixing into the sea) [speed]. `--range LO,HI`
 //!   fix both ends of a starting salinity's or temperature's scale instead of
 //!   letting them follow the field's range

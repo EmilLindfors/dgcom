@@ -5,7 +5,7 @@
 //! deepening in the basins, heaving with the tide. N cycles what "strongest" means:
 //!
 //! - density: the buoyancy frequency `N² = −(g/ρ₀) ∂ρ/∂z` (s⁻²), with ρ from the
-//!   linear equation of state `froya_real_data` runs with (`LinearEOS::default()`);
+//!   linear equation of state the 3D runs take (`LinearEOS::default()`);
 //! - salinity: `−∂S/∂z` (per m), the halocline;
 //! - temperature: `∂T/∂z` (°C per m), the thermocline;
 //! - off.

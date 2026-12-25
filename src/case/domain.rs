@@ -1,8 +1,8 @@
 //! The discretized domain of a case: the mesh, placed on the Earth or not,
 //! its bed, and the land dropped.
 //!
-//! The order follows `examples/froya_real_data.rs`, so that a case
-//! reproduces its runs: build the whole mesh, put the bed on its nodes
+//! The order is fixed, since each step works on the bed the last one left:
+//! build the whole mesh, put the bed on its nodes
 //! (a raster's projected or sampled), lower the land at the walls if asked,
 //! raise a raster's isolated wet nodes, smooth the slopes if asked, make the
 //! bed a 3D model's if asked (element slopes, cliff shores raised, tidal
@@ -10,7 +10,7 @@
 //! sea level, wall the open faces a tidal atlas does not cover, and nest
 //! in a parent model: wall the faces it has no water at, blend the bed to
 //! its across the relaxation band, and correct its tide. Last, the stations
-//! are placed: their surface in open water as the example's are
+//! are placed: their surface in open water
 //! (`Probe2D::in_open_water`), their current where the bed is that deep
 //! (`Probe2D::nearest_at_depth`).
 
@@ -612,8 +612,7 @@ impl CaseFile {
     }
 
     /// `[rivers]`: the file's rivers on the mesh, those whose mouth is
-    /// within `snap_km` of its water (the others listed and left out), as
-    /// `froya_real_data rivers=` places them.
+    /// within `snap_km` of its water (the others listed and left out).
     fn rivers(
         &self,
         spec: &RiversSection,
@@ -1024,7 +1023,7 @@ impl CaseFile {
     /// `[bathymetry.slopes_3d]`: smooth the element slopes, then raise the
     /// cliff shores to the highest of the water `levels` and fill the tidal
     /// ponds between them, raising the wet nodes either leaves isolated
-    /// after each (`froya_real_data slopes3d=on`'s order).
+    /// after each.
     #[allow(clippy::too_many_arguments)]
     fn bed_for_3d(
         spec: &Slopes3D,

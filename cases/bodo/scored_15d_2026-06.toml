@@ -4,7 +4,7 @@
 #
 # `scored_2026-06-12.toml` with the window and a 2D parent file of 15 days
 # swapped in, and nothing else changed: the coastline mesh, the 3D model's
-# bed, `froya_real_data`'s f-plane, NorKyst-800's tide corrected from theory
+# bed, Frøya's f-plane (1.31e-4), NorKyst-800's tide corrected from theory
 # with no gauge. The scores cover hours 3–363 at the Bodø gauge. The raw run,
 # NorKyst's tide as it is, is the same case with
 # `--set boundary.0.nesting.correction=none --set run.name=bodo_15d_2026-06_raw`.

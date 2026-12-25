@@ -1,8 +1,7 @@
-//! Running a case: the 2D production path of `examples/froya_real_data.rs`
-//! (`Simulation` + SSP-RK(4,3) or SSP-RK3, optionally multirate, +
+//! Running a case: the 2D production path (`Simulation` + SSP-RK(4,3) or SSP-RK3, optionally multirate, +
 //! `SWEPhysics2D`) with its wet/dry defaults: the positivity limiter, the
 //! `WetDry` scheme and point-implicit bed friction. A nested boundary's
-//! relaxation band is a source term after the Coriolis force, as there.
+//! relaxation band is a source term after the Coriolis force.
 
 use std::fs::{self, File};
 
@@ -25,6 +24,8 @@ pub use station_scores::{CurrentScore, ScoredCurrent};
 use std::io::{BufWriter, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+pub use three_d::CaseModel3D;
+pub use waves::CaseWaves;
 
 use super::domain::Domain;
 use super::schema::{BoundaryVelocity, ComputeDevice, Friction, SideTag};
@@ -749,7 +750,7 @@ impl CaseFile {
     /// The 2D physics of the case on `domain` with boundary conditions `bc`.
     fn physics<BC: SWEBoundaryCondition2D>(&self, domain: &Domain, bc: BC) -> SWEPhysics2D<BC> {
         let p = &self.case.physics;
-        let mut builder = self.swe_builder(domain, bc);
+        let mut builder = self.swe_forcing(domain, self.swe_builder(domain, bc));
         // The farm's cages on the depth mean (a 3D run's take the layers)
         if let Some(drag) = cage_drag(domain) {
             builder = builder.with_cage_drag(drag);
@@ -885,8 +886,8 @@ impl CaseFile {
     }
 
     /// The 2D module of the case on `domain` with boundary conditions `bc`,
-    /// without its bed friction: the 2D run adds it, and a 3D run's bottom
-    /// drag replaces it.
+    /// without its bed friction (the 2D run adds it, and a 3D run's bottom
+    /// drag replaces it) and without what forces it ([`Self::swe_forcing`]).
     pub(super) fn swe_builder<BC: SWEBoundaryCondition2D>(
         &self,
         domain: &Domain,
@@ -909,7 +910,21 @@ impl CaseFile {
         if let Some(coriolis) = self.case.coriolis_source() {
             builder = builder.with_source(coriolis);
         }
-        // The nesting's relaxation bands
+        if p.viscosity_m2_s > 0.0 || p.smagorinsky > 0.0 {
+            builder = builder.with_viscosity(
+                HorizontalViscosity2D::smagorinsky(p.smagorinsky).with_background(p.viscosity_m2_s),
+            );
+        }
+        builder
+    }
+
+    /// `builder` with what forces the depth mean inside the domain: the
+    /// nesting's relaxation bands and the weather.
+    pub(super) fn swe_forcing<BC: SWEBoundaryCondition2D>(
+        &self,
+        domain: &Domain,
+        mut builder: SWEPhysics2DBuilder<BC>,
+    ) -> SWEPhysics2DBuilder<BC> {
         for (tag, parent) in &domain.parents {
             let spec = self
                 .case
@@ -932,11 +947,6 @@ impl CaseFile {
         // The weather: wind stress and pressure gradient
         if let Some(atmosphere) = &domain.atmosphere {
             builder = builder.with_source(atmosphere.clone());
-        }
-        if p.viscosity_m2_s > 0.0 || p.smagorinsky > 0.0 {
-            builder = builder.with_viscosity(
-                HorizontalViscosity2D::smagorinsky(p.smagorinsky).with_background(p.viscosity_m2_s),
-            );
         }
         builder
     }
@@ -1105,8 +1115,8 @@ fn summarize(domain: &Domain, q: &SWESolution2D, t: f64, t_end: f64) -> Progress
 /// A case snapshot's header metadata: the run and the build that made it,
 /// and what the viewer draws over the fields: the stations where they are
 /// sampled, the rivers where their water enters, the mesh's projection (for
-/// the land around it) and the farm's cages, in `froya_real_data`'s and
-/// `farm_3d`'s keys.
+/// the land around it) and the farm's cages, in the keys
+/// `examples/farm_3d.rs` writes too.
 fn snapshot_metadata(name: &str, domain: &Domain) -> Vec<(&'static str, String)> {
     let mut metadata = vec![
         ("title", name.to_string()),
