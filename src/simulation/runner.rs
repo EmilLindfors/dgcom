@@ -5,8 +5,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::time_loop::{self, StepLength, TimeStepper};
 use crate::physics::PhysicsModule;
-use crate::time::{Integrable, MultirateStats, MultirateStepper, StageWorkspace, TimeIntegrator};
+use crate::profiling::scope;
+use crate::time::{
+    Integrable, LocalTimeStepping, MultirateStats, MultirateStepper, SspScheme, StageWorkspace,
+    TimeIntegrator,
+};
 
 // =============================================================================
 // Simulation Configuration
@@ -23,8 +28,12 @@ pub struct SimulationConfig {
     pub dt_max: Option<f64>,
     /// Minimum time step (simulation fails if dt drops below this).
     pub dt_min: Option<f64>,
-    /// Interval for calling callbacks (in simulation time units).
+    /// Call back at `t_start + k·interval` exactly (after every step
+    /// without one).
     pub callback_interval: Option<f64>,
+    /// Land a step on every multiple of this time, whatever the start
+    /// ([`Simulation3D::with_landing_interval`](super::Simulation3D::with_landing_interval)).
+    pub landing_interval: Option<f64>,
     /// Maximum number of time steps.
     pub max_steps: Option<usize>,
     /// Whether to print progress to stdout.
@@ -56,6 +65,7 @@ impl Default for SimulationConfig {
             dt_max: None,
             dt_min: None,
             callback_interval: None,
+            landing_interval: None,
             max_steps: None,
             verbose: false,
             fused_stages: true,
@@ -130,7 +140,7 @@ impl SimulationResult {
 // Simulation Runner
 // =============================================================================
 
-pub(crate) use crate::time::multirate::LANDING_SLACK;
+use crate::time::multirate::LANDING_SLACK;
 
 /// High-level simulation runner.
 ///
@@ -271,214 +281,26 @@ where
     where
         F: FnMut(&S, f64),
     {
-        let start_wall = std::time::Instant::now();
-
-        let mut t = t_start;
-        let mut n_steps = 0;
-        let mut dt_min_used = f64::INFINITY;
-        let mut dt_max_used: f64 = 0.0;
-        // Callbacks fall exactly on t_start + k·interval: the step before
-        // one is shortened to land on it (k counts, so no drift accumulates)
-        let mut callbacks_done = 0_u64;
-        let next_callback = |k: u64| {
-            self.config
-                .callback_interval
-                .map(|interval| t_start + (k + 1) as f64 * interval)
-        };
-        // Stage buffers reused for the whole run (no per-step allocation)
-        let mut stages = StageWorkspace::new();
-        // The physics module's forward-Euler bounds (e.g. the positivity
-        // bound of a wet/dry scheme) hold up to the SSP coefficient times
-        // theirs; the module applies them with the linear CFL
-        let cfl = self.config.cfl;
-        let scheme = self.integrator.ssp_scheme();
-        let ssp_coefficient = self.integrator.ssp_coefficient();
-        // Local time stepping: every element at its own power-of-two
-        // fraction of the (coarse) step
-        let mut multirate = self.integrator.max_local_levels().map(|max_levels| {
-            let local = self.physics.local_time_stepping().unwrap_or_else(|| {
-                panic!(
-                    "the {} integrator needs a physics module with local time stepping; {} has none",
-                    self.integrator.name(),
-                    self.physics.name()
-                )
-            });
-            let scheme = self.integrator.ssp_scheme().unwrap_or_else(|| {
-                panic!("the {} integrator has no SSP scheme", self.integrator.name())
-            });
-            (local, MultirateStepper::new(max_levels, scheme))
-        });
-        // Global steps of an SSP scheme as one-level multirate steps: the
-        // same result, with the RHS, stage combination, damping and
-        // post-processing fused per element (one parallel pass per stage
-        // instead of several)
-        let mut fused = self
-            .integrator
-            .ssp_scheme()
-            .filter(|_| multirate.is_none() && self.config.fused_stages)
-            .and_then(|scheme| {
-                let local = self.physics.local_time_stepping()?;
-                local.is_element_local().then_some((local, scheme))
-            })
-            .map(|(local, scheme)| {
-                let mut stepper = MultirateStepper::new(0, scheme);
-                stepper.assign_one_level(self.physics.mesh().n_elements);
-                (local, stepper)
-            });
-
-        // Call initial callback
-        callback(state, t);
-
+        let mut stepper = Steps2D::new(&self.physics, &self.integrator, &self.config);
         if self.config.verbose {
-            println!(
-                "Starting simulation: {} with {} integrator",
-                self.physics.name(),
-                self.integrator.name()
-            );
-            println!("  t_start = {:.4}, t_end = {:.4}", t_start, t_end);
-            if let Some(max) = self.physics.max_cfl()
-                && ssp_coefficient * max < cfl
-            {
-                println!(
-                    "  CFL {cfl} capped at {:.3} by {} where elements may run dry",
-                    ssp_coefficient * max,
-                    self.physics.name()
-                );
-            }
+            stepper.announce();
         }
-
-        while t < t_end {
-            // Check step limit
-            if let Some(max_steps) = self.config.max_steps
-                && n_steps >= max_steps
+        let mut result = time_loop::run(
+            &mut stepper,
+            &self.config,
+            state,
+            t_start,
+            t_end,
+            |state, t, _| callback(state, t),
+        );
+        if result.success {
+            result.local_time_stepping = stepper.multirate.map(|(_, stepper)| stepper.stats());
+            if let Some(stats) = &result.local_time_stepping
+                && self.config.verbose
             {
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!("Maximum step limit ({}) reached", max_steps),
-                );
-            }
-            if let Some(stopped) = self.config.stopped(t, n_steps) {
-                return stopped;
-            }
-
-            // Compute time step (with local time stepping, assign the levels
-            // and take the coarse step, which respects dt_max and is fitted
-            // to the time to land on: equal steps to it, each with the
-            // levels of its own length)
-            let target = next_callback(callbacks_done).map_or(t_end, |c| c.min(t_end));
-            let (mut dt, fitted) = match multirate.as_mut() {
-                Some((local, stepper)) => {
-                    let fitted = stepper.assign_levels(
-                        *local,
-                        self.physics.mesh(),
-                        state,
-                        cfl,
-                        self.config.dt_max,
-                        Some(target - t),
-                    );
-                    (stepper.stable_step(), Some(fitted))
-                }
-                None => (self.physics.compute_dt_ssp(state, cfl, scheme), None),
-            };
-
-            // Apply dt limits
-            if let Some(dt_max) = self.config.dt_max {
-                dt = dt.min(dt_max);
-            }
-
-            // Check minimum dt
-            if let Some(dt_min) = self.config.dt_min
-                && dt < dt_min
-            {
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!("Time step ({:.2e}) below minimum ({:.2e})", dt, dt_min),
-                );
-            }
-
-            // The step the stability bounds (and dt_max) allow is the one
-            // reported: a step shortened to land on an output time says
-            // nothing about the mesh or the flow
-            dt_min_used = dt_min_used.min(dt);
-            dt_max_used = dt_max_used.max(dt);
-
-            // Don't overshoot the end time or the next callback time, and
-            // don't leave a sliver of it: steps that should land exactly
-            // (ten steps of 0.1 to 1.0) accumulate round-off, and the sliver
-            // would cost a whole step. Landing stretches the step by at most
-            // LANDING_SLACK of itself.
-            if let Some(fitted) = fitted {
-                dt = dt.min(fitted);
-            }
-            let landed = t + dt * (1.0 + LANDING_SLACK) >= target;
-            if landed {
-                dt = target - t;
-            }
-
-            // Advance the solution. Stiff damping (friction, wet/dry
-            // relaxation) is implicit in every RK stage; limiters
-            // and wet/dry treatment run after every RK stage, so no RHS
-            // evaluation sees an unlimited state.
-            match multirate.as_mut().or(fused.as_mut()) {
-                Some((local, stepper)) => stepper.step(*local, state, t, dt),
-                None => self.integrator.step_with_relaxation(
-                    state,
-                    dt,
-                    t,
-                    |s, time, out| self.physics.compute_rhs_into(s, time, out),
-                    |stage, from, dt| self.physics.implicit_damping(stage, from, dt),
-                    |s| self.physics.post_process(s),
-                    &mut stages,
-                ),
-            }
-
-            // Exact landing: no round-off drift from t + (target − t)
-            t = if landed { target } else { t + dt };
-            n_steps += 1;
-
-            // A blown-up step leaves NaN or infinities, which every later
-            // step would carry on to `t_end` (the step's bound skips NaN)
-            if !state.is_finite() {
-                return SimulationResult::failure(
-                    t,
-                    n_steps,
-                    format!("The state is not finite at t = {t:.1} s: it has blown up"),
-                );
-            }
-
-            // Callback at the configured interval, or every step
-            match next_callback(callbacks_done) {
-                Some(c) if t >= c => {
-                    callback(state, t);
-                    callbacks_done += 1;
-                }
-                Some(_) => {}
-                None => callback(state, t),
-            }
-
-            // Progress output
-            if self.config.verbose && n_steps % 100 == 0 {
-                println!("  Step {}: t = {:.4}, dt = {:.2e}", n_steps, t, dt);
-            }
-        }
-
-        let wall_time = start_wall.elapsed().as_secs_f64();
-
-        if self.config.verbose {
-            println!("Simulation complete:");
-            println!("  Steps: {}", n_steps);
-            println!("  Wall time: {:.2}s", wall_time);
-            println!("  dt range: [{:.2e}, {:.2e}]", dt_min_used, dt_max_used);
-            if let Some((_, stepper)) = &multirate {
-                let stats = stepper.stats();
                 println!("  {}", stats.describe(self.physics.mesh().n_elements));
             }
         }
-
-        let mut result = SimulationResult::success(t, n_steps, dt_min_used, dt_max_used, wall_time);
-        result.local_time_stepping = multirate.map(|(_, stepper)| stepper.stats());
         result
     }
 
@@ -554,6 +376,155 @@ where
             total.unwrap_or_else(|| self.run_with_callback(state, t_start, t_end, &mut callback));
         total.wall_time = start_wall.elapsed().as_secs_f64();
         total
+    }
+}
+
+/// The step of a [`PhysicsModule`] with its integrator, on the time loop.
+struct Steps2D<'a, S, P, I> {
+    physics: &'a P,
+    integrator: &'a I,
+    /// The linear CFL number. The physics module's forward-Euler bounds
+    /// (e.g. the positivity bound of a wet/dry scheme) hold up to the SSP
+    /// coefficient times theirs; the module applies them with it.
+    cfl: f64,
+    scheme: Option<SspScheme>,
+    /// Local time stepping: every element at its own power-of-two fraction
+    /// of the (coarse) step.
+    multirate: Option<(&'a dyn LocalTimeStepping<S>, MultirateStepper<S>)>,
+    /// Global steps of an SSP scheme as one-level multirate steps: the same
+    /// result, with the RHS, stage combination, damping and post-processing
+    /// fused per element (one parallel pass per stage instead of several).
+    fused: Option<(&'a dyn LocalTimeStepping<S>, MultirateStepper<S>)>,
+    /// Stage buffers reused for the whole run (no per-step allocation).
+    stages: StageWorkspace<S>,
+}
+
+impl<'a, S, P, I> Steps2D<'a, S, P, I>
+where
+    S: Integrable,
+    P: PhysicsModule<S>,
+    I: TimeIntegrator<S>,
+{
+    fn new(physics: &'a P, integrator: &'a I, config: &SimulationConfig) -> Self {
+        let scheme = integrator.ssp_scheme();
+        let multirate = integrator.max_local_levels().map(|max_levels| {
+            let local = physics.local_time_stepping().unwrap_or_else(|| {
+                panic!(
+                    "the {} integrator needs a physics module with local time stepping; {} has none",
+                    integrator.name(),
+                    physics.name()
+                )
+            });
+            let scheme = scheme.unwrap_or_else(|| {
+                panic!("the {} integrator has no SSP scheme", integrator.name())
+            });
+            (local, MultirateStepper::new(max_levels, scheme))
+        });
+        let fused = scheme
+            .filter(|_| multirate.is_none() && config.fused_stages)
+            .and_then(|scheme| {
+                let local = physics.local_time_stepping()?;
+                local.is_element_local().then(|| {
+                    let mut stepper = MultirateStepper::new(0, scheme);
+                    stepper.assign_one_level(physics.mesh().n_elements);
+                    (local, stepper)
+                })
+            });
+        Self {
+            physics,
+            integrator,
+            cfl: config.cfl,
+            scheme,
+            multirate,
+            fused,
+            stages: StageWorkspace::new(),
+        }
+    }
+
+    fn announce(&self) {
+        println!(
+            "Starting simulation: {} with {} integrator",
+            self.physics.name(),
+            self.integrator.name()
+        );
+        if let Some(max) = self.physics.max_cfl() {
+            let capped = self.integrator.ssp_coefficient() * max;
+            if capped < self.cfl {
+                println!(
+                    "  CFL {} capped at {capped:.3} by {} where elements may run dry",
+                    self.cfl,
+                    self.physics.name()
+                );
+            }
+        }
+    }
+}
+
+impl<S, P, I> TimeStepper for Steps2D<'_, S, P, I>
+where
+    S: Integrable,
+    P: PhysicsModule<S>,
+    I: TimeIntegrator<S>,
+{
+    type State = S;
+
+    fn step_length(&mut self, state: &mut S, config: &SimulationConfig, left: f64) -> StepLength {
+        // With local time stepping, assign the levels and take the coarse
+        // step, which respects dt_max and is fitted to the time to land on:
+        // equal steps to it, each with the levels of its own length
+        match self.multirate.as_mut() {
+            Some((local, stepper)) => {
+                let mesh = self.physics.mesh();
+                let fitted = scope("step: compute_dt", || {
+                    stepper.assign_levels(*local, mesh, state, self.cfl, config.dt_max, Some(left))
+                });
+                let stable = config.capped(stepper.stable_step());
+                StepLength {
+                    stable,
+                    step: stable.min(fitted),
+                }
+            }
+            None => {
+                let dt = scope("step: compute_dt", || {
+                    self.physics.compute_dt_ssp(state, self.cfl, self.scheme)
+                });
+                let stable = config.capped(dt);
+                StepLength {
+                    stable,
+                    step: stable,
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, state: &mut S, t: f64, dt: f64) {
+        // Stiff damping (friction, wet/dry relaxation) is implicit in every
+        // RK stage; limiters and wet/dry treatment run after every RK stage,
+        // so no RHS evaluation sees an unlimited state.
+        let physics = self.physics;
+        match self.multirate.as_mut().or(self.fused.as_mut()) {
+            Some((local, stepper)) => {
+                scope("step: fused stages", || stepper.step(*local, state, t, dt));
+            }
+            None => self.integrator.step_with_relaxation(
+                state,
+                dt,
+                t,
+                |s, time, out| scope("step: rhs", || physics.compute_rhs_into(s, time, out)),
+                |stage, from, dt| {
+                    scope("step: implicit damping", || {
+                        physics.implicit_damping(stage, from, dt)
+                    });
+                },
+                |s| scope("step: post_process", || physics.post_process(s)),
+                &mut self.stages,
+            ),
+        }
+    }
+
+    fn blown_up(&mut self, state: &mut S, t: f64) -> Option<String> {
+        (!state.is_finite())
+            .then(|| format!("The state is not finite at t = {t:.1} s: it has blown up"))
     }
 }
 
@@ -886,6 +857,19 @@ mod tests {
             "{:?}",
             result.error
         );
+    }
+
+    /// A step of no length ends the run: it would never reach its end.
+    #[test]
+    fn a_step_that_is_not_positive_ends_the_run() {
+        let (physics, mut state) = create_test_setup();
+        let result = Simulation::new(physics, SSPRK3)
+            .with_dt_max(0.0)
+            .with_max_steps(5)
+            .run(&mut state, 0.0, 1.0);
+        assert!(!result.success);
+        let error = result.error.unwrap();
+        assert!(error.contains("not positive"), "{error}");
     }
 
     /// A run in coupling intervals whose exchange leaves the physics alone is

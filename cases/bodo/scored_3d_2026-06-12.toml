@@ -18,9 +18,8 @@
 #       out=data/bodo_boundary_tides_2026-06.txt
 #   dgcom run cases/bodo/scored_3d_2026-06-12.toml
 #
-# This case is `output/p34_2026-06-12/run.sh bodo_3d` (`froya_real_data
-# levels=20 tide3d=1`) bit for bit (`notes/case-files.md`). It took 8517 s
-# for the day on 16 threads.
+# This case is `output/p34_2026-06-12/run.sh bodo_3d` bit for bit
+# (`notes/case-files.md`). It took 8517 s for the day on 16 threads.
 
 [run]
 name = "bodo_3d_2026-06-12"
@@ -31,6 +30,11 @@ duration_hours = 24.0
 order = 2
 gmsh = "../../data/bodo_coast.msh"
 origin = { lat = 67.275, lon = 14.125 }
+
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: the levels these runs
+# were scored with, which are Mausund's; Bodø's chart datum is at -1.69 m
+water_levels_m = [-1.43, 2.0]
 
 [bathymetry.raster]
 file = "../../data/bodo_topobathy.tif"

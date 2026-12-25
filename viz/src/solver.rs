@@ -588,7 +588,6 @@ fn spawn_3d(
                         config.particles,
                     )
                 });
-                let last_sent = std::cell::Cell::new(f64::NEG_INFINITY);
                 let mut send = |s: &Solution3D, t: f64| {
                     let particles = match cloud.as_mut() {
                         Some(cloud) => {
@@ -599,7 +598,6 @@ fn spawn_3d(
                     };
                     let snapshot = Snapshot::of_3d(s, t, particles);
                     save.write(&snapshot);
-                    last_sent.set(t);
                     let _ = tx.send(SolverMessage::Snapshot(Box::new(snapshot)));
                 };
                 let result = Simulation3D::new(physics, ModeSplitIntegrator::new())
@@ -607,11 +605,6 @@ fn spawn_3d(
                     .with_callback_interval(config.interval)
                     .with_stop(stop)
                     .run_with_callback(&mut state, 0.0, config.t_end, &mut send);
-                // `Simulation3D` calls back at the first step past each interval, so
-                // the end of the run may not have been sent
-                if result.final_time > last_sent.get() + 1e-6 {
-                    send(&state, result.final_time);
-                }
                 let _ = tx.send(SolverMessage::Finished {
                     steps: result.n_steps,
                     wall: started.elapsed().as_secs_f64(),

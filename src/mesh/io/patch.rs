@@ -4,7 +4,7 @@
 //! scheme is reproduced on (`tests/data/*.txt`: the elements around one
 //! where a run grew at rest). The same text is read by the crate's tests
 //! and by the device's long gates (`dgcom-gpu heights`), and written by
-//! whatever cuts the patch (`froya_real_data debug_3d=around=K:R,export=…`).
+//! whatever cuts the patch (`diagnose_3d <case> export=…` on a `[mesh.patch]`).
 //!
 //! The format, line by line (`#` starts a comment line):
 //!

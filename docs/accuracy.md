@@ -162,13 +162,13 @@ rough (smooth + ±15 m per-node noise). Also on a walled 8×5 domain.
 
 | Formulation | Bathymetry | Max \|d(hu)/dt\| at lake-at-rest (m²/s²) |
 |-------------|------------|--------------------------------------|
-| Standard + `BathymetrySource2D` + reconstruction | smooth nodal, P2 | 2.5 (not balanced: needs deg B ≤ p/2) |
-| Standard + reconstruction | cell-averaged, P1–P3 | ≤ 3e-12 |
-| Entropy-stable split form | smooth / cell-averaged / rough, P1–P4 | ≤ 4e-12 |
+| Split form (every formulation) | smooth / cell-averaged / rough, P1–P4 | ≤ 4e-12 |
 
-Mass conservation (slope-correlated flow, cell-averaged B with hydrostatic
-reconstruction): relative d(mass)/dt ≈ 1e-20 (was −5.2e-5 per second before the
-interior-flux fix). Split form, all beds: ≤ 6e-20.
+A collocated form with the slope as a source term is balanced only for beds of
+degree ≤ p/2 (2.5 m²/s² on the smooth bed at P2); it was deleted 2026-12-24.
+
+Mass conservation (slope-correlated flow, all beds): relative d(mass)/dt
+≤ 6e-20.
 
 ### Entropy-Stable Split Form (Wintermeyer et al. 2017)
 
@@ -242,9 +242,8 @@ depth and 3.5 times in momentum.
 `tests/curvilinear_3d_test.rs`, on meshes distorted by a smooth field plus a
 checkerboard jitter of 0.1 element (every element a general quadrilateral,
 and not asymptotically parallelograms: the jitter scales with the element).
-The 3D divergences take the 2D module's metric form (`MetricForm`: averaged
-under the split forms, conservative under `Standard`); the pressure gradient
-its adjoint.
+The 3D divergences take the 2D module's metric form (`MetricForm::Averaged`);
+the pressure gradient its adjoint. The conservative form is tested beside it.
 
 | Property | Result |
 |----------|--------|
@@ -294,16 +293,6 @@ Convergence (4 → 32 elements per side, 10 → 80 levels for the PGF):
 The averaged metric loses one order pointwise on these meshes. Its extra
 error is aliasing of the metric times the pressure, with zero mean on every
 element: the resolved force (the element means) is the chain rule's.
-
-### Numerical Flux Comparison
-
-For smooth solutions, all flux types produce similar results:
-
-| Flux Type | Max Difference (relative) | Notes |
-|-----------|---------------------------|-------|
-| Roe       | reference                 | Most accurate for linear problems |
-| HLL       | < 0.1                    | More diffusive, robust |
-| Rusanov   | < 0.1                    | Most diffusive, most robust |
 
 ### Coriolis Verification
 

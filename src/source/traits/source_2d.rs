@@ -259,15 +259,6 @@ pub trait SourceTerm2D: Send + Sync {
         self.device_form().map(|form| vec![form]).ok_or(self.name())
     }
 
-    /// Whether this source term discretizes the bed-slope force `−g h ∇B`.
-    ///
-    /// The split-form formulations (`SWEFormulation2D::EntropyStable` and
-    /// `EntropyConservative`) build the bed slope into the DG operator itself, so
-    /// the 2D SWE RHS refuses source terms that would add it a second time.
-    fn includes_bathymetry_slope(&self) -> bool {
-        false
-    }
-
     /// Whether this source changes the water's volume (a nonzero `S_h`):
     /// a relaxation of the level (`NestingRelaxation2D`, `SpongeLayer2D`
     /// unless momentum-only) or rivers. No face flux carries that water, so
@@ -359,10 +350,6 @@ impl<'a> SourceTerm2D for CombinedSource2D<'a> {
         self.sources.iter().any(|s| s.is_stiff())
     }
 
-    fn includes_bathymetry_slope(&self) -> bool {
-        self.sources.iter().any(|s| s.includes_bathymetry_slope())
-    }
-
     fn changes_mass(&self) -> bool {
         self.sources.iter().any(|s| s.changes_mass())
     }
@@ -441,10 +428,6 @@ impl SourceTerm2D for SourceTerms2D {
 
     fn is_stiff(&self) -> bool {
         self.sources.iter().any(|s| s.is_stiff())
-    }
-
-    fn includes_bathymetry_slope(&self) -> bool {
-        self.sources.iter().any(|s| s.includes_bathymetry_slope())
     }
 
     fn changes_mass(&self) -> bool {

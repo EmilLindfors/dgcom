@@ -84,7 +84,6 @@ fn stations_recover_the_progressive_tide_and_its_current_ellipse() {
         .with_tidal(&forcing)
         .with_open(&radiating);
     let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
         .with_bathymetry(&bathymetry)
         .with_formulation(SWEFormulation2D::WetDry);
 

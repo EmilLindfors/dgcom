@@ -15,8 +15,7 @@
 //! On resume the case must resolve as the restart's does, key for key, but
 //! for [`RESUME_MAY_CHANGE`] and `restart.changes`: comparing the resolved
 //! cases, not the files as given, sees a default changed between two builds
-//! and takes an option left out as its default (P5.3's gaps in
-//! `froya_real_data`'s check of the command line).
+//! and takes an option left out as its default.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +52,16 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "restart",
 ];
 
+/// The keys of a 3D run's σ-levels, which no restart may change: its columns
+/// are read level by level. (A resumed run's are held by its domain's
+/// fingerprint; a patch has another domain than the whole run.)
+const SIGMA_LEVELS: &[&str] = &[
+    "three_d.levels",
+    "three_d.theta_s",
+    "three_d.theta_b",
+    "three_d.stretching",
+];
+
 /// A restart a run resumes from: its file, its time and the driver's data
 /// (the state goes to the run).
 pub(super) struct Resumed {
@@ -83,7 +92,8 @@ impl CaseFile {
     /// Refuse a restart to start this case's patch from unless the whole
     /// run wrote it: its case this one without `[mesh.patch]` (beyond
     /// [`RESUME_MAY_CHANGE`] and `restart.changes`), at the mesh's order
-    /// (`n_nodes` nodes per element).
+    /// (`n_nodes` nodes per element) and on the case's σ-levels, whatever
+    /// `restart.changes` names.
     pub(super) fn check_seed(
         &self,
         path: &Path,
@@ -98,7 +108,22 @@ impl CaseFile {
                 domain.ops.n_nodes
             )));
         }
-        self.check_against(path, driver, &["mesh.patch"])
+        self.check_against(path, driver, &["mesh.patch"])?;
+        let theirs = RunCase::parse(driver.text("case").unwrap_or_default())?;
+        let differ = theirs.differences(
+            &flatten_resolved(&self.case),
+            |key| SIGMA_LEVELS.iter().any(|p| covers(p, key)),
+            "the whole run",
+        );
+        if !differ.is_empty() {
+            return Err(CaseError::Invalid(format!(
+                "cannot start the patch from {}: its σ-levels are not the case's ({}), and \
+                 columns are not moved to other levels. Start the patch at time 0 instead",
+                path.display(),
+                differ.join("; ")
+            )));
+        }
+        Ok(())
     }
 
     /// Refuse a restart written by a run whose resolved case differs from
@@ -123,10 +148,7 @@ impl CaseFile {
         let Some(text) = driver.text("case") else {
             return refuse("it was not written by a case run (it holds no case)".into());
         };
-        let theirs = match Case::parse(text, false, &[]) {
-            Ok(case) => case,
-            Err(e) => return refuse(format!("its case does not read in this build: {e}")),
-        };
+        let theirs = RunCase::parse(text)?;
         let changes = self
             .case
             .restart
@@ -141,9 +163,8 @@ impl CaseFile {
                 .any(|p| covers(p, key))
                 || super::score::is_scored_against(key)
         };
-        let differ = differences(
+        let differ = theirs.differences(
             &flatten_resolved(&self.case),
-            &flatten_resolved(&theirs),
             |key| !free(key),
             "the restart's run",
         );
@@ -152,8 +173,11 @@ impl CaseFile {
         }
         refuse(format!(
             "its run's case differs: {}. Give them as it did, or name the keys this run \
-             changes on purpose in restart.changes",
-            differ.join("; ")
+             changes on purpose in restart.changes{}",
+            differ.join("; "),
+            theirs.unread.map_or(String::new(), |why| format!(
+                " (its case does not read in this build, {why}, and is compared as written)"
+            ))
         ))
     }
 }
@@ -258,14 +282,23 @@ impl RunCase {
                 path.display()
             ))
         })?;
+        Self::parse(&text).map_err(|e| CaseError::Parse(format!("{}: {e}", path.display())))
+    }
+
+    /// The case `text` a run wrote: `case.resolved.toml`, or a restart's.
+    fn parse(text: &str) -> Result<Self, CaseError> {
         let build = text.lines().next().and_then(|l| l.strip_prefix("# "));
         let build = build.unwrap_or("an unknown build").to_string();
-        let (keys, unread) = match Case::parse(&text, false, &[]) {
+        let (keys, unread) = match Case::parse(text, false, &[]) {
             Ok(case) => (flatten_resolved(&case), None),
             Err(e) => {
-                let value: toml::Value = toml::from_str(&text)
-                    .map_err(|e| CaseError::Parse(format!("{}: {e}", path.display())))?;
-                let why = e.lines().next().unwrap_or_default().to_string();
+                let value: toml::Value =
+                    toml::from_str(text).map_err(|e| CaseError::Parse(e.to_string()))?;
+                // What is wrong is the last line, after where: "unknown field
+                // `x`", without the list of those it could be
+                let why = e.lines().rfind(|l| !l.trim().is_empty());
+                let why = why.unwrap_or_default().split(", expected").next();
+                let why = why.unwrap_or_default().to_string();
                 (flatten(&value), Some(why))
             }
         };
@@ -281,20 +314,17 @@ impl RunCase {
         self.keys.get(key)?.as_str()
     }
 
-    /// Where `ours` differs from this run's case in the keys `considered`
-    /// ([`differences`]).
+    /// Where `ours` differs from this run's case, named `label`, in the keys
+    /// `considered` ([`differences`]).
     pub fn differences(
         &self,
         ours: &BTreeMap<String, toml::Value>,
         considered: impl Fn(&str) -> bool,
+        label: &str,
     ) -> Vec<String> {
         let known = |key: &str| self.unread.is_none() || self.keys.contains_key(key);
-        differences(
-            ours,
-            &self.keys,
-            |key| considered(key) && known(key),
-            "that run's",
-        )
+        let considered = |key: &str| considered(key) && known(key);
+        differences(ours, &self.keys, considered, label)
     }
 }
 
@@ -458,5 +488,51 @@ impl RestartSchedule {
                 path.display()
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (P8.12, `water_levels_m` in place of three keys that every
+    /// run wrote): a restart whose case this build no longer reads was
+    /// refused outright, and with it the hours of the run behind it. It is
+    /// compared as written, so that the keys it had and this build has not
+    /// are named, and `restart.changes` lets them go.
+    #[test]
+    fn a_restart_of_a_case_with_keys_since_removed_is_compared_as_written() {
+        const CASE: &str = "[run]\nduration_hours = 1.0\n[mesh.rectangle]\n\
+            x_m = [0.0, 1000.0]\ny_m = [0.0, 100.0]\nnx = 4\nny = 1\n\
+            [bathymetry]\ndepth_m = 10.0\n";
+        let ours = |changes: &str| CaseFile {
+            case: Case::parse(&format!("{CASE}[restart]\n{changes}\n"), false, &[]).unwrap(),
+            base_dir: PathBuf::new(),
+        };
+        let written = ours("").case.resolved().to_toml();
+        let old = written.replace("depth_m = 10.0", "depth_m = 10.0\nwall_low_water_m = -2.0");
+        assert_ne!(old, written);
+        let resume = |file: &CaseFile, text: &str| {
+            let mut driver = DriverData::default();
+            driver.set_text("case", format!("# a build\n{text}"));
+            file.check_resumed(Path::new("a.restart"), &driver)
+                .map_err(|e| e.to_string())
+        };
+        resume(&ours(""), &written).unwrap();
+        let err = resume(&ours(""), &old).unwrap_err();
+        assert!(
+            err.contains("bathymetry.wall_low_water_m = (none) (the restart's run: -2.0)"),
+            "{err}"
+        );
+        assert!(
+            err.contains("does not read in this build, unknown field `wall_low_water_m`,"),
+            "{err}"
+        );
+        let on_purpose = ours("changes = [\"bathymetry.wall_low_water_m\"]");
+        resume(&on_purpose, &old).unwrap();
+        // What it had otherwise is still held against it
+        let deeper = old.replace("depth_m = 10.0", "depth_m = 12.0");
+        let err = resume(&on_purpose, &deeper).unwrap_err();
+        assert!(err.contains("bathymetry.depth_m = 10.0"), "{err}");
     }
 }

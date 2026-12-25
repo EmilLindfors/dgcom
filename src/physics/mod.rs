@@ -2,7 +2,7 @@
 //!
 //! This module provides a high-level interface for configuring and running
 //! physics simulations. It abstracts over the details of:
-//! - Numerical flux selection
+//! - The spatial formulation
 //! - Boundary condition handling
 //! - Source term composition
 //! - Limiter application
@@ -18,7 +18,6 @@
 //! use dgcom::physics::{SWEPhysics2D, PhysicsBuilder};
 //!
 //! let physics = PhysicsBuilder::swe_2d()
-//!     .with_flux(StandardFlux2D::Roe)
 //!     .with_limiter(StandardLimiter2D::TvbWithPositivity { ... })
 //!     .with_bathymetry(&bathymetry)
 //!     .with_source(&combined_sources)

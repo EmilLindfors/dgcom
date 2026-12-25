@@ -25,8 +25,8 @@
 //! Different stretching functions control vertical resolution distribution:
 //!
 //! - [`UniformStretching`]: Equal spacing (for testing)
-//! - [`SongHaidvogelStretching`]: ROMS default with surface/bottom clustering
-//! - [`DoubleTanhStretching`]: Independent control of boundary layers
+//! - [`SongHaidvogelStretching`]: refined at the surface, coarse at the bed
+//! - [`ROMSVstretching4`]: ROMS's, refined at the surface and the bed
 //!
 //! # Example
 //!
@@ -36,8 +36,8 @@
 //! // Create a 35-level grid with ROMS-style stretching
 //! let stretching = SongHaidvogelStretching {
 //!     theta_s: 7.0,   // Strong surface refinement
-//!     theta_b: 0.1,   // Weak bottom refinement
-//!     hc: 250.0,      // Critical depth
+//!     theta_b: 0.1,   // (does not refine the bed)
+//!     hc: 250.0,      // (unused)
 //! };
 //! let grid = SigmaGrid::new(35, stretching);
 //!
@@ -111,6 +111,4 @@ mod stretching;
 
 pub use mean_profile::{MeanProfile, mean_profile_at};
 pub use sigma::{SigmaGrid, depth_average};
-pub use stretching::{
-    DoubleTanhStretching, ROMSVstretching4, SongHaidvogelStretching, Stretching, UniformStretching,
-};
+pub use stretching::{ROMSVstretching4, SongHaidvogelStretching, Stretching, UniformStretching};

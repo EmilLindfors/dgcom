@@ -853,7 +853,7 @@ mod tests {
 
     fn driver() -> DriverData {
         let mut driver = DriverData::default();
-        driver.set_metadata("command", "froya_real_data levels=20 tide3d=1");
+        driver.set_metadata("command", "dgcom run case.toml");
         driver.set_text("case", "[run]\nname = \"x = 1\"\n\n# ø, 東\n");
         driver.set_extra("station.0.eta", vec![0.1, f64::NAN, -0.3]);
         driver

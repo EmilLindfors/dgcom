@@ -114,7 +114,6 @@ impl Setup {
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new(); // never called on a periodic mesh
         let mut config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
             .with_formulation(formulation)
             .with_subcell_depth(subcell_depth);
         if let Some(bed) = bed {
@@ -129,7 +128,6 @@ impl Setup {
 /// in every element.
 fn formulations(depth_scale: f64) -> Vec<(&'static str, SWEFormulation2D, f64)> {
     vec![
-        ("Standard", SWEFormulation2D::Standard, 0.0),
         (
             "EntropyConservative",
             SWEFormulation2D::EntropyConservative,
@@ -261,10 +259,8 @@ fn mass_and_momentum_are_conserved_on_distorted_elements() {
         };
 
         for (name, formulation, subcell_depth) in formulations(40.0) {
-            // Mass, with the bed (split forms) or without (Standard)
-            let bed_arg = (formulation != SWEFormulation2D::Standard).then_some(&bed);
-            let state = if bed_arg.is_some() { &q_bed } else { &q };
-            let rhs = s.rhs(state, formulation, subcell_depth, bed_arg);
+            // Mass, over the bed
+            let rhs = s.rhs(&q_bed, formulation, subcell_depth, Some(&bed));
             let rate = s.integrate(|k, i| rhs.get_state(k, i).h);
             let scale = s.integrate(|k, i| rhs.get_state(k, i).h.abs());
             assert!(
@@ -354,10 +350,8 @@ fn viscosity_conserves_momentum_on_distorted_elements() {
                 -0.4 * (tau * x).cos(),
             )
         });
-        let with = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_viscosity(&viscosity);
-        let without = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let with = SWE2DRhsConfig::new(&equation, &bc).with_viscosity(&viscosity);
+        let without = SWE2DRhsConfig::new(&equation, &bc);
         let rhs_with = compute_rhs_swe_2d(&q, &s.mesh, &s.ops, &s.geom, &with, 0.0);
         let rhs_without = compute_rhs_swe_2d(&q, &s.mesh, &s.ops, &s.geom, &without, 0.0);
         for c in [1, 2] {

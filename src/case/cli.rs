@@ -18,11 +18,12 @@
 //! `mesh` builds the mesh and bed and writes them to the output directory's
 //! `mesh` folder (Gmsh with the boundary tags; VTK with the bed and each
 //! element's time step at rest) to inspect before a run. `score` scores the
-//! finished run in the output directory against its tide gauges again, from
-//! its `stations.csv`, without the mesh or the run (`CaseFile::score`): after
-//! a change to the harmonic fit, or over another window
-//! (`--set output.spinup_hours=…`). A nested run is scored against its parent
-//! model there too, and the parent against the gauge. `track` tracks the case's
+//! finished run in the output directory against its tide gauges and measured
+//! currents again, from its `stations.csv` and snapshots, without the mesh or
+//! the run (`CaseFile::score`): after a change to the harmonic fit, over
+//! another window (`--set output.spinup_hours=…`), or against a record that
+//! came later. A nested run is scored against its parent model there too, and
+//! the parent against the records. `track` tracks the case's
 //! particles in the finished run's snapshots again (`CaseFile::track`), e.g.
 //! with another diffusivity (`--set particles.diffusivity_m2_s=1`), in place
 //! of the run's. `farm` reports on the case's fish farm from the finished
@@ -41,8 +42,8 @@ use super::{
     TrackReport,
 };
 use crate::analysis::{
-    AnalysisError, DailySkill, FarmWake, NEAR_M, ParentComparison, ParentSurface, RAY_M,
-    SLACK_SPEED, SkillScore, WAKE_LEVELS, heading,
+    AnalysisError, CurrentSkill, CurrentStatistics, DailySkill, FarmWake, NEAR_M, ParentComparison,
+    ParentSurface, RAY_M, SLACK_SPEED, SkillScore, WAKE_LEVELS, heading,
 };
 
 const USAGE: &str = "\
@@ -53,7 +54,7 @@ usage:
               [--resume <restart>]                  ... from one of its restarts
   dgcom check <case.toml> [--set key.path=value]...   validate a case and print it resolved
   dgcom mesh  <case.toml> [--set key.path=value]...   write the mesh and bed to inspect (Gmsh, VTK)
-  dgcom score <case.toml> [--set key.path=value]...   score its finished run against the gauges (and its parent) again
+  dgcom score <case.toml> [--set key.path=value]...   score its finished run again (tide gauges, currents)
   dgcom track <case.toml> [--set key.path=value]...   track its particles in its finished run again
   dgcom farm  <case.toml> [--set key.path=value]...   report on its fish farm from its finished run(s): current, drag, wake
   dgcom --version                                    the build: version and git commit
@@ -278,7 +279,7 @@ fn run(file: &CaseFile, device: Option<&dyn CaseDevice>) -> Result<(), String> {
     if crate::profiling::enabled() {
         print!("{}", crate::profiling::report());
     }
-    print_gauge_scores(&done.stations, case.spinup_hours());
+    print_scores(&done.stations, case.spinup_hours());
     if let Some(particles) = &done.particles {
         print_particles(file, particles);
     }
@@ -588,8 +589,15 @@ fn score(file: &CaseFile) -> Result<(), String> {
     for line in &report.notes {
         println!("  {line}");
     }
-    print_gauge_scores(&report.stations, file.case.spinup_hours());
+    print_scores(&report.stations, file.case.spinup_hours());
     Ok(())
+}
+
+/// The stations' scores after `spinup` hours, against their gauges and their
+/// measured currents.
+fn print_scores(stations: &[StationSeries], spinup: f64) {
+    print_gauge_scores(stations, spinup);
+    print_current_scores(stations, spinup);
 }
 
 /// Each gauged station's scores after `spinup` hours, as written to
@@ -642,6 +650,85 @@ fn print_gauge_scores(stations: &[StationSeries], spinup: f64) {
         }
         for p in &g.parents {
             print_parent_scores(p, &g.daily);
+        }
+    }
+}
+
+/// Each station's current against its measured record after `spinup` hours,
+/// as written to `current_skill.csv`, `current_constituents.csv` and
+/// `current_statistics.csv`.
+fn print_current_scores(stations: &[StationSeries], spinup: f64) {
+    for s in stations {
+        let Some(score) = &s.current else { continue };
+        println!(
+            "current {} after {spinup} h, record {} (current_skill.csv, \
+             current_constituents.csv, current_statistics.csv):",
+            s.name, score.level
+        );
+        let skill = |v: &Result<CurrentSkill, AnalysisError>| match v {
+            Ok(v) => format!(
+                "RMS difference {:.1} of {:.1} cm/s, speed {:+.1}, correlation {:.3}, turned \
+                 {:+.0}° ({} samples)",
+                100.0 * v.rms_difference,
+                100.0 * v.rms_reference,
+                100.0 * v.speed_bias,
+                v.correlation,
+                v.veering_deg,
+                v.n
+            ),
+            Err(e) => format!("not compared ({e})"),
+        };
+        for (name, model) in score.models() {
+            let c = &model.comparison;
+            println!("  the {name} ({}):", model.level);
+            println!("    vs observations: {}", skill(&c.vs_observations));
+            println!("    vs their tide: {}", skill(&c.vs_prediction));
+            match &c.model_fit {
+                Ok(_) => {
+                    let largest = c
+                        .ellipses
+                        .iter()
+                        .max_by(|a, b| a.record.major.total_cmp(&b.record.major));
+                    println!(
+                        "    tidal ellipses: root sum of squares of |ΔW| {:.1} cm/s over {}{}",
+                        100.0 * c.rss_difference(),
+                        c.ellipses.len(),
+                        largest.map_or(String::new(), |e| format!(
+                            "; {} major axis {:.1} against {:.1} cm/s",
+                            e.model.name,
+                            100.0 * e.model.major,
+                            100.0 * e.record.major
+                        ))
+                    );
+                }
+                Err(e) => println!("    tidal ellipses: not fitted ({e})"),
+            }
+        }
+        if let Some(v) = &score.run_vs_parent {
+            println!("  the run vs the parent: {}", skill(v));
+        }
+        let run = &score.run.comparison;
+        let mut rows: Vec<(&str, &Option<CurrentStatistics>)> = score
+            .models()
+            .map(|(n, m)| (n, &m.comparison.model))
+            .collect();
+        rows.push(("observations", &run.record));
+        rows.push(("whole record", &score.record));
+        for (name, statistics) in rows {
+            let Some(v) = statistics else { continue };
+            let [u, w] = v.residual;
+            println!(
+                "  {name:12}: mean {:.1}, largest {:.1} cm/s; {:.0} % under 1 and {:.0} % under \
+                 3 cm/s; residual {:.1} cm/s toward {:.0}°{}",
+                100.0 * v.mean_speed,
+                100.0 * v.max_speed,
+                100.0 * v.under_1_cm_s,
+                100.0 * v.under_3_cm_s,
+                100.0 * u.hypot(w),
+                heading(v.residual),
+                v.tidal_share
+                    .map_or(String::new(), |r| format!("; {:.0} % tide", 100.0 * r))
+            );
         }
     }
 }

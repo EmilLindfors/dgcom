@@ -7,7 +7,7 @@
 # equilibrium ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is
 # the 3D model's (`[bathymetry.slopes_3d]`), as in the scored runs, which
 # shared the bed with their 3D runs, and the Coriolis parameter is
-# `froya_real_data`'s f-plane. At the Bodø gauge this run scores 3.0 cm
+# Frøya's f-plane (1.31e-4), as theirs was. At the Bodø gauge this run scores 3.0 cm
 # centred RMSE against the observations over hours 3–24 (11.8 cm without
 # `correction`, NorKyst's tide as it is). The inputs, fetched once:
 #
@@ -36,6 +36,11 @@ duration_hours = 24.0
 order = 2
 gmsh = "../../data/bodo_coast.msh"
 origin = { lat = 67.275, lon = 14.125 }
+
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: the levels these runs
+# were scored with, which are Mausund's; Bodø's chart datum is at -1.69 m
+water_levels_m = [-1.43, 2.0]
 
 [bathymetry.raster]
 file = "../../data/bodo_topobathy.tif"

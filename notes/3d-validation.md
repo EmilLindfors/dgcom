@@ -215,6 +215,7 @@ How much is mixed, by carrying `S = 30 + (T − 9.4)²` as a passive tracer (β 
 | ... and no land, a quarter of the upwind faces' dissipation of T, S | 0.167 | 2.7 |
 | ... and no land, none of it | 0.173 | 2.8 |
 
+- **The levels set at most a fifth of the cooling (2026-12-25, a day on 20, 40 and 60 levels of both σ-grids of `notes/3d-numerics.md`, "The σ-grid at the bed").** Within 1 km of land in 18–40 m of water the median T falls by 0.084, 0.152 and 0.103 °C at 2, 5 and 10 m on 60 levels, the same on both grids; by 0.104, 0.176 and 0.124 on today's 20, 16–24 % more; by 0.094, 0.159 and 0.115 on 20 levels refined at the bed too, 5–12 % more. The rest is the horizontal grid's.
 - With 40 levels it is 15 % less (0.107 against 0.126 °C² by hour 9). On 300 m elements the upper water cools more, not less (3 m, hours 6–12: −0.13 to −0.17 °C against −0.03 to −0.05).
 - So the resolved flow sets it: the tide over a rough bed makes steep density fronts at the grid's scale, and whichever term is there takes their variance. That is the grid Reynolds number's mixing of `notes/3d-numerics.md` ("The spurious mixing is set by the grid Reynolds number"), on a coast. Shore elements, subcells, the limiter and the levels are not where to look; only the shear's viscosity moved it down.
 - The closure adds nothing one can see. Comparing closures (k-ε, generic) on such a run compares little of its mixing.

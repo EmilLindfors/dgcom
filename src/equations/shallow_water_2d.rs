@@ -14,34 +14,26 @@
 //! - B = bottom topography (bathymetry)
 //! - f = Coriolis parameter (f-plane: constant, β-plane: f = f₀ + βy)
 //!
-//! The Coriolis source terms and bathymetry terms are handled separately.
+//! The Coriolis force is a source term ([`crate::source::CoriolisSource2D`]);
+//! the bed's slope is part of the DG operator
+//! ([`crate::solver::SWEFormulation2D`]).
 //!
 //! # Flux formulation
 //!
 //! F(q) = [hu, hu² + gh²/2, huv]ᵀ  (x-direction flux)
 //! G(q) = [hv, huv, hv² + gh²/2]ᵀ  (y-direction flux)
-//!
-//! # Norwegian coast context
-//!
-//! At 60°N latitude (Norwegian coast):
-//! - f ≈ 1.2×10⁻⁴ s⁻¹
-//! - Coriolis effects are significant for mesoscale circulation
 
 use crate::solver::SWEState2D;
 use crate::types::Depth;
 
-/// 2D Shallow Water Equations with optional Coriolis.
-///
-/// Supports both f-plane (constant Coriolis) and β-plane (linear variation)
-/// approximations for the Coriolis parameter.
+/// The 2D shallow water equations' parameters and physical fluxes.
 ///
 /// # Example
 ///
 /// ```
 /// use dgcom::equations::ShallowWater2D;
 ///
-/// // An f-plane near 60°N
-/// let swe = ShallowWater2D::with_coriolis(9.81, 1.2e-4);
+/// let swe = ShallowWater2D::new(9.81);
 ///
 /// // Compute fluxes
 /// let state = dgcom::SWEState2D::from_primitives(2.0, 1.0, 0.5);
@@ -54,83 +46,28 @@ pub struct ShallowWater2D {
     pub g: f64,
     /// Minimum depth for wet/dry treatment (default 1e-6 m)
     pub h_min: Depth,
-    /// Coriolis parameter f₀ for f-plane (s⁻¹)
-    pub f0: f64,
-    /// Beta-plane parameter β = ∂f/∂y (m⁻¹ s⁻¹)
-    pub beta: f64,
-    /// Reference latitude y₀ for beta-plane (m)
-    pub y0: f64,
 }
 
 impl ShallowWater2D {
     /// Default minimum depth (1e-6 m)
     const DEFAULT_H_MIN: f64 = 1e-6;
 
-    /// Create 2D shallow water equations with gravity only (no Coriolis).
+    /// Create 2D shallow water equations with gravity `g`.
     pub fn new(g: f64) -> Self {
         Self {
             g,
             h_min: Depth::new(Self::DEFAULT_H_MIN),
-            f0: 0.0,
-            beta: 0.0,
-            y0: 0.0,
         }
     }
 
     /// Create with custom minimum depth threshold.
     pub fn with_h_min(g: f64, h_min: Depth) -> Self {
-        Self {
-            g,
-            h_min,
-            f0: 0.0,
-            beta: 0.0,
-            y0: 0.0,
-        }
+        Self { g, h_min }
     }
 
-    /// Create with constant Coriolis (f-plane approximation).
-    ///
-    /// # Arguments
-    /// * `g` - Gravitational acceleration
-    /// * `f` - Coriolis parameter (typical: 1.2e-4 s⁻¹ at 60°N)
-    pub fn with_coriolis(g: f64, f: f64) -> Self {
-        Self {
-            g,
-            h_min: Depth::new(Self::DEFAULT_H_MIN),
-            f0: f,
-            beta: 0.0,
-            y0: 0.0,
-        }
-    }
-
-    /// Create with beta-plane Coriolis: f(y) = f₀ + β(y - y₀).
-    ///
-    /// # Arguments
-    /// * `g` - Gravitational acceleration
-    /// * `f0` - Coriolis parameter at reference latitude
-    /// * `beta` - Rate of change of f with latitude (∂f/∂y)
-    /// * `y0` - Reference y-coordinate (typically 0)
-    pub fn with_beta_plane(g: f64, f0: f64, beta: f64, y0: f64) -> Self {
-        Self {
-            g,
-            h_min: Depth::new(Self::DEFAULT_H_MIN),
-            f0,
-            beta,
-            y0,
-        }
-    }
-
-    /// Create with standard gravity (9.81 m/s²) and no Coriolis.
+    /// Create with standard gravity (9.81 m/s²).
     pub fn standard() -> Self {
         Self::new(9.81)
-    }
-
-    /// Compute the Coriolis parameter at a given y-coordinate.
-    ///
-    /// f(y) = f₀ + β(y - y₀)
-    #[inline]
-    pub fn coriolis_at(&self, y: f64) -> f64 {
-        self.f0 + self.beta * (y - self.y0)
     }
 
     /// Compute velocity from state with desingularization.
@@ -225,23 +162,6 @@ impl ShallowWater2D {
             h: nx * fx.h + ny * fy.h,
             hu: nx * fx.hu + ny * fy.hu,
             hv: nx * fx.hv + ny * fy.hv,
-        }
-    }
-
-    /// Compute the Coriolis source term.
-    ///
-    /// S_coriolis = [0, fhv, -fhu]ᵀ
-    ///
-    /// # Arguments
-    /// * `state` - Current SWE state
-    /// * `y` - y-coordinate for beta-plane (ignored for f-plane)
-    pub fn coriolis_source(&self, state: &SWEState2D, y: f64) -> SWEState2D {
-        let f = self.coriolis_at(y);
-
-        SWEState2D {
-            h: 0.0,
-            hu: f * state.hv,
-            hv: -f * state.hu,
         }
     }
 
@@ -367,7 +287,6 @@ mod tests {
         let swe = ShallowWater2D::standard();
         assert!((swe.g - 9.81).abs() < TOL);
         assert!((swe.h_min.meters() - 1e-6).abs() < TOL);
-        assert!((swe.f0 - 0.0).abs() < TOL);
     }
 
     #[test]
@@ -501,31 +420,6 @@ mod tests {
 
         let expected = 5.0 + (10.0_f64).sqrt();
         assert!((speed - expected).abs() < TOL);
-    }
-
-    #[test]
-    fn test_coriolis_source() {
-        let swe = ShallowWater2D::with_coriolis(9.81, 1.0e-4);
-
-        // h = 10, hu = 100, hv = 50
-        let state = SWEState2D::new(10.0, 100.0, 50.0);
-        let source = swe.coriolis_source(&state, 0.0);
-
-        // S = [0, fhv, -fhu] = [0, 1e-4 * 50, -1e-4 * 100]
-        assert!(source.h.abs() < TOL);
-        assert!((source.hu - 0.005).abs() < TOL);
-        assert!((source.hv - (-0.01)).abs() < TOL);
-    }
-
-    #[test]
-    fn test_beta_plane_coriolis() {
-        let swe = ShallowWater2D::with_beta_plane(9.81, 1.0e-4, 1.0e-11, 0.0);
-
-        // At y = 0: f = f0
-        assert!((swe.coriolis_at(0.0) - 1.0e-4).abs() < TOL);
-
-        // At y = 1e6 m (1000 km): f = f0 + beta * y = 1e-4 + 1e-11 * 1e6 = 1.1e-4
-        assert!((swe.coriolis_at(1.0e6) - 1.1e-4).abs() < 1e-14);
     }
 
     #[test]

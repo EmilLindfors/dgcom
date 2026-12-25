@@ -1,33 +1,35 @@
-//! Running a case: the 2D production path of `examples/froya_real_data.rs`
-//! (`Simulation` + SSP-RK(4,3) or SSP-RK3, optionally multirate, +
+//! Running a case: the 2D production path (`Simulation` + SSP-RK(4,3) or SSP-RK3, optionally multirate, +
 //! `SWEPhysics2D`) with its wet/dry defaults: the positivity limiter, the
 //! `WetDry` scheme and point-implicit bed friction. A nested boundary's
-//! relaxation band is a source term after the Coriolis force, as there.
+//! relaxation band is a source term after the Coriolis force.
 
 use std::fs::{self, File};
 
-use crate::analysis::{
-    AnalysisError, DailySkill, GaugeComparison, HarmonicAnalysis, SkillScore, TimeSeries,
-};
+use crate::analysis::GaugeComparison;
 use crate::waves::{CoupledWaves2D, SeaStateFields, SeaStateFrames};
 
 mod farm;
+mod finished;
 mod mesh;
 mod restart;
 mod score;
+mod station_scores;
 mod three_d;
 mod waves;
 
 pub use farm::{FarmReport, FarmRun};
 pub use mesh::MeshReport;
 pub use score::ScoreReport;
+pub use station_scores::{CurrentScore, ScoredCurrent};
 use std::io::{BufWriter, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+pub use three_d::CaseModel3D;
+pub use waves::CaseWaves;
 
 use super::domain::Domain;
 use super::schema::{BoundaryVelocity, ComputeDevice, Friction, SideTag};
-use super::{CaseError, CaseFile, StationGauge, TrackReport};
+use super::{CaseError, CaseFile, TrackReport};
 use crate::boundary::{
     CharacteristicOBC, ExternalStateProvider, HarmonicTide, InverseBarometer,
     MultiBoundaryCondition2D, ParentTimeSeries, Reflective2D, SWEBoundaryCondition2D, StillWater,
@@ -112,6 +114,74 @@ impl Progress {
     }
 }
 
+/// The lowest and highest water a run reached at its outputs
+/// ([`Progress::eta_range`]), against the levels its bed was made for
+/// ([`Domain::water_levels`]). The tide at the boundary does not say how far
+/// a basin amplifies it, nor how high a surge stands on it; the run does.
+struct WaterReached {
+    /// The levels a treatment of the bed used, if one did
+    levels: Option<[f64; 2]>,
+    /// Depth of a thin column on the treated bed (m)
+    thin: f64,
+    /// The depth-mean flow of a 3D run has a bed of its own, whose shoals
+    /// keep two thin depths at the lowest water (`Slopes3D::flow_depth`)
+    two_beds: bool,
+    lowest: f64,
+    highest: f64,
+}
+
+impl WaterReached {
+    fn new(case: &super::Case, domain: &Domain) -> Self {
+        let (b, three_d) = (&case.bathymetry, case.three_d.as_ref());
+        let used = !b.uses_water_levels(three_d.is_some()).is_empty();
+        Self {
+            levels: domain.water_levels.filter(|_| used),
+            thin: b
+                .slopes_3d_for(three_d.is_some())
+                .unwrap_or_default()
+                .thin_depth(three_d),
+            two_beds: domain.flow_bed.is_some(),
+            lowest: f64::INFINITY,
+            highest: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Take the water of an output.
+    fn see(&mut self, progress: &Progress) {
+        let (lowest, highest) = progress.eta_range;
+        self.lowest = self.lowest.min(lowest);
+        self.highest = self.highest.max(highest);
+    }
+
+    /// The warning of a run whose water went beyond the levels by more than
+    /// a thin column: a shore raised to the highest water is then a resolved
+    /// column beside its cliff, which `raise_cliff_shores` is there to
+    /// prevent, and ponds form below the lowest, where a depth-mean flow on
+    /// a bed of its own has thin columns under resolved layers.
+    fn warning(&self) -> Option<String> {
+        let [low, high] = self.levels?;
+        let beyond = self.highest > high + self.thin || self.lowest < low - self.thin;
+        beyond.then(|| {
+            format!(
+                "warning: the water ranged from {:+.2} to {:+.2} m at the outputs (where it is \
+                 at least {} m deep), beyond the {low:+} to {high:+} m the bed is made for by \
+                 more than a thin column ({} m): shores raised to its highest water flood, or \
+                 ponds form below its lowest{}; set bathymetry.water_levels_m to the levels the \
+                 sea inside reaches",
+                self.lowest,
+                self.highest,
+                Progress::DEPTH,
+                self.thin,
+                if self.two_beds {
+                    " and the shoals of the depth-mean flow's own bed fall dry beneath the layers"
+                } else {
+                    ""
+                }
+            )
+        })
+    }
+}
+
 /// What a station records at one time: the surface at its `level` point, the
 /// depth-mean current and the water depth at its `current` point
 /// ([`super::StationProbe`]).
@@ -174,6 +244,9 @@ pub struct StationSeries {
     pub wave_from_deg: Vec<f64>,
     /// Its surface against its tide gauge after the spin-up, if it has one
     pub gauge: Option<GaugeComparison>,
+    /// Its current against its measured record after the spin-up, if it has
+    /// one
+    pub current: Option<CurrentScore>,
 }
 
 /// A device backend for a case's 2D run (`[compute] device`, P2.7,
@@ -518,6 +591,7 @@ impl CaseFile {
         // stopped run wrote out: only the files that start with this run
         // take it
         let mut at_restart = resumed.is_some();
+        let mut reached = WaterReached::new(case, domain);
         let mut callback = |q: &SWESolution2D, t: f64| {
             if failure.is_some() {
                 return;
@@ -545,10 +619,14 @@ impl CaseFile {
             }
             match written {
                 Ok(false) => {}
-                Ok(true) => progress(&Progress {
-                    max_hs: max_hs(&fields),
-                    ..summarize(domain, q, t, t_end)
-                }),
+                Ok(true) => {
+                    let now = Progress {
+                        max_hs: max_hs(&fields),
+                        ..summarize(domain, q, t, t_end)
+                    };
+                    reached.see(&now);
+                    progress(&now);
+                }
                 Err(e) => {
                     failure = Some(e);
                     stop.store(true, Ordering::Relaxed);
@@ -639,6 +717,7 @@ impl CaseFile {
             notes.push(stats.describe(domain.mesh.n_elements));
         }
         notes.push(format!("{clips} negative-depth clips"));
+        notes.extend(reached.warning());
         if let Some(waves) = &waves {
             let stats = waves.stats();
             notes.push(format!(
@@ -659,18 +738,13 @@ impl CaseFile {
         }
         notes.extend(restarts.map(|r| r.note()));
         let mut stations = output.finish();
-        if let Some(clock) = &clock {
-            score_gauges(
-                &domain.tide_constituents,
-                domain.stations.iter().map(|s| s.gauge.as_ref()),
-                &mut stations,
-                clock,
-                3600.0 * case.spinup_hours(),
-            );
-            if stations.iter().any(|s| s.gauge.is_some()) {
-                write_gauge_scores(&self.output_dir(), &stations)?;
-            }
-        }
+        let records: Vec<_> = domain.stations.iter().map(|s| &s.records).collect();
+        self.score_stations(
+            &domain.tide_constituents,
+            &records,
+            &mut stations,
+            &mut notes,
+        )?;
         Ok(RunReport {
             final_time_s: result.final_time,
             n_steps: result.n_steps,
@@ -686,7 +760,7 @@ impl CaseFile {
     /// The 2D physics of the case on `domain` with boundary conditions `bc`.
     fn physics<BC: SWEBoundaryCondition2D>(&self, domain: &Domain, bc: BC) -> SWEPhysics2D<BC> {
         let p = &self.case.physics;
-        let mut builder = self.swe_builder(domain, bc);
+        let mut builder = self.swe_forcing(domain, self.swe_builder(domain, bc));
         // The farm's cages on the depth mean (a 3D run's take the layers)
         if let Some(drag) = cage_drag(domain) {
             builder = builder.with_cage_drag(drag);
@@ -822,8 +896,8 @@ impl CaseFile {
     }
 
     /// The 2D module of the case on `domain` with boundary conditions `bc`,
-    /// without its bed friction: the 2D run adds it, and a 3D run's bottom
-    /// drag replaces it.
+    /// without its bed friction (the 2D run adds it, and a 3D run's bottom
+    /// drag replaces it) and without what forces it ([`Self::swe_forcing`]).
     pub(super) fn swe_builder<BC: SWEBoundaryCondition2D>(
         &self,
         domain: &Domain,
@@ -846,7 +920,21 @@ impl CaseFile {
         if let Some(coriolis) = self.case.coriolis_source() {
             builder = builder.with_source(coriolis);
         }
-        // The nesting's relaxation bands
+        if p.viscosity_m2_s > 0.0 || p.smagorinsky > 0.0 {
+            builder = builder.with_viscosity(
+                HorizontalViscosity2D::smagorinsky(p.smagorinsky).with_background(p.viscosity_m2_s),
+            );
+        }
+        builder
+    }
+
+    /// `builder` with what forces the depth mean inside the domain: the
+    /// nesting's relaxation bands and the weather.
+    pub(super) fn swe_forcing<BC: SWEBoundaryCondition2D>(
+        &self,
+        domain: &Domain,
+        mut builder: SWEPhysics2DBuilder<BC>,
+    ) -> SWEPhysics2DBuilder<BC> {
         for (tag, parent) in &domain.parents {
             let spec = self
                 .case
@@ -869,11 +957,6 @@ impl CaseFile {
         // The weather: wind stress and pressure gradient
         if let Some(atmosphere) = &domain.atmosphere {
             builder = builder.with_source(atmosphere.clone());
-        }
-        if p.viscosity_m2_s > 0.0 || p.smagorinsky > 0.0 {
-            builder = builder.with_viscosity(
-                HorizontalViscosity2D::smagorinsky(p.smagorinsky).with_background(p.viscosity_m2_s),
-            );
         }
         builder
     }
@@ -993,127 +1076,6 @@ pub(super) fn boundary_conditions<'a>(
     bc
 }
 
-/// Each station with a gauge against it and its parent model there (`gauges`,
-/// one per station), from `spinup` (s) on, on the gauge's Unix time axis; its
-/// record fitted with the constituents the boundaries carry
-/// (`Domain::tide_constituents`).
-fn score_gauges<'a>(
-    carried: &[&'static str],
-    gauges: impl IntoIterator<Item = Option<&'a StationGauge>>,
-    stations: &mut [StationSeries],
-    clock: &crate::time::ModelClock,
-    spinup: f64,
-) {
-    let candidates = HarmonicAnalysis::station_candidates(carried);
-    for (series, gauge) in stations.iter_mut().zip(gauges) {
-        let Some(gauge) = gauge else {
-            continue;
-        };
-        let first = series.time_s.partition_point(|&t| t < spinup - 1e-6);
-        let times: Vec<f64> = series.time_s[first..]
-            .iter()
-            .map(|&t| clock.unix(t))
-            .collect();
-        let model = TimeSeries::new(&times, &series.eta_m[first..]);
-        series.gauge = Some(GaugeComparison::compute(
-            &model,
-            &gauge.record,
-            &candidates,
-            &gauge.parents,
-        ));
-    }
-}
-
-/// The name of a run's own surface in the score files, beside its parent's
-/// ([`crate::analysis::ParentSurface::name`]).
-const RUN: &str = "run";
-
-/// `gauge_skill.csv` (each gauged station's surface and its parent model's
-/// against the observations, the run's against the gauge's tidal prediction
-/// and against the parent), `gauge_constituents.csv` (its reference
-/// constants against the gauge's) and `gauge_daily.csv` (each day's skill
-/// against the observations over its hours 3–24, `DailySkill`: the run's
-/// days, and all those of the parent's record) in `dir`.
-fn write_gauge_scores(dir: &std::path::Path, stations: &[StationSeries]) -> Result<(), CaseError> {
-    use std::fmt::Write as _;
-    let mut skill = String::from(
-        "station,series,reference,samples,rmse_m,centred_rmse_m,bias_m,correlation,std_series_m,std_reference_m\n",
-    );
-    let mut constants = String::from(
-        "station,constituent,model_amplitude_m,model_lag_deg,inferred,gauge_amplitude_m,gauge_lag_deg,amplitude_ratio,lag_difference_deg,abs_dz_m\n",
-    );
-    let mut daily = String::from("station,series,day,samples,centred_rmse_m,bias_m\n");
-    for s in stations {
-        let Some(g) = &s.gauge else { continue };
-        let mut write_days = |series: &str, days: &[DailySkill]| {
-            for d in days {
-                let day = crate::time::ModelClock::new(d.day_unix).format(0.0);
-                let _ = writeln!(
-                    daily,
-                    "{},{series},{},{},{},{}",
-                    s.name,
-                    &day[..10],
-                    d.n,
-                    d.centred_rmse,
-                    d.bias
-                );
-            }
-        };
-        let mut write_skill =
-            |series: &str, reference: &str, score: &Result<SkillScore, AnalysisError>| {
-                if let Ok(v) = score {
-                    let _ = writeln!(
-                        skill,
-                        "{},{series},{reference},{},{},{},{},{},{},{}",
-                        s.name,
-                        v.n,
-                        v.rmse,
-                        v.centred_rmse,
-                        v.bias,
-                        v.correlation,
-                        v.std.0,
-                        v.std.1
-                    );
-                }
-            };
-        write_skill(RUN, "observations", &g.vs_observations);
-        write_skill(RUN, "tidal_prediction", &g.vs_prediction);
-        write_days(RUN, &g.daily);
-        for p in &g.parents {
-            let parent = p.surface.name();
-            write_skill(parent, "observations", &p.vs_observations);
-            write_skill(RUN, parent, &p.model_vs_parent);
-            write_days(parent, &p.daily);
-        }
-        let Ok(model) = &g.model_fit else { continue };
-        for c in &g.constituents {
-            let inferred = model.get(c.name).is_some_and(|m| m.inferred);
-            let _ = writeln!(
-                constants,
-                "{},{},{},{},{inferred},{},{},{},{},{}",
-                s.name,
-                c.name,
-                c.model_amplitude,
-                c.model_phase.to_degrees(),
-                c.obs_amplitude,
-                c.obs_phase.to_degrees(),
-                c.amplitude_ratio,
-                c.phase_error_degrees(),
-                c.complex_difference()
-            );
-        }
-    }
-    for (name, text) in [
-        ("gauge_skill.csv", skill),
-        ("gauge_constituents.csv", constants),
-        ("gauge_daily.csv", daily),
-    ] {
-        let path = dir.join(name);
-        fs::write(&path, text).map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
-    }
-    Ok(())
-}
-
 /// A characteristic open boundary on `provider`'s external state, with
 /// `velocity` for level-only data, raised by the given fraction of the
 /// weather's inverse-barometer level (`InverseBarometer`).
@@ -1163,8 +1125,8 @@ fn summarize(domain: &Domain, q: &SWESolution2D, t: f64, t_end: f64) -> Progress
 /// A case snapshot's header metadata: the run and the build that made it,
 /// and what the viewer draws over the fields: the stations where they are
 /// sampled, the rivers where their water enters, the mesh's projection (for
-/// the land around it) and the farm's cages, in `froya_real_data`'s and
-/// `farm_3d`'s keys.
+/// the land around it) and the farm's cages, in the keys
+/// `examples/farm_3d.rs` writes too.
 fn snapshot_metadata(name: &str, domain: &Domain) -> Vec<(&'static str, String)> {
     let mut metadata = vec![
         ("title", name.to_string()),
@@ -1811,7 +1773,6 @@ mod tests {
         use crate::physics::{BottomDrag3D, hydrostatic_3d::SUBCELL_DEPTH_RATIO};
         use crate::solver::SubcellReconstruction::{Bed, BedOnShallowLines};
         use crate::source::BottomFriction2D;
-        use crate::vertical::{SigmaGrid, SongHaidvogelStretching};
         use std::{env::var, path::Path};
 
         // Identical C_d(h) to 3D. The only available velocity is the
@@ -1826,10 +1787,7 @@ mod tests {
         let read = |key| CaseFile::read(Path::new(&var(key).unwrap()), &[]).unwrap();
         let file = read("DGRS_2D");
         let d = read("DGRS_3D").case.three_d.unwrap();
-        let sigma = SigmaGrid::new(
-            d.levels,
-            SongHaidvogelStretching::new(d.theta_s, d.theta_b, d.hc_m),
-        );
+        let sigma = d.sigma_grid();
         let drag = Arc::new(Unsheared(
             BottomDrag3D::log_layer(d.bottom_roughness_m),
             1.0 + sigma.sigma_rho()[0],
@@ -1929,5 +1887,45 @@ mod tests {
         let dry = Progress::of(nodes[4..].iter().copied(), 0.0, 1.0);
         assert!(dry.eta_range.0 > dry.eta_range.1);
         assert_eq!((dry.max_speed, dry.max_film_speed), (0.0, 0.0));
+    }
+
+    /// The water a run reaches is held against the levels its bed was made
+    /// for, with a thin column to spare: a basin that amplifies the tide at
+    /// its mouth is warned of, a run whose bed took no levels is not.
+    #[test]
+    fn water_beyond_the_beds_levels_is_warned_of() {
+        let at = |lowest, highest| Progress {
+            eta_range: (lowest, highest),
+            ..Progress::of(std::iter::empty(), 0.0, 1.0)
+        };
+        let warned_over = |two_beds, levels, ranges: &[(f64, f64)]| {
+            let mut reached = WaterReached {
+                levels,
+                thin: 1.0,
+                two_beds,
+                lowest: f64::INFINITY,
+                highest: f64::NEG_INFINITY,
+            };
+            for &(lowest, highest) in ranges {
+                reached.see(&at(lowest, highest));
+            }
+            reached.warning()
+        };
+        let warned = |levels, ranges: &[(f64, f64)]| warned_over(false, levels, ranges);
+        let levels = Some([-1.5, 2.0]);
+        assert_eq!(warned(levels, &[]), None);
+        assert_eq!(warned(levels, &[(-2.4, 0.0), (0.0, 2.9)]), None);
+        let high = warned(levels, &[(-1.0, 1.0), (-0.5, 3.1), (-1.0, 0.0)]).unwrap();
+        assert!(high.contains("from -1.00 to +3.10 m"), "{high}");
+        assert!(
+            high.contains("the -1.5 to +2 m the bed is made for"),
+            "{high}"
+        );
+        // (over two beds the low water is the depth-mean flow's too)
+        let dry = "of the depth-mean flow's own bed fall dry beneath the layers";
+        assert!(!warned(levels, &[(-2.6, 0.0)]).unwrap().contains(dry));
+        let low = warned_over(true, levels, &[(-2.6, 0.0)]).unwrap();
+        assert!(low.contains(dry), "{low}");
+        assert_eq!(warned(None, &[(-9.0, 9.0)]), None);
     }
 }

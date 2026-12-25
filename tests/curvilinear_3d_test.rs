@@ -3,8 +3,7 @@
 //!
 //! Coastline-fitted meshes are made of general quadrilaterals. The 3D
 //! horizontal kernels take the metric at every node, in the 2D module's
-//! metric form (`MetricForm`: averaged under the split forms, conservative
-//! under `Standard`): the layer continuity and the tracer and momentum
+//! metric form (`MetricForm::Averaged`): the layer continuity and the tracer and momentum
 //! advection, the baroclinic pressure gradient as their adjoint with each
 //! face node's normal, the tracer limiters' means with the nodal masses
 //! `w_i J_i`, and the time step with each node's length. On distorted meshes
@@ -303,9 +302,9 @@ fn largest_force([fx, fy]: &[Vec<f64>; 2]) -> f64 {
     max_or_nan(fx.iter().zip(fy).map(|(x, y)| x.hypot(*y)))
 }
 
-/// Both pressure gradient forms, each with the volume form of either 2D
-/// module (`Standard`: each node's chain rule; the split forms: the pair's
-/// averaged metric).
+/// Both pressure gradient forms, each with either volume form (`Averaged`,
+/// the 2D module's: the pair's averaged metric; `Conservative`: each node's
+/// chain rule).
 const FORMS: [(PressureGradientForm, MetricForm); 4] = [
     (PressureGradientForm::SigmaPairs, MetricForm::Averaged),
     (PressureGradientForm::SigmaPairs, MetricForm::Conservative),

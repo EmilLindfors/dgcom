@@ -1,7 +1,7 @@
 //! Source terms for shallow water equations.
 //!
 //! Source terms represent forces that are not part of the hyperbolic flux:
-//! - Bathymetry (bottom topography)
+//! - Bathymetry (in 1D; in 2D the slope is part of the DG operator)
 //! - Bottom friction (Manning/Chezy)
 //! - Coriolis effect
 //! - Wind stress
@@ -16,14 +16,12 @@
 //! - [`swe_2d`]: 2D shallow water source terms
 //! - [`boundary`]: Boundary treatment sources (sponge layers)
 //! - [`river`]: Rivers as volume sources (2D and 3D)
-//! - [`wellbalanced`]: Well-balanced scheme components
 
 pub mod boundary;
 pub mod river;
 pub mod swe_1d;
 pub mod swe_2d;
 pub mod traits;
-pub mod wellbalanced;
 
 // Re-export traits
 pub use traits::{
@@ -36,13 +34,13 @@ pub use swe_1d::{BathymetrySource, ChezyFriction, HydrostaticReconstruction, Man
 
 // Re-export 2D SWE source terms
 pub use swe_2d::{
-    AtmosphereConstants, AtmosphereSnapshot, AtmosphericPressure2D, BathymetrySource2D,
-    BottomFriction2D, CageDrag2D, CageNode, ChezyFriction2D, CoriolisSource2D, DeviceFriction2D,
-    DragCoefficient, GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress,
-    HorizontalViscosity2D, ManningFriction2D, NetCage, P_STANDARD, RHO_AIR, RHO_WATER,
-    RHO_WATER_PRESSURE, SpatiallyVaryingManning2D, WaveCurrentFriction2D, WaveForce2D,
-    WindStress2D, add_snapshot, atmosphere_source, coriolis_beta, coriolis_parameter,
-    inverse_barometer_level, loland_drag_coefficient,
+    AtmosphereConstants, AtmosphereSnapshot, AtmosphericPressure2D, BottomFriction2D, CageDrag2D,
+    CageNode, ChezyFriction2D, CoriolisSource2D, DeviceFriction2D, DragCoefficient,
+    GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress, HorizontalViscosity2D,
+    ManningFriction2D, NetCage, P_STANDARD, RHO_AIR, RHO_WATER, RHO_WATER_PRESSURE,
+    SpatiallyVaryingManning2D, WaveCurrentFriction2D, WaveForce2D, WindStress2D, add_snapshot,
+    atmosphere_source, coriolis_beta, coriolis_parameter, inverse_barometer_level,
+    loland_drag_coefficient,
 };
 
 // Re-export boundary sources
@@ -52,6 +50,3 @@ pub use boundary::{
 
 // Rivers as volume sources
 pub use river::{River, RiverError, RiverInflow, RiverProfile, RiverSeries, RiverSources};
-
-// Re-export well-balanced components
-pub use wellbalanced::HydrostaticReconstruction2D;

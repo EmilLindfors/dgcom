@@ -141,9 +141,7 @@ fn bench_rhs_polynomial_order(c: &mut Criterion) {
 /// Benchmark RHS with source terms enabled.
 fn bench_rhs_with_sources(c: &mut Criterion) {
     use dgcom::mesh::Bathymetry2D;
-    use dgcom::source::{
-        BathymetrySource2D, CombinedSource2D, CoriolisSource2D, ManningFriction2D,
-    };
+    use dgcom::source::{CombinedSource2D, CoriolisSource2D, ManningFriction2D};
 
     let mut group = c.benchmark_group("rhs_with_sources");
     group.sample_size(50);
@@ -159,7 +157,6 @@ fn bench_rhs_with_sources(c: &mut Criterion) {
     // Create source terms
     let coriolis = CoriolisSource2D::f_plane(1.2e-4);
     let friction = ManningFriction2D::new(0.025, 1e-3);
-    let bathy_source = BathymetrySource2D::new(9.81);
 
     // Benchmark without sources
     let config_no_src = SWE2DRhsConfig::new(&equation, &bc);
@@ -207,9 +204,7 @@ fn bench_rhs_with_sources(c: &mut Criterion) {
     });
 
     // Benchmark with bathymetry
-    let config_bathy = SWE2DRhsConfig::new(&equation, &bc)
-        .with_bathymetry(&bathy)
-        .with_source_terms(&bathy_source);
+    let config_bathy = SWE2DRhsConfig::new(&equation, &bc).with_bathymetry(&bathy);
     group.bench_function("bathymetry", |b| {
         b.iter(|| {
             compute_rhs_swe_2d(
@@ -224,7 +219,7 @@ fn bench_rhs_with_sources(c: &mut Criterion) {
     });
 
     // Benchmark with all sources combined
-    let combined = CombinedSource2D::new(vec![&coriolis, &friction, &bathy_source]);
+    let combined = CombinedSource2D::new(vec![&coriolis, &friction]);
     let config_all = SWE2DRhsConfig::new(&equation, &bc)
         .with_bathymetry(&bathy)
         .with_source_terms(&combined);

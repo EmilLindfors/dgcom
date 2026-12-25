@@ -307,7 +307,7 @@ pub trait BarotropicPhysics: PhysicsModule<SWESolution2D> {
 ///
 /// The DG divergence is linear in the nodal `(hu, hv)` and the face mass flux
 /// `F*_h`, so both are accumulated ([`Self::divergence_into`]). The identity is
-/// exact to round-off for the collocated and flux-differencing forms. In
+/// exact to round-off for the flux-differencing form. In
 /// `WetDry` elements with a shallow node the volume term is a subcell
 /// finite-volume update; its interface mass fluxes are accumulated too
 /// ([`Self::subcell`]), and where every stage of the pass took the subcells
@@ -2395,6 +2395,12 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
         schedule
             .stepper
             .assign_levels_from(element_dt, mesh, stencils, dt_cap, landing)
+    }
+
+    /// The coarse step the elements (and the cap) allowed at the last
+    /// [`Self::assign_baroclinic_levels`], before it was fitted to a landing.
+    pub fn stable_baroclinic_step(&self) -> Option<f64> {
+        self.schedule.as_ref().map(|s| s.stepper.stable_step())
     }
 
     /// Work counts of the 3D stages' local time stepping so far (`None`

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::equations::ShallowWater2D;
-use crate::flux::StandardFlux2D;
 use crate::io::{DriverData, Restart2D, RestartError, domain_fingerprint_2d};
 use crate::mesh::{Bathymetry2D, Mesh2D};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
@@ -59,8 +58,6 @@ use super::traits::{PhysicsModule, PhysicsModuleInfo};
 /// A run has wetting/drying when it has a positivity limiter
 /// (`StandardLimiter2D::Positivity`/`KuzminWithPositivity`) or a
 /// [`WetDryConfig`] (`with_wet_dry`). Then:
-/// - the formulation defaults to `SWEFormulation2D::WetDry`, and the interface
-///   flux of `Standard` to HLL (Roe is not positivity preserving);
 /// - `max_cfl` reports `positivity_cfl_swe_2d(N)`, and the time step
 ///   (`compute_dt_ssp`, local time stepping) enforces it, relaxed per element
 ///   where the water is not at risk of running out ([`PositivityBound`]);
@@ -74,12 +71,9 @@ use super::traits::{PhysicsModule, PhysicsModuleInfo};
 /// Elements whose mean depth went negative anyway are emptied (creating mass)
 /// and counted in [`SWEPhysics2D::negative_depth_clips`].
 ///
-/// `SWEFormulation2D::WetDry` is exactly well-balanced at shorelines and
-/// more accurate on moving shorelines than `Standard` with hydrostatic
-/// reconstruction; its dry-node threshold is `WetDryConfig::h_dry`. It
-/// includes the bed slope, so the source terms must not contain
-/// `BathymetrySource2D`. `EntropyStable`/`EntropyConservative` have no wet/dry
-/// interface treatment.
+/// It needs the default formulation, `SWEFormulation2D::WetDry`, whose
+/// dry-node threshold is `WetDryConfig::h_dry`:
+/// `EntropyStable`/`EntropyConservative` have no wet/dry interface treatment.
 pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     /// The mesh
     pub mesh: Arc<Mesh2D>,
@@ -89,8 +83,6 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     pub geom: Arc<GeometricFactors2D>,
     /// Shallow water equation parameters
     pub equation: ShallowWater2D,
-    /// Numerical flux
-    pub flux: StandardFlux2D,
     /// Boundary condition
     pub bc: BC,
     /// Optional source terms
@@ -99,8 +91,6 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     pub bathymetry: Option<Arc<Bathymetry2D>>,
     /// Limiter
     pub limiter: StandardLimiter2D,
-    /// Whether to use well-balanced scheme
-    pub well_balanced: bool,
     /// Spatial formulation of the SWE operator
     pub formulation: SWEFormulation2D,
     /// Wetting/drying treatment, if enabled
@@ -211,7 +201,7 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     /// Number of elements (summed over all stages so far) whose mean depth
     /// was negative and that were emptied, creating mass.
     ///
-    /// Zero under the positivity CFL with HLL or Rusanov; anything else means
+    /// Zero under the positivity CFL with `WetDry`; anything else means
     /// the time step or the flux broke the positivity guarantee.
     pub fn negative_depth_clips(&self) -> usize {
         self.negative_depth_clips.load(Ordering::Relaxed)
@@ -301,24 +291,17 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     /// subcells' depth and the wet/dry correction's `h_dry` (an element with
     /// a node below either is evaluated or limited as a whole), a positivity
     /// limiter's own threshold, `−∞` if nothing depends on the depth.
-    /// `None` if no element is line-local in this configuration: a
-    /// formulation that is not a split form on GLL lines, horizontal
+    /// `None` if no element is line-local in this configuration: horizontal
     /// viscosity, a limiter of more than the element, or a source term that
     /// reads beyond its node.
     pub(super) fn line_local_depth(&self) -> Option<f64> {
-        let split_form = matches!(
-            self.formulation,
-            SWEFormulation2D::WetDry
-                | SWEFormulation2D::EntropyStable
-                | SWEFormulation2D::EntropyConservative
-        );
         let node_local_sources = self.source.as_deref().is_none_or(|s| s.is_node_local());
         let limiter = match self.limiter {
             StandardLimiter2D::None => Some(f64::NEG_INFINITY),
             StandardLimiter2D::Positivity(h_dry) => Some(h_dry.max(0.0)),
             _ => None,
         }?;
-        if !split_form || !node_local_sources || self.viscosity.is_some() || self.ops.n_1d < 2 {
+        if !node_local_sources || self.viscosity.is_some() || self.ops.n_1d < 2 {
             return None;
         }
         let subcells = self
@@ -388,10 +371,8 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
     pub(super) fn rhs_config(&self) -> crate::solver::SWE2DRhsConfig<'_, BC> {
         use crate::solver::SWE2DRhsConfig;
 
-        let mut config = SWE2DRhsConfig::new(&self.equation, &self.bc)
-            .with_formulation(self.formulation)
-            .with_flux_type(self.flux.into())
-            .with_coriolis(false); // Use source terms instead
+        let mut config =
+            SWE2DRhsConfig::new(&self.equation, &self.bc).with_formulation(self.formulation);
 
         if let Some(ref source) = self.source {
             config.source_terms = Some(source.as_ref());
@@ -399,9 +380,6 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2D<BC> {
 
         if let Some(ref bathy) = self.bathymetry {
             config = config.with_bathymetry(bathy.as_ref());
-            if self.well_balanced {
-                config = config.with_well_balanced(true);
-            }
         }
         if let Some(ref wet_dry) = self.wet_dry {
             config = config.with_dry_threshold(wet_dry.h_dry.meters());
@@ -830,7 +808,7 @@ where
     }
 
     fn metric_form(&self) -> crate::solver::rhs::MetricForm {
-        crate::solver::rhs::MetricForm::of(self.formulation)
+        crate::solver::rhs::MetricForm::Averaged
     }
 
     /// `S_h` of the source terms that change the water's volume
@@ -935,14 +913,11 @@ where
 /// # Example
 /// ```ignore
 /// use dgcom::physics::SWEPhysics2DBuilder;
-/// use dgcom::flux::StandardFlux2D;
 /// use dgcom::solver::StandardLimiter2D;
 ///
 /// let physics = SWEPhysics2DBuilder::new(mesh, ops, geom, equation, bc)
-///     .with_flux(StandardFlux2D::Roe)
 ///     .with_limiter(StandardLimiter2D::TvbWithPositivity { tvb, h_min })
 ///     .with_bathymetry(bathymetry)
-///     .with_well_balanced(true)
 ///     .build();
 /// ```
 pub struct SWEPhysics2DBuilder<BC: SWEBoundaryCondition2D> {
@@ -951,12 +926,10 @@ pub struct SWEPhysics2DBuilder<BC: SWEBoundaryCondition2D> {
     geom: Arc<GeometricFactors2D>,
     equation: ShallowWater2D,
     bc: BC,
-    flux: Option<StandardFlux2D>,
     sources: Vec<Arc<dyn SourceTerm2D>>,
     bathymetry: Option<Arc<Bathymetry2D>>,
     limiter: StandardLimiter2D,
-    well_balanced: bool,
-    formulation: Option<SWEFormulation2D>,
+    formulation: SWEFormulation2D,
     wet_dry: Option<WetDryConfig>,
     friction: Option<Arc<dyn BottomFriction2D>>,
     cages: Option<Arc<CageDrag2D>>,
@@ -980,28 +953,16 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
             geom,
             equation,
             bc,
-            flux: None,
             sources: Vec::new(),
             bathymetry: None,
             limiter: StandardLimiter2D::default(),
-            well_balanced: false,
-            formulation: None,
+            formulation: SWEFormulation2D::default(),
             wet_dry: None,
             friction: None,
             cages: None,
             viscosity: None,
             order,
         }
-    }
-
-    /// Set the numerical flux.
-    ///
-    /// Default: HLL for runs with wetting/drying (a positivity limiter or
-    /// [`Self::with_wet_dry`]), Roe otherwise. Roe is not positivity preserving
-    /// (Einfeldt et al. 1991), so wet/dry runs should keep HLL or use Rusanov.
-    pub fn with_flux(mut self, flux: StandardFlux2D) -> Self {
-        self.flux = Some(flux);
-        self
     }
 
     /// Add a source term; repeated calls add up (Coriolis, wind, …).
@@ -1015,12 +976,8 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
         self
     }
 
-    /// Set the bathymetry (bed elevation `B`).
-    ///
-    /// A bed that is not flat needs a formulation that applies its slope (see
-    /// [`Self::with_formulation`]): without wetting/drying the default is then
-    /// `EntropyStable`, unless the source terms carry the slope
-    /// (`BathymetrySource2D`, for `Standard`).
+    /// Set the bathymetry (bed elevation `B`; a flat bed at 0 if left out).
+    /// Its slope is part of the operator.
     pub fn with_bathymetry(mut self, bathymetry: Arc<Bathymetry2D>) -> Self {
         self.bathymetry = Some(bathymetry);
         self
@@ -1032,28 +989,9 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
         self
     }
 
-    /// Enable well-balanced scheme for bathymetry.
-    pub fn with_well_balanced(mut self, enabled: bool) -> Self {
-        self.well_balanced = enabled;
-        self
-    }
-
-    /// Set the spatial formulation of the SWE operator.
-    ///
-    /// Default: `WetDry` for runs with wetting/drying (a positivity limiter or
-    /// [`Self::with_wet_dry`]); otherwise `EntropyStable` over a bed that is
-    /// not flat, unless the source terms contain `BathymetrySource2D`, and
-    /// `Standard` for a flat bed or with that source. The split-form
-    /// formulations include the bed slope in the operator, so the source terms
-    /// must not contain `BathymetrySource2D`; choose `Standard` (with
-    /// [`Self::with_well_balanced`]) to keep it.
-    ///
-    /// `Standard` gets the bed slope only from `BathymetrySource2D`: over a bed
-    /// that is not flat without it, [`Self::build`] panics (the bed would push
-    /// nothing, and a lake at rest over a slope would pile up at its shallow
-    /// end).
+    /// Set the spatial formulation of the SWE operator (default: `WetDry`).
     pub fn with_formulation(mut self, formulation: SWEFormulation2D) -> Self {
-        self.formulation = Some(formulation);
+        self.formulation = formulation;
         self
     }
 
@@ -1107,58 +1045,12 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
     }
 
     /// Build the physics module.
-    ///
-    /// # Panics
-    /// If a wet/dry run leaves the formulation at its default (`WetDry`) but
-    /// its source terms contain `BathymetrySource2D`, which would count the
-    /// bed slope twice.
     pub fn build(self) -> SWEPhysics2D<BC> {
-        let wetting_drying = self.wet_dry.is_some() || self.limiter.preserves_positivity();
         let source: Option<Arc<dyn SourceTerm2D>> = match self.sources.len() {
             0 => None,
             1 => self.sources.first().cloned(),
             _ => Some(Arc::new(SourceTerms2D::new(self.sources))),
         };
-        let slope_source = source
-            .as_ref()
-            .is_some_and(|s| s.includes_bathymetry_slope());
-        let sloped_bed = self.bathymetry.as_ref().is_some_and(|b| !is_flat(b));
-        let formulation = self.formulation.unwrap_or_else(|| {
-            if !wetting_drying {
-                return if sloped_bed && !slope_source {
-                    SWEFormulation2D::EntropyStable
-                } else {
-                    SWEFormulation2D::Standard
-                };
-            }
-            assert!(
-                !source
-                    .as_ref()
-                    .is_some_and(|s| s.includes_bathymetry_slope()),
-                "wet/dry runs default to SWEFormulation2D::WetDry, which includes the \
-                 bed slope: remove BathymetrySource2D from the sources, or keep it with \
-                 .with_formulation(SWEFormulation2D::Standard)"
-            );
-            SWEFormulation2D::WetDry
-        });
-        assert!(
-            !(formulation == SWEFormulation2D::Standard && sloped_bed && !slope_source),
-            "SWEFormulation2D::Standard gets the bed slope only from BathymetrySource2D: \
-             add it with .with_source(BathymetrySource2D::new(g)), or use a split form \
-             (EntropyStable, or WetDry for wetting and drying), which applies the slope itself"
-        );
-        let flux = self.flux.unwrap_or(if wetting_drying {
-            StandardFlux2D::HLL
-        } else {
-            StandardFlux2D::Roe
-        });
-        if wetting_drying && flux == StandardFlux2D::Roe {
-            eprintln!(
-                "warning: SWEPhysics2D with wetting/drying and the Roe flux: \
-                 Roe is not positivity preserving; use HLL or Rusanov"
-            );
-        }
-
         // Per-node fields must be the mesh's (the per-element damping of
         // the fused and local stages does not check them)
         let n_total = self.mesh.n_elements * self.ops.n_nodes;
@@ -1181,13 +1073,11 @@ impl<BC: SWEBoundaryCondition2D> SWEPhysics2DBuilder<BC> {
             ops: self.ops,
             geom: self.geom,
             equation: self.equation,
-            flux,
             bc: self.bc,
             source,
             bathymetry: self.bathymetry,
             limiter: self.limiter,
-            well_balanced: self.well_balanced,
-            formulation,
+            formulation: self.formulation,
             wet_dry: self.wet_dry,
             subcell_depth: None,
             subcell_reconstruction: crate::solver::SubcellReconstruction::default(),
@@ -1225,17 +1115,6 @@ impl PhysicsBuilder {
     ) -> SWEPhysics2DBuilder<BC> {
         SWEPhysics2DBuilder::new(mesh, ops, geom, equation, bc)
     }
-}
-
-/// Whether every nodal bed elevation is the same (to round-off).
-fn is_flat(bathymetry: &Bathymetry2D) -> bool {
-    let (lo, hi) = bathymetry
-        .data
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &b| {
-            (lo.min(b), hi.max(b))
-        });
-    hi - lo <= 1e-12 * hi.abs().max(lo.abs()).max(1.0)
 }
 
 #[cfg(test)]
@@ -1331,14 +1210,11 @@ mod tests {
         let bc = Reflective2D::default();
 
         let physics = PhysicsBuilder::swe_2d(mesh, ops, geom, equation, bc)
-            .with_flux(StandardFlux2D::HLL)
             .with_limiter(StandardLimiter2D::None)
-            .with_well_balanced(true)
             .with_formulation(SWEFormulation2D::EntropyStable)
             .with_wet_dry_correction(true)
             .build();
 
-        assert!(physics.well_balanced);
         assert_eq!(physics.formulation, SWEFormulation2D::EntropyStable);
         assert!(physics.wet_dry.is_some());
     }
@@ -1356,15 +1232,14 @@ mod tests {
             )
         };
 
-        // Fully wet run: Standard with Roe, no CFL cap
+        // Fully wet run: no CFL cap
         let wet = builder().build();
-        assert_eq!(wet.formulation, SWEFormulation2D::Standard);
-        assert_eq!(wet.flux, StandardFlux2D::Roe);
+        assert_eq!(wet.formulation, SWEFormulation2D::WetDry);
         assert!(!wet.has_wetting_drying());
         assert_eq!(wet.max_cfl(), None);
 
         // Wetting/drying via the wet/dry treatment or a positivity limiter:
-        // WetDry, HLL (for Standard) and the positivity CFL (order 2)
+        // the positivity CFL (order 2)
         for physics in [
             builder().with_wet_dry_correction(true).build(),
             builder()
@@ -1372,47 +1247,24 @@ mod tests {
                 .build(),
         ] {
             assert_eq!(physics.formulation, SWEFormulation2D::WetDry);
-            assert_eq!(physics.flux, StandardFlux2D::HLL);
             assert_eq!(physics.max_cfl(), Some(positivity_cfl_swe_2d(2)));
         }
-
-        // An explicit choice wins
-        let rusanov = builder()
-            .with_wet_dry_correction(true)
-            .with_formulation(SWEFormulation2D::Standard)
-            .with_source(crate::source::BathymetrySource2D::new(9.81))
-            .with_flux(StandardFlux2D::Rusanov)
-            .build();
-        assert_eq!(rusanov.formulation, SWEFormulation2D::Standard);
-        assert_eq!(rusanov.flux, StandardFlux2D::Rusanov);
         assert_eq!(
-            rusanov.wet_dry.unwrap().h_dry,
+            builder()
+                .with_wet_dry_correction(true)
+                .build()
+                .wet_dry
+                .unwrap()
+                .h_dry,
             Depth::new(WetDryConfig::DEFAULT_H_DRY)
         );
     }
 
-    #[test]
-    #[should_panic(expected = "remove BathymetrySource2D")]
-    fn test_wet_dry_default_rejects_bathymetry_source() {
-        let (mesh, ops, geom) = create_test_components();
-        PhysicsBuilder::swe_2d(
-            mesh,
-            ops,
-            geom,
-            ShallowWater2D::new(9.81),
-            Reflective2D::default(),
-        )
-        .with_wet_dry_correction(true)
-        .with_source(crate::source::BathymetrySource2D::new(9.81))
-        .build();
-    }
-
-    /// Regression: `with_bathymetry` without wet/dry used `Standard` with no
-    /// bed-slope term unless the caller added `BathymetrySource2D`, so a bed
+    /// Regression: `with_bathymetry` without wet/dry used a collocated form
+    /// with no bed-slope term unless the caller added it as a source, so a bed
     /// that is not flat pushed nothing. A lake at rest in a 30 km channel over
     /// a 20 → 10 m slope then piled up to η = +10 m at the shallow end within
-    /// an hour. The default is now the balanced `EntropyStable`: at rest to
-    /// round-off.
+    /// an hour. The slope is part of the operator: at rest to round-off.
     #[test]
     fn a_sloping_bed_is_balanced_by_default() {
         use crate::simulation::Simulation;
@@ -1434,7 +1286,6 @@ mod tests {
         )
         .with_bathymetry(bathymetry.clone())
         .build();
-        assert_eq!(physics.formulation, SWEFormulation2D::EntropyStable);
 
         let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
         for (h, b) in q.data[0].iter_mut().zip(&bathymetry.data) {
@@ -1449,54 +1300,6 @@ mod tests {
             .zip(&bathymetry.data)
             .fold(0.0_f64, |m, (h, b)| m.max((h + b).abs()));
         assert!(eta < 1e-10, "the lake moved: |η| up to {eta:.3e} m");
-    }
-
-    /// `Standard` stays the default where it is right: a flat bed, or a
-    /// sloping one with `BathymetrySource2D`.
-    #[test]
-    fn standard_stays_the_default_for_flat_beds_and_with_the_slope_source() {
-        let (mesh, ops, geom) = create_test_components();
-        let n = (mesh.n_elements, ops.n_nodes);
-        let build = |bed: Bathymetry2D, source: bool| {
-            let builder = PhysicsBuilder::swe_2d(
-                mesh.clone(),
-                ops.clone(),
-                geom.clone(),
-                ShallowWater2D::new(9.81),
-                Reflective2D::default(),
-            )
-            .with_bathymetry(Arc::new(bed));
-            let builder = if source {
-                builder.with_source(crate::source::BathymetrySource2D::new(9.81))
-            } else {
-                builder
-            };
-            builder.build().formulation
-        };
-        let sloped = || Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| -10.0 + x + y);
-        assert_eq!(
-            build(Bathymetry2D::constant(n.0, n.1, -10.0), false),
-            SWEFormulation2D::Standard
-        );
-        assert_eq!(build(sloped(), true), SWEFormulation2D::Standard);
-        assert_eq!(build(sloped(), false), SWEFormulation2D::EntropyStable);
-    }
-
-    #[test]
-    #[should_panic(expected = "gets the bed slope only from BathymetrySource2D")]
-    fn standard_over_a_sloping_bed_needs_the_slope_source() {
-        let (mesh, ops, geom) = create_test_components();
-        let bed = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| -10.0 + x);
-        PhysicsBuilder::swe_2d(
-            mesh,
-            ops,
-            geom,
-            ShallowWater2D::new(9.81),
-            Reflective2D::default(),
-        )
-        .with_bathymetry(Arc::new(bed))
-        .with_formulation(SWEFormulation2D::Standard)
-        .build();
     }
 
     #[test]

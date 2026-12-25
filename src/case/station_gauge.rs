@@ -1,5 +1,5 @@
-//! What a `[[output.station]]` is scored against: its tide gauge, and the
-//! parent model there.
+//! What a `[[output.station]]`'s surface is scored against: its tide gauge,
+//! and the parent model there.
 //!
 //! A nested run's score at a gauge is mostly its parent's
 //! ([`crate::analysis::ParentComparison`]), so each gauged station of a
@@ -8,20 +8,16 @@
 //! the nesting corrects it. The parent is the first `[boundary.nesting]`
 //! file with water at the gauge, or the station's `gauge_parent`: the
 //! parent's series there over a longer time (`scripts/norkyst_gauge_series.py`),
-//! which a short file cut for one run cannot give. It needs no mesh, so
-//! `dgcom score` finds the same as the run did.
+//! which a short file cut for one run cannot give.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
-use super::domain::{read_atlas, read_parent};
+use super::domain::read_atlas;
 use super::schema::{Nesting, Station};
-use super::{CaseError, CaseFile, mesh_position};
+use super::station_records::ParentFiles;
+use super::{CaseError, CaseFile};
 use crate::analysis::{GaugeRecord, ParentRecord, ParentSurface, TideGaugeStation};
-use crate::io::{
-    CoordinateProjection, OceanModelReader, TideGaugeFile, TimeStencil, read_tide_gauge_file,
-};
+use crate::io::{TideGaugeFile, TimeStencil, read_tide_gauge_file};
 
 /// What a station's surface is scored against.
 #[derive(Clone, Debug)]
@@ -31,28 +27,6 @@ pub struct StationGauge {
     /// The parent model's surface at the gauge: none if the case has no
     /// parent there
     pub parents: Vec<ParentRecord>,
-}
-
-/// The parent models' files read so far, so that no station reads one again.
-#[derive(Default)]
-pub(super) struct ParentFiles(HashMap<PathBuf, Result<Arc<OceanModelReader>, String>>);
-
-impl ParentFiles {
-    /// `reader` is the file at `path`.
-    pub(super) fn insert(&mut self, path: PathBuf, reader: Arc<OceanModelReader>) {
-        self.0.insert(path, Ok(reader));
-    }
-
-    fn read(&mut self, path: &Path) -> Result<Arc<OceanModelReader>, String> {
-        self.0
-            .entry(path.to_path_buf())
-            .or_insert_with(|| {
-                read_parent(path, false)
-                    .map(Arc::new)
-                    .map_err(|e| e.to_string())
-            })
-            .clone()
-    }
 }
 
 /// A tide gauge file, with its path in the error.
@@ -106,12 +80,7 @@ impl CaseFile {
         files: &mut ParentFiles,
         notes: &mut Vec<String>,
     ) -> Result<Vec<ParentRecord>, CaseError> {
-        let nestings: Vec<&Nesting> = self
-            .case
-            .boundaries
-            .iter()
-            .filter_map(|b| b.nesting.as_ref())
-            .collect();
+        let nestings: Vec<&Nesting> = self.nestings().collect();
         let (own, nesting) = match &s.gauge_parent {
             Some(file) => {
                 let path = self.resolve(file);
@@ -128,7 +97,7 @@ impl CaseFile {
             None => {
                 let sampled = nestings
                     .iter()
-                    .find_map(|n| Some((self.parent_at(s, n, files, notes)?, Some(*n))));
+                    .find_map(|n| Some((self.parent_surface(s, n, files, notes)?, Some(*n))));
                 match sampled {
                     Some(found) => found,
                     None => return Ok(Vec::new()),
@@ -142,33 +111,16 @@ impl CaseFile {
         Ok(std::iter::once(own).chain(forced).collect())
     }
 
-    /// ζ of the parent of `nesting` at station `s`; `None`, and why in the
-    /// notes, where it has no water within the station's `max_offset_m` or
-    /// its file is not to be had (a finished run is scored without it).
-    fn parent_at(
+    /// ζ of the parent of `nesting` at station `s` ([`Self::parent_at`]).
+    fn parent_surface(
         &self,
         s: &Station,
         nesting: &Nesting,
         files: &mut ParentFiles,
         notes: &mut Vec<String>,
     ) -> Option<ParentRecord> {
-        let path = self.resolve(&nesting.file);
-        let mut not_compared = |why: String| {
-            notes.push(format!("station {:?}: no parent to compare: {why}", s.name));
-            None
-        };
-        let reader = match files.read(&path) {
-            Ok(reader) => reader,
-            Err(e) => return not_compared(e),
-        };
-        let ([lon, lat], _) = self.station_position(s);
-        let reach = s.max_offset_m;
-        let Some((stencil, distance)) = reader.stencil_or_nearest(lon, lat, reach) else {
-            return not_compared(format!(
-                "{} has no water within {reach} m of it",
-                path.display()
-            ));
-        };
+        let there = self.parent_at(s, nesting, files, notes)?;
+        let (reader, stencil) = (&there.reader, &there.stencil);
         let ssh = reader.ssh()?;
         let zeta: Vec<f64> = (0..reader.n_times())
             .map(|t| {
@@ -185,11 +137,9 @@ impl CaseFile {
         notes.push(format!(
             "station {:?}: the parent there from {}, {:.1} days{}",
             s.name,
-            path.display(),
+            there.path.display(),
             own.series().duration() / 86_400.0,
-            distance.map_or(String::new(), |d| format!(
-                ", at its nearest wet point {d:.0} m away"
-            ))
+            there.sampled()
         ));
         Some(own)
     }
@@ -247,20 +197,5 @@ impl CaseFile {
         Ok(own.changed(ParentSurface::AsForced, |time, zeta| {
             zeta + level + tide.evaluate(0, clock.model_time(time)).0
         }))
-    }
-
-    /// Longitude and latitude of station `s` of a placed case, and its
-    /// position on the mesh.
-    fn station_position(&self, s: &Station) -> ([f64; 2], (f64, f64)) {
-        let projection = self.case.projection().expect("validated: placed");
-        let [x, y] = mesh_position(Some(&projection), s.x_m, s.y_m, s.lon, s.lat);
-        let geographic = match (s.lon, s.lat) {
-            (Some(lon), Some(lat)) => [lon, lat],
-            _ => {
-                let (lat, lon) = projection.xy_to_geo(x, y);
-                [lon, lat]
-            }
-        };
-        (geographic, (x, y))
     }
 }

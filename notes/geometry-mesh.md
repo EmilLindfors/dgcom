@@ -1834,7 +1834,7 @@ So the lines are worth 3 points of the currents and 5 mm of the level here, noth
 - *The drag.* The friction of an unsheared column is `C_d|U/D|U/D`, so the pass's rate has to have a factor κ⁻² on the layers'. Put on the shear's part too (the first version) it can add energy where the shear runs against the mean: in the worst of 200 000 random columns (κ from 1/20 to 20) 1300 times `r(|u_b|² + |ū|² + |u_b − ū|²)`. With the layers' rate at `min(1, κ⁻³)`, the shear's part exchanged as every force is, and the mean's at `max(κ, κ⁻²)`, no column gains any, and the unsheared one keeps its friction to round-off.
 - *The shores.* The projected bed has 1321 nodes shallower than 3.43 m, awash ones among them, that the bound sinks. As the flow's bed they would dry, or put their elements on the pass's subcells, under layers that do neither. Hence `Slopes3D::flow_depth`: two thin depths under the lowest water.
 
-**What it leaves.** The layers' speeds. They are within a quarter of the flow's over 69 % of the water's area, but their median is 0.2 of it where the ground is under 5 m deep, 0.3 at 5–10 m and 0.5 at 10–20 m. Profiles, particles and a farm's report read the layers. The tide's transport, its level and a station's depth mean are the flow's.
+**What it leaves.** The layers' speeds. They are within a quarter of the flow's over 69 % of the water's area, but their median is 0.2 of it where the ground is under 5 m deep, 0.3 at 5–10 m and 0.5 at 10–20 m. Profiles, particles, a farm's report and a current scored at its record's depth read the layers. The tide's transport, its level and a station's depth mean are the flow's.
 
 **Reviewed the same day, by a reader who had not written it.** The scheme held; its edges did not. Seven findings, all fixed, each with a gate that its old code fails (but the two examples):
 
@@ -1843,7 +1843,7 @@ So the lines are worth 3 points of the currents and 5 mm of the level here, noth
 - *`layers_only` over a bed within the bound* (the two beds equal) wrote restarts it then refused. There is one fingerprint now, `Hydrostatic3D::domain_fingerprint`.
 - *A 2D patch of a run on two beds* took the layers' speeds for the flow's: 10.2 mm off at the head of the gate's channel, 0.7 mm since. And `transport_scaling` was dropped on the run's own mesh.
 - *The flow's least depth* followed `slopes_3d.thin_depth_m` where the pass's subcells go by `three_d.thin_depth_m`. It takes the larger.
-- *Two thin depths under `pond_low_water_m`* the flow's shoals are dry beneath resolved layers. The layers then hand the pass nothing (`TwoBeds`: κ = 0), and a run whose atlases' range is wider than the band is warned.
+- *Two thin depths under the lowest water the bed is made for* the flow's shoals are dry beneath resolved layers. The layers then hand the pass nothing (`TwoBeds`: κ = 0), and a run whose water went that low is warned (that water is the lowest of `[bathymetry] water_levels_m` since the merge with P8.12, −1.43 m in the runs here).
 - `examples/profile_3d.rs` timed the pass on the layers' bed; `examples/nest_check.rs` has `transport=r`.
 
 ## Out of TODO.md (2026-11-15)

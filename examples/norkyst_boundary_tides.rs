@@ -1,7 +1,7 @@
 //! Boundary tides for a model domain from NorKyst-800 (OPeNDAP).
 //!
 //! Builds a [`TidalAtlas`] along the sides of a lon/lat box, the open
-//! boundary of a domain meshed on that box (e.g. `froya_real_data`):
+//! boundary of a case meshed on that box (`[boundary.atlas]`):
 //!
 //! 1. Sample the box perimeter every `spacing_km` and snap each sample to the
 //!    nearest wet NorKyst cell (samples on land are dropped).
@@ -17,7 +17,7 @@
 //!    itself carries, fitted from its ζ at one cell over half a year or more
 //!    (`scripts/norkyst_gauge_series.py`), so that the atlas holds NorKyst's
 //!    own K2 and P1 (0.8× and 1.1–1.4× the equilibrium ones in 2026), as
-//!    `froya_real_data nest_tides=theory` needs.
+//!    a case's `correction = "theory"` needs.
 //! 5. Write the atlas (text format of `dgcom::boundary::TidalAtlas`).
 //!
 //! `points=lon,lat;lon,lat…` also fits those points (e.g. tide gauges inside

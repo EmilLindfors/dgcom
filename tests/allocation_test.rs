@@ -18,7 +18,7 @@ use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::PhysicsBuilder;
 use dgcom::simulation::Simulation;
 use dgcom::solver::{SWEFormulation2D, SWESolution2D, SWEState2D, WetDryConfig};
-use dgcom::source::{BathymetrySource2D, ManningFriction2D};
+use dgcom::source::ManningFriction2D;
 use dgcom::time::SSPRK3;
 use dgcom::types::ElementIndex;
 
@@ -83,18 +83,10 @@ fn simulation_steps_do_not_allocate_state_sized_buffers() {
         .with_wet_dry(WetDryConfig::default())
         .with_implicit_friction(ManningFriction2D::new(G, 0.025))
     };
-    let physics = [
-        // The wet/dry default
-        builder().build(),
-        builder()
-            .with_formulation(SWEFormulation2D::Standard)
-            .with_well_balanced(true)
-            .with_source(BathymetrySource2D::new(G))
-            .build(),
-    ];
+    let formulations = [SWEFormulation2D::WetDry, SWEFormulation2D::EntropyStable];
 
-    for physics in physics {
-        let formulation = physics.formulation;
+    for formulation in formulations {
+        let physics = builder().with_formulation(formulation).build();
         // Fixed dt (below the positivity CFL limit) so both runs take a known
         // step count
         let dt = 0.5;

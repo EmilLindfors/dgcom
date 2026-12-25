@@ -922,8 +922,10 @@ fn a_3d_box_over_two_beds_starts_with_its_parent_runs_current() {
     let dir = tempfile::tempdir().unwrap();
     let (_, snapshot) = stratified_channel(dir.path());
     // 120 m at the west side to 20 m at the east, 7 m up and down within an
-    // element: the layers' bed keeps 5 % of its depth
+    // element: the layers' bed keeps 5 % of its depth. (The run brings the
+    // tide, so the case has none of its own to take the bed's levels from)
     let bed = "ramp = { from_m = [-1550.0, 0.0], to_m = [1550.0, 0.0], depth_m = [120.0, 20.0] }\n\
+               water_levels_m = [-0.5, 0.5]\n\
                slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
     let file = box_in_stratified_channel(dir.path(), &snapshot, bed, 2.0);
     let domain = file.build_domain().unwrap();

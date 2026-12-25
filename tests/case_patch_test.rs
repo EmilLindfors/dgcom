@@ -457,6 +457,27 @@ fn a_patch_starts_from_the_3d_run_over(bed: &str) {
     assert!(head.eta_m.iter().chain(&head.u_m_s).all(|v| v.is_finite()));
     let (v0, v1) = report.volume_m3;
     assert!((v1 - v0).abs() <= 1e-11 * v0, "{v0} → {v1}");
+
+    // On other σ-levels the restart's columns would be read as something
+    // else, as many as they are: refused, though the case says that it
+    // changes them on purpose
+    for (change, key) in [
+        ("three_d.stretching.theta_b=3.0", "three_d.stretching"),
+        ("three_d.theta_s=4.0", "three_d.theta_s"),
+        ("three_d.levels=8", "three_d.levels"),
+    ] {
+        let mut extra = extra.clone();
+        extra.push(change.into());
+        extra.push(format!("restart.changes=[{key:?}]"));
+        let refused = channel_3d_over(dir.path(), bed, 45.0, &extra)
+            .run_on(&domain, &mut |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("σ-levels") && refused.contains(key),
+            "{refused}"
+        );
+    }
 }
 
 /// The 3D channel's last 3 km nested in the whole run's snapshots follows

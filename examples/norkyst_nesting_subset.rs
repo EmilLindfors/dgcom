@@ -3,8 +3,8 @@
 //! Cuts the NorKyst-800 window around a lon/lat box out of MET Norway's
 //! THREDDS aggregation and writes what a 2D child needs at its open
 //! boundary, hourly, as a small CF NetCDF file that
-//! `OceanModelReader::from_file` reads directly (`froya_real_data
-//! norkyst=<file>`):
+//! `OceanModelReader::from_file` reads directly (a case's
+//! `[boundary.nesting] files`):
 //!
 //! - `zeta` (sea surface height) and `h` (still-water depth),
 //! - `ubar_eastward`, `vbar_northward`: the z-level `u_eastward` and

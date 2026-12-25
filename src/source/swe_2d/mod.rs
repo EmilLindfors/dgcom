@@ -8,10 +8,10 @@
 //! - Atmospheric pressure gradients
 //! - Wind and pressure from a weather model's grid
 //! - The waves' radiation stress
-//! - Bathymetry gradients
+//!
+//! The bed slope is not one of them: it is part of the DG operator.
 
 mod atmospheric;
-mod bathymetry;
 mod cage;
 mod coriolis;
 mod friction;
@@ -21,7 +21,6 @@ mod waves;
 mod wind;
 
 pub use atmospheric::{AtmosphericPressure2D, P_STANDARD, RHO_WATER_PRESSURE};
-pub use bathymetry::BathymetrySource2D;
 pub use cage::{CageDrag2D, CageNode, NetCage, loland_drag_coefficient};
 pub use coriolis::{CoriolisSource2D, coriolis_beta, coriolis_parameter};
 pub use friction::{

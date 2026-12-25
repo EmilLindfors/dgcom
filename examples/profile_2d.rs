@@ -47,9 +47,9 @@ const WARM_UP: usize = 5;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = arguments::Arguments::from_env();
-    let km: f64 = value(&args, "km", 10.0)?;
-    let resolution: f64 = value(&args, "resolution", 50.0)?;
-    let steps: usize = value(&args, "steps", 100)?;
+    let km: f64 = args.value("km", 10.0)?;
+    let resolution: f64 = args.value("resolution", 50.0)?;
+    let steps: usize = args.value("steps", 100)?;
     let orders = args
         .get("orders")
         .map_or("1,2,3,4", String::as_str)
@@ -79,16 +79,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         print!("{}", dgcom::profiling::report());
     }
     Ok(())
-}
-
-/// The value of `key`, or its default.
-fn value<T: FromStr>(args: &arguments::Arguments, key: &str, default: T) -> Result<T, String>
-where
-    T::Err: std::fmt::Display,
-{
-    args.get(key).map_or(Ok(default), |v| {
-        v.parse().map_err(|e| format!("{key}={v}: {e}"))
-    })
 }
 
 /// Time `steps` steps at `order` and print its row.

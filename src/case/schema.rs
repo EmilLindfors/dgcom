@@ -18,6 +18,7 @@ use crate::source::{CoriolisSource2D, coriolis_parameter};
 use crate::tides::{canonical_name, constituent_period};
 use crate::time::ModelClock;
 use crate::time::{IntegratorInfo, Multirate, StandardIntegrator};
+use crate::vertical::{ROMSVstretching4, SigmaGrid, SongHaidvogelStretching};
 
 /// A complete case: what to run, on which domain, forced how, written where.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -487,14 +488,23 @@ pub struct BathymetrySection {
     /// A simplified coastline leaves a strip of the raster's land in front
     /// of its walls, a fraction of a node spacing wide, that keeps the
     /// element partly dry at every water level. Only elements wet off their
-    /// walls below `wall_low_water_m` are lowered.
+    /// walls below the lowest of `water_levels_m` are lowered, so that they
+    /// stay wet through the tide.
     #[serde(default)]
     pub lower_wall_land: bool,
-    /// The lowest water of `lower_wall_land` (m above mean sea level,
-    /// default −2): below the lowest astronomical tide, so that the elements
-    /// it lowers stay wet through the tide.
-    #[serde(default = "default_wall_low_water")]
-    pub wall_low_water_m: f64,
+    /// The coast's lowest and highest water `[lowest, highest]` (m above
+    /// mean sea level), which the bed is made for: `lower_wall_land` and
+    /// `slopes_3d` read them.
+    ///
+    /// Default: the tide at the open boundaries, the sum of its amplitudes
+    /// about mean sea level, which bounds the astronomical tide there
+    /// (`boundary.tide`, `boundary.atlas` and `boundary.nesting.atlas` as
+    /// the run forces with them, the largest of them, rounded up to the
+    /// centimetre). A bed that needs the levels in a case without such a
+    /// tide is an error. Set them where the sea inside goes beyond the tide
+    /// at the boundary: a basin that amplifies it, a storm surge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_levels_m: Option<[f64; 2]>,
     /// The bed for a 3D model ([`Slopes3D`]). Smooths the bed, keeping what
     /// `keeps` says, until no element's depth range lets a σ-level cross the
     /// pycnocline between two of its nodes, then raises cliff shores to land
@@ -519,6 +529,22 @@ impl BathymetrySection {
             BedFor3D::Default | BedFor3D::Off => None,
             BedFor3D::On(spec) => Some(spec.clone()),
         }
+    }
+
+    /// The keys that treat the bed between the lowest and the highest water
+    /// (`water_levels_m`) in a run, 3D (`three_d`) or not.
+    pub fn uses_water_levels(&self, three_d: bool) -> Vec<&'static str> {
+        let slopes = self.slopes_3d_for(three_d);
+        let on = |set: fn(&Slopes3D) -> bool| slopes.as_ref().is_some_and(set);
+        [
+            (self.lower_wall_land, "lower_wall_land"),
+            (on(|s| s.raise_cliffs), "slopes_3d.raise_cliffs"),
+            (on(|s| s.fill_ponds), "slopes_3d.fill_ponds"),
+            (on(|s| s.layers_only), "slopes_3d.layers_only"),
+        ]
+        .into_iter()
+        .filter_map(|(used, key)| used.then_some(key))
+        .collect()
     }
 }
 
@@ -595,17 +621,18 @@ impl<'de> Deserialize<'de> for BedFor3D {
 ///    the wetting and drying's and do not move.
 /// 2. With `raise_cliffs`, the shore nodes of elements with a node deeper
 ///    than `cliff_depth_m`, which a tide would make resolved columns beside
-///    the deep ones, are raised to land at `high_water_m`
+///    the deep ones, are raised to land at the highest water
 ///    (`Bathymetry2D::raise_cliff_shores`).
 /// 3. With `fill_ponds`, the tidal ponds of at most one element's nodes at
-///    water levels from `pond_low_water_m` to `high_water_m` (nodes the open
-///    water does not reach along the grid lines) are filled to their sills
+///    levels from the lowest water to the highest (nodes the open water does
+///    not reach along the grid lines) are filled to their sills
 ///    (`Bathymetry2D::fill_tidal_ponds`).
 ///
-/// The defaults are `examples/froya_real_data.rs`'s `slopes3d=on`: a summer
-/// pycnocline whose bottom is 19 m deep, and Mausund's lowest (−1.43 m) and
-/// highest (under +2 m) astronomical tides. Set the tidal range for another
-/// coast.
+/// The lowest and highest water are `[bathymetry] water_levels_m`, the
+/// case's own tide by default. The two depths are not a coast's but the
+/// scheme's, calibrated under a summer pycnocline between 11 and 19 m
+/// ([`crate::mesh::ElementSlopeBound`]): set `free_depth_m` to the bottom of
+/// another pycnocline, and `cliff_depth_m` just below it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slopes3D {
@@ -630,16 +657,6 @@ pub struct Slopes3D {
     /// Fill the tidal ponds (default true).
     #[serde(default = "default_true")]
     pub fill_ponds: bool,
-    /// The lowest water at which a pond is looked for (m above mean sea
-    /// level, default −1.43); with `layers_only` also the lowest level at
-    /// which the depth-mean flow's shoals keep two thin depths of water.
-    #[serde(default = "default_pond_low_water")]
-    pub pond_low_water_m: f64,
-    /// The highest water (m above mean sea level, default 2): where the
-    /// ponds are looked for up to, and the height cliff shores are raised
-    /// to.
-    #[serde(default = "default_high_water")]
-    pub high_water_m: f64,
     /// This bed is the layers' only, and the depth-mean flow of a 3D run
     /// keeps the bed as it was (default false): no bed within the bound
     /// carries a skerry coast's tide, and the split does not ask for one
@@ -661,8 +678,6 @@ impl Default for Slopes3D {
             raise_cliffs: true,
             cliff_depth_m: default_cliff_depth(),
             fill_ponds: true,
-            pond_low_water_m: default_pond_low_water(),
-            high_water_m: default_high_water(),
             layers_only: false,
         }
     }
@@ -685,17 +700,16 @@ impl Slopes3D {
     }
 
     /// The least depth (m under mean sea level) of the depth-mean flow's own
-    /// bed over resolved layers ([`Self::layers_only`]): down to a level of
-    /// `pond_low_water_m` it is still off the 2D kernel's subcells, which
-    /// take an element with a node shallower than two of the run's thin
-    /// depths (`three_d.thin_depth_m`; this table's own, where that is the
-    /// larger). At a level two thin depths lower still its shoals are dry
-    /// under the layers.
-    pub fn flow_depth(&self, three_d: Option<&ThreeDSection>) -> f64 {
+    /// bed over resolved layers ([`Self::layers_only`]): at the lowest water
+    /// `low` (m above mean sea level, `[bathymetry] water_levels_m`) it is
+    /// still off the 2D kernel's subcells, which take an element with a node
+    /// shallower than two of the run's thin depths (`three_d.thin_depth_m`;
+    /// this table's own, where that is the larger). At a level two thin
+    /// depths lower still its shoals are dry under the layers.
+    pub fn flow_depth(&self, three_d: Option<&ThreeDSection>, low: f64) -> f64 {
         let thin = three_d.map_or(0.0, |d| d.thin_depth_m);
         let thin = self.thin_depth(three_d).max(thin);
-        crate::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * thin
-            + (-self.pond_low_water_m).max(0.0)
+        crate::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * thin + (-low).max(0.0)
     }
 
     fn validate(&self, thin_depth: f64) -> Result<(), CaseError> {
@@ -717,17 +731,6 @@ impl Slopes3D {
             return invalid(format!(
                 "cliff_depth_m must be deeper than thin_depth_m ({thin_depth} m), not {}",
                 self.cliff_depth_m
-            ));
-        }
-        if !self.high_water_m.is_finite() {
-            return invalid("high_water_m must be finite".into());
-        }
-        if (self.fill_ponds || self.layers_only)
-            && !(self.pond_low_water_m.is_finite() && self.pond_low_water_m < self.high_water_m)
-        {
-            return invalid(format!(
-                "pond_low_water_m must be below high_water_m ({} m), not {}",
-                self.high_water_m, self.pond_low_water_m
             ));
         }
         Ok(())
@@ -1006,6 +1009,14 @@ impl BoundarySection {
                 1.0
             })
     }
+
+    /// Whether the boundary has a tide in harmonic constants: a `tide`, an
+    /// `atlas`, or a parent's.
+    pub fn has_tide(&self) -> bool {
+        self.tide.as_ref().is_some_and(|t| t.amplitude_sum() > 0.0)
+            || self.atlas.is_some()
+            || self.nesting.as_ref().is_some_and(|n| n.atlas.is_some())
+    }
 }
 
 /// `[atmosphere]`: the 10 m wind and the sea-level pressure of a weather
@@ -1038,10 +1049,13 @@ pub struct AtmosphereSection {
 /// for the depth mean, with `levels` σ-layers of velocity, temperature and
 /// salinity under it, coupled by mode splitting
 /// (`crate::time::ModeSplitIntegrator`: barotropic substeps in each 3D
-/// stage). The defaults are `examples/froya_real_data.rs levels=N tide3d=1`'s.
+/// stage).
 ///
-/// - **Vertical grid:** Song & Haidvogel (1994) stretching (`theta_s`,
-///   `theta_b`, `hc_m`).
+/// - **Vertical grid:** σ-levels stretched toward the surface
+///   (`crate::vertical::SongHaidvogelStretching`: `theta_s`, `theta_b`). The
+///   bed's layers are the thick ones: the lowest of 20 is 21 % of the depth
+///   at the defaults, and the current has no shear within it.
+///   `[three_d.stretching]` refines both ends instead.
 /// - **Physics:** GLS turbulence closure (`mixing`), a linear equation of
 ///   state, a log-layer bottom drag over `bottom_roughness_m` (which replaces
 ///   `[physics] friction`), the shear's Smagorinsky viscosity, the pressure
@@ -1072,15 +1086,24 @@ pub struct AtmosphereSection {
 pub struct ThreeDSection {
     /// σ-layers (at least 2).
     pub levels: usize,
-    /// Song–Haidvogel surface stretching (default 5).
+    /// Surface stretching: larger is finer at the surface and coarser at the
+    /// bed (default 5).
     #[serde(default = "default_theta_s")]
     pub theta_s: f64,
-    /// Song–Haidvogel bottom stretching (default 0.4).
+    /// The second term of the stretching (default 0.4). It does not refine
+    /// the bed: the lowest of 20 layers is 20–22 % of the depth over its
+    /// range 0–1.
     #[serde(default = "default_theta_b")]
     pub theta_b: f64,
-    /// Depth of the near-surface resolution (m, default 10).
+    /// ROMS's critical depth (m, default 10). The σ-grid does not use it: a
+    /// layer is the same share of every depth.
     #[serde(default = "default_hc")]
     pub hc_m: f64,
+    /// `[three_d.stretching]`: σ-levels refined at the bed too, ROMS's
+    /// stretching, in place of `theta_s` and `theta_b` above (default:
+    /// theirs). An experiment, off by default: TODO P4.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretching: Option<StretchingSection>,
     /// Columns shallower than this are thin (m, default 1).
     #[serde(default = "default_thin_depth_3d")]
     pub thin_depth_m: f64,
@@ -1173,6 +1196,36 @@ pub struct ThreeDSection {
     pub equal_heights: bool,
 }
 
+/// `[three_d.stretching]`: ROMS's `Vstretching = 4`
+/// ([`crate::vertical::ROMSVstretching4`]). At the defaults the lowest of 20
+/// layers is 5 % of the depth and the top one 0.5 %.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StretchingSection {
+    /// Surface refinement, 0 to 10 (default 5).
+    pub theta_s: f64,
+    /// Bed refinement, 0 to 3 (default 3).
+    pub theta_b: f64,
+    /// ROMS's critical depth over the depth: the linear part, which keeps
+    /// the top layers from thinning quadratically (default 0.08).
+    pub hc_over_h: f64,
+}
+
+impl Default for StretchingSection {
+    fn default() -> Self {
+        let ROMSVstretching4 {
+            theta_s,
+            theta_b,
+            hc_over_h,
+        } = ROMSVstretching4::default();
+        Self {
+            theta_s,
+            theta_b,
+            hc_over_h,
+        }
+    }
+}
+
 /// `[three_d] mixing`: the GLS closure (Umlauf & Burchard 2003).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1187,6 +1240,20 @@ pub enum Mixing3D {
 }
 
 impl ThreeDSection {
+    /// The σ-grid: `stretching`'s, else that of `theta_s` and `theta_b`.
+    pub fn sigma_grid(&self) -> SigmaGrid {
+        match self.stretching {
+            Some(r) => SigmaGrid::new(
+                self.levels,
+                ROMSVstretching4::new(r.theta_s, r.theta_b, r.hc_over_h),
+            ),
+            None => SigmaGrid::new(
+                self.levels,
+                SongHaidvogelStretching::new(self.theta_s, self.theta_b, self.hc_m),
+            ),
+        }
+    }
+
     /// The CFL number of the 3D step.
     pub fn cfl(&self) -> f64 {
         self.cfl.unwrap_or(match self.scheme {
@@ -1264,6 +1331,31 @@ impl ThreeDSection {
         if self.theta_b > 1.0 {
             return invalid(format!("theta_b must be at most 1, not {}", self.theta_b));
         }
+        if let Some(r) = self.stretching {
+            for (key, value, most) in [
+                ("theta_s", r.theta_s, 10.0),
+                ("theta_b", r.theta_b, 3.0),
+                ("hc_over_h", r.hc_over_h, f64::MAX),
+            ] {
+                if !(0.0..=most).contains(&value) {
+                    let bound = if most < f64::MAX {
+                        format!("between 0 and {most}")
+                    } else {
+                        "≥ 0".into()
+                    };
+                    return invalid(format!("stretching.{key} must be {bound}, not {value}"));
+                }
+            }
+            let unread = [
+                ("theta_s", self.theta_s != default_theta_s()),
+                ("theta_b", self.theta_b != default_theta_b()),
+            ];
+            if let Some((key, _)) = unread.iter().find(|(_, set)| *set) {
+                return invalid(format!(
+                    "{key} is of the grid that [three_d.stretching] replaces: drop one of them"
+                ));
+            }
+        }
         if self.levels_lts > 16 || self.barotropic_levels > 16 {
             return invalid("levels_lts and barotropic_levels are at most 16".into());
         }
@@ -1284,8 +1376,7 @@ impl ThreeDSection {
 /// (`crate::waves::CoupledWaves2D`, `Simulation::run_with_exchange`): the
 /// waves take the run's water level and current, and give it their force
 /// (linear in time across each interval) and their bed stress's enhancement
-/// of its friction, both ramped up over `ramp_hours`. The defaults are
-/// `examples/froya_real_data.rs wave_coupling=`'s.
+/// of its friction, both ramped up over `ramp_hours`.
 ///
 /// - **Spectrum:** `frequencies` × `directions` components over
 ///   `f_min_hz`–`f_max_hz`.
@@ -1555,8 +1646,7 @@ impl WavesSection {
 /// land); rivers farther off are left out and listed, as are mouths
 /// beyond a boundary nested in a parent (`[boundary.nesting]`: outside the
 /// domain, the parent's water, which has its own rivers, carries them in). The water enters the element's
-/// nodes by their depth, and the layers over `profile`. The defaults are
-/// `examples/froya_real_data.rs rivers=`'s.
+/// nodes by their depth, and the layers over `profile`.
 ///
 /// Needs `[three_d]` (the 2D module has no rivers), a placed mesh,
 /// `run.start` and the `netcdf` feature; the file must cover the run.
@@ -2292,6 +2382,14 @@ pub struct Tide {
     pub ramp_hours: f64,
 }
 
+impl Tide {
+    /// The sum of the amplitudes (m): how far the tide reaches above and
+    /// below `mean_m` when its constituents peak together.
+    pub fn amplitude_sum(&self) -> f64 {
+        self.constituents.iter().map(|c| c.amplitude_m.abs()).sum()
+    }
+}
+
 /// `[boundary.atlas]`: harmonic constants of the level, and of the
 /// depth-mean current if it has them, at points along the boundary (the
 /// text format of `examples/norkyst_boundary_tides.rs`: lines of
@@ -2529,8 +2627,8 @@ pub struct OutputSection {
     /// intervals are part of the run, to round-off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station_interval_minutes: Option<f64>,
-    /// When the gauge scores start (hours; default: the longest ramp of the
-    /// forcing, when it is fully on).
+    /// When the stations' scores start (hours; default: the longest ramp of
+    /// the forcing, when it is fully on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spinup_hours: Option<f64>,
     /// The whole state in the viewer's snapshot format,
@@ -2707,6 +2805,26 @@ pub struct Station {
     /// good or bad ones, which a file cut for the run cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gauge_parent: Option<PathBuf>,
+    /// A measured record to score the station's current against after
+    /// `output.spinup_hours`: a current meter's or one ADCP bin's, with its
+    /// `depth` (m below mean sea level) in the header, or a depth mean
+    /// without one (the format of [`crate::io::read_adcp_file`]; needs
+    /// `run.start`). A station has one record: a mooring with meters at 5 and
+    /// 15 m is two stations. The skill against the observations and their
+    /// tide, the tidal ellipses against the record's, and the statistics that
+    /// a site survey prints ([`crate::analysis::CurrentComparison`]) go into
+    /// `current_skill.csv`, `current_constituents.csv` and
+    /// `current_statistics.csv`.
+    ///
+    /// A 3D run is scored at the record's depth, from the frames of its
+    /// snapshots (`output.snapshot`, every `interval_minutes`): a mooring's
+    /// meter stays at its level while the surface rises and falls, and one
+    /// deeper than the run's bed there is held against the lowest layer. A
+    /// 2D run has the depth mean alone, from `stations.csv`. In a nested
+    /// case the parent's current is scored beside the run's: at the same
+    /// depth in a 3D run, its depth mean in a 2D one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<PathBuf>,
 }
 
 fn default_open_water_depth() -> f64 {
@@ -2766,9 +2884,6 @@ fn default_max_closed() -> f64 {
 }
 fn default_rx0_min_depth() -> f64 {
     3.0
-}
-fn default_wall_low_water() -> f64 {
-    -2.0
 }
 fn default_slopes_r_max() -> f64 {
     0.15
@@ -2840,7 +2955,7 @@ fn default_hc() -> f64 {
     10.0
 }
 fn default_thin_depth_3d() -> f64 {
-    1.0 // `froya_real_data`'s TIDE_3D_THIN_DEPTH
+    1.0
 }
 fn default_roughness() -> f64 {
     0.003
@@ -2871,12 +2986,6 @@ fn default_thin_depth() -> f64 {
 }
 fn default_cliff_depth() -> f64 {
     20.0
-}
-fn default_pond_low_water() -> f64 {
-    -1.43
-}
-fn default_high_water() -> f64 {
-    2.0
 }
 fn default_land_elevation() -> f64 {
     5.0
@@ -3090,11 +3199,31 @@ impl Case {
         if b.rx0_min_depth_m < 0.0 {
             return invalid("bathymetry.rx0_min_depth_m must be ≥ 0".into());
         }
-        if !b.wall_low_water_m.is_finite() {
-            return invalid("bathymetry.wall_low_water_m must be finite".into());
-        }
         if let Some(s) = b.slopes_3d_for(self.three_d.is_some()) {
             s.validate(s.thin_depth(self.three_d.as_ref()))?;
+        }
+        match b.water_levels_m {
+            Some([low, high]) => {
+                if !(low.is_finite() && high.is_finite() && low < high) {
+                    return invalid(format!(
+                        "bathymetry.water_levels_m must be [lowest, highest] (m above mean sea \
+                         level), not [{low}, {high}]"
+                    ));
+                }
+            }
+            None => {
+                let uses = b.uses_water_levels(self.three_d.is_some());
+                if !uses.is_empty() && !self.boundaries.iter().any(BoundarySection::has_tide) {
+                    return invalid(format!(
+                        "bathymetry.water_levels_m = [lowest, highest] (m above mean sea level) \
+                         is needed: bathymetry.{} treat{} the bed between the lowest and the \
+                         highest water, and no [[boundary]] has a tide to take them from \
+                         (`tide`, `atlas` or `nesting.atlas`)",
+                        uses.join(" and bathymetry."),
+                        if uses.len() == 1 { "s" } else { "" }
+                    ));
+                }
+            }
         }
         if let Some(a) = &self.atmosphere {
             if !self.placed() {
@@ -3436,11 +3565,13 @@ impl Case {
                     s.name
                 ));
             }
-            if s.gauge.is_some() && self.run.start.is_none() {
-                return invalid(format!(
-                    "station {:?}: a gauge's record is in UTC, which needs run.start",
-                    s.name
-                ));
+            for (what, record) in [("gauge", &s.gauge), ("current", &s.current)] {
+                if record.is_some() && self.run.start.is_none() {
+                    return invalid(format!(
+                        "station {:?}: a {what}'s record is in UTC, which needs run.start",
+                        s.name
+                    ));
+                }
             }
         }
         if let Some(h) = o.spinup_hours

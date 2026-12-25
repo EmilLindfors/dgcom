@@ -536,8 +536,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(tracking) = tracking.as_mut() {
                 tracking.advance(s, t, &sigma, &bathymetry);
             }
-            // Callbacks land at the first step past each interval: a frame at
-            // the first callback past each snapshot time
+            // A frame at the first callback at or past each snapshot time
             if let Some(writers) = snapshot.as_mut()
                 && t >= next_snapshot - 1e-6
             {

@@ -482,6 +482,22 @@ fn a_station_is_scored_against_its_gauge() {
     );
     let constants = std::fs::read_to_string(dir.path().join("gauge_constituents.csv")).unwrap();
     assert_eq!(constants.lines().count(), 1 + names.len(), "{constants}");
+    // Its current, half-hourly over the same hours, is the record's turned
+    // by 20°: nothing else differs, and `|e^{iα} − 1| = 2 sin(α/2)` of it is
+    // the difference, of the series as of each constituent
+    let c = report.stations[0].current.as_ref().unwrap();
+    let v = c.run.comparison.vs_observations.as_ref().unwrap();
+    println!("mouth vs its current record: {v:?}");
+    assert_eq!(v.n, 27);
+    assert!((v.veering_deg - 20.0).abs() < 1e-9 && (v.correlation - 1.0).abs() < 1e-12);
+    let turned = 2.0 * 10.0_f64.to_radians().sin();
+    assert!((v.rms_difference / v.rms_reference - turned).abs() < 1e-9);
+    assert!(v.rms_reference > 0.1 && v.speed_rmse < 1e-12);
+    assert!(c.parent.is_none() && report.stations[1].current.is_none());
+    let m2 = &c.run.comparison.ellipses[0];
+    assert_eq!(m2.model.name, "M2");
+    assert!(m2.complex_difference() < 0.5 * m2.record.major, "{m2:?}");
+
     // One day, scored on its hours 3 to 15 (the run's end)
     assert_eq!(g.daily.len(), 1);
     assert_eq!(g.daily[0].n, 13);
@@ -499,18 +515,19 @@ fn a_station_is_scored_against_its_gauge() {
 
 /// The example's case for `hours`, its mouth station scored against a gauge
 /// (the run's own surface 10 cm high at its output hours, a pure M2 for a
-/// month on either side), writing to a directory of its own; and the run
-/// without the gauge.
+/// month on either side) and a current record (the run's own current turned
+/// 20° clockwise), writing to a directory of its own; and the run
+/// without either.
 struct GaugedExample {
     file: CaseFile,
-    /// The gauge's record and the run without it
+    /// The records and the run without them
     inputs: tempfile::TempDir,
     /// The case's output directory
     output: tempfile::TempDir,
 }
 
 impl GaugedExample {
-    /// The case read with `overrides` besides the gauge's.
+    /// The case read with `overrides` besides the records'.
     fn read(&self, overrides: &[&str]) -> Result<CaseFile, dgcom::case::CaseError> {
         let mut all = vec![
             format!("run.duration_hours={}", self.file.case.run.duration_hours),
@@ -527,10 +544,18 @@ impl GaugedExample {
                     .display()
                     .to_string()
             ),
+            current_of(self.inputs.path()),
         ];
         all.extend(overrides.iter().map(|o| o.to_string()));
         CaseFile::read(Path::new(EXAMPLE), &all)
     }
+}
+
+/// The override that scores the mouth's current against the record in
+/// `inputs`.
+fn current_of(inputs: &Path) -> String {
+    let path = inputs.join("current.txt");
+    format!("output.station.0.current={:?}", path.display().to_string())
 }
 
 fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
@@ -553,6 +578,14 @@ fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
     }
     let gauge = inputs.path().join("gauge.txt");
     std::fs::write(&gauge, record).unwrap();
+    let (sin, cos) = 20.0_f64.to_radians().sin_cos();
+    let mut record = String::new();
+    for (i, t) in mouth.time_s.iter().enumerate() {
+        let (u, v) = (mouth.u_m_s[i], mouth.v_m_s[i]);
+        let turned = (u * cos + v * sin, v * cos - u * sin);
+        record += &format!("{} {} {}\n", start_unix + t, turned.0, turned.1);
+    }
+    std::fs::write(inputs.path().join("current.txt"), record).unwrap();
 
     let output = tempfile::tempdir().unwrap();
     let file = CaseFile::read(
@@ -561,6 +594,7 @@ fn gauged_example(hours: f64) -> (GaugedExample, dgcom::case::RunReport) {
             format!("run.duration_hours={hours}"),
             format!("output.directory={:?}", output.path().display().to_string()),
             format!("output.station.0.gauge={:?}", gauge.display().to_string()),
+            current_of(inputs.path()),
         ],
     )
     .unwrap();
@@ -586,6 +620,9 @@ fn a_finished_run_is_scored_again_from_its_station_records() {
         "gauge_skill.csv",
         "gauge_constituents.csv",
         "gauge_daily.csv",
+        "current_skill.csv",
+        "current_constituents.csv",
+        "current_statistics.csv",
     ];
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     let ran: Vec<String> = files.iter().map(|f| read(f)).collect();
@@ -962,6 +999,145 @@ fn a_3d_runs_stations_are_recorded_at_their_times() {
     // Δt²/8·|η''| = 47²/8 · 0.48 · ω_M2² ≈ 2.6e-6 m
     let tide = largest(&a.eta_m[5..], &b.eta_m[5..]);
     assert!(tide < 5e-6, "|Δη| {tide} after the ramp");
+}
+
+/// A 3D channel over `bed` (keys of `[bathymetry]`), filling with the flood
+/// from its open end, in `dir`: its case file, with a current meter's record of
+/// still water 2 m down at the station `rig` (`still.txt`), and one 19 m down
+/// (`deep.txt`).
+fn channel_with_a_current_meter(dir: &Path, bed: &str) -> std::path::PathBuf {
+    let path = dir.join("case.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+        [run]
+        start = "2025-06-15T00:00:00Z"
+        duration_hours = 1.0
+
+        [mesh]
+        order = 1
+        [mesh.rectangle]
+        x_m = [0.0, 10000.0]
+        y_m = [0.0, 2000.0]
+        nx = 10
+        ny = 2
+        west = "open"
+
+        [bathymetry]
+        {bed}
+
+        [[boundary]]
+        tag = "open"
+        [boundary.tide]
+        ramp_hours = 0.5
+        constituents = [{{ name = "M2", amplitude_m = 1.0, phase_deg = 270.0 }}]
+
+        [three_d]
+        levels = 6
+        profile = [[-10.0, 8.0, 34.0]]
+
+        [output]
+        directory = "out"
+        interval_minutes = 10.0
+        spinup_hours = 0.0
+
+        [[output.station]]
+        name = "rig"
+        x_m = 2100.0
+        y_m = 900.0
+        current = "still.txt"
+        "#
+        ),
+    )
+    .unwrap();
+    for depth in [2, 19] {
+        let mut record = format!("# depth: {depth}\n");
+        for i in 0..=6 {
+            record += &format!("{} 0 0\n", 1_749_945_600 + 600 * i);
+        }
+        let name = if depth == 2 { "still.txt" } else { "deep.txt" };
+        std::fs::write(dir.join(name), record).unwrap();
+    }
+    path
+}
+
+/// A 3D run scores a current at its record's depth from its own snapshots at
+/// its end, and `dgcom score` finds the same files byte for byte: against a
+/// record of still water the difference is the run's own current there, the
+/// flood that fills the channel from rest, which the bed's friction slows
+/// from below: faster than its depth mean 2 m down and slower 19 m down. The
+/// record may be given after the run.
+#[test]
+fn a_3d_run_scores_its_current_at_the_records_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = channel_with_a_current_meter(dir.path(), "depth_m = 20.0");
+    let read = |overrides: &[String]| CaseFile::read(&path, overrides).unwrap();
+    let report = read(&[]).run(&mut |_| {}).unwrap();
+    let current = |s: &dgcom::case::StationSeries| {
+        let run = s.current.clone().unwrap().run;
+        let v = run.comparison.vs_observations.unwrap();
+        println!("{}: {v:?}", run.level);
+        assert_eq!(v.n, 7, "every 10 minutes of the hour");
+        (run.level, v.bias[0])
+    };
+    let (level, upper) = current(&report.stations[0]);
+    assert_eq!(level, dgcom::case::CurrentLevel::At(2.0));
+
+    let files = || {
+        [
+            "current_skill.csv",
+            "current_constituents.csv",
+            "current_statistics.csv",
+        ]
+        .map(|f| std::fs::read_to_string(dir.path().join("out").join(f)).unwrap())
+    };
+    let ran = files();
+    let again = read(&[]).score().unwrap();
+    assert_eq!(files(), ran);
+    assert_eq!(current(&again.stations[0]), (level, upper));
+
+    let deep = read(&["output.station.0.current=\"deep.txt\"".to_string()])
+        .score()
+        .unwrap();
+    let (_, lower) = current(&deep.stations[0]);
+    let s = &report.stations[0];
+    let mean = s.u_m_s.iter().sum::<f64>() / 7.0;
+    println!("east: {upper:.4} m/s at 2 m, {lower:.4} at 19 m, depth mean {mean:.4}");
+    assert!(mean > 0.05 && upper > 1.02 * mean && lower < 0.98 * mean);
+}
+
+/// Over two beds (`[bathymetry.slopes_3d] layers_only`) the current at a
+/// record's depth is the layers', whose speed is the flow's times the ratio of
+/// the two depths. The run says so, with the ratio, and `dgcom score` again.
+#[test]
+fn a_current_scored_over_two_beds_is_said_to_be_the_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    // 60 m at the mouth to 10 m at the head, more than the bound's 5 % within
+    // an element: the layers' bed is not the flow's
+    let bed = "ramp = { from_m = [0.0, 0.0], to_m = [10000.0, 0.0], depth_m = [60.0, 10.0] }\n\
+               slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
+    let path = channel_with_a_current_meter(dir.path(), bed);
+    let read = || CaseFile::read(&path, &[]).unwrap();
+    let said = |notes: &[String]| -> f64 {
+        let says = "(bathymetry.slopes_3d.layers_only): the current scored is the layers', about ";
+        let note = notes.iter().find(|n| n.contains(says));
+        let note = note.unwrap_or_else(|| panic!("{notes:?}"));
+        let (_, ratio) = note.split_once(says).unwrap();
+        ratio.split(' ').next().unwrap().parse().unwrap()
+    };
+    let report = read().run(&mut |_| {}).unwrap();
+    let ratio = said(&report.notes);
+    let s = &report.stations[0];
+    let scored = s.current.as_ref().unwrap().run.comparison.clone();
+    let layer = scored.vs_observations.unwrap().bias[0];
+    let mean = s.u_m_s.iter().sum::<f64>() / s.u_m_s.len() as f64;
+    println!("east: {layer:.4} m/s 2 m down, {mean:.4} the flow's depth mean, ratio {ratio}");
+    assert!((ratio - 1.0).abs() > 0.05, "the beds are apart: {ratio}");
+    // (2 m down the bed's friction leaves it up to a few % faster)
+    let of_the_ratio = layer / (ratio * mean);
+    assert!((1.0..1.1).contains(&of_the_ratio), "{of_the_ratio}");
+    assert_eq!(said(&read().score().unwrap().notes), ratio);
 }
 
 /// A parent wave model's H_s at its points is linear in time between its
@@ -2124,8 +2300,38 @@ fn an_atlas_is_corrected_at_a_gauge() {
     assert!(err.to_string().contains("no point within"), "{err}");
 }
 
+/// Every case file in `cases/` reads and validates in this build: a key
+/// renamed or a rule added (P8.12's `water_levels_m`) must reach those that
+/// need data no test has.
+#[test]
+fn the_shipped_cases_read() {
+    let cases = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/cases"));
+    let mut read = 0;
+    for coast in std::fs::read_dir(cases).unwrap() {
+        let coast = coast.unwrap().path();
+        if !coast.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&coast).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|e| e == "toml") {
+                match CaseFile::read(&file, &[]) {
+                    Ok(_) => {}
+                    // It stops there in a build without NetCDF
+                    Err(e)
+                        if !cfg!(feature = "netcdf")
+                            && e.to_string().contains("built with the `netcdf` feature") => {}
+                    Err(e) => panic!("{}: {e}", file.display()),
+                }
+                read += 1;
+            }
+        }
+    }
+    assert!(read >= 20, "{read} case files in {}", cases.display());
+}
+
 // ---------------------------------------------------------------------------
-// The bed treatments of `froya_real_data`: wall land, the 3D bed
+// The bed treatments of a case: wall land, the 3D bed
 // ---------------------------------------------------------------------------
 
 /// A fjord over `BAY`, south to north: a 25 m shelf, a 60 m basin, a strip
@@ -2145,13 +2351,15 @@ fn fjord_elevation(lon: f64, lat: f64) -> f64 {
 /// A case on the fjord raster in `dir`, sampled at the nodes, its land
 /// kept, with `bathymetry` appended to its `[bathymetry]`.
 fn fjord_case(dir: &Path, bathymetry: &str) -> CaseFile {
+    let bathymetry = &format!("water_levels_m = [-1.43, 2.0]\n{bathymetry}");
     let friction = "[physics]\nfriction = { manning = 0.025 }";
     raster_case(dir, fjord_elevation, bathymetry, friction)
 }
 
 /// A case on a raster of `elevation` over `BAY` in `dir`, sampled at the
 /// nodes, its land kept, with `bathymetry` appended to its `[bathymetry]`
-/// and `sections` (such as `[physics]` or `[three_d]`) to the file.
+/// and `sections` (such as `[physics]` or `[three_d]`) to the file. Its tide
+/// is ±1.4 m.
 fn raster_case(
     dir: &Path,
     elevation: fn(f64, f64) -> f64,
@@ -2180,7 +2388,11 @@ fn raster_case(
 
         [[boundary]]
         tag = "open"
-        still = {{}}
+        [boundary.tide]
+        constituents = [
+            {{ name = "M2", amplitude_m = 1.0 }},
+            {{ name = "S2", amplitude_m = 0.4 }},
+        ]
 
         {sections}
         "#
@@ -2226,6 +2438,16 @@ fn a_3d_run_on_a_raster_bed_takes_the_3d_bed_by_default() {
     assert!(has(&default, by_default), "{default:?}");
     assert!(has(&default, "smoothed for 3D"), "{default:?}");
     assert!(has(&default, within), "{default:?}");
+    // ... for the case's own tide
+    assert!(
+        has(&default, "made for water from -1.4 to +1.4 m, the tide's"),
+        "{default:?}"
+    );
+    assert!(
+        has(&default, "cliff shores raised to land (+1.4 m)")
+            && has(&default, "tidal ponds between -1.4 and +1.4 m"),
+        "{default:?}"
+    );
     assert!(!has(&default, "warning: σ-levels"), "{default:?}");
 
     // Switched off, the bed is over the bound and the run is warned
@@ -2341,7 +2563,7 @@ fn a_case_can_keep_its_beds_conveyance() {
     assert!(!has(&two, "the least within the bound"), "{:?}", two.notes);
 }
 
-/// `[bathymetry.slopes_3d]` is `froya_real_data slopes3d=on`: the library's
+/// `[bathymetry.slopes_3d]` is the library's
 /// element slopes, cliff shores and tidal ponds, in its order, each
 /// followed by the isolated wet nodes raised, on the raster's bed.
 #[test]
@@ -2439,8 +2661,8 @@ fn the_slope_bound_can_be_the_layers_only() {
     assert!(one.flow_bed.is_none() && untreated.flow_bed.is_none());
     assert_eq!(two.bathymetry.data, one.bathymetry.data, "the layers' bed");
     let own = two.flow_bed.as_ref().expect("a bed of the flow's own");
-    // Two thin depths under Frøya's low water
-    let depth = 1.0 + 1.43;
+    // Two thin depths under the tide's lowest water
+    let depth = 1.0 + 1.4;
     let (mut kept, mut lowered, mut shores) = (0, 0, 0);
     for ((&b, &layers), &raster) in own
         .data
@@ -2487,7 +2709,7 @@ fn the_slope_bound_can_be_the_layers_only() {
     assert_eq!(dropped.flow_bed.unwrap().data, wet(own));
 }
 
-/// `lower_wall_land` is `froya_real_data wall_land=lower`: a channel whose
+/// `lower_wall_land`: a channel whose
 /// bed rises to +1 m at its north wall has the wall's land lowered to the
 /// water beside it, before anything else is done to the bed.
 #[test]
@@ -2518,7 +2740,7 @@ fn wall_land_is_lowered_to_the_water_beside_it() {
         CaseFile::read(&path, &[]).unwrap().build_domain().unwrap()
     };
     let plain = case("");
-    let lowered = case("lower_wall_land = true");
+    let lowered = case("lower_wall_land = true\nwater_levels_m = [-2.0, 2.0]");
     let mut bed = (*plain.bathymetry).clone();
     let w = bed.lower_wall_land(&plain.mesh, &plain.ops, &plain.geom, -2.0);
     assert!(w.changed > 0 && w.volume > 0.0, "{w:?}");
@@ -2740,6 +2962,12 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
         record += &format!("{} {}\n", START_UNIX + t, 0.44 * m2(t));
     }
     std::fs::write(dir.path().join("gauge.txt"), record).unwrap();
+    // ... and a current meter beside it 3 cm/s east: the parent is at rest
+    let mut record = String::from("# depth: 5\n");
+    for i in 0..=6 * hours {
+        record += &format!("{} 0.03 0\n", START_UNIX + 600.0 * i as f64);
+    }
+    std::fs::write(dir.path().join("current.txt"), record).unwrap();
     nested_channel(
         dir.path(),
         "file = \"parent.nc\"\nramp_hours = 2.0\nband_km = 1.0\n\
@@ -2749,6 +2977,7 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
     let read = |x: f64, extra: &[&str]| {
         let mut overrides = vec![
             "output.station.0.gauge=\"gauge.txt\"".to_string(),
+            "output.station.0.current=\"current.txt\"".into(),
             "output.spinup_hours=4.0".into(),
             "output.interval_minutes=10.0".into(),
             format!("output.station.0.x_m={x:?}"),
@@ -2765,6 +2994,7 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
     // At the boundary: what the nesting puts there, output by output
     let domain = read(0.0, &deep).build_domain().unwrap();
     let [own, forced] = domain.stations[0]
+        .records
         .gauge
         .as_ref()
         .unwrap()
@@ -2841,10 +3071,24 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
             "gauge_skill.csv",
             "gauge_constituents.csv",
             "gauge_daily.csv",
+            "current_skill.csv",
+            "current_statistics.csv",
         ]
         .map(|f| std::fs::read_to_string(out.join(f)).unwrap())
     };
     let ran = files();
+    // A 2D run's current and its parent's (hourly) are the depth mean; the
+    // parent, at rest, is as far from the record as the record is fast
+    for row in [
+        "head,run,mean,observations,5,61,",
+        "head,parent,mean,observations,5,11,0.03",
+        "head,run,mean,parent,mean,11,",
+    ] {
+        assert!(ran[3].contains(row), "{row}: {}", ran[3]);
+    }
+    for row in ["head,run,mean,61,", "head,parent,mean,11,0,0,1,1,0,0,"] {
+        assert!(ran[4].contains(row), "{row}: {}", ran[4]);
+    }
     for row in [
         "head,parent,observations,61,",
         "head,run,parent,61,",
@@ -2979,8 +3223,10 @@ fn the_bed_is_blended_to_the_parents_across_the_band() {
     assert!(kept.bathymetry.data.iter().all(|&b| b == -10.0));
 
     // With a bed of the depth-mean flow's own, that one too (the flat channel
-    // is within the slope bound: the two beds are equal)
+    // is within the slope bound: the two beds are equal; the parent brings the
+    // tide, so the case states the water its beds are made for)
     let two_beds = [
+        "bathymetry.water_levels_m=[-0.5, 0.5]",
         "bathymetry.slopes_3d.layers_only=true",
         "three_d.levels=4",
         "three_d.profile=[[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]",

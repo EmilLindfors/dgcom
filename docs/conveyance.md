@@ -34,11 +34,14 @@ CPU:
 [bathymetry.slopes_3d]
 layers_only = true          # the tide on the bed as projected, the layers on the bounded one
 free_depth_m = 10.0         # the top of the case's pycnocline (the default, 19, was one's bottom)
-pond_low_water_m = -1.43    # the coast's lowest tide (the default is Mausund's)
 
 [three_d]
 shallow_lines = true
 ```
+
+The tide's shoals keep their water down to the lowest of `[bathymetry]
+water_levels_m`, the case's own tide by default. A case whose boundaries have
+neither a tide nor an atlas, such as a box nested in a run, has to state them.
 
 On elements of 750 m add `[bathymetry] keeps = "conveyance"`, for the projection.
 On the GPU, which has one bed, `keeps = "conveyance"` is what there is, at the
@@ -217,11 +220,11 @@ level and 72 % of the transport off
 **Their shores are the same** (`Bathymetry2D::share_shores`): a column dry for one
 has to be dry for the other. Both take the layers' shores, with the cliffs raised
 to land and the ponds filled. Everywhere else the flow's bed is at least
-`Slopes3D::flow_depth` deep (3.43 m for thin columns of 1 m), which leaves two
-thin depths of water down to a level of `pond_low_water_m` (−1.43 m unless the
-case says otherwise). Set that to the coast's lowest tide: two thin depths further
-down the flow's shoals are dry beneath layers that are not, and the tide stops
-there. A run whose tidal atlases' range is wider than the table's band is warned.
+`Slopes3D::flow_depth` deep, which leaves two thin depths of water at the lowest
+of `[bathymetry] water_levels_m`: 3.43 m in the runs below, with thin columns of
+1 m and water down to −1.43 m. Two thin depths further down the flow's shoals are
+dry beneath layers that are not, and the tide stops there, so a run whose water
+went more than a thin column beyond its levels says so at its end.
 
 **What each bed keeps.** What should a 3D bed keep, its volume or its conveyance?
 With two beds each keeps what it is for. The layers' bed holds the water that is
@@ -236,8 +239,9 @@ shoal the bound has sunk, too fast over a trench it has filled. On the nested bo
 below they are within a quarter of the flow's over 69 % of its area (92 % of what
 is deeper than 100 m), but over ground shallower than 20 m, a fifth of the area,
 their median is 0.2 to 0.5 of it. A station's level and depth mean are the flow's
-own. Everything else that reads the layers (snapshots, particles, a farm's report)
-reads their speeds. So does a finer box nested in the run, unless its
+own. Everything else that reads the layers (snapshots, particles, a farm's report,
+a current scored at its record's depth, whose log gives κ there) reads their
+speeds. So does a finer box nested in the run, unless its
 `transport_scaling` is set; a patch of the run's own mesh, in 3D or in 2D, takes
 the transport. And the layers' water, tracers and baroclinic flow stay on the
 bounded bed. A run takes 4 % longer: the flow's bed is the steeper one, and the

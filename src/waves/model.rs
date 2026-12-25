@@ -61,7 +61,7 @@
 //! step, so that the cap leaves the surf zone's dissipation whole.
 //! Against wave buoys (the E39 fjord buoys at Ålesund, `notes/waves.md`)
 //! WAM's integration with 4 substeps at a CFL number of 1.0 does as well as
-//! SWAN's with one at 0.5, for half the cost: it is `froya_real_data`'s
+//! SWAN's with one at 0.5, for half the cost: it is a case file's
 //! default.
 //!
 //! On steep slopes refraction turns the waves fast, and its explicit Courant

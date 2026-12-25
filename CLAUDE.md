@@ -63,7 +63,7 @@ src/
 ├── basis/          # Vandermonde matrices for nodal-modal transforms
 ├── operators/      # Dr/Ds, Mass, LIFT, geometric factors (reference element)
 ├── mesh/           # Mesh1D/Mesh2D, connectivity, bathymetry, land mask, Gmsh
-├── flux/           # Numerical fluxes (upwind, Lax-Friedrichs, Roe, HLL)
+├── flux/           # Numerical fluxes (upwind, Lax-Friedrichs, HLL/HLLC, entropy-stable)
 ├── equations/      # ConservationLaw trait, advection, SWE 1D/2D, EOS
 ├── source/         # Source terms (Coriolis, friction, wind, tidal, sponge,
 │                   # well-balanced bathymetry)
@@ -227,8 +227,13 @@ cd gpu && cargo oxide run --no-fmad --features simd   # ... and against the SIMD
 cd gpu && cargo oxide run --features simd             # FMA build: the timing
 
 # Profiling (see scripts/ for details)
-./scripts/flamegraph.sh froya_real_data       # Generate flamegraph SVG
-./scripts/flamegraph.sh froya_real_data netcdf  # With features
-./scripts/perf-stat.sh froya_real_data        # Quick CPU stats
-./scripts/samply.sh froya_real_data           # Interactive profiler UI
+DG_PROFILE=1 cargo run --release --bin dgcom -- run <case.toml>  # The solver's own scopes
+./scripts/flamegraph.sh cases/froya/case.toml   # Generate flamegraph SVG (a case or an example)
+./scripts/perf-stat.sh cases/froya/case.toml    # Quick CPU stats
+./scripts/samply.sh cases/froya/case.toml       # Interactive profiler UI
+
+# A case's 3D model at rest (or as the run steps it) with parts switched off; its
+# wave model's step and substep bounds; the 2D step's parts on a synthetic coast
+cargo run --release --example diagnose_3d -- <case.toml> steps=2000 switch=constant,nolimiter
+cargo run --release --example profile_waves -- <case.toml> steps=20
 ```

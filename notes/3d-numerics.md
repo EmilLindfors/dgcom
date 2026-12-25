@@ -46,7 +46,69 @@
   - [x] Cost: n_nodes²/2 pair evaluations per level per element (81/2 pairs at P2). Done 2026-10-01: parallel over elements, and each pair evaluated at all levels in one upward walk of both columns (no binary search) with the own-level pressures tabulated, bit-identical; 1.8 ms per call at 1024 P2 elements × 20 levels on 24 threads (serial before: 45 ms). Next lever if it shows: the cubic integrals vectorised across levels (structure of arrays per pair).
   - [ ] Curvilinear elements: the pairs use the affine metric (`Hydrostatic3D` asserts affine); the collocated chain rule `rx_i Dr + sx_i Ds` extends it.
 - [ ] rx0/rx1 diagnostics and ROMS-style bathymetry smoothing. r_x0 is done in 2D (`Bathymetry2D::max_rx0`, volume-preserving `smooth_rx0`, 2026-09-29, P1.3). Still open: r_x1 (Haney number), which needs the σ levels, and an r_x1 bound for the 3D grid.
-- [ ] Vtransform 2 + the true Vstretching 4. `ROMSVstretching4` is not ROMS Vs4, and `hc` is unused; Ω must use ∇·(Hz·u) once Hz varies horizontally.
+- [ ] ROMS's `Vtransform = 2` with `hc` in metres (from even layers in shallow water to stretched ones in deep). `ROMSVstretching4` is ROMS's function since 2026-12-25, at one `hc/h` for every depth (below); Ω must use ∇·(Hz·u) once Hz varies horizontally.
+
+- [ ] **The σ-grid at the bed (P4.3; measured 2026-12-25, found while scoring currents at a depth).** Every 3D run's σ-levels are `SongHaidvogelStretching` with θ_s 5 and θ_b 0.4, which was documented as "ROMS default with surface/bottom clustering". It clusters at the surface only. Its bottom term `tanh(θ_b (s + 1))` is steepest at the bed, so it is coarsest there, and `hc` is unused. The docs say so, and `the_lowest_layer_is_the_thickest` holds the figures. It is still the default.
+  - **Lowest layer, share of the depth:** 21.1 % with 20 levels, 25.7 % with 16, 54 % with 6 (the top one 0.4, 0.5, 1.6 %); 20–22 % for any θ_b in 0–1. That is 12.7 m in 60 m of water. Song & Haidvogel's own function at the same parameters and `hc` = 10 m has 7.3 m there, ROMS's Vstretching 4 10.2, uniform levels 3.0.
+  - **What it does to a tide** (a channel 60 km by 4 km, 30 m deep, uniform water, M2 1.5 m, z₀ 3 mm, k-ε, 27 h, the last M2 period; M2 speed in cm/s 12.5 km from the mouth, against 80 nearly uniform levels):
+
+    | levels | lowest layer | 1 m above the bed | 2 m | 5 m | 10 m | 25 m | depth mean |
+    |---|---|---|---|---|---|---|---|
+    | 80, nearly uniform | 0.4 m | 21.4 | 24.3 | 28.1 | 31.1 | 34.4 | 31.3 |
+    | 20, nearly uniform | 1.5 m | 21.0 | 23.8 | 28.0 | 31.1 | 34.4 | 31.3 |
+    | 20, the default | 6.3 m | 26.2 | 26.2 | 27.4 | 30.6 | 34.2 | 31.3 |
+    | 16, the default | 7.7 m | 27.0 | 27.0 | 27.6 | 30.5 | 34.1 | 31.3 |
+
+    So the depth mean does not move (continuity sets it here, not friction), from 5 m above the bed it is 1–3 % slow, and below that it is 8 % (2 m) and 22 % (1 m) fast. Not measured: stratified water, a flow that friction sets, the turbulence and the tracers at the bed.
+  - **Where it matters:** a meter near the bed (Olausskjæret's at 62 m, 2 m above the bed, and at 42 m in 64 m of water: the lowest layer is 13.5 m there), what settles from the cages, and the resolution under a pycnocline.
+  - **An option since 2026-12-25, off by default: `[three_d.stretching]`**, ROMS's `Vstretching = 4` (`vertical::ROMSVstretching4`, after `ROMS/Utility/set_scoord.F`: `C = (1 − cosh θ_s s)/(cosh θ_s − 1)`, then `(exp(θ_b C) − 1)/(1 − exp(−θ_b))`), θ_s 5, θ_b 3. `C` alone is quadratic at the surface: its top layers are in the ratio 1 : 3 : 5, the top one 0.14 %. So it takes `Vtransform = 2`'s linear part too, at one ratio `hc_over_h` for every depth (0.08): `σ = (r s + C)/(r + 1)`. A layer keeps the same share of every depth, as Ω and the pressure gradient assume, and its centre stays midway between its faces.
+  - **Its layers with 20 levels (16):** the lowest 5.0 % of the depth (6.6), 3.0 m in 60 m of water against 12.7; the top one 0.50 % (0.66) against 0.38 (0.48); the thickest 9.7 % (12.1), in the middle. In 200 m of water the layers at 2, 5, 10 and 20 m are 1.5, 2.7, 3.4 and 5.3 m, against today's 1.1, 1.6, 2.8 and 4.1.
+  - **The same tide in uniform water** (the table above; M2 speed, cm/s, 20 levels):
+
+    | grid | lowest layer | 1 m above the bed | 2 m | 5 m | 10 m | 25 m | depth mean |
+    |---|---|---|---|---|---|---|---|
+    | 80, nearly uniform | 0.4 m | 21.4 | 24.3 | 28.1 | 31.1 | 34.4 | 31.3 |
+    | the default | 6.3 m | 26.2 | 26.2 | 27.4 | 30.6 | 34.2 | 31.3 |
+    | θ_s 5, θ_b 3 | 1.5 m | 20.9 | 23.6 | 27.9 | 31.0 | 34.4 | 31.3 |
+    | θ_s 4, θ_b 3 | 1.2 m | 20.8 | 24.0 | 27.9 | 31.1 | 34.4 | 31.3 |
+    | θ_s 5, θ_b 2 | 2.6 m | 22.4 | 23.6 | 27.7 | 30.9 | 34.4 | 31.3 |
+
+  - **A tide in stratified water** (60 km, the depth from 80 to 15 m, T and S from 13 °C and 31.5 at 6 m to 8.5 °C and 33.8 at 14 m, k-ε, 27 h). RMS difference of M2 along the channel in cm/s from 80 nearly uniform levels, which 80 levels of the new grid repeat within 0.25:
+
+    | grid | 1 m above the bed | 2 m | 5 m | 10 m | 15 m deep | 10 m | 5 m | 2 m |
+    |---|---|---|---|---|---|---|---|---|
+    | 20, the default | 3.76 | 2.88 | 1.63 | 1.32 | 0.41 | 0.52 | 0.41 | 0.39 |
+    | 20, θ_s 5, θ_b 3 | 1.82 | 1.74 | **2.37** | 0.24 | 0.35 | 0.39 | 0.36 | 0.36 |
+    | 20, θ_s 4, θ_b 3 | 0.92 | 1.01 | 1.66 | 0.24 | 0.30 | 0.38 | 0.45 | 0.42 |
+    | 16, the default | 4.13 | 3.31 | 1.93 | 1.38 | 0.45 | 0.56 | 0.78 | 0.75 |
+    | 16, θ_s 5, θ_b 3 | 2.14 | 1.79 | 2.14 | 0.33 | 0.37 | 0.53 | 0.88 | 0.85 |
+
+    **Not better everywhere: at 5 m above the bed it is further off** in the deep end, where its layers are 4–5 m and the boundary layer about 5 m (2.39 against 80 of its own levels, 0.58 at 40 levels). The tide's mean temperature 1 m above the bed is 0.02 °C off against 0.07; 15 m deep 0.12 against 0.14.
+  - **Why θ_s 5 as the section's default, not 4:** 4 is nearer the reference in the lowest 5 m here, 5 in the top 5 m, where the plumes and the summer pycnocline are and today's grid is finest (in 200 m of water 2.7, 3.4 and 5.3 m at 5, 10 and 20 m against 4's 3.0, 4.0 and 6.2). Close enough that the Frøya day may settle it the other way.
+  - **Step and rest.** The steps of all these runs are the cap's 60 s on both grids. `cases/tidal_channel/three_d.toml` (its flats dry and flood; 25 h) takes 60 s steps on both and holds its T and S ranges; the smallest element's 3D step is 417 s against 438, the cost the same. The bound of the routes' climbs is shorter, as a thin layer at the bed must make it (161 s against 405 in the fixture of `the_steps_vertical_bound_takes_the_routes_climbs`, 94 with uniform levels); the runs carry those in the implicit split. The 3D fixtures at rest, in a seiche and in a tide over shores and shoals, which have the default grid written in them, were run with this one in its place: 26 of 28 hold their assertions. The other two are assertions about something else: a control (the climbs at central values, wrong on purpose) is 0.46 °C out where over 0.5 is asserted, and the fixture's bound above is 1.57 of a hand estimate where 1.5 is allowed. The strong seiche keeps the range to 0.058 °C (0.068 on the default grid).
+  - **A patch on another grid than its whole run** can be nested in the run's snapshots (the parent's columns are read at their depths), from time 0; its restart is refused (Parked).
+  - **The force at rest over a steep ridge** (2026-12-25; thin layers at the bed raise r_x1, and ROMS caps θ_b at 3 for that). The bed between 20 and 120 m over 2 km, a thermocline up to 2 °C warmer than the reference's, 20 levels: the largest false acceleration on 2, 4, 8 and 16 elements across the ridge, in m/s². At equal heights (`equal_heights`, the routes) 6.6e-7, 1.2e-6, 1.3e-6 and 1.8e-6 against the default's 8.7e-7, 2.0e-6, 1.8e-6 and 2.1e-6: 14–37 % less. Along σ 2.9e-5, 1.4e-5, 4.8e-6 and 2.0e-6 against 2.5e-5, 1.3e-5, 3.8e-6 and 2.4e-6: 12–25 % more until the ridge is resolved, about uniform levels', then 19 % less. Gate: `levels_refined_at_the_bed_hold_the_force_at_rest`.
+  - **A rough coast (2026-12-25): 20 refined levels are as near the 60-level runs as 40 of today's.** The synthetic coast of `notes/3d-validation.md` (12 km box, 600 m P2 elements, M2 of 0.4 m through both ends, summer stratification, 24 h). RMS difference of the M2 current over hours 12–24, in cm/s, from 60 levels of the default's family. The first row says how far that reference can be trusted: 60 refined levels against it.
+
+    | Within 1 km of land, 18–40 m deep (259 nodes; the current is 13–22 cm/s) | 2 m deep | 5 m | 10 m | 15 m | 5 m above the bed | 2 m | 1 m |
+    |---|---|---|---|---|---|---|---|
+    | 60 refined | 1.2 | 1.2 | 1.2 | 1.4 | 1.3 | 1.5 | 1.5 |
+    | 40 refined | 1.0 | 1.1 | 1.1 | 1.2 | 1.2 | 1.5 | 1.7 |
+    | 40 of the default | 1.2 | 1.1 | 1.0 | 1.3 | 1.6 | 1.5 | 1.7 |
+    | **20 refined (θ_s 5, θ_b 3)** | 1.6 | 1.5 | 1.4 | 1.4 | 1.5 | 1.7 | 1.4 |
+    | 20 refined, θ_s 4 | 1.5 | 1.3 | 1.3 | 1.3 | 1.5 | 1.6 | 1.4 |
+    | **20, the default** | 2.8 | 2.4 | 2.3 | 2.7 | 3.1 | 2.8 | 4.3 |
+
+    | Deeper than 40 m (464 nodes; 17–26 cm/s) | 2 m deep | 5 m | 10 m | 15 m | 5 m above the bed | 2 m | 1 m |
+    |---|---|---|---|---|---|---|---|
+    | 60 refined | 0.7 | 0.7 | 0.8 | 0.9 | 1.9 | 1.9 | 2.7 |
+    | 40 of the default | 1.1 | 1.1 | 1.1 | 1.2 | 2.7 | 2.7 | 2.9 |
+    | **20 refined (θ_s 5, θ_b 3)** | 1.5 | 1.3 | 1.3 | 1.5 | 2.0 | 2.1 | 2.4 |
+    | **20, the default** | 1.9 | 1.8 | 1.8 | 2.0 | 4.4 | 6.4 | 6.7 |
+
+    Against 60 refined levels the order is the same at every depth (near land 1.6–1.8 against 2.3–4.0), and the refined family closes in on itself: 20, 40 and 60 levels, 1.6–1.8, then 0.8–1.1. Near land the gain is at every depth, not at the bed only; the 5 m above the bed of the deep channel, where it was worse in the channel above, is better here. The mean temperature 1 m above the bed near land is 0.02 °C off against 0.15. θ_s 4 is nearer than 5 by less than the two references differ, so 5 stays.
+  - **Its cost there: none.** 376 s against 376 (1442 steps against 1445; the shortest 52.6 s against 44.9); 40 of the default's levels take 740 s. The coldest water falls 0.17 °C below the start's coldest in both (0.17 and 0.15).
+  - **Left (TODO P4.3):** one nested day of Frøya on it against the kept one: the scores, the pycnocline and the cost; then the default. Every test here says yes but the deep end of the stratified channel at 5 m above the bed; what they cannot say is whether a run nested in NorKyst's columns moves its scores. Not measured: a real coast, the GPU, what settles.
 
 ### P4.5 Remaining 3D physics and numerics
 - [x] **The lock exchange with a bottom drag** (2026-12-12, found in the review of PR #317 on 2026-12-09). The P1 lock exchange starts with a 5 °C jump in an 8 km channel 20 m deep, 32 elements along it, ten levels, 30 s steps, horizontal Kuzmin limiting and vertical viscosity 1e-4 m²/s. With `BottomDrag3D::log_layer(0.003)` it reached 12.969 °C in the bed layer of element 21 at 3 h, 0.469 °C above the warm reservoir. This happened with both 2D kernels, at 10 s steps too and without a reference (0.466 °C).
@@ -335,7 +397,9 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P4.5** A depth-aware coastline mesh (OceanMesh2D's CFL bound, element size ≥ c·Δt/CFL): 1 % of the coastline mesh's elements lie within 1.66× of the smallest barotropic step and 5 % within 2.35×, cliff-shore elements 65–100 m across in 50–80 m of water; the positivity cap alone is only 1.29× (2026-10-15). Coarsening them would raise the global substep without LTS, at the cost of the validated bed.
 - **P4.2** A cheaper band parent-column evaluation (`OceanModelColumns` searches per node, stage and layer): precompute vertical weights, or time-interpolate once per baroclinic step. 3.4 % of the 3D coastline run's CPU time (uProf 2026-10-19: `ProfileSeries::sample` 2.4 %, `OceanModelState::evaluate`, `TimeStencil::new`); u, v, T and S repeat the same depth search at each of the four parent points and two snapshots (bit for bit if shared).
 - **P4.2** The parent's shear dispersion in G's depth mean at nested faces.
-- **P4.3 / P1.3** ROMS `Vtransform=2` and the true Vstretching 4 (`ROMSVstretching4` is not ROMS Vs4; `SongHaidvogelStretching::hc` is unused in `vertical/sigma.rs` `z_at_levels_into`); Ω must use ∇·(H_z u) once H_z varies horizontally.
+- **P4.3 / P1.3** ROMS `Vtransform=2` with `hc` in metres (`SongHaidvogelStretching::hc` is unused in `vertical/sigma.rs` `z_at_levels_into`; `ROMSVstretching4` takes it at one `hc/h`); Ω must use ∇·(H_z u) once H_z varies horizontally.
+- **P4.3** A patch cannot start from the whole run's restart on other σ-levels (`CaseFile::check_seed` refuses it since 2026-12-25; before that, `restart.changes` let columns of the same count be read as the new grid's). A conservative remap of `Restart3D`'s columns (layers by overlap, w-points linear) would let `docs/patches.md`'s loop try a σ-grid from the middle of a kept run.
+- **P4.3** `SongHaidvogelStretching` should go, or be Song & Haidvogel's, once `[three_d.stretching]` is the default: its formula is nobody's, its `hc` is unused, and its name is written in every 3D snapshot (2026-12-25).
 - **P4.3** An r_x1 (Haney) diagnostic on the σ levels and an r_x1 bound for the 3D grid.
 - **P4.3** The σ-pairs PGF on curvilinear elements (affine metric today; `Hydrostatic3D` asserts affine): the chain rule `rx_i Dr + sx_i Ds`.
 - **P4.5** The Kuzmin limiter about the reference bounds departures, not values (2026-11-22, measured under the item on dry and thin columns): on `tidal_flat_3d heat=0` (12 h) the columns that are not thin leave the start's 8.25–11.00 °C by up to 0.06 °C, in shore elements (1–3 m: 11.051) and in deep water alike (the deep end's bed corner, element 0: 8.187), and inside it with the limiter about raw values (1–3 m 10.999, deep 8.249). The transport overshoots everywhere without a limiter (deep 11.960, 1–3 m 11.366; the reference's advection changes neither), so the leak is the limiter's: a node beyond a neighbour column's layer means takes the reference's gradient over the gap (`apply_horizontal_kuzmin_fields`, `HeightBracket::column_value`'s clamp is in departure space). Route: intersect each node's departure bounds with the range of raw values its 3D patch holds (the bracketing layer means and the end layers' nodes, as the departures are taken now), falling back to the departure bounds where the two do not meet; then run the rest gates (the seamount, the terrace, the cliff, the steep shore at 1e-3), which the departure bounds exist for. Not the transport: a cure in the shore elements alone (an FCT on their columns, or bounding the central value on their subcell interfaces) leaves the deep water's leak, and with the limiter the transport's own overshoot is already caught.

@@ -1,17 +1,12 @@
 //! Wetting/drying and bottom-friction tests for the 2D SWE (TODO P1.2, P1.7).
 //!
 //! All runs use the production path, `Simulation` + `SSPRK3` + `SWEPhysics2D`,
-//! with the wet/dry defaults: HLL flux, positivity limiting towards h ≥ 0,
+//! with the wet/dry defaults: the `WetDry` split form with subcell finite volumes
+//! in partially dry elements, positivity limiting towards h ≥ 0,
 //! Kurganov–Petrova desingularization, point-implicit thin-layer relaxation
 //! and the positivity CFL cap.
 //!
-//! Two formulations handle wetting and drying: `Standard` (collocated, with
-//! hydrostatic reconstruction at faces) and `WetDry` (split form, subcell
-//! finite volumes in partially dry elements). `WetDry` keeps a shoreline lake
-//! at rest to round-off, where `Standard` settles into a spurious circulation,
-//! and is also slightly more accurate for a moving shoreline (Thacker, P2).
-//!
-//! Before P1.2 (same probes, HLL flux, `main` at 521ca1a): the shoreline lake
+//! Before P1.2 (a collocated form, `main` at 521ca1a): the shoreline lake
 //! at rest reached the 20 m/s velocity cap at P1 and P3 and 5.6 m/s at P2, with
 //! 0.13–0.57 m surface errors; Thacker's L1 depth error was 9.2 % (P2, 20²).
 
@@ -29,7 +24,7 @@ use dgcom::solver::{
     SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, SubcellReconstruction,
     WetDryConfig, element_dt_swe_2d, linear_cfl_subcells_swe_2d, positivity_cfl_swe_2d,
 };
-use dgcom::source::{BathymetrySource2D, ManningFriction2D, SpatiallyVaryingManning2D};
+use dgcom::source::{ManningFriction2D, SpatiallyVaryingManning2D};
 use dgcom::time::{SSPRK3, SspScheme};
 use dgcom::types::{Depth, ElementIndex};
 
@@ -63,27 +58,17 @@ impl Setup {
     }
 
     /// Wet/dry physics over bathymetry `bed` with the positivity limiter and
-    /// the wet/dry treatment. `Standard` adds hydrostatic reconstruction and
-    /// the bed-slope source; the split forms carry the bed in the operator.
+    /// the wet/dry treatment.
     fn wet_dry_over(
         &self,
-        formulation: SWEFormulation2D,
         h_dry: f64,
         bed: impl Fn(f64, f64) -> f64,
     ) -> SWEPhysics2DBuilder<Reflective2D> {
         let bathymetry = Bathymetry2D::from_function(&self.mesh, &self.ops, &self.geom, bed);
-        let builder = self
-            .builder()
+        self.builder()
             .with_bathymetry(Arc::new(bathymetry))
-            .with_formulation(formulation)
             .with_limiter(StandardLimiter2D::Positivity(h_dry))
-            .with_wet_dry(WetDryConfig::new(Depth::new(h_dry), G));
-        match formulation {
-            SWEFormulation2D::Standard => builder
-                .with_well_balanced(true)
-                .with_source(BathymetrySource2D::new(G)),
-            _ => builder,
-        }
+            .with_wet_dry(WetDryConfig::new(Depth::new(h_dry), G))
     }
 
     fn node_xy(&self, k: ElementIndex, i: usize) -> (f64, f64) {
@@ -156,13 +141,12 @@ fn ritter(x: f64, t: f64, h0: f64, x0: f64) -> (f64, f64) {
 
 /// Relative L1 depth error against Ritter's solution on an n × 2 mesh (P2,
 /// Kuzmin + positivity limiter), checking mass, positivity and speeds.
-fn dam_break_error(formulation: SWEFormulation2D, n: usize) -> f64 {
+fn dam_break_error(n: usize) -> f64 {
     let (h0, x0, t_end) = (1.0, 50.0, 5.0);
     let c0 = (G * h0).sqrt();
     let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, 100.0, 0.0, 4.0, n, 2), 2);
     let physics = setup
         .builder()
-        .with_formulation(formulation)
         .with_limiter(StandardLimiter2D::KuzminWithPositivity {
             kuzmin: KuzminParameter2D::strict(),
             h_min: WetDryConfig::DEFAULT_H_DRY,
@@ -181,7 +165,7 @@ fn dam_break_error(formulation: SWEFormulation2D, n: usize) -> f64 {
     });
     assert!(result.success, "{result:?}");
 
-    let tag = format!("{formulation:?}, n = {n}");
+    let tag = format!("n = {n}");
     let mass_drift = (setup.mass(&q) - mass0).abs() / mass0;
     assert!(mass_drift < 1e-13, "{tag}: mass drift {mass_drift:e}");
     assert!(lowest >= 0.0, "{tag}: negative depth {lowest:e}");
@@ -195,21 +179,12 @@ fn dam_break_error(formulation: SWEFormulation2D, n: usize) -> f64 {
 #[test]
 fn dam_break_onto_dry_bed_matches_ritter() {
     // First order: a strict Kuzmin limiter at the dry front and the
-    // rarefaction corners (and subcell finite volumes in the front elements
-    // with WetDry)
-    for (formulation, bound) in [
-        (SWEFormulation2D::Standard, 0.02),
-        (SWEFormulation2D::WetDry, 0.02),
-    ] {
-        let (coarse, fine) = (
-            dam_break_error(formulation, 50),
-            dam_break_error(formulation, 100),
-        );
-        let rate = (coarse / fine).log2();
-        println!("dam break {formulation:?} L1(h)/mass: n=50 {coarse:.3e}, n=100 {fine:.3e}");
-        assert!(fine < bound, "{formulation:?}: L1 error {fine:.3e}");
-        assert!(rate > 0.8, "{formulation:?}: rate {rate:.2}");
-    }
+    // rarefaction corners, and subcell finite volumes in the front elements
+    let (coarse, fine) = (dam_break_error(50), dam_break_error(100));
+    let rate = (coarse / fine).log2();
+    println!("dam break L1(h)/mass: n=50 {coarse:.3e}, n=100 {fine:.3e}");
+    assert!(fine < 0.02, "L1 error {fine:.3e}");
+    assert!(rate > 0.8, "rate {rate:.2}");
 }
 
 // ---------------------------------------------------------------------------
@@ -263,14 +238,13 @@ impl Thacker {
 ///
 /// The dry threshold is 1e-5 m = 1e-4 of the 0.1 m bowl depth: the 1 mm
 /// field-scale default is 1 % of this laboratory case and dominates its
-/// error (7.4 % instead of 4.5 % for Standard at 20²).
-fn thacker_one_period(formulation: SWEFormulation2D, n: usize) -> (f64, f64) {
-    thacker_one_period_with(formulation, n, SubcellReconstruction::default(), None)
+/// error.
+fn thacker_one_period(n: usize) -> (f64, f64) {
+    thacker_one_period_with(n, SubcellReconstruction::default(), None)
 }
 
 /// [`thacker_one_period`] with a choice of reconstruction and subcell depth.
 fn thacker_one_period_with(
-    formulation: SWEFormulation2D,
     n: usize,
     reconstruction: SubcellReconstruction,
     subcell_depth: Option<f64>,
@@ -278,9 +252,7 @@ fn thacker_one_period_with(
     let case = Thacker::SWASHES;
     let period = 2.0 * PI / case.omega();
     let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, case.l, 0.0, case.l, n, n), 2);
-    let mut physics = setup
-        .wet_dry_over(formulation, 1e-5, |x, y| case.bed(x, y))
-        .build();
+    let mut physics = setup.wet_dry_over(1e-5, |x, y| case.bed(x, y)).build();
     physics.subcell_reconstruction = reconstruction;
     physics.subcell_depth = subcell_depth;
 
@@ -299,7 +271,7 @@ fn thacker_one_period_with(
     let speed = max_speed(&q, 1e-2);
     let mass_drift = (setup.mass(&q) - mass0).abs() / mass0;
     println!(
-        "Thacker {formulation:?} P2 {n}²: L1(h) {depth_error:.3e}, max |u| {speed:.2} (exact {:.2}), mass drift {mass_drift:.1e}",
+        "Thacker P2 {n}²: L1(h) {depth_error:.3e}, max |u| {speed:.2} (exact {:.2}), mass drift {mass_drift:.1e}",
         case.eta * case.omega()
     );
 
@@ -311,30 +283,19 @@ fn thacker_one_period_with(
 
 /// Errors at two resolutions must be below `bound` and converge faster than
 /// first order; speeds where h > 1 cm stay near the exact 0.70 m/s.
-fn check_thacker(formulation: SWEFormulation2D, bound: f64) {
-    let (coarse, _) = thacker_one_period(formulation, 16);
-    let (fine, speed) = thacker_one_period(formulation, 32);
-    let rate = (coarse / fine).log2();
-    assert!(fine < bound, "{formulation:?}: L1 depth error {fine:.3e}");
-    assert!(rate > 1.5, "{formulation:?}: rate {rate:.2}");
-    assert!(speed < 1.0, "{formulation:?}: max |u| {speed:.2} m/s");
-}
-
 #[test]
-fn thacker_planar_oscillation_converges_standard() {
-    // Measured L1 errors: 6.4 % / 1.9 % at 16² / 32² (rate 1.8), and 4.5 %
-    // / 1.3 % / 0.45 % at 20² / 40² / 80² (9.2 % at 20² before P1.2).
-    // Max |u| where h > 1 cm: 0.85 m/s at 32².
-    check_thacker(SWEFormulation2D::Standard, 0.025);
-}
-
-#[test]
-fn thacker_planar_oscillation_converges_wet_dry() {
+fn thacker_planar_oscillation_converges() {
     // Measured: 5.2 % / 1.8 % at 16² / 32² (rate 1.55); with the subcells on
     // every line of an element the shoreline crosses 5.7 % / 1.7 %, and
-    // 4.4 % / 1.2 % at 20² / 40². With first-order subcells (no reconstruction) this was
-    // 22.6 % / 7.3 %, about 3× Standard. Max |u| where h > 1 cm: 0.87 m/s at 32².
-    check_thacker(SWEFormulation2D::WetDry, 0.02);
+    // 4.4 % / 1.2 % at 20² / 40². With first-order subcells (no
+    // reconstruction) this was 22.6 % / 7.3 %. Max |u| where h > 1 cm:
+    // 0.87 m/s at 32².
+    let (coarse, _) = thacker_one_period(16);
+    let (fine, speed) = thacker_one_period(32);
+    let rate = (coarse / fine).log2();
+    assert!(fine < 0.02, "L1 depth error {fine:.3e}");
+    assert!(rate > 1.5, "rate {rate:.2}");
+    assert!(speed < 1.0, "max |u| {speed:.2} m/s");
 }
 
 /// The subcells that reconstruct the bed alone (`SubcellReconstruction::Bed`,
@@ -350,8 +311,8 @@ fn thacker_planar_oscillation_converges_wet_dry() {
 #[test]
 fn thacker_planar_oscillation_with_bed_only_subcells() {
     let bed = SubcellReconstruction::Bed;
-    let (coarse, _) = thacker_one_period_with(SWEFormulation2D::WetDry, 16, bed, None);
-    let (fine, speed) = thacker_one_period_with(SWEFormulation2D::WetDry, 32, bed, None);
+    let (coarse, _) = thacker_one_period_with(16, bed, None);
+    let (fine, speed) = thacker_one_period_with(32, bed, None);
     let rate = (coarse / fine).log2();
     println!("bed-only subcells: L1 depth error {coarse:.3e} → {fine:.3e}, rate {rate:.2}");
     assert!(fine < 0.035, "L1 depth error {fine:.3e}");
@@ -365,14 +326,7 @@ fn thacker_planar_oscillation_with_bed_only_subcells() {
 /// (fd62207) the errors were 5.87% and 2.14% at 32² and 64², rate 1.46.
 #[test]
 fn thacker_planar_oscillation_with_fully_wet_shore_elements() {
-    let run = |n| {
-        thacker_one_period_with(
-            SWEFormulation2D::WetDry,
-            n,
-            SubcellReconstruction::Bed,
-            Some(0.02),
-        )
-    };
+    let run = |n| thacker_one_period_with(n, SubcellReconstruction::Bed, Some(0.02));
     let (coarse, _) = run(32);
     let (fine, speed) = run(64);
     let rate = (coarse / fine).log2();
@@ -392,14 +346,7 @@ fn thacker_planar_oscillation_with_fully_wet_shore_elements() {
 /// `thacker_one_period_with`).
 #[test]
 fn thacker_planar_oscillation_with_shallow_lines() {
-    let run = |n| {
-        thacker_one_period_with(
-            SWEFormulation2D::WetDry,
-            n,
-            SubcellReconstruction::BedOnShallowLines,
-            Some(0.02),
-        )
-    };
+    let run = |n| thacker_one_period_with(n, SubcellReconstruction::BedOnShallowLines, Some(0.02));
     let (coarse, _) = run(32);
     let (fine, speed) = run(64);
     let rate = (coarse / fine).log2();
@@ -419,17 +366,13 @@ fn beach(x: f64, _y: f64) -> f64 {
     -1.0 + x / 50.0
 }
 
-fn run_beach_at_rest(
-    formulation: SWEFormulation2D,
-    order: usize,
-    t_end: f64,
-) -> (Setup, SWESolution2D) {
+fn run_beach_at_rest(order: usize, t_end: f64) -> (Setup, SWESolution2D) {
     let setup = Setup::new(
         Mesh2D::uniform_rectangle(0.0, 100.0, 0.0, 10.0, 23, 2),
         order,
     );
     let physics = setup
-        .wet_dry_over(formulation, WetDryConfig::DEFAULT_H_DRY, beach)
+        .wet_dry_over(WetDryConfig::DEFAULT_H_DRY, beach)
         .build();
     let mut q = setup.fill(|x, y| SWEState2D::new((-beach(x, y)).max(0.0), 0.0, 0.0));
     let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
@@ -457,27 +400,11 @@ fn beach_errors(setup: &Setup, q: &SWESolution2D) -> (f64, f64) {
 }
 
 #[test]
-fn lake_at_rest_with_shoreline_stays_near_rest() {
-    // Standard. Regression bound, not exact balance: partially dry elements settle into
-    // a small stationary circulation within ~10 s. Measured at 100 s: |u| ≤
-    // 0.06 m/s where h > 1 cm, offshore |η| ≤ 2e-4 m. Before P1.2: 5.6 m/s
-    // (P2) and the 20 m/s cap (P3), with 0.1–0.2 m surface errors.
-    for order in [2, 3] {
-        let (setup, q) = run_beach_at_rest(SWEFormulation2D::Standard, order, 100.0);
-        let speed = max_speed(&q, 1e-2);
-        let (near, offshore) = beach_errors(&setup, &q);
-        println!("P{order}: |u| {speed:.2e} m/s, |η| {near:.2e} m (offshore {offshore:.2e} m)");
-        assert!(speed < 0.1, "P{order}: |u| = {speed:.3e} m/s");
-        assert!(offshore < 1e-3, "P{order}: offshore |η| = {offshore:.3e} m");
-    }
-}
-
-#[test]
 fn lake_at_rest_with_shoreline_is_exact() {
     // P1.7 gate. WetDry: subcell finite volumes with hydrostatic
     // reconstruction in the shoreline elements
     for order in 1..=4 {
-        let (setup, q) = run_beach_at_rest(SWEFormulation2D::WetDry, order, 100.0);
+        let (setup, q) = run_beach_at_rest(order, 100.0);
         let speed = max_speed(&q, 0.0);
         let (near, _) = beach_errors(&setup, &q);
         assert!(
@@ -503,9 +430,7 @@ fn walled_pond_speed(pond: (f64, f64), t_end: f64) -> f64 {
             2.0
         }
     };
-    let physics = setup
-        .wet_dry_over(SWEFormulation2D::WetDry, WetDryConfig::DEFAULT_H_DRY, bed)
-        .build();
+    let physics = setup.wet_dry_over(WetDryConfig::DEFAULT_H_DRY, bed).build();
     let mut q = setup.fill(|x, y| {
         let h = (-bed(x, y)).max(0.0);
         SWEState2D::from_primitives(h, if h > 0.0 { 1.0 } else { 0.0 }, 0.0)

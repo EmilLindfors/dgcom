@@ -200,7 +200,6 @@ impl Case {
     pub fn rhs_config<'a>(&'a self, wall: &'a Reflective2D) -> SWE2DRhsConfig<'a, Reflective2D> {
         let config = SWE2DRhsConfig::new(&self.equation, wall)
             .with_bathymetry(&self.bathymetry)
-            .with_coriolis(false)
             .with_source_terms(&self.coriolis);
         match self.formulation {
             Formulation::EntropyStable => config.with_formulation(SWEFormulation2D::EntropyStable),

@@ -1,8 +1,5 @@
-//! ADCP current observation file reader.
-//!
-//! Reads ADCP velocity observations from various file formats:
-//! - Simple CSV/text format with u, v components
-//! - Generic time series format
+//! Reader and writer of measured currents: a current meter's or one ADCP
+//! bin's record, or an ADCP's depth mean.
 //!
 //! # File Formats
 //!
@@ -21,6 +18,11 @@
 //! 7200.0 0.18 0.05
 //! ```
 //!
+//! `depth` is where in the water it measures (m below mean sea level); leave
+//! it out for a depth mean. `units` may be `m/s` (the default) or `cm/s`, as
+//! many instruments write; the samples are read in m/s. A position that is
+//! left out is NaN.
+//!
 //! ## CSV Format
 //!
 //! ```text
@@ -33,7 +35,8 @@
 //! Times are seconds or ISO 8601 / RFC3339 datetimes
 //! (`2025-06-01T00:10:00Z`), which become Unix seconds: the axis of
 //! [`ModelClock::unix`](crate::time::ModelClock::unix), so records and model
-//! series pair by time. `u` is eastward and `v` northward.
+//! series pair by time. `u` is eastward and `v` northward: a file whose
+//! column names say speed or direction is refused.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -109,7 +112,16 @@ pub fn read_adcp_file(path: &Path) -> Result<ADCPFile, ADCPFileError> {
     let mut u_values: Vec<f64> = Vec::new();
     let mut v_values: Vec<f64> = Vec::new();
     let mut is_csv = false;
-    let mut has_header = false;
+    // Speeds and directions would read as velocities without a word
+    let components = |columns: &str| {
+        let names = columns.to_lowercase();
+        if names.contains("speed") || names.contains("dir") {
+            return Err(ADCPFileError::InvalidFormat(format!(
+                "the columns must be time, u (east) and v (north), not {columns:?}"
+            )));
+        }
+        Ok(())
+    };
 
     for (line_num, line_result) in reader.lines().enumerate() {
         let line = line_result?;
@@ -123,21 +135,23 @@ pub fn read_adcp_file(path: &Path) -> Result<ADCPFile, ADCPFileError> {
         if let Some(content) = line.strip_prefix('#') {
             let content = content.trim();
             if let Some((key, value)) = content.split_once(':') {
-                metadata.insert(key.trim().to_lowercase(), value.trim().to_string());
+                let (key, value) = (key.trim().to_lowercase(), value.trim());
+                if key == "columns" {
+                    components(value)?;
+                }
+                metadata.insert(key, value.to_string());
             }
             continue;
         }
 
-        // Detect CSV format
-        if line_num == 0 && line.contains(',') && !line.chars().next().unwrap().is_ascii_digit() {
+        // The CSV format's column names, in the first line that is no comment
+        if times.is_empty()
+            && !is_csv
+            && line.contains(',')
+            && line.starts_with(char::is_alphabetic)
+        {
+            components(line)?;
             is_csv = true;
-            has_header = true;
-            continue;
-        }
-
-        // Skip CSV header
-        if is_csv && !has_header && line.contains(',') && line.starts_with("time") {
-            has_header = true;
             continue;
         }
 
@@ -176,6 +190,12 @@ pub fn read_adcp_file(path: &Path) -> Result<ADCPFile, ADCPFileError> {
             ))
         })?;
 
+        if times.last().is_some_and(|&last| time <= last) {
+            return Err(ADCPFileError::ParseError(format!(
+                "Line {}: its time is not after the line before's: {line}",
+                line_num + 1
+            )));
+        }
         times.push(time);
         u_values.push(u);
         v_values.push(v);
@@ -185,6 +205,25 @@ pub fn read_adcp_file(path: &Path) -> Result<ADCPFile, ADCPFileError> {
         return Err(ADCPFileError::InvalidFormat(
             "No data records found in file".to_string(),
         ));
+    }
+
+    // Velocities to m/s
+    let to_m_s = match metadata.get("units").map(|u| u.replace(' ', "")) {
+        None => 1.0,
+        Some(units) => match units.as_str() {
+            "m/s" | "ms-1" | "ms^-1" => 1.0,
+            "cm/s" | "cms-1" | "cms^-1" => 0.01,
+            _ => {
+                return Err(ADCPFileError::InvalidFormat(format!(
+                    "units must be m/s or cm/s, not {units:?}"
+                )));
+            }
+        },
+    };
+    if to_m_s != 1.0 {
+        for x in u_values.iter_mut().chain(&mut v_values) {
+            *x *= to_m_s;
+        }
     }
 
     // Extract station info from metadata
@@ -197,13 +236,13 @@ pub fn read_adcp_file(path: &Path) -> Result<ADCPFile, ADCPFileError> {
         .get("longitude")
         .or_else(|| metadata.get("lon"))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
+        .unwrap_or(f64::NAN);
 
     let latitude: f64 = metadata
         .get("latitude")
         .or_else(|| metadata.get("lat"))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0.0);
+        .unwrap_or(f64::NAN);
 
     let depth: Option<f64> = metadata.get("depth").and_then(|s| s.parse().ok());
 
@@ -362,6 +401,32 @@ mod tests {
             assert!((point.time - times[i]).abs() < 1e-10);
             assert!((point.u - u[i]).abs() < 1e-10);
             assert!((point.v - v[i]).abs() < 1e-10);
+        }
+    }
+
+    /// Instruments write cm/s; a header may come before the column names.
+    #[test]
+    fn centimetres_and_a_header_before_the_column_names() {
+        let read = |text: &str| {
+            let mut file = NamedTempFile::new().unwrap();
+            write!(file, "{text}").unwrap();
+            read_adcp_file(file.path())
+        };
+        let rig = read("# depth: 5\n# units: cm/s\ntime,u,v\n0,10,-5\n600,NaN,2\n").unwrap();
+        assert_eq!(rig.station.depth, Some(5.0));
+        assert!(rig.station.longitude.is_nan() && rig.station.latitude.is_nan());
+        let (u, v) = (rig.time_series.u_values(), rig.time_series.v_values());
+        assert!((u[0] - 0.1).abs() < 1e-15 && (v[0] + 0.05).abs() < 1e-15);
+        assert!(u[1].is_nan() && (v[1] - 0.02).abs() < 1e-15);
+
+        for (text, why) in [
+            ("# units: knots\n0 1 2\n", "m/s or cm/s"),
+            ("time,speed,direction\n0,0.2,45\n", "u (east)"),
+            ("# columns: time speed(m/s) dir\n0 0.2 45\n", "u (east)"),
+            ("0 1 2\n600 1 2\n600 1 2\n", "Line 3"),
+        ] {
+            let err = read(text).unwrap_err().to_string();
+            assert!(err.contains(why), "{err}");
         }
     }
 

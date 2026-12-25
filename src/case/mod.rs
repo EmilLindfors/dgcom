@@ -47,9 +47,12 @@
 //! - particles released in the farm's cages or other zones, tracked in the
 //!   finished run's snapshots, and the zones' connectivity (`[particles]`,
 //!   [`ParticlesSection`]; again without the run by `dgcom track`,
-//!   [`CaseFile::track`]).
-//!
-//! Next: retiring `froya_real_data`'s moved modes (`notes/case-files.md`).
+//!   [`CaseFile::track`]);
+//! - the models of a case for a tool of one's own: the 3D one as the run
+//!   steps it ([`CaseFile::with_model_3d`]) or at rest inside walls
+//!   ([`CaseFile::rest_model_3d`]), and the wave one
+//!   ([`CaseFile::wave_model`]). `examples/diagnose_3d.rs`,
+//!   `examples/profile_2d.rs` and `examples/profile_waves.rs` are such tools.
 
 pub mod cli;
 mod domain;
@@ -57,7 +60,9 @@ mod particles;
 mod patch;
 mod run;
 pub mod schema;
+mod station_current;
 mod station_gauge;
+mod station_records;
 
 use std::path::{Path, PathBuf};
 
@@ -67,11 +72,14 @@ pub use domain::{Domain, ParentWavePoints, StationProbe, WaveDomain};
 pub use particles::{TrackReport, TrackedZone};
 pub use patch::DomainPatch;
 pub use run::{
-    CaseDevice, DeviceCallback3D, DeviceRun, DeviceRun3D, DeviceRunReport, DeviceRunReport3D,
-    FarmReport, FarmRun, MeshReport, Progress, RunReport, ScoreReport, StateView3D, StationSeries,
+    CaseDevice, CaseModel3D, CaseWaves, CurrentScore, DeviceCallback3D, DeviceRun, DeviceRun3D,
+    DeviceRunReport, DeviceRunReport3D, FarmReport, FarmRun, MeshReport, Progress, RunReport,
+    ScoreReport, ScoredCurrent, StateView3D, StationSeries,
 };
 pub use schema::*;
+pub use station_current::{CurrentLevel, ParentCurrent, StationCurrent};
 pub use station_gauge::StationGauge;
+pub use station_records::StationRecords;
 
 /// The mesh position of a validated case's point: `x` and `y` (m), or
 /// longitude and latitude through the placed mesh's `projection`.
@@ -678,13 +686,17 @@ file = \"parent.nc\"
     }
 
     #[test]
-    fn the_3d_bed_takes_the_examples_defaults_and_checks_its_values() {
-        let with = |extra: &str| format!("{MINIMAL}\n[bathymetry.slopes_3d]\n{extra}\n");
+    fn the_3d_bed_takes_its_defaults_and_checks_its_values() {
+        let with = |extra: &str| {
+            let levels = "depth_m = 10.0\nwater_levels_m = [-1.5, 2.0]";
+            let case = MINIMAL.replace("depth_m = 10.0", levels);
+            format!("{case}\n[bathymetry.slopes_3d]\n{extra}\n")
+        };
         let case = parse(&with("")).unwrap();
         case.validate().unwrap();
         let b = &case.bathymetry;
         assert!(!b.lower_wall_land);
-        assert_eq!(b.wall_low_water_m, -2.0);
+        assert_eq!(b.water_levels_m, Some([-1.5, 2.0]));
         let BedFor3D::On(s) = &b.slopes_3d else {
             panic!("{:?}", b.slopes_3d)
         };
@@ -703,22 +715,13 @@ file = \"parent.nc\"
             crate::mesh::ElementSlopeBound::for_pycnocline(19.0)
         );
         assert!(s.raise_cliffs && s.fill_ponds && !s.layers_only);
-        assert_eq!(
-            (s.cliff_depth_m, s.pond_low_water_m, s.high_water_m),
-            (20.0, -1.43, 2.0)
-        );
+        assert_eq!(s.cliff_depth_m, 20.0);
         for (extra, needs) in [
             ("r_max = 1.0", "r_max"),
             ("r_max = 0.0", "r_max"),
             ("free_depth_m = -1.0", "free_depth_m"),
             ("thin_depth_m = 0.0", "thin_depth_m"),
             ("cliff_depth_m = 0.05", "cliff_depth_m"),
-            ("pond_low_water_m = 2.0", "pond_low_water_m"),
-            ("high_water_m = nan", "high_water_m"),
-            (
-                "fill_ponds = false\nlayers_only = true\npond_low_water_m = 2.0",
-                "pond_low_water_m",
-            ),
         ] {
             let err = parse(&with(extra))
                 .unwrap()
@@ -727,7 +730,8 @@ file = \"parent.nc\"
                 .to_string();
             assert!(err.contains(needs), "{needs}: {err}");
         }
-        // The depth-mean flow's own bed: two thin depths under low water
+        // The depth-mean flow's own bed: two thin depths under the lowest
+        // water
         let two = parse(&with("layers_only = true")).unwrap();
         two.validate().unwrap();
         let BedFor3D::On(s) = &two.bathymetry.slopes_3d else {
@@ -737,36 +741,88 @@ file = \"parent.nc\"
         // ... of the columns the run resolves, or of the table's own where
         // those are the deeper (regression 2026-12-25: a table's shallower
         // thin depth put the flow's shoals on the 2D kernel's subcells)
-        let flow_depth = |table: &str, thin: f64| {
+        let flow_depth = |table: &str, thin: f64, low: f64| {
             let case = parse(&format!(
                 "{}\n[three_d]\nlevels = 4\nthin_depth_m = {thin}\n",
                 with(&format!("layers_only = true\n{table}"))
             ))
             .unwrap();
             let s = case.bathymetry.slopes_3d_for(true).unwrap();
-            s.flow_depth(case.three_d.as_ref())
+            s.flow_depth(case.three_d.as_ref(), low)
         };
-        for (table, thin, depth) in [
-            ("", 1.0, 3.43),
-            ("thin_depth_m = 0.1", 1.0, 3.43),
-            ("thin_depth_m = 2.0", 1.0, 5.43),
-            ("pond_low_water_m = 0.5", 1.0, 2.0),
+        for (table, thin, low, depth) in [
+            ("", 1.0, -1.43, 3.43),
+            ("thin_depth_m = 0.1", 1.0, -1.43, 3.43),
+            ("thin_depth_m = 2.0", 1.0, -1.43, 5.43),
+            ("", 1.0, 0.5, 2.0),
         ] {
-            let got = flow_depth(table, thin);
-            assert!((got - depth).abs() < 1e-12, "{table}: {got} m");
+            let got = flow_depth(table, thin, low);
+            assert!((got - depth).abs() < 1e-12, "{table}, {low} m: {got} m");
         }
-        assert!((s.flow_depth(None) - 1.63).abs() < 1e-12);
+        assert!((s.flow_depth(None, -1.43) - 1.63).abs() < 1e-12);
         // A switched-off step is not checked
         parse(&with("raise_cliffs = false\ncliff_depth_m = 0.05"))
             .unwrap()
             .validate()
             .unwrap();
-        let err =
-            parse(&MINIMAL.replace("depth_m = 10.0", "depth_m = 10.0\nwall_low_water_m = inf"))
-                .unwrap()
-                .validate()
-                .unwrap_err();
-        assert!(err.to_string().contains("wall_low_water_m"), "{err}");
+    }
+
+    /// Regression (#219, P8.12): a bed treated between the lowest and the
+    /// highest water took one coast's tide where the case had none. The
+    /// levels are the case's, given or its tide's, or an error that names
+    /// the key and what needs it.
+    #[test]
+    fn a_bed_treated_between_water_levels_needs_them_or_a_tide() {
+        let with = |bathymetry: &str, boundary: &str| {
+            let bed = format!("depth_m = 10.0\n{bathymetry}");
+            let case = MINIMAL.replace("depth_m = 10.0", &bed);
+            let open = "ny = 1\nwest = \"open\"";
+            let case = case.replace("ny = 1", open);
+            parse(&format!(
+                "{case}\n[[boundary]]\ntag = \"open\"\n{boundary}\n"
+            ))
+            .unwrap()
+            .validate()
+            .map_err(|e| e.to_string())
+        };
+        let still = "still = {}";
+        let tide = |a: f64| {
+            format!("tide = {{ constituents = [{{ name = \"M2\", amplitude_m = {a:?} }}] }}")
+        };
+        for (treatment, named) in [
+            (
+                "lower_wall_land = true",
+                "bathymetry.lower_wall_land treats",
+            ),
+            (
+                "slopes_3d = true",
+                "bathymetry.slopes_3d.raise_cliffs and bathymetry.slopes_3d.fill_ponds treat ",
+            ),
+            (
+                "slopes_3d = { raise_cliffs = false }",
+                "needed: bathymetry.slopes_3d.fill_ponds treats",
+            ),
+            (
+                "slopes_3d = { raise_cliffs = false, fill_ponds = false, layers_only = true }",
+                "needed: bathymetry.slopes_3d.layers_only treats",
+            ),
+        ] {
+            for boundary in [still, &tide(0.0)] {
+                let err = with(treatment, boundary).unwrap_err();
+                assert!(err.contains("water_levels_m = [lowest, highest]"), "{err}");
+                assert!(err.contains(named), "{named}: {err}");
+            }
+            with(treatment, &tide(1.0)).unwrap();
+            with(&format!("{treatment}\nwater_levels_m = [-1, 1]"), still).unwrap();
+        }
+        // Nothing uses them
+        with("", still).unwrap();
+        let slopes_only = "slopes_3d = { raise_cliffs = false, fill_ponds = false }";
+        with(slopes_only, still).unwrap();
+        for levels in ["[2.0, 2.0]", "[2.0, -1.0]", "[-inf, 1.0]", "[-1.0, nan]"] {
+            let err = with(&format!("water_levels_m = {levels}"), still).unwrap_err();
+            assert!(err.contains("bathymetry.water_levels_m must be"), "{err}");
+        }
     }
 
     /// `[bathymetry] keeps`: the volume unless the case says otherwise, and
@@ -937,9 +993,11 @@ file = \"parent.nc\"
                  gauge = \"g.txt\"\n"
             )
         };
-        // A gauge's record is in UTC
-        let err = parse(&tide(2.0)).unwrap().validate().unwrap_err();
-        assert!(err.to_string().contains("run.start"), "{err}");
+        // A gauge's record is in UTC, and so is a current's
+        for text in [tide(2.0), tide(2.0).replace("gauge =", "current =")] {
+            let err = parse(&text).unwrap().validate().unwrap_err();
+            assert!(err.to_string().contains("run.start"), "{err}");
+        }
         let started = |text: String| {
             text.replace(
                 "duration_hours = 1.0",
@@ -1022,6 +1080,25 @@ file = \"parent.nc\"
         let d_heights = at_heights.three_d.as_ref().unwrap();
         assert!(d_heights.equal_heights && d_heights.first_order_shore_flux);
         assert!(!d_heights.shallow_lines);
+        // Levels refined at the bed too (TODO P4.3), off by default
+        assert!(!written.contains("stretching"));
+        let lowest = |case: &Case| {
+            let grid = case.three_d.as_ref().unwrap().sigma_grid();
+            1.0 + grid.sigma_w()[1]
+        };
+        let stretched = |keys: &str| {
+            parse(&three_d(&format!(
+                "{profile}\n[three_d.stretching]\n{keys}"
+            )))
+            .unwrap()
+        };
+        let refined = stretched("");
+        refined.validate().unwrap();
+        assert!(lowest(&case) > 0.35 && lowest(&refined) < 0.15);
+        assert!(lowest(&stretched("theta_b = 0.0")) > 0.35);
+        let resolved = refined.resolved().to_toml();
+        assert!(resolved.contains("hc_over_h = 0.08"), "{resolved}");
+        assert_eq!(parse(&resolved).unwrap(), refined.resolved());
         let lines = parse(&three_d(&format!("{profile}\nshallow_lines = true"))).unwrap();
         lines.validate().unwrap();
         assert!(lines.three_d.as_ref().unwrap().shallow_lines);
@@ -1037,6 +1114,14 @@ file = \"parent.nc\"
                 "top down",
             ),
             (three_d(&format!("{profile}\ntheta_b = 2.0")), "theta_b"),
+            (
+                three_d(&format!("{profile}\n[three_d.stretching]\ntheta_b = 4.0")),
+                "stretching.theta_b must be between 0 and 3",
+            ),
+            (
+                three_d(&format!("{profile}\ntheta_s = 3.0\n[three_d.stretching]")),
+                "theta_s is of the grid",
+            ),
             (three_d(&format!("{profile}\njerlov = \"IX\"")), "jerlov"),
             (
                 three_d(profile).replace(
