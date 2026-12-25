@@ -7636,15 +7636,18 @@ mod tests {
     /// at 2.2 m/s) the elements whose pairs the routes take keep T and S
     /// near the range of their start, with the scheme at equal heights and
     /// the runs' limiter. Measured over every step of the first 5 min (5 s
-    /// steps): 9.4e-2 °C and 3.9e-2 in S at the most (the bed that is
-    /// smoothed, with σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted:
-    /// 0.15 °C and 7e-2.
+    /// steps): 6.8e-2 °C and 3.0e-2 in S at the most (9.4e-2 and 3.9e-2
+    /// until the advection held the cells below the beds beside them,
+    /// `rhs::hold_lone_extrema`, 2026-12-25; the bed that is smoothed, with
+    /// σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted: 0.15 °C and
+    /// 7e-2.
     ///
     /// The control is the same scheme with the routes' climbs at the central
     /// value of their two cells beside `Ω` at the vertical scheme's
     /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
-    /// review): 1.0 °C and 0.42, in a cell at the pycnocline's base of an
-    /// element with columns of 6 to 59 m. Asserted: over 0.5 °C. The shore
+    /// review): 0.22 °C and 0.16 (1.0 and 0.42 in a cell at the
+    /// pycnocline's base of an element with columns of 6 to 59 m, until
+    /// that cell was held). Asserted: outside the scheme's bounds. The shore
     /// routes are not taken then, whatever
     /// [`Hydrostatic3D::with_shore_routes`] says (asserted: the same run
     /// to the bit). Their climbs at central values, explicit beside a split
@@ -7715,8 +7718,9 @@ mod tests {
             "the control (central climbs) so far: {:?}",
             control[1].most_outside_off_subcells
         );
+        let [t, s] = control[1].most_outside_off_subcells;
         assert!(
-            control[1].most_outside_off_subcells[0] > 0.5,
+            t > 0.15 && s > 0.07,
             "the control: the climbs at central values keep the range ({:?})",
             control[1]
         );

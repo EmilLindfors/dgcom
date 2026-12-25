@@ -17,8 +17,8 @@
 //! limiter in a stage's values.)
 //!
 //! And the cells it leaves to the advection (`hold_lone_extrema`): on each
-//! of the fixtures with a node of two in three of its elements lowered by
-//! half its depth, inventory tendencies without order, with the implicit
+//! of the fixtures with a node, or two side by side, of its elements lowered
+//! by half their depth, inventory tendencies without order, with the implicit
 //! part of a volume through the σ-surfaces and without, and mutants.
 
 use std::sync::Arc;
@@ -121,7 +121,7 @@ fn on_device(
 }
 
 /// `Hydrostatic3D::hold_lone_extrema` on `shape`'s fixture, CPU against
-/// device, on holes at an element's centre or on a face of it (no rivers:
+/// device, on holes at an element's centre, on a face of it or both (no rivers:
 /// `step3d` has them). Whether they agree to the bit and every mutant is
 /// caught.
 fn hold_gate(
@@ -132,10 +132,12 @@ fn hold_gate(
     let mut fx = Fixture::new(shape);
     let (ne, nl) = (fx.n_elements(), LEVELS);
     let state = stage_state(&fx);
-    for (k, hole) in (0..ne).filter_map(|k| [Some((k, NN / 2)), Some((k, 1)), None][k % 3]) {
-        let idx = k * NN + hole;
-        let depth = state.eta.data[idx] - fx.bathymetry.data[idx];
-        fx.bathymetry.data[idx] -= 0.5 * depth.max(0.0);
+    for k in 0..ne {
+        let holes: &[usize] = [&[NN / 2][..], &[1], &[NN / 2 - 1, NN / 2], &[]][k % 4];
+        for idx in holes.iter().map(|hole| k * NN + hole) {
+            let depth = state.eta.data[idx] - fx.bathymetry.data[idx];
+            fx.bathymetry.data[idx] -= 0.5 * depth.max(0.0);
+        }
     }
     let implicit: Vec<f64> = (0..ne * NN * (nl + 1))
         .map(|n| 1e-4 * (0.53 * n as f64).sin())
@@ -170,6 +172,7 @@ fn hold_gate(
                     }
                 }
             },
+            &fx.euler_dt,
             &fx.mesh,
             &fx.ops,
             &fx.geom,
@@ -186,6 +189,9 @@ fn hold_gate(
     let patches = VertexPatches::of(&fx.mesh);
     let values = State3D::upload(gpu, &state)?;
     let eta_rate = DeviceBuffer::from_host(st, &fx.eta_rate)?;
+    let euler_dt = DeviceBuffer::from_host(st, &fx.euler_dt)?;
+    let short: Vec<f64> = fx.euler_dt.iter().map(|dt| 0.1 * dt).collect();
+    let short_dt = DeviceBuffer::from_host(st, &short)?;
     let no_rate = DeviceBuffer::from_host(st, &vec![0.0; ne * NN])?;
     let implicit_omega = DeviceBuffer::from_host(st, &implicit)?;
     // The fixture may have no reference, which the switch needs
@@ -202,7 +208,7 @@ fn hold_gate(
     };
     let on_device = |config: &TracerLimiter3DConfig,
                      thin: f64,
-                     eta_rate: &DeviceBuffer<f64>,
+                     rates: [&DeviceBuffer<f64>; 2],
                      split: bool|
      -> Result<Snapshots, Box<dyn std::error::Error>> {
         let limiter = Limiter3D::new(gpu, transport.statics(), &patches, config, thin)?;
@@ -210,7 +216,7 @@ fn hold_gate(
         let mut s = DeviceBuffer::from_host(st, &start[1])?;
         limiter.hold_lone_extrema(
             &transport,
-            eta_rate,
+            rates,
             split.then_some(&implicit_omega),
             &values,
             [&mut t, &mut s],
@@ -227,25 +233,30 @@ fn hold_gate(
     println!("{label}: the lone cells' extrema held, {changed} of the tendencies changed");
     let cpu = named(cpu);
     let thin = fx.min_column_depth;
+    let rates = [&eta_rate, &euler_dt];
     let mut same = changed > 0;
-    same &= report(&cpu, &on_device(&config, thin, &eta_rate, true)?);
+    same &= report(&cpu, &on_device(&config, thin, rates, true)?);
     same &= report(
         &named(on_cpu(false)),
-        &on_device(&config, thin, &eta_rate, false)?,
+        &on_device(&config, thin, rates, false)?,
     );
     let layers = config.clone().with_columns_at_heights(false);
     for (what, device) in [
         (
             "the layers' thickening without the implicit part",
-            on_device(&config, thin, &eta_rate, false)?,
+            on_device(&config, thin, rates, false)?,
         ),
         (
             "the layers' thickening without the free surface's",
-            on_device(&config, thin, &no_rate, true)?,
+            on_device(&config, thin, [&no_rate, &euler_dt], true)?,
+        ),
+        (
+            "the bound over a tenth of the step",
+            on_device(&config, thin, [&eta_rate, &short_dt], true)?,
         ),
         (
             "nothing held (the limiter along the layers)",
-            on_device(&layers, thin, &eta_rate, true)?,
+            on_device(&layers, thin, rates, true)?,
         ),
     ] {
         same &= report_mutant(what, &cpu, &device);

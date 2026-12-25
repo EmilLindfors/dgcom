@@ -2113,16 +2113,14 @@ impl StageHooks3D {
     pub fn hold_lone_extrema(
         &self,
         transport: &Transport3D,
-        eta_rate: &DeviceBuffer<f64>,
+        rates: [&DeviceBuffer<f64>; 2],
         implicit: Option<&DeviceBuffer<f64>>,
         values: &State3D,
         rhs: [&mut DeviceBuffer<f64>; 2],
         on: On<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         match &self.limiter {
-            Some(limiter) => {
-                limiter.hold_lone_extrema(transport, eta_rate, implicit, values, rhs, on)
-            }
+            Some(limiter) => limiter.hold_lone_extrema(transport, rates, implicit, values, rhs, on),
             None => Ok(()),
         }
     }

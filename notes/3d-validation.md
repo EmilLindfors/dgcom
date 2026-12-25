@@ -231,7 +231,7 @@ How much is mixed, by carrying `S = 30 + (T − 9.4)²` as a passive tracer (β 
 
 The pit of the same day (`notes/3d-numerics.md`, "A pit that cooled") changes these by 0.003 °C. Hour 0 of the scored day, on NorKyst's own fields, is 0.00, 0.02 and 0.03 °C colder than NorKyst at 0.5, 3 and 10 m at such nodes: the start has no share to speak of.
 
-**For the farms.** So the tide's mixing on the real bed does most of the 0.2–0.25 °C within a day, near land and not in the open, and the start does none of it. By the table above it is the scheme's at this grid rather than the closure's. Colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). Whether the amount is right only they can say; a finer grid mixes less in the synthetic coast's bed layers and more in its upper water, so it is no judge.
+**For the farms.** So the tide's mixing on the real bed does most of the 0.2–0.25 °C within a day, near land and not in the open, and the start does none of it. By the table above it is the scheme's at this grid rather than the closure's. Colder is the right way: the farms' own thermometers are colder than both models (above, "Level at the farms"). Whether the amount is right only they can say: refining does not settle it, since on 300 m elements the synthetic coast's upper water cooled more, not less.
 
 ## Out of TODO.md (2026-11-15)
 

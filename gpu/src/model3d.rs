@@ -2205,13 +2205,13 @@ where
                 }
             }
         }
-        // The cells the tracer limiter has no bound for but their own value
+        // The cells the tracer limiter has little or nothing to bound by
         let implicit_omega = implicit
             .as_ref()
             .map(|i| i.tracers.as_ref().map_or(&i.implicit, |t| &t.implicit));
         cuda(hooks.hold_lone_extrema(
             transport,
-            &pass.flux.eta_rate,
+            [&pass.flux.eta_rate, &pass.flux.euler_dt],
             implicit_omega,
             vals,
             [&mut rate.temp, &mut rate.salt],

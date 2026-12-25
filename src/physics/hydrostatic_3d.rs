@@ -2290,10 +2290,10 @@ where
                     elements,
                 );
             }
-            // The cells the horizontal limiter has no bound for but their own
-            // value, before the rivers bring theirs
-            if self.tracer_limiter.leaves_lone_nodes() {
-                crate::profiling::scope("3d: lone nodes", || {
+            // The cells the horizontal limiter has little or nothing to bound
+            // by, before the rivers bring their water
+            if self.tracer_limiter.leaves_lone_cells() {
+                crate::profiling::scope("3d: lone cells", || {
                     self.hold_lone_extrema(state, barotropic, rhs, elements)
                 });
             }
@@ -2364,6 +2364,7 @@ where
             [&mut rhs.temp, &mut rhs.salt],
             state,
             thickness_rates,
+            barotropic.euler_dt,
             &self.mesh,
             &self.ops,
             &self.geom,

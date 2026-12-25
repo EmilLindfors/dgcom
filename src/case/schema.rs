@@ -59,8 +59,8 @@ pub struct Case {
     /// reach (default: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particles: Option<ParticlesSection>,
-    /// Time stepping.
-    #[serde(default)]
+    /// Time stepping of a 2D run (a 3D run's is `[three_d]`'s).
+    #[serde(default, skip_serializing_if = "NumericsSection::is_default")]
     pub numerics: NumericsSection,
     /// Where the run computes (default: the CPU).
     #[serde(default)]
@@ -2516,6 +2516,10 @@ impl Integrator {
 }
 
 impl NumericsSection {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// The CFL number: `cfl`, else its default at polynomial order `order`.
     pub fn cfl_at(&self, order: usize) -> f64 {
         self.cfl.unwrap_or_else(|| {
@@ -3636,12 +3640,17 @@ impl Case {
     }
 
     /// This case with every default stated, as `case.resolved.toml` records
-    /// it: the CFL numbers computed from the order and steppers.
+    /// it: the CFL numbers computed from the order and steppers. It runs
+    /// again as written: a 3D run's steps are `[three_d]`'s, so it has no
+    /// `[numerics]`.
     pub fn resolved(&self) -> Self {
         let mut case = self.clone();
-        case.numerics.cfl = Some(self.numerics.cfl_at(self.mesh.order));
-        if let Some(d) = &mut case.three_d {
-            d.cfl = Some(d.cfl());
+        match &mut case.three_d {
+            Some(d) => {
+                d.cfl = Some(d.cfl());
+                case.numerics = NumericsSection::default();
+            }
+            None => case.numerics.cfl = Some(self.numerics.cfl_at(self.mesh.order)),
         }
         case
     }

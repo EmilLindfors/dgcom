@@ -428,6 +428,59 @@ mod tests {
         assert_eq!(parse(&resolved.to_toml()).unwrap(), resolved);
     }
 
+    /// What a run writes as `case.resolved.toml` runs again as written, for
+    /// every case here: a 3D one was refused for the `[numerics]` it had been
+    /// given (the CFL number of a 2D run, which a 3D run does not take).
+    #[test]
+    fn every_case_runs_again_as_resolved() {
+        fn cases_in(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    cases_in(&path, found);
+                } else if path.extension().is_some_and(|e| e == "toml") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        cases_in(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("cases"),
+            &mut files,
+        );
+        let mut in_3d = 0;
+        for file in &files {
+            let name = file.display();
+            let text = std::fs::read_to_string(file).unwrap();
+            let case = parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            // (Without the `netcdf` feature a case that needs it is refused,
+            // and so is its resolved form)
+            let verdict = |case: &Case| case.validate().map_err(|e| e.to_string());
+            assert!(
+                verdict(&case).is_ok() || !cfg!(feature = "netcdf"),
+                "{name}"
+            );
+            let resolved = case.resolved();
+            let text = resolved.to_toml();
+            let again = parse(&text).unwrap_or_else(|e| panic!("{name}, resolved: {e}"));
+            assert_eq!(verdict(&again), verdict(&case), "{name}, resolved");
+            assert_eq!(again, resolved, "{name}");
+            assert_eq!(again.resolved(), resolved, "{name}");
+            assert_eq!(
+                text.contains("[numerics]"),
+                case.three_d.is_none(),
+                "{name}"
+            );
+            if case.three_d.is_some() {
+                in_3d += 1;
+                // As an older build wrote it (a restart holds the text)
+                let older = format!("{text}\n[numerics]\nintegrator = \"ssp_rk43\"\ncfl = 1.359\n");
+                assert_eq!(parse(&older).unwrap().resolved(), resolved, "{name}");
+            }
+        }
+        assert!(files.len() > 10 && in_3d > 3, "{} cases", files.len());
+    }
+
     #[test]
     fn json_reads_the_same_schema() {
         let case = parse(MINIMAL).unwrap();

@@ -290,6 +290,8 @@ With the pits still, the fastest water on the second patch was a film: 0.24 m on
 
 `cases/froya/scored_2026-06-12.toml`, 24 h, the kernel before "A covered sill is a wall too" against today's. The fastest node of the run was at 7.97 m/s, a pit at 16 h; now 1.46, and no node passes 1.5 m/s in any hourly frame. No node stands dry below the water beside it at high water (55–69). Mausund scores the same (centred 4.24 cm against the observations, r 0.9983), and so do the M2 currents against NorKyst at 2,441 points (median 0.97, RMS difference 6.1 cm/s): the defects were local. In NorKyst's 3–30 m of water the median rises from 0.79 to 0.83. The day on the chart's datum is in `notes/inputs-forcing.md`.
 
+The new kernel costs nothing one can measure: half an hour of that day on four threads, alternating, 39.8, 38.9 and 36.5 s before against 40.0, 36.3 and 36.9 s now.
+
 ### The shores in 3D (2026-12-25; P1.2, closed)
 
 The barotropic pass of a 3D run takes the same subcells, so the defects of the last three sections could be there too. Three 1.5 km patches of the scored day about their places, in 3D (20 levels, about 190 P2 elements, nested in NorKyst, no wind and no heat flux; 5–7 minutes on one core for 14–17 model hours), the kernel before and after:

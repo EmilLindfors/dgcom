@@ -20,8 +20,10 @@ pub use swe_2d_split_form::{
     SHALLOW_LINE_DEPTH_FACTOR, SWESide2D, SubcellReconstruction, closed_share, hydrostatic_hll,
     hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell, reconstruct_subcell_bed,
 };
-mod lone_nodes;
-pub use lone_nodes::{growth_of_extremum, hold_lone_extrema, lone_exchange, lone_node};
+mod lone_cells;
+pub use lone_cells::{
+    CellRates, LoneExchange, growth_of_extremum, hold_lone_extrema, lone_exchange, stands_alone,
+};
 mod mass_flux_head;
 pub use mass_flux_head::MassFluxHead;
 mod swe_2d_viscosity;

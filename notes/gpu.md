@@ -995,7 +995,7 @@ Each on its own branch, stacked on `feat/gpu-judges` in this order. Timings are 
   | Frohavet (89.0 m, 55.5 m) | 0.242 | 0.245 | 0.284 | 0.299 at 104° | 0.311 at 105° | 0.375 at 118° |
 
   The coastline mesh carries 2.5 to 4 times the 500 m grid's current at the two farm points, and a sixth of NorKyst's, whose column there is twice as deep. In open water (Frohavet) the two meshes agree. Which of the model and NorKyst is right at the farms needs a current record there.
-- **Seen and not followed up.** In the first hour (the ramp) the smallest T of the run fell from 7.51 to 5.54 °C on global steps: a tracer undershoot of 2 °C somewhere, not located.
+- **Seen and not followed up.** In the first hour (the ramp) the smallest T of the run fell from 7.51 to 5.54 °C on global steps: a tracer undershoot of 2 °C somewhere, not located. (2026-12-25: such undershoots on this mesh were in the lowest cells of deep nodes beside steep ground, and are cured; "A pit that cooled" in `notes/3d-numerics.md`. That run is not made again.)
 - `examples/norkyst_profiles_3d.rs` did not compile on `main` (it passed `ProfileSeries::sample` an iterator where it takes a `&Stencil` since 4.5k); fixed on `fix/norkyst-profiles-example`.
 
 ## Local 3D steps: what the judges and the long runs found (2026-11-25)
@@ -1372,7 +1372,7 @@ T, S and the turbulence cross a subcell element's interfaces between two columns
 
 ## The lone cells' extrema: not compiled or run yet (P4.5, 2026-12-25)
 
-The tracers' advective tendencies at an element's lowest cells where no other node of it has water ("A pit that cooled" in `notes/3d-numerics.md`). `limiter::hold_lone_extrema`, a thread per element and level, runs dgcom's `lone_node` and `lone_exchange`; `model3d` launches it after the reference's advection and before the rivers' water, with the rate `∂η/∂t` of the pass and the implicit part of the tracers' volume through the σ-surfaces, and only with the limiter at heights. It reads the element's bed, T and S and at most two nodes beside it, and most threads return at the bed. Its gate is in `limiter3d` (`hold_gate`: holes at an element's centre and on a face, with and without an implicit part; three mutants: without the implicit part, without the free surface's rate, nothing held); `step3d` has it with rivers. To do on a machine with the toolchain: compile, `limiter3d`, `step3d`, the judges.
+The tracers' advective tendencies at the cells below the beds of at least half their element's other nodes ("A pit that cooled" in `notes/3d-numerics.md`). `limiter::hold_lone_extrema`, a thread per element and level, runs dgcom's `stands_alone` and `lone_exchange` over the nodes in the CPU's order; `model3d` launches it after the reference's advection and before the rivers' water, with the rate `∂η/∂t` and the elements' forward-Euler steps of the pass and the implicit part of the tracers' volume through the σ-surfaces, and only with the limiter at heights. It reads the element's bed, T and S and at most two nodes beside each, and most threads return at the bed. Its gate is in `limiter3d` (`hold_gate`: holes at an element's centre, on a face and over both, with and without an implicit part; four mutants: without the implicit part, without the free surface's rate, a tenth of the step, nothing held); `step3d` has it with rivers. To do on a machine with the toolchain: compile, `limiter3d`, `step3d`, the judges.
 
 ## On the RTX PRO 6000: what to run and what to record
 
