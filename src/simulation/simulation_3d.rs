@@ -523,7 +523,7 @@ where
             s.n_elements, s.n_nodes, s.n_levels, expected.0, expected.1, expected.2
         )));
     }
-    let domain = domain_fingerprint_3d(&physics.mesh, &physics.bathymetry.data, &physics.sigma);
+    let domain = domain_of(physics);
     if restart.domain != domain {
         return Err(RestartError::Domain(format!(
             "its mesh, bed or σ-grid differ (fingerprint {:016x}, this run {domain:016x})",
@@ -653,6 +653,21 @@ where
     }
 }
 
+/// The fingerprint of `physics`' domain ([`domain_fingerprint_3d`]).
+fn domain_of<EOS, MIX, BC>(physics: &Hydrostatic3D<EOS, MIX, BC>) -> u64
+where
+    EOS: EquationOfState,
+    MIX: VerticalMixing,
+    BC: SWEBoundaryCondition2D,
+{
+    domain_fingerprint_3d(
+        &physics.mesh,
+        &physics.bathymetry.data,
+        physics.barotropic_bathymetry().map(|b| &b.data[..]),
+        &physics.sigma,
+    )
+}
+
 /// The restart of a run of `physics` at `state` and time `t`, with the
 /// integrator's slow forcing `slow_forcing`
 /// ([`ModeSplitIntegrator::slow_forcing_record`]): what
@@ -671,7 +686,7 @@ where
 {
     Restart3D {
         time: t,
-        domain: domain_fingerprint_3d(&physics.mesh, &physics.bathymetry.data, &physics.sigma),
+        domain: domain_of(physics),
         state: state.clone(),
         slow_forcing,
         reference_profile: physics.reference_profile().cloned(),
@@ -2312,6 +2327,131 @@ mod tests {
         );
     }
 
+    /// TODO P1.3 gate: with the layers on a bed of their own the depth-mean
+    /// flow is still the model's on its own bed, where neither shear nor
+    /// stratification hands it anything
+    /// ([`crate::time::mode_split`], "Two beds"). The 0.5 m seiche, its
+    /// layers over the slope from 12 to 4 m and its depth mean over one 0.5
+    /// to 2 times as deep from node to node, in water off the reference
+    /// density (so a pressure gradient `−g(ρ − ρ₀)/ρ₀ ∇η` that reaches the
+    /// pass through `G`): on one level with bottom drag, on three without.
+    /// The level and the transport are those of the model with everything on
+    /// the flow's bed to round-off; with everything on the layers' bed they
+    /// are not.
+    ///
+    /// Measured (2026-12-25): 4.1e-14 and 6.1e-14 of the largest, against
+    /// 0.18 and 0.72 on the layers' bed; with the exchange or the pass's
+    /// drag unscaled ([`crate::time::TwoBeds`]) 0.05–0.07 and 0.10–0.11.
+    #[test]
+    fn a_flow_over_its_own_bed_is_the_model_on_that_bed() {
+        let eos = LinearEOS::default();
+        for (levels, drag) in [(1, Some(0.02)), (3, None)] {
+            let model = |bed: Option<Arc<Bathymetry2D>>| {
+                let mut case = SlopingTide::new();
+                case.sigma = SigmaGrid::new(levels, UniformStretching);
+                case.bathymetry = bed.unwrap_or(case.bathymetry);
+                let physics = case.physics();
+                let physics = match drag {
+                    Some(cd) => physics.with_bottom_drag(BottomDrag3D::quadratic(cd)),
+                    None => physics,
+                };
+                (case, physics)
+            };
+            // The level and the transport after the period
+            let run = |case: &SlopingTide, physics: &Physics| {
+                let mut state = case.state(physics, |_, _| (eos.t0 + 9.0, eos.s0 - 9.0));
+                state.u.fill(0.0);
+                case.run(physics, &mut state, |_, _| {});
+                let depth = state.eta.data.iter().zip(&physics.bathymetry.data);
+                let transport = depth.zip(&state.ubar.data).map(|((e, b), u)| (e - b) * u);
+                (state.eta.data.clone(), transport.collect::<Vec<f64>>())
+            };
+            let (case, layers) = model(None);
+            let (_, mut two) = model(None);
+            let (least, most) = roughen_flow_bed(&mut two, 0.7, None);
+            assert!(least < 0.55 && most > 1.9, "test regime: {least} to {most}");
+            let (rough_case, flow) = model(two.swe_physics.bathymetry.clone());
+
+            let expected = run(&rough_case, &flow);
+            let off = |(eta, transport): &(Vec<f64>, Vec<f64>)| {
+                [(eta, &expected.0), (transport, &expected.1)].map(|(a, b)| {
+                    let difference = max_or_nan(a.iter().zip(b).map(|(x, y)| (x - y).abs()));
+                    difference / max_or_nan(b.iter().map(|x| x.abs()))
+                })
+            };
+            let [d_eta, d_transport] = off(&run(&case, &two));
+            let [c_eta, c_transport] = off(&run(&case, &layers));
+            println!(
+                "{levels} levels: η off by {d_eta:.1e}, transport by {d_transport:.1e}; on the \
+                 layers' bed {c_eta:.2}, {c_transport:.2}"
+            );
+            assert!(
+                d_eta < 1e-10 && d_transport < 1e-10,
+                "{levels} levels: η off by {d_eta:.2e}, transport by {d_transport:.2e}"
+            );
+            assert!(c_eta > 0.05 && c_transport > 0.05, "the beds are alike");
+        }
+    }
+
+    /// TODO P1.3 gate: layers and depth mean over two beds carry the same
+    /// water. The stratified beach (−4 to +2 m, wind) with bottom drag, its
+    /// depth mean over a bed 0.4 to 2.7 times as deep from node to node below
+    /// the shores that the two share ([`Bathymetry2D::share_shores`], 1 m
+    /// deep), on global and on local time steps: uniform tracers stay uniform
+    /// and stratified ones keep their inventories, as over one bed, and no
+    /// depth is clipped. Measured (2026-12-25): constant to 6.0e-13, the
+    /// inventories to 1.6e-14.
+    #[test]
+    fn beach_tracers_are_constant_and_conserved_over_two_beds() {
+        let beach = || {
+            let (physics, state, _) = beach_3d(0.3);
+            let mut physics = physics.with_bottom_drag(BottomDrag3D::log_layer(0.005));
+            let (least, most) = roughen_flow_bed(&mut physics, 1.0, Some(1.0));
+            assert!(least < 0.5 && most > 2.0, "test regime: {least} to {most}");
+            (physics, state)
+        };
+        type Check<'a> = &'a mut dyn FnMut(&Solution3D);
+        let global = |physics: &Physics, state: &mut Solution3D, check: Check| {
+            run_beach(physics, state, 200, check);
+        };
+        let local = |physics: &Physics, state: &mut Solution3D, check: Check| {
+            run_beach_local(physics, state, &beach_levels(physics), 100, check);
+        };
+        type Run<'a> = &'a dyn Fn(&Physics, &mut Solution3D, Check);
+        for (steps, run) in [("global", &global as Run), ("local", &local as Run)] {
+            let (physics, mut state) = beach();
+            state.temp.fill(12.3);
+            state.salt.fill(33.1);
+            let (mut drift, mut moved) = (0.0_f64, 0.0_f64);
+            run(&physics, &mut state, &mut |s| {
+                let off = |field: &[f64], c: f64| max_or_nan(field.iter().map(|x| (x - c).abs()));
+                drift = max_or_nan([drift, off(&s.temp, 12.3), off(&s.salt, 33.1)]);
+                moved = max_or_nan(s.ubar.data.iter().map(|u| u.abs()).chain([moved]));
+            });
+            assert!(moved > 0.05, "test regime: ū {moved:.3} m/s");
+            assert_eq!(physics.swe_physics.negative_depth_clips(), 0, "{steps}");
+
+            let (physics, mut state) = beach();
+            let inventories = |s: &Solution3D| {
+                let one = vec![1.0; s.temp.len()];
+                [&one, &s.temp, &s.salt].map(|field| beach_inventory(&physics, s, field))
+            };
+            let start = inventories(&state);
+            let mut lost = 0.0_f64;
+            run(&physics, &mut state, &mut |s| {
+                let now = inventories(s);
+                let off = now.iter().zip(&start).map(|(a, b)| (a / b - 1.0).abs());
+                lost = max_or_nan(off.chain([lost]));
+            });
+            println!("{steps} steps: constant to {drift:.1e}, inventories to {lost:.1e}");
+            assert!(
+                drift < 5e-8,
+                "{steps}: uniform tracers drifted by {drift:.2e}"
+            );
+            assert!(lost < 5e-11, "{steps}: inventories drifted by {lost:.2e}");
+        }
+    }
+
     /// TODO P4.2/P4.6 gate: the tracer inventories `∫ Σ H_z C dA` are
     /// conserved to round-off in a closed basin, with horizontal and vertical
     /// gradients, the tide, the sheared flow, the baroclinic flow they drive
@@ -3677,6 +3817,25 @@ mod tests {
             matches!(error, Some(RestartError::Domain(_))),
             "resumed on a deeper bed"
         );
+
+        // Nor with the depth-mean flow on another bed than the layers'
+        let two_beds = || {
+            let (mut physics, state) = restart_case(0.0);
+            let mut own = (*physics.bathymetry).clone();
+            own.data[0] -= 1.0;
+            physics.swe_physics.bathymetry = Some(Arc::new(own));
+            (
+                Simulation3D::new(physics, ModeSplitIntegrator::new()),
+                state,
+            )
+        };
+        let error = two_beds().0.resume(&restart).err();
+        assert!(
+            matches!(error, Some(RestartError::Domain(_))),
+            "resumed with a second bed"
+        );
+        let (sim, state) = two_beds();
+        assert!(two_beds().0.resume(&sim.restart(&state, 0.0)).is_ok());
     }
 
     /// Runs `steps` mode-split steps of 10 s on `state`, asserting every
@@ -5334,6 +5493,73 @@ mod tests {
         assert!(
             largest_rise < 1e-6,
             "the pseudo-energy rose by {largest_rise:.2e} of itself over a step"
+        );
+    }
+
+    /// Put the depth-mean flow of `physics` on a bed of its own: the layers'
+    /// depth times `exp(rough·r)`, `r` from −1 to 1 at random (from the
+    /// node's position, so alike at coincident nodes), with the layers'
+    /// shores to a depth of `floor` if given
+    /// ([`Bathymetry2D::share_shores`]). The range of the depths' ratio.
+    fn roughen_flow_bed(physics: &mut Physics, rough: f64, floor: Option<f64>) -> (f64, f64) {
+        let (mesh, ops, geom) = (&physics.mesh, &physics.ops, &physics.geom);
+        let mut own = (*physics.bathymetry).clone();
+        for (idx, b) in own.data.iter_mut().enumerate() {
+            let (k, i) = (idx / ops.n_nodes, idx % ops.n_nodes);
+            let at =
+                mesh.reference_to_physical(ElementIndex::new(k), ops.nodes_r[i], ops.nodes_s[i]);
+            let [x, y] = at.map(|x| (8.0 * x).round() as i64);
+            let random = (x * 7919 + y * 104_729).rem_euclid(97) as f64 / 48.0 - 1.0;
+            if *b < 0.0 {
+                *b *= (rough * random).exp();
+            }
+        }
+        own.compute_gradients(ops, geom);
+        if let Some(floor) = floor {
+            own.share_shores(mesh, ops, geom, &physics.bathymetry, floor);
+        }
+        let ratios = own.data.iter().zip(&physics.bathymetry.data);
+        let range = ratios
+            .filter(|(_, layers)| **layers < 0.0)
+            .map(|(own, layers)| own / layers)
+            .fold((f64::INFINITY, 0.0_f64), |(lo, hi), r| {
+                (lo.min(r), hi.max(r))
+            });
+        physics.swe_physics.bathymetry = Some(Arc::new(own));
+        range
+    }
+
+    /// TODO P1.3 gate: two beds have one energy ([`crate::time::mode_split`],
+    /// "Two beds"). Water at rest under a pycnocline at 15 m, its layers over
+    /// a gentle bed (60 ± 20 m) and its depth mean over one 0.37 to 2.7 times
+    /// as deep from node to node, disturbed at random: the pseudo-energy
+    /// falls with every step, as over one bed.
+    ///
+    /// Measured (2026-12-25): 0.483 of the start after an hour, over one bed
+    /// and over two, and no step rises. With the exchange unscaled
+    /// (`TwoBeds::exchange` 1) 56 of the 360 steps rise, by up to 6.3e-4,
+    /// and from the third hour on it grows.
+    #[test]
+    fn a_pycnocline_at_rest_settles_over_two_beds() {
+        let pycnocline = |z: f64| RHO0 + 1.0 - ((z + 15.0) / 4.0).tanh() - 4e-4 * z;
+        let (nx, ny, dx) = (8, 4, 200.0);
+        let length = nx as f64 * dx;
+        let mesh = Mesh2D::uniform_rectangle(0.0, length, 0.0, ny as f64 * dx, nx, ny);
+        let bed = |x: f64, _: f64| -60.0 + 20.0 * (std::f64::consts::TAU * x / length).cos();
+        let (mut physics, rest) = basin_physics(mesh, bed, None, pycnocline);
+        let hours = [0.1, 0.25, 0.5, 1.0];
+        let (one, _) = pseudo_energy_history(&physics, &rest, 10.0, &hours);
+        let (least, most) = roughen_flow_bed(&mut physics, 1.0, None);
+        assert!(least < 0.4 && most > 2.6, "test regime: {least} to {most}");
+        let (history, rise) = pseudo_energy_history(&physics, &rest, 10.0, &hours);
+        println!("one bed {one:.3?}, two {history:.3?}, largest rise {rise:.1e}");
+        assert!(
+            rise < 1e-7,
+            "the pseudo-energy rose by {rise:.2e} of itself"
+        );
+        assert!(
+            history.windows(2).all(|pair| pair[1] < pair[0]),
+            "the pseudo-energy does not fall: {history:?}"
         );
     }
 
@@ -8448,7 +8674,11 @@ mod tests {
                     continue;
                 }
                 let mass = physics.geom.node_mass(idx / nn, idx % nn);
-                coords.barotropic[idx] = (RHO0 * mass * depth).sqrt();
+                // ½ U²/D, over the depth-mean flow's own bed if it has one
+                let own = physics
+                    .barotropic_bathymetry()
+                    .map_or(depth, |bed| eta - bed.data[idx]);
+                coords.barotropic[idx] = depth * (RHO0 * mass / own).sqrt();
                 coords.surface[idx] = (RHO0 * G * mass).sqrt();
                 for l in 0..nl {
                     let h = depth * sigma.d_sigma()[l];

@@ -17,7 +17,7 @@ mod tide_change;
 pub use bathymetry::{Bathymetry1D, profiles as bathymetry_profiles};
 pub use bathymetry_2d::{
     Bathymetry2D, CliffShores, ElementSlopeBound, ElementSlopeSmoothing, Rx0, Rx0Smoothing,
-    TidalPonds, WallLandLowering, profiles as bathymetry_profiles_2d,
+    SharedShores, TidalPonds, WallLandLowering, profiles as bathymetry_profiles_2d,
 };
 pub use boundary_tags::BoundaryTag;
 pub use conveyance::{BedKeeps, ConveyanceRestored, LOG_DEPTH_FLOOR, conveyance_depth};

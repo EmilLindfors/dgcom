@@ -117,6 +117,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         mesh: &header.mesh,
         ops: &ops,
         bed: &header.bathymetry,
+        flow_bed: None,
         whole_elements: None,
         projection,
         clock: header.clock,

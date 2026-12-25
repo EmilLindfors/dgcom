@@ -56,6 +56,13 @@
 //! ([`Hydrostatic3D::with_min_column_depth`]) get no `G`: their depth mean
 //! is the 2D module's alone.
 //!
+//! The 2D module may lie on another bed than the layers: the one it is given
+//! (`SWEPhysics2DBuilder::with_bathymetry`) is its own, and
+//! [`Hydrostatic3D::new`]'s is the layers'. With `D` the depth over the first
+//! and `D′` over the second, everything in `G` but `τ_s` and `τ_b` is then
+//! `D/D′` times the above, with the drags' rates `r` and `λ_l` the layers' own
+//! share ([`crate::time::mode_split`], "Two beds").
+//!
 //! The 3D PGF is baroclinic-only (`ρ − ρ₀`), so the barotropic pressure
 //! gradient comes from the 2D module. (Since P4.3 the 3D PGF lifts pressure
 //! jumps at element faces and could carry `−g∇η` too; the division of labour
@@ -104,7 +111,7 @@ use crate::solver::{
 };
 use crate::source::{CageDrag2D, CageNode, CoriolisSource2D, RiverSources};
 use crate::time::multirate::RhsStencil;
-use crate::time::{ModeSplitPhysics, SspScheme, StageElements, StageStash, StepDrag};
+use crate::time::{ModeSplitPhysics, SspScheme, StageElements, StageStash, StepDrag, TwoBeds};
 use crate::types::ElementIndex;
 use crate::vertical::{MeanProfile, SigmaGrid};
 
@@ -629,6 +636,9 @@ where
     SWEPhysics2D<BC>: PhysicsModule<crate::solver::SWESolution2D>,
     BC: Clone + Send + Sync + SWEBoundaryCondition2D,
 {
+    /// The 3D model of layers over `bathymetry` with the 2D module
+    /// `swe_physics` for their depth mean, on the same bed or on one of its
+    /// own ([`Self::barotropic_bathymetry`]).
     pub fn new(
         mesh: Arc<Mesh2D>,
         ops: Arc<DGOperators2D>,
@@ -1790,19 +1800,38 @@ where
         self
     }
 
+    /// What the layers and the depth mean owe each other at node `idx`
+    /// (`[element][node]`), the 2D module on the bed `own` or on the layers'.
+    #[inline]
+    fn two_beds(own: Option<&Bathymetry2D>, layers: f64, eta: f64, idx: usize) -> TwoBeds {
+        own.map_or(TwoBeds::ONE, |own| {
+            TwoBeds::new(layers, eta - own.data[idx])
+        })
+    }
+
     /// Drag rate `r = C_d(z_b)·|u_b|` (m/s) of the column at node `idx`
     /// (`[element][node]`), with `z_b` the height of the bottom-layer centre
-    /// above the bed; zero where the column is dry.
+    /// above the bed; zero where the column is dry. The layers' share of it
+    /// where the 2D module is on the bed `own` ([`TwoBeds::layer_drag`]).
     #[inline]
-    fn drag_rate(&self, drag: &BottomDrag3D, state: &Solution3D, idx: usize) -> f64 {
+    fn drag_rate(
+        &self,
+        drag: &BottomDrag3D,
+        own: Option<&Bathymetry2D>,
+        state: &Solution3D,
+        idx: usize,
+    ) -> f64 {
         let bottom = idx * state.n_levels;
-        drag.column_rate(
-            state.eta.data[idx] - self.bathymetry.data[idx],
+        let eta = state.eta.data[idx];
+        let depth = eta - self.bathymetry.data[idx];
+        let rate = drag.column_rate(
+            depth,
             self.min_column_depth,
             self.sigma.sigma_rho()[0],
             [state.u[bottom], state.v[bottom]],
             [state.ubar.data[idx], state.vbar.data[idx]],
-        )
+        );
+        Self::two_beds(own, depth, eta, idx).layer_drag * rate
     }
 
     /// Cage-drag rate `λ_l = c_l·|u_l|` (1/s) of every layer of the column at
@@ -3268,6 +3297,16 @@ where
             .subcells()
             .map_or(f64::NEG_INFINITY, |(depth, _)| depth)
     }
+
+    /// The bed of the depth-mean flow, the 2D module's, where it is not the
+    /// layers' ([`Self::bathymetry`]); `None` where the two are one. The
+    /// module docs of [`crate::time::mode_split`], "Two beds", say what the
+    /// pair shares.
+    pub fn barotropic_bathymetry(&self) -> Option<&Bathymetry2D> {
+        let own = self.swe_physics.bathymetry.as_deref()?;
+        let one = std::ptr::eq(own, &*self.bathymetry) || own.data == self.bathymetry.data;
+        (!one).then_some(own)
+    }
 }
 
 impl<EOS, MIX, BC> ModeSplitPhysics for Hydrostatic3D<EOS, MIX, BC>
@@ -3289,6 +3328,10 @@ where
 
     fn bathymetry(&self) -> &Bathymetry2D {
         &self.bathymetry
+    }
+
+    fn barotropic_bathymetry(&self) -> Option<&Bathymetry2D> {
+        self.barotropic_bathymetry()
     }
 
     fn rivers(&self) -> Option<&RiverSources> {
@@ -3414,6 +3457,7 @@ where
 
         let [tau_sx, tau_sy] = self.forcing.surface_stress;
         let [tau_bx, tau_by] = self.forcing.bottom_stress;
+        let own_bed = self.barotropic_bathymetry();
 
         g.data[SWE_VAR_H].fill(0.0);
         let [_, g_hu, g_hv] = &mut g.data;
@@ -3429,8 +3473,11 @@ where
                     for (i, &b) in bed.iter().enumerate() {
                         let idx = k * nn + i;
                         let depth = state.eta.data[idx] - b;
+                        // The pass's share, on a bed of its own
+                        let share =
+                            Self::two_beds(own_bed, depth, state.eta.data[idx], idx).exchange;
                         // Thin columns: their depth mean is the 2D module's alone
-                        if depth < self.min_column_depth {
+                        if depth.min(share * depth) < self.min_column_depth {
                             g_hu[i] = 0.0;
                             g_hv[i] = 0.0;
                             continue;
@@ -3447,7 +3494,7 @@ where
                         // The shear part of the bottom drag; the pass applies −r·ū
                         let (drag_x, drag_y) = match &self.bottom_drag {
                             Some(drag) => {
-                                let r = self.drag_rate(drag, state, idx);
+                                let r = share * self.drag_rate(drag, own_bed, state, idx);
                                 (
                                     r * (state.u[idx * nl] - state.ubar.data[idx]),
                                     r * (state.v[idx * nl] - state.vbar.data[idx]),
@@ -3455,8 +3502,10 @@ where
                             }
                             None => (0.0, 0.0),
                         };
-                        g_hu[i] = depth * mean_u + advection_x - bar_rhs.u[idx] + stress_x - drag_x;
-                        g_hv[i] = depth * mean_v + advection_y - bar_rhs.v[idx] + stress_y - drag_y;
+                        let exchange_x = depth * mean_u + advection_x - bar_rhs.u[idx];
+                        let exchange_y = depth * mean_v + advection_y - bar_rhs.v[idx];
+                        g_hu[i] = share * exchange_x + stress_x - drag_x;
+                        g_hv[i] = share * exchange_y + stress_y - drag_y;
                     }
                     // The shear part of the cage drag, −D Σ_l Δσ_l λ_l (u_l − ū);
                     // the pass applies −Λ̄ū
@@ -3464,7 +3513,8 @@ where
                         for_each_caged_node(cages, k, nn, |i, entries| {
                             let idx = k * nn + i;
                             let depth = state.eta.data[idx] - bed[i];
-                            if depth < self.min_column_depth {
+                            let two = Self::two_beds(own_bed, depth, state.eta.data[idx], idx);
+                            if depth.min(two.exchange * depth) < self.min_column_depth {
                                 return;
                             }
                             let (ubar, vbar) = (state.ubar.data[idx], state.vbar.data[idx]);
@@ -3475,8 +3525,9 @@ where
                                 drag_x += ds * rate * (u - ubar);
                                 drag_y += ds * rate * (v - vbar);
                             }
-                            g_hu[i] -= depth * drag_x;
-                            g_hv[i] -= depth * drag_y;
+                            let share = two.exchange * two.layer_drag;
+                            g_hu[i] -= share * depth * drag_x;
+                            g_hv[i] -= share * depth * drag_y;
                         });
                     }
                 },
@@ -3490,8 +3541,9 @@ where
         let Some(drag) = &self.bottom_drag else {
             return false;
         };
+        let own_bed = self.barotropic_bathymetry();
         for (idx, r) in rate.iter_mut().enumerate() {
-            *r = self.drag_rate(drag, state, idx);
+            *r = self.drag_rate(drag, own_bed, state, idx);
         }
         true
     }
@@ -3502,11 +3554,19 @@ where
             return false;
         };
         let (nn, nl) = (state.n_nodes, state.n_levels);
+        let own_bed = self.barotropic_bathymetry();
         rate.fill(0.0);
         for k in 0..state.n_elements {
             for_each_caged_node(cages, k, nn, |i, entries| {
                 let idx = k * nn + i;
-                self.cage_rates_into(entries, state, idx, &mut rate[idx * nl..(idx + 1) * nl]);
+                let rates = &mut rate[idx * nl..(idx + 1) * nl];
+                self.cage_rates_into(entries, state, idx, rates);
+                if own_bed.is_some() {
+                    let eta = state.eta.data[idx];
+                    let depth = eta - self.bathymetry.data[idx];
+                    let share = Self::two_beds(own_bed, depth, eta, idx).layer_drag;
+                    rates.iter_mut().for_each(|r| *r *= share);
+                }
             });
         }
         true

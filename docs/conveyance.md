@@ -2,9 +2,10 @@
 
 What a coarse mesh should keep of a bed it cannot hold: the mathematics behind
 `[bathymetry] keeps = "conveyance"` (`src/mesh/data/conveyance.rs`,
-`src/mesh/data/tide_change.rs`), what it does to the tide over real skerries,
-and where it stops. The log of the work, with the dead ends, is in
-`notes/geometry-mesh.md` ("The bed's conveyance"). Written 2026-12-25.
+`src/mesh/data/tide_change.rs`) and `[bathymetry.slopes_3d] layers_only = true`
+("Two beds"), what they do to the tide over real skerries, and where they stop.
+The log of the work, with the dead ends, is in `notes/geometry-mesh.md` ("The
+bed's conveyance", "Two beds"). Written 2026-12-25.
 
 ## The problem in one paragraph
 
@@ -20,7 +21,9 @@ bed carries 1.3–1.8 times what the raster does at 500 m and 1.4–1.9 times at
 
 Two results answer it, both exact, both from outside oceanography. One says
 what a rough patch carries, the other what *any* change of a bed does to the
-tide over it.
+tide over it. The second also says how little even the best bed within a slope
+bound can do, and that points to the larger step: a tide need not run on the
+σ-levels' bed at all.
 
 ## What a rough patch carries
 
@@ -145,6 +148,76 @@ Whatever the switch, a run's log says what the slope bound did to its bed and to
 a tide over it. Today's bed of that box: "their volume ×1.00, geometric mean
 depth ×1.45, a tide's flow 47 % off (rms, energy-weighted)".
 
+## Two beds
+
+The identity is also a verdict on the slope bound: the best bed within it still
+takes this coast's tide at rest 40 % off. The known ways around the bound change
+the vertical grid: levels that end on the slope, or that follow a smoothed
+envelope and vanish into the real bed below it (Dukhovskoy et al. 2009; Shapiro
+et al. 2013). There is a smaller step, because the two parts of the model need
+their beds for different things. The σ-levels need one without cliffs, for the
+pressure gradient along them. The tide needs the one that is there, and it has no
+levels: a split model steps it by itself, as the depth-mean flow.
+`[bathymetry.slopes_3d] layers_only = true` gives each its own. The depth-mean
+flow keeps the bed `B` as it was before the bound, and only the layers lie on the
+bounded bed `B′`.
+
+The two share the level `η` and the transport `U`. With the depths `D = η − B`
+and `D′ = η − B′` and their ratio `κ = D/D′`, three rules make them one model
+(`src/time/mode_split.rs`, "Two beds"; `TwoBeds`):
+
+- **One volume.** Neither bed moves, so `∂η/∂t + ∇·U = 0` is the continuity over
+  both. The layers carry the depth-mean flow's transport as they do over one bed,
+  and keep a uniform tracer uniform (to 6·10⁻¹³) and the others' inventories (to
+  2·10⁻¹⁴), over a drying beach and on local time steps too.
+- **One energy.** The depth-mean flow has the speed `U/D` and the kinetic energy
+  `U²/2D`; the layers' depth mean is `ū = U/D′`, κ times that speed. What the
+  layers hand over is a force `F` per area: the pressure of their stratification,
+  the dispersion of their shear. The flow takes `κF`. That does the work
+  `(U/D)·κF = ū·F`, which is what the layers gave. `F` itself would do `1/κ` times
+  it, and the rest is energy from nowhere: over a rough pair of beds a pycnocline
+  at rest then grows waves, where with κ it settles as over one bed
+  (`a_pycnocline_at_rest_settles_over_two_beds`). It is the right force besides:
+  of water denser by ρ′ all through, the layers feel `−g D′(ρ′/ρ₀)∇η`, and κ
+  times it is what the flow's own depth of that water feels.
+- **One drag, on the flow's own speed.** Without shear the depth-mean flow has the
+  2D model's friction, `C_d |U/D| U/D`. The layers' rate `r = C_d|u_b|` is taken
+  at `r′ = min(1, κ⁻³) r` and the depth mean's part of it at `max(κ, κ⁻²) r′`.
+  Together they take `r′(|u_b|² + (max(1, κ⁻³) − 1)|ū|²)` out of a column: never
+  less than nothing, whatever its shear.
+
+Without a stratification and without shear the depth-mean flow is then the 2D
+model's on `B`, whatever `B′` is: to 6·10⁻¹⁴ over a seiche's period on beds up to
+twice as deep as each other, where the layers' bed alone is up to 18 % of the
+level and 72 % of the transport off
+(`a_flow_over_its_own_bed_is_the_model_on_that_bed`).
+
+**Their shores are the same** (`Bathymetry2D::share_shores`): a column dry for one
+has to be dry for the other. Both take the layers' shores, with the cliffs raised
+to land and the ponds filled. Everywhere else the flow's bed is at least
+`Slopes3D::flow_depth` deep (3.43 m for thin columns of 1 m), which leaves two
+thin depths at the lowest water, so nothing falls dry under resolved layers.
+
+**What each bed keeps.** What should a 3D bed keep, its volume or its conveyance?
+With two beds each keeps what it is for. The layers' bed holds the water that is
+heated, salted and flushed, so its bound keeps the volume. The flow's bed carries
+the tide, so `keeps = "conveyance"` acts on the projection it comes from. That is
+worth setting where the elements are coarse: in the skerries the projection
+carries ×1.16 of the raster at 750 m and ×1.09 at 500 m, where it changed next to
+nothing on the nested box (both below).
+
+**What it costs.** The layers' speeds are κ times the flow's: too slow over a
+shoal the bound has sunk, too fast over a trench it has filled. On the nested box
+below they are within a quarter of the flow's over 69 % of its area (92 % of what
+is deeper than 100 m), but over ground shallower than 20 m, a fifth of the area,
+their median is 0.2 to 0.5 of it. A station's level and depth mean are the flow's
+own. Everything else that reads the layers (snapshots, particles, a farm's report)
+reads their speeds. So does a finer box nested in the run, unless its
+`transport_scaling` is set; a patch of the run's own mesh takes the transport. And
+the layers' water, tracers and baroclinic flow stay on the bounded bed. A run takes
+4 % longer: the flow's bed is the steeper one, and the depth-mean pass needs a fifth
+more element steps on it.
+
 ## Measurements
 
 ### The theorem in the solver
@@ -176,6 +249,7 @@ sections.
 | the pixel at each node (`sampling = "point"`) | 13 % | 24 % | ×0.94 | 23 % | 27 % | ×0.93 | ×0.87 |
 | 3D bed, volume (today's) | 30 % | 54 % | ×1.00 | 55 % | 64 % | **×1.48** | ×0.95 |
 | 3D bed, conveyance | **24 %** | **50 %** | ×1.07 | **44 %** | **58 %** | **×1.18** | ×1.02 |
+| two beds: the depth-mean flow's | **13 %** | **26 %** | ×0.96 | **24 %** | **31 %** | **×0.99** | ×0.91 |
 
 The same half day in the 3D model, six layers of uniform water, against the same
 2D run on 250 m elements:
@@ -184,16 +258,25 @@ The same half day in the 3D model, six layers of uniform water, against the same
 |---|---|---|---|---|---|---|---|---|
 | as it is by default | 3D bed, volume (today's) | 29 % | 53 % | ×0.90 | 53 % | 63 % | **×1.45** | ×0.86 |
 | | 3D bed, conveyance | **24 %** | **49 %** | ×0.95 | **43 %** | **57 %** | **×1.10** | ×0.93 |
+| | two beds, volume | **15 %** | **37 %** | ×0.75 | **29 %** | **43 %** | **×0.94** | ×0.89 |
 | with `shallow_lines` | 3D bed, volume | 29 % | 51 % | ×0.96 | 52 % | 60 % | **×1.44** | ×0.91 |
 | | 3D bed, conveyance | **23 %** | **47 %** | ×1.02 | **42 %** | **55 %** | **×1.15** | ×0.98 |
 | | projected, no slope bound (control) | 13 % | 24 % | ×0.90 | 22 % | 27 % | ×0.94 | ×0.82 |
 
-- **On the 3D bed the transports' error falls by a fifth** and the currents' by
-  7–10 %, in both models. The stream over the skerry field, which today's bed
-  makes nearly half as strong again, is left 10–18 % too strong.
+- **With the conveyance kept the 3D bed's transports are a fifth less off** and
+  its currents 7–10 %, in both models. The stream over the skerry field, which
+  today's bed makes nearly half as strong again, is left 10–18 % too strong.
+- **Two beds halve the transports' error**, over the whole box and in the
+  skerries, and bring the stream within 6 % of the finer run's. That is 2 points
+  from the same model without a slope bound, with today's bed under the layers,
+  volume and all. The shores that the beds share cost the tide less than a point
+  (the 2D row: 13.0 % for 12.3).
+- **The layers' currents gain less**, 53 to 37 % off, and their speeds are low
+  (×0.75): they are over the layers' depth. Over the flow's own they are 33 % off
+  and ×0.86, in the skerries 39 % and ×0.84.
 - **On the bed as projected the switch changes next to nothing** at 500 m here.
-- **The slope bound is still the largest error**, in both models. The best bed
-  within it is twice as far off as a bed without it, and the 3D model on a bed
+- **On one bed the slope bound stays the largest error**, in both models. The best
+  bed within it is twice as far off as a bed without it, and the 3D model on a bed
   without it is as close as the 2D model (the control; uniform water needs no
   bound). The identity says as much before any run: the least change within the
   bound takes this box's tide at rest 40 % off, the volume's exchanges 47 %.
@@ -208,6 +291,7 @@ either bed's transports by a quarter, so it judges less here:
 |---|---|---|---|---|---|---|---|
 | volume (today's) | 31 % | 50 % | ×0.81 | 50 % | 59 % | **×1.30** | ×0.83 |
 | conveyance | 29 % | 48 % | ×0.86 | **44 %** | **54 %** | **×1.02** | ×0.87 |
+| two beds, volume | **27 %** | **45 %** | ×0.68 | **39 %** | **49 %** | ×0.86 | ×0.81 |
 
 T starts between 7.3 and 12 °C, and nothing heats or cools the water, so whatever
 leaves that range is the scheme's error. The rows of hours 3–8 are the same runs
@@ -217,14 +301,22 @@ and two more with the bound's free depth at the pycnocline's top:
 |---|---|---|---|---|---|---|---|
 | volume | 19 (default) | 3–15 | 6.93–12.57 | 0.14 % | 47 of 9848 | 31 % | 50 % |
 | conveyance | 19 | 3–15 | 6.70–12.94 | 0.16 % | **89** of 9781 | 29 % | 48 % |
+| two beds | 19 | 3–15 | 6.94–12.54 | 0.12 % | **28** of 9848 | **27 %** | **45 %** |
 | volume | 19 | 3–8 | 7.15–12.52 | 0.06 % | 16 | 30 % | 45 % |
 | conveyance | 19 | 3–8 | 6.70–12.83 | 0.07 % | **48** | 28 % | 42 % |
+| two beds | 19 | 3–8 | 6.94–12.52 | 0.06 % | 19 | **24 %** | **39 %** |
 | volume | 10 | 3–8 | 7.00–12.34 | 0.05 % | 6 | 31 % | 48 % |
 | conveyance | 10 | 3–8 | 6.69–12.37 | 0.05 % | 9 | 29 % | 50 % |
 
-- **The skerries and the stream keep their gain.** Over the whole box it shrinks
-  to two points.
-- **T leaves its range in twice as many elements on the new bed.** Most of them
+- **Two beds are the closest here too, and the tracers do not pay for it.** The
+  transports gain four points over the box and eleven in the skerries, the
+  currents five and ten (ten and fifteen over the flow's own depth), and T leaves
+  its range in fewer elements than on today's bed. The stream comes out at ×0.86,
+  but the pycnocline takes about a tenth off it over every bed (×1.45 to 1.30,
+  ×1.10 to 1.02, ×0.94 to 0.86), and the reference has none.
+- **With the conveyance kept on one bed the skerries and the stream keep their
+  gain.** Over the whole box it shrinks to two points.
+- **T leaves its range in twice as many elements on that bed.** Most of them
   are no deeper than `free_depth_m`, where the bound lets an element be as steep
   as it likes: the new bed has 1033 such elements steeper than the bound where
   today's has 568, and 61 of its 89 are among them (9 of today's 47). The
@@ -237,8 +329,8 @@ and two more with the bound's free depth at the pycnocline's top:
   57 %) and its transports from 24 to 26 % (30 to 31 %).
 - One spot stays at either free depth: the bed layer of a trench at the nesting
   band's inner edge cools to 6.7 °C (four elements).
-- At rest under the same pycnocline both beds hold over 6 h: no current above
-  0.6 mm/s, and T within 0.008 °C.
+- At rest under the same pycnocline all three hold over 6 h: no current above
+  0.6 mm/s (two beds 0.34, as today's), and T within 0.008 °C.
 
 At rest, against the raster itself (`∇·(h ∇η) = 0` on its 50 m pixels, over the
 whole box, west–east and south–north; "×" is the transport along the raster's):
@@ -337,7 +429,8 @@ where NorKyst is under 50 m deep").
 ## What it does not hold
 
 - **The slope bound's own error.** It closes the channels between the skerries,
-  and no choice within it opens them.
+  and no choice within it opens them. Two beds take the tide off it, not the
+  layers.
 - **The volume.** With the conveyance kept, the 3D bed holds 4 % less water over
   the nested box and 17 % less in its skerries (29–35 % less in the periodic
   boxes, 2–4 % less as projected). The time to flush them, and a tracer's
@@ -352,10 +445,13 @@ where NorKyst is under 50 m deep").
   along than across; one depth cannot say so. This concerns `restore_conveyance`
   only: the least change knows which way the tide runs.
 - **The tracers' range over shoals.** In a tide over stratified water T leaves its
-  range in twice as many elements as on today's bed, unless `free_depth_m` is at
-  the pycnocline's top, which costs the currents their gain (above).
+  range in twice as many elements as on today's bed if one bed keeps the
+  conveyance, unless `free_depth_m` is at the pycnocline's top, which costs the
+  currents their gain (above). Two beds have neither problem.
+- **The layers' speeds over two beds**, over shoals above all ("What it costs").
 - **Not run:** a 3D day on the real coast with NorKyst's own stratification,
-  weather and rivers, nor anything against measured currents.
+  weather and rivers, nor anything against measured currents. The GPU has one bed
+  only and refuses two.
 
 ## What is new here and what is not
 
@@ -373,11 +469,23 @@ linear programming. ROMS tools smooth the logarithm of the depth, for the slope
 factor's sake. Adjoint models have estimated a bed from observations of the sea
 (Losch & Wunsch 2003; Zaron 2016).
 
+For two beds: the split into a depth-mean flow and layers, and the care their
+exchange takes, are ROMS's (Shchepetkin & McWilliams 2005). That a tide is best
+served by the shelf's real bed and the layers of a steep slope by gentler levels
+is known too (Wise et al. 2022), and so are levels on an envelope of the bed
+(above). Subgrid models give coarse cells the volumes and face areas of a fine
+bed, on z-layers in three dimensions (Casulli & Stelling 2011). The nearest we saw
+is a plan for MPAS-Ocean to run its barotropic flow on a finer mesh than its layers
+(an E3SM project page, known to us from a search engine's summary only).
+
 Not found, in searches of arXiv, Crossref and the web on 2026-12-24 and 25: the
 duality, the geometric mean or Bruggeman's mean as the rule by which a coastal
 model's bed is put on its mesh; the hypercircle, or the functional it gives,
 applied to a sea's bed; a slope bound met by the bed that changes a tide least,
-or posed as a convex problem in `ln h`. A null search is not proof.
+or posed as a convex problem in `ln h`; a σ-level model whose layers lie on the
+bounded bed while its depth-mean flow, on the same mesh, keeps the bed without the
+bound, or the factors their exchange and drag then need. A null search is not
+proof.
 
 ## References
 
@@ -389,6 +497,10 @@ or posed as a convex problem in `ln h`. A null search is not proof.
 - Boyd, Parikh, Chu, Peleato & Eckstein (2011), Found. Trends Mach. Learn. 3,
   1–122, doi:10.1561/2200000016 (the alternating direction method).
 - Bruggeman (1935), Annalen der Physik 416, 636–664.
+- Casulli & Stelling (2011), Int. J. Numer. Meth. Fluids 67, 441–449,
+  doi:10.1002/fld.2361.
+- Dukhovskoy, Morey, Martin, O'Brien & Cooper (2009), Ocean Modelling 28, 250–265,
+  doi:10.1016/j.ocemod.2009.02.009.
 - Dykhne (1971), Sov. Phys. JETP 32, 63–65.
 - Goldsmith & Esler (2021), J. Fluid Mech. 923, A24, doi:10.1017/jfm.2021.573.
 - Keller (1964), J. Math. Phys. 5, 548–549, doi:10.1063/1.1704146.
@@ -404,8 +516,14 @@ or posed as a convex problem in `ln h`. A null search is not proof.
 - Prager & Synge (1947), Quart. Appl. Math. 5, 241–269, doi:10.1090/qam/25902.
 - Renard & de Marsily (1997), Adv. Water Resour. 20, 253–278,
   doi:10.1016/S0309-1708(96)00050-4.
+- Shapiro, Luneva, Pickering & Storkey (2013), Ocean Sci. 9, 377–390,
+  doi:10.5194/os-9-377-2013.
+- Shchepetkin & McWilliams (2005), Ocean Modelling 9, 347–404,
+  doi:10.1016/j.ocemod.2004.08.002.
 - Sikirić, Janeković & Kuzmić (2009), Ocean Modelling 29, 128–136,
   doi:10.1016/j.ocemod.2009.03.009.
+- Wise, Harle, Bruciaferri, O'Dea & Polton (2022), Ocean Modelling 170, 101935,
+  doi:10.1016/j.ocemod.2021.101935.
 - Yuille & Rangarajan (2003), Neural Comput. 15, 915–936,
   doi:10.1162/08997660360581958 (the convex–concave procedure).
 - Zaron (2016), Ocean Modelling 102, 55–63, doi:10.1016/j.ocemod.2016.04.008.

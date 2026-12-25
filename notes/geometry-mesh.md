@@ -1777,6 +1777,47 @@ It answers the parked line of 2026-12-15, "A coarse element's bed in a skerry fi
 
 **Single pixels keep it too.** `[bathymetry.raster] sampling = "point"` gives a bed with the raster's own distribution of depths, so its volume *and* its `ln h` are right in the mean, and it does about as well as the rule over the three boxes: carries ×1.04 at 500 m and ×1.05 at 750 m at rest, with 5 and 9 % noise on 1.5 km blocks (the rule 3 and 5 %); in the tide its transports are 19 and 28 % off (18 and 25 %), its currents 19 and 29 % (19 and 31 %) and its speeds 11–13 % low (0–6 %). It is averaging `h` that costs the conveyance, not coarseness.
 
+### Two beds (P1.3, 2026-12-25)
+
+`[bathymetry.slopes_3d] layers_only = true`, off by default: the slope-bounded bed is the σ-layers' alone, and the depth-mean flow keeps the bed as it was before the bound, with the layers' shores. The rules, the tables and the limits are in `docs/conveyance.md` ("Two beds"); the code is `time::mode_split` ("Two beds", `TwoBeds`), `Hydrostatic3D::barotropic_bathymetry`, `Bathymetry2D::share_shores` and `Domain::flow_bed`.
+
+**Why.** The section above ends with the slope bound as the largest error of a 3D tide here, twice that of a bed without it, whatever the bed keeps. But the bound is for the σ-levels, and the depth-mean flow has none: the split steps it by itself, on the 2D module, which has a bed of its own to be given.
+
+**What it does to the nested box** (as above: 500 m elements, hours 3 to 15 against 250 m elements in 2D; six layers of uniform water, the 3D defaults):
+
+| | transports off | currents off | speed | skerries | stream NE of Mausund | strait S of Frøya |
+|---|---|---|---|---|---|---|
+| today's bed | 29.0 % | 52.6 % | ×0.90 | 53 and 63 % | ×1.45 | ×0.86 |
+| `keeps = "conveyance"` | 23.7 % | 48.9 % | ×0.95 | 43 and 57 % | ×1.10 | ×0.93 |
+| two beds | 15.0 % | 37.1 % | ×0.75 | 29 and 43 % | ×0.94 | ×0.89 |
+| ... read over the flow's own depth | 15.0 % | 33.0 % | ×0.86 | 29 and 39 % | | |
+| no slope bound, with `shallow_lines` (control) | 12.6 % | 24.2 % | ×0.90 | 22 and 27 % | ×0.94 | ×0.82 |
+| 2D on the flow's bed | 13.0 % | 26.1 % | ×0.96 | 24 and 31 % | ×0.99 | ×0.91 |
+| 2D on the bed as projected | 12.3 % | 24.3 % | ×0.97 | 23 and 28 % | ×0.98 | ×0.88 |
+
+So the shared shores (849 cliff elements raised to land, 86 ponds filled) and the 1321 shoals lowered to 3.43 m cost the tide less than a point. The rest of the way to the 2D twin is the 3D model's own (its drag, and the transport it loses over shoals without `shallow_lines`).
+
+**Under the June pycnocline** (ten layers, as above; the same 2D reference, which has none):
+
+| | transports off | currents off | speed | skerries | stream NE of Mausund | T out by > 0.1 °C | elements ever out by > 0.3 °C |
+|---|---|---|---|---|---|---|---|
+| today's bed | 30.6 % | 50.4 % | ×0.81 | 50 and 59 % | ×1.30 | 0.136 % of the water | 47 |
+| `keeps = "conveyance"` | 29.1 % | 47.6 % | ×0.86 | 44 and 54 % | ×1.02 | 0.156 % | 89 |
+| two beds | 26.8 % | 44.9 % | ×0.68 | 39 and 49 % | ×0.86 | 0.120 % | 28 |
+| ... read over the flow's own depth | 26.8 % | 40.1 % | ×0.77 | 39 and 44 % | | | |
+
+The pycnocline takes 7 to 10 % off the stream over every bed (1.45 to 1.30, 1.10 to 1.02, 0.94 to 0.86). The strays that the bed of least change makes in the elements `free_depth_m` exempts (61 of its 89) do not come with two beds, whose layers lie on today's bed. Why they are fewer than today's was not looked into (the layers are slower over the shoals). At rest under the same pycnocline two beds hold as today's bed does: 0.34 mm/s at the most after 6 h, T within 0.008 °C.
+
+**It settles what the 3D bed should keep:** the layers' bed its volume (the water that is heated, salted and flushed), the flow's bed its conveyance. So with `layers_only` the bound keeps the volume whatever `keeps` says, and `keeps` acts on the projection alone: set it at 750 m, where the projection carries ×1.16. (The bed on which a tide changes least was no better under the layers: their speeds, κ = D/D′ times the flow's, would be 34 % off for the volume's 31 %, by an offline estimate.)
+
+**How the rules were found.**
+
+- *The exchange.* The first idea, handing the pass `G` as it is, adds energy. Water at rest under a pycnocline at 15 m, disturbed at random, its layers over 60 ± 20 m and its depth mean over a bed 0.37 to 2.7 times as deep from node to node (8 × 4 elements of 200 m, 6 h): the pseudo-energy rises in 859 of 2160 steps, by up to 2.9e-3 of itself, and grows from the third hour on. With `κF` in place of `F` it rises in none, and falls as over one bed.
+- *The drag.* The friction of an unsheared column is `C_d|U/D|U/D`, so the pass's rate has to have a factor κ⁻² on the layers'. Put on the shear's part too (the first version) it can add energy where the shear runs against the mean: in the worst of 200 000 random columns (κ from 1/20 to 20) 1300 times `r(|u_b|² + |ū|² + |u_b − ū|²)`. With the layers' rate at `min(1, κ⁻³)`, the shear's part exchanged as every force is, and the mean's at `max(κ, κ⁻²)`, no column gains any, and the unsheared one keeps its friction to round-off.
+- *The shores.* The projected bed has 1321 nodes shallower than 3.43 m, awash ones among them, that the bound sinks. As the flow's bed they would dry, or put their elements on the pass's subcells, under layers that do neither. Hence `Slopes3D::flow_depth`: two thin depths under the lowest water.
+
+**What it leaves.** The layers' speeds. They are within a quarter of the flow's over 69 % of the water's area, but their median is 0.2 of it where the ground is under 5 m deep, 0.3 at 5–10 m and 0.5 at 10–20 m. Profiles, particles and a farm's report read the layers. The tide's transport, its level and a station's depth mean are the flow's.
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -1794,6 +1835,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.3** Rerun the full coastline mesh at rest with today's defaults for 24–48 h, seeded (`debug_3d=…,perturb=1e-6`): the 12 h round-off runs cannot see a 2 h mode. *(Folded 2026-11-15 into `TODO.md`'s P1.3 the 3D bed layers over steep beds.)*
 
 ### Parked
+- **P1.3** (2026-12-25, "Two beds") Read the layers' water on the flow's bed. Their speeds are κ = D/D′ times the flow's, 0.2–0.5 of it over the shoals the bound sinks. A layer's speed times D′/D at the same σ on the real bed has the right transport and depth mean, and T and S come with it (their inventory then is not quite the layers'). As an output (snapshots, `WaterColumn`, particles, `dgcom farm`) it needs the flow's bed in the snapshot, and a patch or a nested run must still get the layers' own.
 - **P1.3** (2026-12-25, "The bed's conveyance") `free_depth_m` was set at the pycnocline's bottom by runs at rest. In a tide T leaves its range first in the elements it frees, on either bed; at the pycnocline's top none does, and the currents over the shoals get worse. Decide it on the stratified day together with what the bed keeps (`TODO.md` P1.3); it is one of P8.12's levels that the case should give.
 - **P1.3** (2026-12-25, "The bed's conveyance") The scheme loses transport over relief at the scale of its nodes: the polynomials of Froan's 750 m bed carry ×0.86 of the reference on their own elements and ×1.06 on 250 m elements (2D, `WetDry`, the same bed). The volume's excess in `Bathymetry2D::project` covers it at 750 m. Find the term (the faces' dissipation across a velocity that changes with the depth is the first suspect: HLLC's normal part, `½ c` on the jump of `hu`), then judge `keeps` on the projection again.
 - **P1.3** (2026-12-25, "The bed's conveyance") Lift the slope bound where it costs the tide most. The least change prices every element of the bound; the dearest 1000 of the nested Frøya box (10 %) freed, a tide at rest is 24 % off instead of 40. A step on the way to no bound at all, if the stratified rest state holds in those elements (the straddle above): try the dearest 100 first, or refine there.

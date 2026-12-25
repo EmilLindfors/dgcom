@@ -87,6 +87,42 @@
 //! dispersion of the vertical shear and the surface/bottom stresses of the 3D
 //! columns (see [`crate::physics::Hydrostatic3D`]).
 //!
+//! # Two beds
+//!
+//! σ-levels need a bed without cliffs and a tide needs the one that is there,
+//! and no single bed is both (`docs/conveyance.md`). The split does not ask for
+//! one: the 2D module may lie on a bed `B` of its own
+//! ([`ModeSplitPhysics::barotropic_bathymetry`]) while the layers lie on `B′`
+//! ([`ModeSplitPhysics::bathymetry`]). With `D = η − B` and `D′ = η − B′` the
+//! two share the level `η` and the transport `U`:
+//!
+//! - **One volume.** Neither bed moves, so `∂η/∂t + ∇·U = 0` is the continuity
+//!   of both: the layers carry `DU_avg2` as over one bed, with their volume,
+//!   their tracers and constancy kept as exactly. Their depth mean is
+//!   `ū = U/D′`; the pass's speed is `U/D`.
+//! - **One energy.** The layers hand the pass accelerations, not forces: with
+//!   `F` what they exchange with the depth mean (the baroclinic pressure and
+//!   the dispersion of the shear, integrated over `D′`) and `κ = D/D′`, the
+//!   pass takes `κF`. Its kinetic energy being `U²/2D`, that does the work
+//!   `(U/D)·κF = ū·F`, which is what the layers give up. `F` itself would do
+//!   `1/κ` times it, and the difference is energy from nowhere: a
+//!   stratification at rest over two beds then grows waves.
+//! - **One drag, on the pass's own speed.** A bed drags on `U/D`, `1/κ` times
+//!   the layers' speed. With `r = C_d|u_b|` (or a cage's rate) as the layers'
+//!   speeds give it, they are braked at `r′ = min(1, κ⁻³) r`, the shear's
+//!   part `−r′(u_b − ū)` goes to the pass as every exchange does, and the
+//!   depth mean's part is `max(κ, κ⁻²) r′ū`. Without shear this is the 2D
+//!   friction `C_d|U/D|U/D`; with any shear it takes
+//!   `r′(u_b² + (max(1, κ⁻³) − 1) ū²) ≥ 0` out of the two together.
+//! - The surface stress acts on the water whatever its depth: not scaled.
+//!
+//! [`TwoBeds`] holds these factors. Without a stratification and without
+//! shear `G` is the surface stress, and the depth-mean flow is that of the 2D
+//! module on `B`, whatever `B′` is. The layers' speeds are `κ` times the
+//! pass's: too fast where their bed is the shallower one, too slow where it
+//! is the deeper. The two beds must fall dry at the same nodes: equal where
+//! either is a shore (`Bathymetry2D::share_shores`).
+//!
 //! # Backends
 //!
 //! [`ModeSplitIntegrator::step`] is the step's control, written once: the
@@ -393,6 +429,14 @@ pub trait ModeSplitPhysics {
 
     /// Bed elevation `B`; the depth is `η − B`.
     fn bathymetry(&self) -> &Bathymetry2D;
+
+    /// The 2D module's bed where it is not [`Self::bathymetry`], the layers';
+    /// `None` (the default) where the two are one. See the module docs, "Two
+    /// beds", for what [`Self::slow_forcing_into`] then owes the pass; the
+    /// splitter does the rest.
+    fn barotropic_bathymetry(&self) -> Option<&Bathymetry2D> {
+        None
+    }
 
     /// The rivers, with their levels set, if any. The splitter adds them to
     /// every barotropic stage (they must not also be a source of the 2D
@@ -1670,6 +1714,9 @@ struct Buffers {
     rate_hv: DGSolution2D,
     /// Bottom-drag rate `r` of every column, frozen over the step.
     drag_rate: Vec<f64>,
+    /// The pass's rate where the 2D module has a bed of its own
+    /// ([`TwoBeds`]; sized on the first step with two beds).
+    pass_drag_rate: Vec<f64>,
     /// Layer-drag rate `λ_l` of every layer, frozen over the step (sized on
     /// the first step with a layer drag).
     layer_drag_rate: Vec<f64>,
@@ -1707,6 +1754,7 @@ impl Buffers {
             rate_hu: DGSolution2D::new(ne, nn),
             rate_hv: DGSolution2D::new(ne, nn),
             drag_rate: vec![0.0; ne * nn],
+            pass_drag_rate: Vec::new(),
             layer_drag_rate: Vec::new(),
             column_drag_rate: Vec::new(),
             column_source: vec![0.0; ne * nn],
@@ -2927,6 +2975,20 @@ impl<P: ModeSplitPhysics> SplitModel for P {
                 &mut b.column_drag_rate,
             );
         }
+        if let (true, Some(own)) = (bottom || layers, self.barotropic_bathymetry()) {
+            // The pass's own: −(rate) U/D for the bed, −(rate) U for the column
+            b.pass_drag_rate.resize(state.eta.data.len(), 0.0);
+            let bed = &self.bathymetry().data;
+            for (idx, &eta) in state.eta.data.iter().enumerate() {
+                let two = TwoBeds::new(eta - bed[idx], eta - own.data[idx]);
+                if bottom {
+                    b.pass_drag_rate[idx] = two.pass_drag * two.exchange * b.drag_rate[idx];
+                }
+                if layers {
+                    b.column_drag_rate[idx] *= two.pass_drag;
+                }
+            }
+        }
         DragKinds { bottom, layers }
     }
 
@@ -2952,7 +3014,18 @@ impl<P: ModeSplitPhysics> SplitModel for P {
     }
 
     fn to_transport(&self, state: &Solution3D, work: &mut CpuWork) {
-        to_transport(state, self.bathymetry(), &mut work.buffers.q);
+        let q = &mut work.buffers.q;
+        to_transport(state, self.bathymetry(), q);
+        if let Some(own) = self.barotropic_bathymetry() {
+            // The layers' transport and level over the 2D module's depth
+            for ((h, &eta), &bed) in q.data[SWE_VAR_H]
+                .iter_mut()
+                .zip(&state.eta.data)
+                .zip(&own.data)
+            {
+                *h = eta - bed;
+            }
+        }
     }
 
     fn assign_pass_levels(
@@ -3000,14 +3073,20 @@ impl<P: ModeSplitPhysics> SplitModel for P {
             forcing,
             transport,
             drag_rate,
+            pass_drag_rate,
             column_drag_rate,
             ..
         } = buffers;
+        let own_bed = self.barotropic_bathymetry();
         assert_eq!(
             transport.discharge.len(),
             rivers.map_or(0, RiverSources::len),
             "the number of rivers changed between steps"
         );
+        let drag_rate = match own_bed {
+            Some(_) => pass_drag_rate,
+            None => drag_rate,
+        };
         let drag = PassDrag {
             bottom: pass.drag.bottom.then_some(&drag_rate[..]),
             column: pass.drag.layers.then_some(&column_drag_rate[..]),
@@ -3031,6 +3110,16 @@ impl<P: ModeSplitPhysics> SplitModel for P {
         }
         // The early weights are negative: restore positivity of the average
         barotropic.post_process(q_avg);
+        if let Some(own) = own_bed {
+            // The rest of the step has the layers' depth (a shore's, where the
+            // beds are equal, to the bit)
+            let beds = own.data.iter().zip(&self.bathymetry().data);
+            for (h, (&bed, &layers)) in q_avg.data[SWE_VAR_H].iter_mut().zip(beds) {
+                if bed != layers {
+                    *h = (*h + bed - layers).max(0.0);
+                }
+            }
+        }
     }
 
     fn after_pass(&self, state: &Solution3D, dt: f64, work: &mut CpuWork) {
@@ -4257,6 +4346,46 @@ pub fn pooled_elements(
     }
 }
 
+/// What the layers and the pass of a column on two beds owe each other
+/// (module docs, "Two beds"), by `κ = D/D′`, the pass's depth over the
+/// layers'. All 1 over one bed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TwoBeds {
+    /// `κ`: the pass's share of a force between the depth mean and the shear
+    /// (per area)
+    pub exchange: f64,
+    /// `min(1, κ⁻³)`: what the layers' drag rates are taken at
+    pub layer_drag: f64,
+    /// `max(κ, κ⁻²)`: the pass's drag on the depth mean over the layers'
+    /// (per area; so the rates `1/s` of a column's drag, too)
+    pub pass_drag: f64,
+}
+
+impl TwoBeds {
+    /// One bed under both.
+    pub const ONE: Self = Self {
+        exchange: 1.0,
+        layer_drag: 1.0,
+        pass_drag: 1.0,
+    };
+
+    /// For a column `layers` deep on the layers' bed and `own` deep on the
+    /// 2D module's; [`Self::ONE`] where either has no water.
+    #[inline]
+    pub fn new(layers: f64, own: f64) -> Self {
+        if !(layers > 0.0 && own > 0.0) {
+            return Self::ONE;
+        }
+        let k = own / layers;
+        let inverse_square = 1.0 / (k * k);
+        Self {
+            exchange: k,
+            layer_drag: (inverse_square / k).min(1.0),
+            pass_drag: k.max(inverse_square),
+        }
+    }
+}
+
 /// Barotropic transport `(h, hu, hv)` of `state` with `h = η − B`.
 pub fn to_transport(state: &Solution3D, bathymetry: &Bathymetry2D, q: &mut SWESolution2D) {
     for k in 0..state.n_elements {
@@ -4463,6 +4592,70 @@ mod tests {
                 }
             }
             assert_eq!(PassDrag::factor(h, 0.0, 0.0, 60.0), None);
+        }
+    }
+
+    /// The drag over two beds ([`TwoBeds`]) takes energy out of every column,
+    /// however sheared, and without shear it is the 2D friction on the
+    /// pass's own speed, `C_d|U/D|U/D`. For `D/D′` from 1/20 to 20 and depth
+    /// means `ū` against shears `u_b − ū` in any direction, from e⁻⁴ to e⁴ of
+    /// it: what the pass loses, `U/D` times its force, and the shear, `u_b −
+    /// ū` times the layers', is
+    /// `r′(u_b² + (max(1, κ⁻³) − 1) ū²)`.
+    ///
+    /// The layers at `r` itself and the pass at `κ⁻² r` on both parts (the
+    /// unsheared drag's factor, the control) add energy.
+    #[test]
+    fn the_drag_over_two_beds_never_adds_energy() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |lo: f64, hi: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            lo + (hi - lo) * (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+        let cd = 2.5e-3;
+        let mut control = 0.0_f64;
+        for _ in 0..10_000 {
+            let (layers, ln) = (random(1.0, 300.0), 20.0_f64.ln());
+            let k = random(-ln, ln).exp();
+            let two = TwoBeds::new(layers, k * layers);
+            let mean = [random(-1.0, 1.0), random(-1.0, 1.0)];
+            let size = random(-4.0, 4.0).exp();
+            let shear = [size * random(-1.0, 1.0), size * random(-1.0, 1.0)];
+            let bottom = [mean[0] + shear[0], mean[1] + shear[1]];
+            let rate = cd * dot(bottom, bottom).sqrt();
+
+            let r = two.layer_drag * rate;
+            let pass = [0, 1].map(|i| two.exchange * r * shear[i] + two.pass_drag * r * mean[i]);
+            let loss = dot(mean, pass) / k + r * dot(bottom, shear);
+            let more = (k.powi(-3).max(1.0) - 1.0) * dot(mean, mean);
+            let expected = r * (dot(bottom, bottom) + more);
+            let scale = r * (dot(mean, mean) * k.powi(-3).max(1.0) + dot(shear, shear));
+            assert!(
+                (loss - expected).abs() < 1e-12 * scale && loss > 0.0,
+                "D/D′ {k}: {loss:.3e} against {expected:.3e}"
+            );
+            let unscaled = [0, 1].map(|i| rate * (shear[i] + mean[i]) / (k * k));
+            let loss = dot(mean, unscaled) / k + rate * dot(bottom, shear);
+            control = control.min(loss / (rate * dot(bottom, bottom)));
+
+            // Without shear, on the pass's speed
+            let speed = [mean[0] / k, mean[1] / k];
+            let r = two.layer_drag * cd * dot(mean, mean).sqrt();
+            for i in 0..2 {
+                let friction = cd * dot(speed, speed).sqrt() * speed[i];
+                let drag = two.pass_drag * r * mean[i];
+                assert!(
+                    (drag - friction).abs() <= 1e-12 * friction.abs(),
+                    "D/D′ {k}"
+                );
+            }
+        }
+        assert!(control < -1.0, "the control takes energy: {control}");
+        for (layers, own) in [(7.0, 7.0), (0.0, 3.0), (3.0, 0.0), (-1.0, -2.0)] {
+            assert_eq!(TwoBeds::new(layers, own), TwoBeds::ONE);
         }
     }
 

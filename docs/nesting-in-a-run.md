@@ -133,7 +133,7 @@ bit what they were before the two were one type.
 | a dry parent element | the level of the nearest nested node that has water, no current, no columns (the 3D band leaves the node alone) |
 | water below the parent's bed, a box column deeper than the parent's | the parent's bottom layer, held |
 | a box layer above the parent's top layer centre | the parent's top layer, held |
-| beds that differ at the faces | the parent's velocity as it is; `transport_scaling = r` scales it by the depth ratio, by at most `r`, to carry the parent's transport |
+| beds that differ at the faces | the parent's velocity as it is; `transport_scaling = r` scales it by the depth ratio, by at most `r`, to carry the parent's transport. Set it if the parent is a 3D run on two beds (`[bathymetry.slopes_3d] layers_only`, `docs/conveyance.md`): its snapshots hold its layers' speeds, which are its tide's transport over the layers' bed |
 
 The run's notes count each: nodes outside the mesh and the largest gap,
 node-frames taken from a nearest wet node or dry, and the parent's depth

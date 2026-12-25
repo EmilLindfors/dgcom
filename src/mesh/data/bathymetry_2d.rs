@@ -450,6 +450,18 @@ pub struct TidalPonds {
     pub left: usize,
 }
 
+/// What [`Bathymetry2D::share_shores`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SharedShores {
+    /// Global nodes (sets of coincident nodes) that keep another bed than
+    /// the layers'
+    pub own: usize,
+    /// The largest difference between the two there (m)
+    pub largest: f64,
+    /// Global nodes lowered to the least depth: shoals over deeper layers
+    pub lowered: usize,
+}
+
 /// What [`Bathymetry2D::lower_wall_land`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WallLandLowering {
@@ -1436,6 +1448,54 @@ impl Bathymetry2D {
             }
             self.compute_gradients(ops, geom);
         }
+        report
+    }
+
+    /// Make this the bed of a depth-mean flow over layers on the bed `layers`
+    /// ([`crate::time::mode_split`], "Two beds"): the two fall dry at the
+    /// same nodes, and stay under water at the same nodes. Where `layers` is
+    /// less than `depth` (m) under mean sea level, land included, this bed
+    /// takes its value; elsewhere it stays as it is, but at least `depth`
+    /// deep. The gradients are recomputed.
+    ///
+    /// Take `depth` as the lowest water's plus the depth below which the 2D
+    /// kernel moves an element's water on its subcells
+    /// (`Hydrostatic3D::subcell_depth`): then no shoal of this bed puts an
+    /// element there, or falls dry, over layers that do not.
+    ///
+    /// # Panics
+    /// If the beds are not on the same nodes, or `depth` is not positive.
+    pub fn share_shores(
+        &mut self,
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        layers: &Self,
+        depth: f64,
+    ) -> SharedShores {
+        assert!(depth > 0.0, "the least depth must be positive, got {depth}");
+        assert_eq!(
+            (self.n_elements, self.n_nodes),
+            (layers.n_elements, layers.n_nodes),
+            "the two beds must be on the same nodes"
+        );
+        let group = coincident_nodes(mesh, ops);
+        let mut counted = vec![false; group.len()];
+        let mut report = SharedShores::default();
+        for ((b, &other), &g) in self.data.iter_mut().zip(&layers.data).zip(&group) {
+            if other > -depth {
+                *b = other;
+                continue;
+            }
+            let shoal = *b > -depth;
+            *b = b.min(-depth);
+            if *b != other && !std::mem::replace(&mut counted[g], true) {
+                report.own += 1;
+                report.lowered += usize::from(shoal);
+                report.largest = report.largest.max((*b - other).abs());
+            }
+        }
+        self.compute_gradients(ops, geom);
         report
     }
 
@@ -2783,6 +2843,63 @@ pub(super) mod tests {
         let none = untouched.raise_cliff_shores(&mesh, &ops, &geom, 80.5, 1.0, 2.0, 2.0);
         assert_eq!(none, CliffShores::default());
         assert_eq!(untouched.data, original.data);
+    }
+
+    /// Two beds of a mode-split model on 4 P2 elements in a row (node spacing
+    /// 1/2): the layers' has land for x ≤ 1/2, 2 m of water at x = 1 and 30 m
+    /// beyond; the flow's own has 5 and 9 m there, a shoal of 1 m at x = 3/2,
+    /// the layers' depth at x = 2 and 60 m beyond.
+    #[test]
+    fn test_share_shores_takes_the_layers_shores_and_keeps_the_rest_at_depth() {
+        let (mesh, ops, geom) = setup(Mesh2D::uniform_rectangle(0.0, 4.0, 0.0, 1.0, 4, 1), 2);
+        let on =
+            |bed: fn(f64) -> f64| Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| bed(x));
+        let layers = on(|x| match x {
+            x if x < 0.7 => 2.0,
+            x if x < 1.2 => -2.0,
+            _ => -30.0,
+        });
+        let mut own = on(|x| match x {
+            x if x < 0.7 => -5.0,
+            x if x < 1.2 => -9.0,
+            x if x < 1.7 => -1.0,
+            x if x < 2.2 => -30.0,
+            _ => -60.0,
+        });
+        let report = own.share_shores(&mesh, &ops, &geom, &layers, 3.0);
+        let expected = on(|x| match x {
+            x if x < 0.7 => 2.0,
+            x if x < 1.2 => -2.0,
+            x if x < 1.7 => -3.0,
+            x if x < 2.2 => -30.0,
+            _ => -60.0,
+        });
+        assert_eq!(own.data, expected.data);
+        assert_eq!(own.gradient_x, expected.gradient_x);
+        // Three global nodes in each of the columns x = 3/2, 5/2, 3, 7/2, 4
+        let shared = SharedShores {
+            own: 15,
+            largest: 30.0,
+            lowered: 3,
+        };
+        assert_eq!(report, shared);
+        // Again, there is nothing left to do
+        let again = own.share_shores(&mesh, &ops, &geom, &layers, 3.0);
+        assert_eq!(own.data, expected.data);
+        assert_eq!(
+            again,
+            SharedShores {
+                lowered: 0,
+                ..shared
+            }
+        );
+        // A bed over itself has none of its own
+        let mut one = layers.clone();
+        assert_eq!(
+            one.share_shores(&mesh, &ops, &geom, &layers, 3.0),
+            SharedShores::default()
+        );
+        assert_eq!(one.data, layers.data);
     }
 
     #[test]

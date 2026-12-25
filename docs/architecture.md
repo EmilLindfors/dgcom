@@ -92,7 +92,8 @@ src/
 │   └── water_column.rs # WaterColumn: a 3D run at a point, from its water alone
 ├── time/             # Integrable + TimeIntegrator traits, generic SSPRK3, SSPRK43,
 │                     # multirate (local time stepping, Multirate<B>),
-│                     # mode_split (barotropic subcycling)
+│                     # mode_split (barotropic subcycling, on the layers' bed
+│                     # or on one of its own)
 │
 │  # ---- 3D vertical layer ----
 ├── vertical/         # SigmaGrid, Song-Haidvogel / ROMS Vstretching=4

@@ -158,6 +158,12 @@ pub struct RunChild<'a> {
     /// Its bed at every node (m), for the depths at its faces
     /// ([`RunNestSummary::depth_ratios`])
     pub bed: &'a [f64],
+    /// The bed of its depth-mean flow (m), where that is another than its
+    /// layers' `bed` (`Hydrostatic3D::barotropic_bathymetry`). A run's
+    /// snapshots hold its layers' depth means `ū = U/D′`: a cut-out of its
+    /// mesh then takes its transport over this bed, as any other child does
+    /// under [`RunNestOptions::transport_scaling`], and not `ū`
+    pub flow_bed: Option<&'a [f64]>,
     /// The elements of the parent run's mesh that the child's are
     /// (ascending), if it is a cut-out of one mesh
     pub whole_elements: Option<&'a [usize]>,
@@ -874,10 +880,17 @@ impl RunParent {
 
         // The run's still-water depth at the slots, for transport scaling
         // and the faces' depth ratios
-        let parent_depth: Vec<f64> = (0..n_slots).map(|s| -sampling.bed(s)).collect();
+        let two_beds = child.flow_bed.is_some();
+        let parent_depth: Vec<f64> = (0..n_slots)
+            .map(|s| match sampling.sources[s] {
+                Source::Node(p) if two_beds => -bed[p],
+                _ => -sampling.bed(s),
+            })
+            .collect();
+        let child_bed = child.flow_bed.unwrap_or(child.bed);
         let mut ratios: Vec<f64> = (0..n_slots)
-            .filter(|&s| weight[s] == 1.0 && parent_depth[s] > 0.0 && child.bed[nodes[s]] < 0.0)
-            .map(|s| parent_depth[s] / -child.bed[nodes[s]])
+            .filter(|&s| weight[s] == 1.0 && parent_depth[s] > 0.0 && child_bed[nodes[s]] < 0.0)
+            .map(|s| parent_depth[s] / -child_bed[nodes[s]])
             .collect();
         ratios.sort_by(f64::total_cmp);
         let depth_ratios = (!ratios.is_empty()).then(|| {
@@ -918,7 +931,11 @@ impl RunParent {
                 n_slots,
                 depth_mean,
                 parent_depth,
-                transport_scaling: options.transport_scaling.filter(|_| own.is_none()),
+                transport_scaling: match own {
+                    None => options.transport_scaling,
+                    // Its own columns' transport, whatever the beds' ratio
+                    Some(_) => two_beds.then_some(f64::INFINITY),
+                },
                 ramp: options.ramp,
                 columns,
                 summary,
@@ -1024,7 +1041,8 @@ impl ParentSeries2D for RunParent {
     }
 
     /// The run's still-water depth there; NaN on its own mesh, whose bed is
-    /// the child's.
+    /// the child's (but for a child whose depth mean has a bed of its own,
+    /// [`RunChild::flow_bed`]).
     fn parent_depth(&self, slot: usize) -> f64 {
         self.inner.parent_depth[slot]
     }

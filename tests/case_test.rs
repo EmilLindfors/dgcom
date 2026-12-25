@@ -2307,6 +2307,15 @@ fn a_case_can_keep_its_beds_conveyance() {
         change(&conveyance, &conveyance_3d, |h| h),
         change(&conveyance, &conveyance_3d, f64::ln)
     );
+
+    // On two beds the flow's (this 2D run's) keeps the raster's conveyance,
+    // and the layers' the volume of that bed
+    let two = domain(&format!(
+        "keeps = \"conveyance\"\n{slopes}\nlayers_only = true"
+    ));
+    assert_eq!(two.bathymetry.data, conveyance.bathymetry.data);
+    assert!(has(&two, "their volume ×1.00"), "{:?}", two.notes);
+    assert!(!has(&two, "the least within the bound"), "{:?}", two.notes);
 }
 
 /// `[bathymetry.slopes_3d]` is `froya_real_data slopes3d=on`: the library's
@@ -2371,6 +2380,88 @@ fn the_3d_bed_is_the_librarys_in_the_examples_order() {
         BedKeeps::Volume,
     );
     assert_eq!(smoothed.bathymetry.data, only.data);
+}
+
+/// `[bathymetry.slopes_3d] layers_only`: a 3D run's layers lie on the bed
+/// they lie on without it, and their depth-mean flow on the raster's, with
+/// the layers' shores and at least `flow_depth` of water elsewhere. A 2D run
+/// of the case takes the flow's bed, and land is dropped from both alike.
+#[test]
+fn the_slope_bound_can_be_the_layers_only() {
+    // The fjord with a rock 1 m under water on the shelf, at one node: a
+    // resolved column, so the slope bound sinks it
+    fn elevation(lon: f64, lat: f64) -> f64 {
+        let rock = ((lon - 8.05) / 0.008).hypot((lat - 63.515) / 0.004) < 1.0;
+        if rock {
+            -1.0
+        } else {
+            fjord_elevation(lon, lat)
+        }
+    }
+    let three_d = "[three_d]\nlevels = 4\nthin_depth_m = 0.5\n\
+                   profile = [[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]";
+    let domain = |bathymetry: &str, sections: &str, overrides: &[String]| {
+        let dir = tempfile::tempdir().unwrap();
+        raster_case(dir.path(), elevation, bathymetry, sections);
+        CaseFile::read(&dir.path().join("case.toml"), overrides)
+            .unwrap()
+            .build_domain()
+            .unwrap()
+    };
+    let bounded = "[bathymetry.slopes_3d]\nthin_depth_m = 0.5";
+    let two_beds = format!("{bounded}\nlayers_only = true");
+    let untreated = domain("slopes_3d = false", three_d, &[]);
+    let one = domain(bounded, three_d, &[]);
+    let two = domain(&two_beds, three_d, &[]);
+    assert!(one.flow_bed.is_none() && untreated.flow_bed.is_none());
+    assert_eq!(two.bathymetry.data, one.bathymetry.data, "the layers' bed");
+    let own = two.flow_bed.as_ref().expect("a bed of the flow's own");
+    // Two thin depths under Frøya's low water
+    let depth = 1.0 + 1.43;
+    let (mut kept, mut lowered, mut shores) = (0, 0, 0);
+    for ((&b, &layers), &raster) in own
+        .data
+        .iter()
+        .zip(&one.bathymetry.data)
+        .zip(&untreated.bathymetry.data)
+    {
+        if layers > -depth {
+            assert_eq!(b, layers, "a shore of the layers");
+            shores += 1;
+        } else {
+            assert_eq!(b, raster.min(-depth), "the raster's {raster} m");
+            lowered += usize::from(raster > -depth);
+            kept += usize::from(raster <= -depth && b != layers);
+        }
+    }
+    println!("fjord: {kept} nodes keep the raster's bed, {lowered} lowered, {shores} shores");
+    assert!(kept > 0 && lowered > 0 && shores > 0, "every rule acts");
+    assert!(std::ptr::eq(two.depth_mean_bed().as_ref(), own.as_ref()));
+    let says = "their depth-mean flow keeps the bed as it was before";
+    assert!(
+        two.notes.iter().any(|n| n.contains(says)),
+        "{:?}",
+        two.notes
+    );
+
+    // The 2D twin
+    let twin = domain(&two_beds, "", &[]);
+    assert!(twin.flow_bed.is_none());
+    assert_eq!(twin.bathymetry.data, own.data, "the 2D run's bed");
+
+    // Both beds on the elements that are left
+    let dropped = domain(&two_beds, three_d, &["mesh.drop_land=true".to_string()]);
+    let (n, nn) = (dropped.mesh.n_elements, dropped.ops.n_nodes);
+    assert!(n < two.mesh.n_elements, "land is dropped");
+    let wet = |bed: &dgcom::mesh::Bathymetry2D| -> Vec<f64> {
+        let elements = bed.data.chunks(nn).zip(one.bathymetry.data.chunks(nn));
+        elements
+            .filter(|(_, layers)| layers.iter().any(|&b| b < 0.0))
+            .flat_map(|(own, _)| own.to_vec())
+            .collect()
+    };
+    assert_eq!(dropped.bathymetry.data, wet(&two.bathymetry));
+    assert_eq!(dropped.flow_bed.unwrap().data, wet(own));
 }
 
 /// `lower_wall_land` is `froya_real_data wall_land=lower`: a channel whose
@@ -2863,6 +2954,26 @@ fn the_bed_is_blended_to_the_parents_across_the_band() {
         .build_domain()
         .unwrap();
     assert!(kept.bathymetry.data.iter().all(|&b| b == -10.0));
+
+    // With a bed of the depth-mean flow's own, that one too (the flat channel
+    // is within the slope bound: the two beds are equal)
+    let two_beds = [
+        "bathymetry.slopes_3d.layers_only=true",
+        "three_d.levels=4",
+        "three_d.profile=[[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]",
+    ]
+    .map(String::from);
+    let path = dir.path().join("case.toml");
+    nested_channel(dir.path(), nesting, 1.0);
+    // (a 3D run's friction is its bottom drag)
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("friction = { manning = 0.025 }", "")).unwrap();
+    let two = CaseFile::read(&path, &two_beds)
+        .unwrap()
+        .build_domain()
+        .unwrap();
+    assert_eq!(two.bathymetry.data, domain.bathymetry.data);
+    assert_eq!(two.flow_bed.unwrap().data, domain.bathymetry.data);
 }
 
 // ---------------------------------------------------------------------------

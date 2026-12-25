@@ -702,7 +702,7 @@ file = \"parent.nc\"
             s.bound(),
             crate::mesh::ElementSlopeBound::for_pycnocline(19.0)
         );
-        assert!(s.raise_cliffs && s.fill_ponds);
+        assert!(s.raise_cliffs && s.fill_ponds && !s.layers_only);
         assert_eq!(
             (s.cliff_depth_m, s.pond_low_water_m, s.high_water_m),
             (20.0, -1.43, 2.0)
@@ -715,6 +715,10 @@ file = \"parent.nc\"
             ("cliff_depth_m = 0.05", "cliff_depth_m"),
             ("pond_low_water_m = 2.0", "pond_low_water_m"),
             ("high_water_m = nan", "high_water_m"),
+            (
+                "fill_ponds = false\nlayers_only = true\npond_low_water_m = 2.0",
+                "pond_low_water_m",
+            ),
         ] {
             let err = parse(&with(extra))
                 .unwrap()
@@ -723,6 +727,14 @@ file = \"parent.nc\"
                 .to_string();
             assert!(err.contains(needs), "{needs}: {err}");
         }
+        // The depth-mean flow's own bed: two thin depths under low water
+        let two = parse(&with("layers_only = true")).unwrap();
+        two.validate().unwrap();
+        let BedFor3D::On(s) = &two.bathymetry.slopes_3d else {
+            panic!("{:?}", two.bathymetry.slopes_3d)
+        };
+        assert!(s.layers_only);
+        assert!((s.flow_depth(1.0) - 3.43).abs() < 1e-12);
         // A switched-off step is not checked
         parse(&with("raise_cliffs = false\ncliff_depth_m = 0.05"))
             .unwrap()
@@ -784,7 +796,11 @@ file = \"parent.nc\"
         let err = parse(&with("slopes_3d = 1")).unwrap_err().to_string();
         assert!(err.contains("`false`, `true` or a"), "{err}");
         // The resolved case writes what was set and leaves the default out
-        for b in [left_out, off, table] {
+        let two_beds = bed(&with("slopes_3d = { layers_only = true }"));
+        for (b, says) in [(&table, false), (&two_beds, true)] {
+            assert_eq!(toml::to_string(b).unwrap().contains("layers_only"), says);
+        }
+        for b in [left_out, off, table, two_beds] {
             let text = toml::to_string(&b).unwrap();
             let back: BathymetrySection = toml::from_str(&text).unwrap();
             assert_eq!(back, b, "{text}");

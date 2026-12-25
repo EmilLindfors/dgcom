@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::patch::{DomainPatch, WholeMesh};
+use super::patch::{DomainPatch, MeshAndBed};
 use super::schema::{
     AtlasCorrection, AtmosphereSection, BathymetrySection, BedFor3D, BoundarySection, Case,
     FarmSection, GaugeCorrection, MeshSection, Nesting, RasterKind, RiversSection, RunNesting,
@@ -58,8 +58,11 @@ pub struct Domain {
     pub ops: Arc<DGOperators2D>,
     /// The geometric factors
     pub geom: Arc<GeometricFactors2D>,
-    /// The bed elevation B (negative under water)
+    /// The bed elevation B (negative under water); in a 3D run the layers'
     pub bathymetry: Arc<Bathymetry2D>,
+    /// In a 3D run with `[bathymetry.slopes_3d] layers_only`, the bed of
+    /// its depth-mean flow ([`Bathymetry2D::share_shores`])
+    pub flow_bed: Option<Arc<Bathymetry2D>>,
     /// The boundary tags the mesh uses, walls left out
     pub open_tags: Vec<SideTag>,
     /// The projection that places the mesh, if it is placed
@@ -179,6 +182,12 @@ pub struct StationProbe {
 }
 
 impl Domain {
+    /// The bed of the depth-mean flow, which a station's level and current
+    /// are over: [`Self::flow_bed`], or the run's one bed.
+    pub fn depth_mean_bed(&self) -> &Arc<Bathymetry2D> {
+        self.flow_bed.as_ref().unwrap_or(&self.bathymetry)
+    }
+
     /// Positions of the nodes, element-major.
     pub fn node_positions(&self) -> Vec<[f64; 2]> {
         ElementIndex::iter(self.mesh.n_elements)
@@ -199,22 +208,23 @@ impl CaseFile {
         let case = &self.case;
         let projection = case.projection();
         let mut notes = Vec::new();
-        let (mut mesh, ops, mut geom, mut bathymetry) =
-            self.mesh_and_bed(&case.mesh, projection.as_ref(), &mut notes)?;
+        let (full, ops) = self.mesh_and_bed(&case.mesh, projection.as_ref(), &mut notes)?;
 
         // `[mesh.patch]`: cut it out of the whole mesh, which is kept to
         // place the stations and rivers on as the whole run does
-        let (mut patch, mut whole) = (None, None);
-        if let Some(spec) = &case.mesh.patch {
-            let full = WholeMesh {
-                mesh,
-                geom,
-                bathymetry,
-            };
-            let cut = self.cut_patch(spec, full, &ops, projection.as_ref(), &mut notes)?;
-            (mesh, geom, bathymetry) = (cut.mesh, cut.geom, cut.bathymetry);
-            (patch, whole) = (Some(cut.patch), Some(cut.whole));
-        }
+        let (built, patch, whole) = match &case.mesh.patch {
+            Some(spec) => {
+                let cut = self.cut_patch(spec, full, &ops, projection.as_ref(), &mut notes)?;
+                (cut.part, Some(cut.patch), Some(cut.whole))
+            }
+            None => (full, None, None),
+        };
+        let MeshAndBed {
+            mut mesh,
+            geom,
+            mut bathymetry,
+            mut flow_bed,
+        } = built;
         // A patch leaves out the `[[boundary]]` entries whose faces it cut
         // away; nested in the whole run, all of them
         let cut_tags = open_tags(&mesh)?;
@@ -307,6 +317,7 @@ impl CaseFile {
                 &ops,
                 &geom,
                 &mut bathymetry,
+                flow_bed.as_mut(),
                 projection,
                 &mut notes,
             )?;
@@ -388,6 +399,7 @@ impl CaseFile {
                     mesh: &mesh,
                     ops: &ops,
                     bed: &bathymetry.data,
+                    flow_bed: flow_bed.as_ref().map(|b| b.data.as_slice()),
                     whole_elements: patch.as_ref().map(|cut| cut.whole_elements.as_slice()),
                     projection,
                     clock: case.clock()?,
@@ -437,7 +449,7 @@ impl CaseFile {
                 let all = self.stations(
                     &w.mesh,
                     &ops,
-                    &w.bathymetry,
+                    w.flow_bed.as_ref().unwrap_or(&w.bathymetry),
                     projection.as_ref(),
                     &mut parent_files,
                     &mut notes,
@@ -456,7 +468,7 @@ impl CaseFile {
             _ => self.stations(
                 &mesh,
                 &ops,
-                &bathymetry,
+                flow_bed.as_ref().unwrap_or(&bathymetry),
                 projection.as_ref(),
                 &mut parent_files,
                 &mut notes,
@@ -509,6 +521,7 @@ impl CaseFile {
             ops: Arc::new(ops),
             geom: Arc::new(geom),
             bathymetry: Arc::new(bathymetry),
+            flow_bed: flow_bed.map(Arc::new),
             open_tags,
             projection,
             atlases,
@@ -763,7 +776,9 @@ impl CaseFile {
         let (mesh, ops, geom, bathymetry) = match &spec.mesh {
             Some(m) => {
                 let mut own = Vec::new();
-                let (mesh, ops, geom, bed) = self.mesh_and_bed(m, projection, &mut own)?;
+                // (waves have no layers: one bed)
+                let (built, ops) = self.mesh_and_bed(m, projection, &mut own)?;
+                let (mesh, geom, bed) = (built.mesh, built.geom, built.bathymetry);
                 notes.push(format!(
                     "waves' own mesh: {} elements of order {} ({} nodes)",
                     mesh.n_elements,
@@ -859,9 +874,9 @@ impl CaseFile {
         Ok(atmosphere)
     }
 
-    /// Where each `[[output.station]]` samples the model: in open water
-    /// (`Probe2D::in_open_water`), or where it is with
-    /// `open_water_depth_m = 0`.
+    /// Where each `[[output.station]]` samples the model, on the depth-mean
+    /// flow's bed `bathymetry`: in open water (`Probe2D::in_open_water`), or
+    /// where it is with `open_water_depth_m = 0`.
     fn stations(
         &self,
         mesh: &Mesh2D,
@@ -1079,6 +1094,7 @@ impl CaseFile {
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         bathymetry: &mut Bathymetry2D,
+        flow_bed: Option<&mut Bathymetry2D>,
         projection: &LocalProjection,
         notes: &mut Vec<String>,
     ) -> Result<(OceanModelState, Arc<OceanModelReader>), CaseError> {
@@ -1166,7 +1182,9 @@ impl CaseFile {
             parent.n_band_nodes(),
             spec.band_km
         ));
-        if let Some((lo, median, hi)) = parent.depth_ratios(bathymetry) {
+        // The parent's transport enters over the depth-mean flow's bed
+        let ratios = parent.depth_ratios(flow_bed.as_deref().unwrap_or(bathymetry));
+        if let Some((lo, median, hi)) = ratios {
             notes.push(format!(
                 "parent/child depth at the boundary: {lo:.2}–{hi:.2} (median {median:.2})"
             ));
@@ -1178,6 +1196,10 @@ impl CaseFile {
                  node shallower than {} m kept)",
                 spec.blend_shore_depth_m
             ));
+            if let (Some(own), Some(depth)) = (flow_bed, self.flow_depth()) {
+                parent.blend_bathymetry(own, ops, geom, spec.blend_shore_depth_m);
+                own.share_shores(mesh, ops, geom, bathymetry, depth);
+            }
         }
 
         // The parent's tide corrected by (corrected − raw) atlas: the atlas
@@ -1389,7 +1411,15 @@ impl CaseFile {
         Ok(changes)
     }
 
-    /// The whole mesh, before land is dropped.
+    /// The least depth of the bed the depth-mean flow of a 3D run keeps (m),
+    /// if the case has it keep one (`[bathymetry.slopes_3d] layers_only`).
+    fn flow_depth(&self) -> Option<f64> {
+        let three_d = self.case.three_d.as_ref();
+        let spec = self.case.bathymetry.slopes_3d_for(three_d.is_some())?;
+        spec.layers_only
+            .then(|| spec.flow_depth(spec.thin_depth(three_d)))
+    }
+
     /// The mesh `m` and the case's bed on it, the way the example builds
     /// it (see the module docs): the whole grid, the bed on its nodes and
     /// treated, the land dropped. For the run's mesh and the waves' own.
@@ -1398,7 +1428,7 @@ impl CaseFile {
         m: &MeshSection,
         projection: Option<&LocalProjection>,
         notes: &mut Vec<String>,
-    ) -> Result<(Mesh2D, DGOperators2D, GeometricFactors2D, Bathymetry2D), CaseError> {
+    ) -> Result<(MeshAndBed, DGOperators2D), CaseError> {
         let case = &self.case;
         let grid = self.grid(m, projection)?;
         let ops = DGOperators2D::new(m.order);
@@ -1468,6 +1498,7 @@ impl CaseFile {
             ));
         }
         let slopes_3d = b.slopes_3d_for(case.three_d.is_some());
+        let mut flow_bed = None;
         if let Some(spec) = &slopes_3d {
             if b.slopes_3d == BedFor3D::Default {
                 notes.push(format!(
@@ -1479,9 +1510,32 @@ impl CaseFile {
                 ));
             }
             let thin = spec.thin_depth(case.three_d.as_ref());
-            Self::bed_for_3d(
-                spec, thin, b.keeps, &grid, &ops, &grid_geom, &mut bed, notes,
-            );
+            let own = self.flow_depth().map(|depth| (bed.clone(), depth));
+            // The layers' own bed holds their water; the tide is on the other
+            let keeps = match own {
+                Some(_) => BedKeeps::Volume,
+                None => b.keeps,
+            };
+            Self::bed_for_3d(spec, thin, keeps, &grid, &ops, &grid_geom, &mut bed, notes);
+            if let Some((mut own, depth)) = own {
+                let s = own.share_shores(&grid, &ops, &grid_geom, &bed, depth);
+                notes.push(format!(
+                    "the 3D bed is the layers' only: {} keeps the bed as it was before, with \
+                     these shores: {} nodes differ from the layers', by up to {:.1} m, {} of \
+                     them shoals lowered to {depth:.2} m",
+                    match case.three_d {
+                        Some(_) => "their depth-mean flow",
+                        None => "a 3D run's depth-mean flow, and so this 2D run,",
+                    },
+                    s.own,
+                    s.largest,
+                    s.lowered
+                ));
+                match case.three_d {
+                    Some(_) => flow_bed = Some(own),
+                    None => bed = own,
+                }
+            }
         }
         if let Some(three_d) = &case.three_d {
             Self::report_3d_slopes(
@@ -1496,7 +1550,7 @@ impl CaseFile {
             );
         }
 
-        let (mesh, bathymetry, geom) = if m.drop_land {
+        let built = if m.drop_land {
             let has_water = |k: ElementIndex| bed.element(k).iter().any(|&z| z < 0.0);
             let (mesh, kept) = grid.retain_elements(has_water, BoundaryTag::Wall);
             if kept.is_empty() {
@@ -1509,13 +1563,21 @@ impl CaseFile {
                 kept.len(),
                 grid.n_elements
             ));
-            let bathymetry = bed.select_elements(&kept);
-            let geom = GeometricFactors2D::compute(&mesh, &ops);
-            (mesh, bathymetry, geom)
+            MeshAndBed {
+                geom: GeometricFactors2D::compute(&mesh, &ops),
+                mesh,
+                bathymetry: bed.select_elements(&kept),
+                flow_bed: flow_bed.map(|b| b.select_elements(&kept)),
+            }
         } else {
-            (grid, bed, grid_geom)
+            MeshAndBed {
+                mesh: grid,
+                geom: grid_geom,
+                bathymetry: bed,
+                flow_bed,
+            }
         };
-        Ok((mesh, ops, geom, bathymetry))
+        Ok((built, ops))
     }
 
     fn grid(

@@ -971,6 +971,7 @@ fn a_node_outside_its_parents_water_takes_the_nearest_water() {
         mesh: &mesh,
         ops: &ops,
         bed: &bed,
+        flow_bed: None,
         whole_elements: None,
         projection: Some(projection),
         clock: Some(clock),

@@ -335,6 +335,11 @@ fn a_patch_nested_in_its_whole_run_replays_it() {
 /// A 3D channel's M2 tide (as `case_test`'s resumed 3D run), its restarts
 /// every half hour, in `dir`.
 fn channel_3d(dir: &Path, minutes: f64, extra: &[String]) -> CaseFile {
+    channel_3d_over(dir, "depth_m = 20.0", minutes, extra)
+}
+
+/// [`channel_3d`] over the bed `bathymetry` (the section's lines).
+fn channel_3d_over(dir: &Path, bathymetry: &str, minutes: f64, extra: &[String]) -> CaseFile {
     let path = dir.join("case.toml");
     std::fs::write(
         &path,
@@ -352,7 +357,7 @@ fn channel_3d(dir: &Path, minutes: f64, extra: &[String]) -> CaseFile {
             west = "open"
 
             [bathymetry]
-            depth_m = 20.0
+            {bathymetry}
 
             [[boundary]]
             tag = "open"
@@ -478,6 +483,64 @@ fn a_3d_patch_nested_in_its_whole_run_replays_it() {
     );
     assert!(n >= 12, "{n} records");
     // 0.86 mm and 0.10 mm/s against 492 mm and 20 mm/s (2026-11-28)
+    assert!(eta < 2e-3 && speed < 1e-3, "{eta}, {speed}");
+    assert!(
+        eta_wall > 0.2 && speed_wall > 0.01,
+        "{eta_wall}, {speed_wall}"
+    );
+}
+
+/// ... and so with a bed of the depth-mean flow's own
+/// (`[bathymetry.slopes_3d] layers_only`): the frames hold the layers'
+/// speeds over the layers' bed, and the patch's depth mean takes the
+/// transport they make over its own. The channel's head falls from 120 m at
+/// the mouth to 20 m, bounded to 5 % on either side of an element's mean
+/// for the layers: the flow's bed is 0.50 to 1.12 times as deep.
+#[test]
+fn a_3d_patch_over_two_beds_replays_its_whole_run() {
+    let bed = "ramp = { from_m = [0.0, 0.0], to_m = [10000.0, 0.0], depth_m = [120.0, 20.0] }\n\
+               slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
+    let every = ["output.interval_minutes=1.0".to_string()];
+    let whole_dir = tempfile::tempdir().unwrap();
+    let whole_file = channel_3d_over(whole_dir.path(), bed, 60.0, &every);
+    let domain = whole_file.build_domain().unwrap();
+    let own = domain.flow_bed.as_ref().expect("two beds");
+    let ratios = own.data.iter().zip(&domain.bathymetry.data);
+    let (least, most) = ratios
+        .map(|(own, layers)| own / layers)
+        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), r| {
+            (lo.min(r), hi.max(r))
+        });
+    println!("the flow's bed is {least:.2} to {most:.2} times as deep as the layers'");
+    assert!(least < 0.6 && most > 1.1, "{least} to {most}");
+    let whole = whole_file.run(&mut |_| {}).unwrap();
+    let k = element_near(&domain, [9500.0, 500.0]);
+    let snapshot = whole_dir.path().join("out").join("channel.dgsnap");
+    let patch = |faces: &str, extra: &[String]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut o = patch_overrides(k, 2.5, faces);
+        o.extend(every.iter().cloned());
+        o.extend(extra.iter().cloned());
+        channel_3d_over(dir.path(), bed, 60.0, &o)
+            .run(&mut |_| {})
+            .unwrap()
+    };
+    let in_run = format!("mesh.patch.whole_run={:?}", snapshot.display().to_string());
+    let nested = patch("open", &[in_run]);
+    let walled = patch("wall", &[]);
+    let (eta, speed, n) = record_gap(&whole.stations, &nested.stations, "head");
+    let (eta_wall, speed_wall, _) = record_gap(&whole.stations, &walled.stations, "head");
+    println!(
+        "3D head over 1 h ({n} records) on two beds: nested in the run |Δη| ≤ {:.3} mm, |Δū| ≤ \
+         {:.3} mm/s; walled {:.1} mm, {:.1} mm/s",
+        1e3 * eta,
+        1e3 * speed,
+        1e3 * eta_wall,
+        1e3 * speed_wall
+    );
+    assert!(n >= 12, "{n} records");
+    // 1.21 mm and 0.09 mm/s against 558 mm and 19 mm/s (2026-12-25); with the
+    // frames' speeds in place of their transport 10.6 mm
     assert!(eta < 2e-3 && speed < 1e-3, "{eta}, {speed}");
     assert!(
         eta_wall > 0.2 && speed_wall > 0.01,

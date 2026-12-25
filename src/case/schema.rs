@@ -469,7 +469,9 @@ pub struct BathymetrySection {
     /// slope bound the bed on which a tide changes least
     /// (`docs/conveyance.md`). A bed that keeps the volume carries too much
     /// over skerries: at 500–750 m, 7–24 % as projected and 34–94 % after
-    /// `slopes_3d`.
+    /// `slopes_3d`. Where that bound is the layers' only
+    /// ([`Slopes3D::layers_only`]) it keeps the volume all the same: the tide
+    /// is on the bed as projected.
     #[serde(default, skip_serializing_if = "is_volume")]
     pub keeps: BedKeeps,
     /// Smooth the bed to a slope factor r_x0 = |ΔH|/(H₁ + H₂) of at most
@@ -637,6 +639,15 @@ pub struct Slopes3D {
     /// to.
     #[serde(default = "default_high_water")]
     pub high_water_m: f64,
+    /// This bed is the layers' only, and the depth-mean flow of a 3D run
+    /// keeps the bed as it was (default false): no bed within the bound
+    /// carries a skerry coast's tide, and the split does not ask for one
+    /// (`docs/conveyance.md`, "Two beds"). The two share their shores, and
+    /// where the layers are resolved the flow's bed is at least
+    /// [`Self::flow_depth`] deep. A 2D run takes the flow's bed. Not on the
+    /// GPU yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layers_only: bool,
 }
 
 /// `[bathymetry.slopes_3d]` with every key left out.
@@ -651,6 +662,7 @@ impl Default for Slopes3D {
             fill_ponds: true,
             pond_low_water_m: default_pond_low_water(),
             high_water_m: default_high_water(),
+            layers_only: false,
         }
     }
 }
@@ -669,6 +681,15 @@ impl Slopes3D {
         self.thin_depth_m
             .or(three_d.map(|d| d.thin_depth_m))
             .unwrap_or_else(default_thin_depth)
+    }
+
+    /// The least depth (m under mean sea level) of the depth-mean flow's own
+    /// bed over resolved layers ([`Self::layers_only`]): at the lowest water
+    /// it is still off the 2D kernel's subcells, which take an element with
+    /// a node shallower than two thin depths.
+    pub fn flow_depth(&self, thin_depth: f64) -> f64 {
+        crate::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * thin_depth
+            + (-self.pond_low_water_m).max(0.0)
     }
 
     fn validate(&self, thin_depth: f64) -> Result<(), CaseError> {
@@ -695,7 +716,7 @@ impl Slopes3D {
         if !self.high_water_m.is_finite() {
             return invalid("high_water_m must be finite".into());
         }
-        if self.fill_ponds
+        if (self.fill_ponds || self.layers_only)
             && !(self.pond_low_water_m.is_finite() && self.pond_low_water_m < self.high_water_m)
         {
             return invalid(format!(

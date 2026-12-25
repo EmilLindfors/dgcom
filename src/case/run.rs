@@ -837,7 +837,7 @@ impl CaseFile {
             ShallowWater2D::new(p.gravity),
             bc,
         )
-        .with_bathymetry(domain.bathymetry.clone());
+        .with_bathymetry(domain.depth_mean_bed().clone());
         if p.wetting_drying {
             builder = builder
                 .with_limiter(StandardLimiter2D::Positivity(WetDryConfig::DEFAULT_H_DRY))
@@ -1233,7 +1233,7 @@ fn write_station_points(path: &std::path::Path, domain: &Domain) -> Result<(), C
                 .projection
                 .as_ref()
                 .map_or((f64::NAN, f64::NAN), |p| p.xy_to_geo(x, y));
-            let depth = -probe.evaluate(domain.bathymetry.element(probe.element()));
+            let depth = -probe.evaluate(domain.depth_mean_bed().element(probe.element()));
             text += &format!(
                 "{},{sample},{x:.2},{y:.2},{lon:.6},{lat:.6},{offset:.2},{depth:.3}\n",
                 s.name

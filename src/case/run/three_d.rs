@@ -96,7 +96,9 @@ impl CaseFile {
         let eos = LinearEOS::default();
         let (mesh, ops) = (&domain.mesh, &domain.ops);
         let (ne, nn) = (mesh.n_elements, ops.n_nodes);
+        // The layers' bed, and that of their depth mean
         let bed = &domain.bathymetry.data;
+        let flow_bed = &domain.depth_mean_bed().data;
         let mut state = Solution3D::new(ne, nn, nl);
         let parent_columns = |deep: Option<DeepReference>| -> Option<Arc<dyn ParentColumns3D>> {
             match (&domain.parent_reader, domain.projection, clock) {
@@ -386,7 +388,8 @@ impl CaseFile {
                     .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
                 // The domain before any output is touched (`Simulation3D::resume`
                 // checks it again)
-                let fingerprint = crate::io::domain_fingerprint_3d(mesh, bed, &sigma);
+                let own_bed = domain.flow_bed.as_ref().map(|b| b.data.as_slice());
+                let fingerprint = crate::io::domain_fingerprint_3d(mesh, bed, own_bed, &sigma);
                 let restart = match domain.patch.as_ref() {
                     Some(patch) if patch.is_whole(restart.state.n_elements) => {
                         self.check_seed(&path, &restart.driver, restart.state.n_nodes, domain)?;
@@ -508,8 +511,8 @@ impl CaseFile {
                     .iter()
                     .map(|st| {
                         StationSample::of(
-                            &sample_depth_mean(&st.level, s, bed),
-                            &sample_depth_mean(&st.current, s, bed),
+                            &sample_depth_mean(&st.level, s, bed, flow_bed),
+                            &sample_depth_mean(&st.current, s, bed, flow_bed),
                         )
                     })
                     .collect()
@@ -802,17 +805,27 @@ fn describe_element_steps(steps: &[f64], cap: f64) -> Option<String> {
     ))
 }
 
-/// The depth-mean state of `s` at `probe`, as [`Probe2D::sample_swe`] reads
-/// it from the 2D state (`h = max(η − B, 0)`, `hū`, `hv̄` at the nodes) on
-/// bed `bed`: the same values at the same time.
-fn sample_depth_mean(probe: &Probe2D, s: &Solution3D, bed: &[f64]) -> SWEPointSample {
+/// The depth-mean flow of `s` at `probe`, as [`Probe2D::sample_swe`] reads
+/// it from the 2D state (`h = max(η − B, 0)` and the transport at the nodes)
+/// on the flow's bed `flow_bed`: the same values at the same time. The
+/// transport is the layers', `ū max(η − B′, 0)` on their bed `bed`.
+fn sample_depth_mean(
+    probe: &Probe2D,
+    s: &Solution3D,
+    bed: &[f64],
+    flow_bed: &[f64],
+) -> SWEPointSample {
     let start = probe.element().as_usize() * probe.weights().len();
     let node = |i: usize| {
         let j = start + i;
-        let h = (s.eta.data[j] - bed[j]).max(0.0);
-        (h, [h * s.ubar.data[j], h * s.vbar.data[j]])
+        let depth = |bed: &[f64]| (s.eta.data[j] - bed[j]).max(0.0);
+        let layers = depth(bed);
+        (
+            depth(flow_bed),
+            [layers * s.ubar.data[j], layers * s.vbar.data[j]],
+        )
     };
-    probe.sample_nodes(node, probe.evaluate_field(bed), H_VELOCITY)
+    probe.sample_nodes(node, probe.evaluate_field(flow_bed), H_VELOCITY)
 }
 
 #[cfg(test)]

@@ -1358,6 +1358,16 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 
 `transport_3d::shore_hop_value` limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. To rerun: `dgcom-gpu transport3d` (the fixtures against the CPU, bit for bit without contraction) and the judges.
 
+## Two beds: refused on a device (P1.3, 2026-12-25)
+
+`[bathymetry.slopes_3d] layers_only` gives a 3D run's depth-mean flow a bed of its own (`docs/conveyance.md`, "Two beds"). `Model3D::new` refuses such a physics by name; written without the toolchain, so the refusal is **not compiled**. To port it, all from `dgcom::time::TwoBeds` per column (three factors of `D/D′`; plain arithmetic, no state of its own):
+
+- `Vertical3D::drag_rates`: the layers' rates times `layer_drag`, and the pass's own bottom rate (`pass_drag · exchange · r′`) beside them; `BarotropicPass3D::column_drag` times `pass_drag`.
+- `forcing.rs`'s slow forcing: everything but the stresses times `exchange`, and no `G` where either depth is thin.
+- The pass's start (`to_transport` over the 2D module's bed) and its end (the filtered depth back over the layers' bed where the two differ). The 2D kernels have the 2D module's own bed already.
+
+The CPU's gates to mirror: `a_flow_over_its_own_bed_is_the_model_on_that_bed`, `beach_tracers_are_constant_and_conserved_over_two_beds`, `a_pycnocline_at_rest_settles_over_two_beds`.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:
