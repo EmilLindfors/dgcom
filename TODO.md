@@ -31,7 +31,6 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 ## Generic cases and case files (P8) — [notes/case-files.md](notes/case-files.md)
 
 - [ ] **P8.6** Chiloé over a spring–neap cycle with a harmonic score per constituent at SHOA's gauges (is Puerto Montt's excess, 22 % over the gauge at neaps and 7–9 % three days later, in M2 or in N2 and the minors?), before any drag tuning or finer mesh. Its inner sea is where η tests dgcom rather than a parent: it is forced by an atlas (TPXO10). The four-day scores and the rest of the list (100–200 m in the channels, a measured bed for Guafo and Moraleda, the shelf, the minor diurnals) are in `notes/case-files.md`.
-- [ ] **P8.6** Puerto Montt's gauge lies on the coastline mesh's land, so both its sampling points are on the mesh's wall: 10.8–12.2 m deep and 45–184 m from the gauge over the #231 sweep, moving with the meshed coast. Keep the gauges in the water when meshing (a point to keep at each gauge in `scripts/gmsh_coastline_mesh.py`), so a station is sampled at its own position (`notes/case-files.md`, "a station's current", 2026-11-14).
 
 ## Salmon farm and cage drag (F.1) — [notes/farm.md](notes/farm.md)
 

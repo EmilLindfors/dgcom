@@ -6,6 +6,8 @@ All notable changes to this project should be documented in this file.
 
 ### Fixed
 
+- **`scripts/gmsh_coastline_mesh.py` gives the same mesh on Gmsh 4 and 5 (P8.6, 2026-12-25; `notes/case-files.md` "The gauges on the coastline mesh, and Gmsh 5").** Gmsh 5.0.0, out on 2026-12-18 and what `uv run` now installs, no longer halves the coast's segments by itself: a mesh made with it since then has coast elements twice as long (8,734 quads at Frøya instead of 12,490) and should be made again. The script states the cut and checks it. The scripts of the committed test meshes pin Gmsh 4.15.0.
+  - Chiloé's mesh command keeps the coast at its three gauges (`keep=`). `scripts/gebco_box.py` cuts a box out of GEBCO's global grid without the web form.
 - **`Simulation3D` calls back at `t_start + k·callback_interval` exactly (P6, 2026-12-24; `notes/tech-debt.md` "One time loop").** It called back after the first step past each interval since the last call, and the delays added up (300 s asked, 316 s apart). Case files are not affected: their 3D runs land on multiples of the output interval (`with_landing_interval`).
   - Both runners step on one loop (`src/simulation/time_loop.rs`). The steps of 2D runs, and of 3D runs with a landing interval or none, keep their bits.
   - A 3D run's reported step range (`dt_min`, `dt_max`; the case report's `dt_range_s`) is what the stability bounds allowed, as a 2D run's is: steps shortened to land were counted. `dt_min`'s limit is held against that step too.

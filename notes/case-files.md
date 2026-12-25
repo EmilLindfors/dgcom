@@ -388,6 +388,27 @@ Each is a `TODO.md` line under its area; the context:
   Melinka's current points lie within 30 m of each other (its surface points spread over 430 m), Ancud's within 100 m (730 m). What is left is the bed itself: GEBCO projected onto each mesh puts the 3 m contour a little differently. Puerto Montt's gauge is outside the coastline mesh (on its land), so both of its points are on the mesh's wall, 10.8–12.2 m deep, and move with the coastline (45–184 m): there the mesh's coast, not the sampling, decides.
 - **Not rerun:** the sweep's currents at the new points (each run is 0.3–1 h). The first station-current comparison between orders needs that; `station_points.csv` tells whether two runs' currents are comparable.
 
+## P8.6: The gauges on the coastline mesh, and Gmsh 5 (2026-12-25)
+
+- **Gmsh 5.0.0 (2026-12-18) made another mesh of the same command.** `scripts/gmsh_coastline_mesh.py` relied on Gmsh 4 cutting every recombined curve in two by itself (blossom wanted an odd number of points on it). Gmsh 5 leaves a coast segment whole, and `uv run` takes the newest version: Frøya's box came out at 8,734 quads instead of 12,490, its elements within 500 m of the coast 197 m across instead of 126; Chiloé's at 55,600 instead of 86,058, 494 m instead of 268. The coast's size is what a run's skill follows, so a remade mesh would have scored differently with nothing in the case changed.
+  - The script now states the cut (`setTransfiniteCurve(line, 3)`) and stops if a coastline segment has not become four edges (tried: with the cut left out it stops). Frøya: 12,504 quads on 5.0.0, 12,448 on 4.15.0. Chiloé: 86,438 and 89,869, and the 9 folded quads that 4.11–4.15 left on GEBCO 2026 with the case's command are gone.
+  - `gmsh_farm_mesh.py` and `gmsh_fixtures.py` pin 4.15.0, which makes the committed meshes again: the farm's two byte for byte, the ASCII ones but for line ends and one round-off zero. `fjord_farm_3d.msh` was made with `farm=40`; the script said 50.
+- **The gauges.** On GEBCO 2026 (`scripts/gebco_box.py`, below) the points moved less than the item said, and mostly with the bed. Offsets from the gauge of the surface's and the current's point (`dgcom check`, P2):
+
+  | mesh | Puerto Montt | Ancud | Melinka | elements |
+  |---|---|---|---|---|
+  | `coast=833` | 1651, 110 m | 482, 200 m | 754, 282 m | 19,958 |
+  | `coast=500`, uncut (Gmsh 5 as it was) | 731, 104 m | 341, 145 m | 525, 303 m | 55,600 |
+  | `coast=500` | 198, 53 m | 312, 157 m | 512, 310 m | 86,438 |
+  | … `keep=` the gauges, 250 m within 1 km | 242, 45 m | 154, 143 m | 354, 311 m | 87,282 |
+  | … 150 m within 600 m (the case's now) | 146, 31 m | 186, 148 m | 313, 310 m | 87,324 |
+
+  - The current's points are on the grid's own 3 m contour whatever the mesh (3.0 m deep in every run). GEBCO's pixels are 460 × 340 m: Ancud's gauge is on a pixel 7 m high and Melinka's on one of 2 m, so no mesh puts them in water at their own position. A finer bed there would.
+  - `keep=` at the gauges (no new option) brings the surface's points to nearly the same distance for 1 % more elements, and that is the case's mesh command now. At 200 m within 600 m Puerto Montt's is 78 m off, and at 125 m within 500 m 78, 155 and 315 m with one corner over 160°: which element is deep enough is luck at this level.
+  - What the offset is worth, estimated and not run: TPXO10's M2 grows 1.4 m over the ≈ 85 km from Ancud to Puerto Montt, 1.6 cm per km, so 300 m is about 5 mm.
+- **`scripts/gebco_box.py`**: a box of GEBCO's 15″ grid as a GeoTIFF, read by HTTP ranges out of CEDA's global files (Chiloé in 8 s, no account, no web form); boxes across tile borders are joined.
+- `scripts/kartverket_gauge.sh` makes its output directory: in a fresh clone it fetched the year and then failed to write it.
+
 ## P8.1: `dgcom score`, a finished run scored again without the run (2026-11-15)
 
 - **Why.** The scores a run writes at its end (`gauge_skill.csv`, `gauge_constituents.csv`) depend on its station records and on three things outside the run: the gauges' records, the window (`output.spinup_hours`) and the harmonic fit, whose candidates follow from what the boundaries carry. The fit changed on 2026-11-14 and twice on 2026-11-15, and each change needed every scored run again (212 s for a P1 Mausund run of the #231 sweep, 951–1385 s for the scored 2D days, 8517 s for the scored 3D day) to move numbers the records already held. It is also the first piece of a scoreboard, every run scored the same way: the 2026-11-15 altitude pass on the TODO list (below) chose it before the 15-day runs.

@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#     "gmsh>=4.11",
+#     "gmsh==4.15.0",  # the committed meshes, byte for byte (5.0 meshes curves differently)
 # ]
 # ///
 """
