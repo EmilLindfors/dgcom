@@ -55,7 +55,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## 2D numerics (P1.1, P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
 
-- [ ] **P1.2** Films on land, what is left to rerun on the real beds since the fix of 2026-12-24 (water stood 1–2 m above the tide on dry nodes beside it): on the Frøya coastline bed a 0.2 m film on +0.27 m land ran at 0.8 m/s for hours, and in 3D a 1 m shore element sets the step (0.24 s). If either persists, log the face and subcell mass fluxes at the node first ([notes](notes/2d-numerics.md#films-above-the-tide-found-and-fixed-2026-12-24-p12); the original lines are folded there and in `notes/geometry-mesh.md`).
+- [ ] **P1.2** What is left of the shores' defects: in 3D a 1 m deep shore element on the Frøya coastline ran at 3.1 m/s and set the step (0.24 s). What made such water in 2D is fixed since 2026-12-25 (pits behind covered sills, films that did not run off, nodes that did not flood: [notes](notes/2d-numerics.md#a-covered-sill-is-a-wall-too-found-and-fixed-2026-12-25-p12)), and 3D runs have it too. Look at the element that sets the step in the next 3D run on that mesh; if one still does, log the face and subcell mass fluxes at its node first (the old line is folded in `notes/geometry-mesh.md`).
 
 ## GPU (P2.7) — [notes/gpu.md](notes/gpu.md)
 

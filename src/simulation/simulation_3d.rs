@@ -1126,6 +1126,7 @@ mod tests {
                             &side(j, hb),
                             None,
                             true,
+                            (0.0, 0.0),
                             m,
                             G,
                             h_min,

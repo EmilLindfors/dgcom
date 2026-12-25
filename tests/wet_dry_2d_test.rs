@@ -418,22 +418,23 @@ fn lake_at_rest_with_shoreline_is_exact() {
 // A pond walled in by land
 // ---------------------------------------------------------------------------
 
-/// One wet node 25 m deep at `pond`, land at +2 m everywhere else, on a 3 × 3
-/// P2 mesh of 100 m elements; the pond starts at rest level with 1 m/s along
-/// x and no friction. Returns the largest speed where h > 1 cm after `t_end`.
-fn walled_pond_speed(pond: (f64, f64), t_end: f64) -> f64 {
+/// One wet node 25 m deep at `pond`, the ground at `sill` everywhere else, on
+/// a 3 × 3 P2 mesh of 100 m elements; the water starts level at 0, the pond's
+/// with 1 m/s along x, and there is no friction. Returns the pond's largest
+/// speed after `t_end`.
+fn walled_pond_speed(pond: (f64, f64), sill: f64, t_end: f64) -> f64 {
     let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, 300.0, 0.0, 300.0, 3, 3), 2);
     let bed = move |x: f64, y: f64| {
         if (x - pond.0).hypot(y - pond.1) < 1.0 {
             -25.0
         } else {
-            2.0
+            sill
         }
     };
     let physics = setup.wet_dry_over(WetDryConfig::DEFAULT_H_DRY, bed).build();
     let mut q = setup.fill(|x, y| {
         let h = (-bed(x, y)).max(0.0);
-        SWEState2D::from_primitives(h, if h > 0.0 { 1.0 } else { 0.0 }, 0.0)
+        SWEState2D::from_primitives(h, if h > 20.0 { 1.0 } else { 0.0 }, 0.0)
     });
     let mass0 = setup.mass(&q);
     let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
@@ -441,7 +442,10 @@ fn walled_pond_speed(pond: (f64, f64), t_end: f64) -> f64 {
     assert_eq!(sim.physics().negative_depth_clips(), 0);
     let drift = (setup.mass(&q) - mass0).abs() / mass0;
     assert!(drift < 1e-12, "mass drift {drift:e}");
-    max_speed(&q, 1e-2)
+    let speeds = q.h_data().iter().zip(q.hu_data()).zip(q.hv_data());
+    speeds
+        .filter(|((h, _), _)| **h > 20.0)
+        .fold(0.0, |most, ((h, hu), hv)| most.max(hu.hypot(*hv) / h))
 }
 
 #[test]
@@ -450,12 +454,133 @@ fn a_walled_pond_stops_its_current() {
     // stop its velocity. The pond at an element's centre, at a mid-edge node
     // (two copies) and at a vertex (four)
     let speeds = [(150.0, 150.0), (150.0, 200.0), (200.0, 200.0)].map(|pond| {
-        let speed = walled_pond_speed(pond, 600.0);
+        let speed = walled_pond_speed(pond, 2.0, 600.0);
         println!("pond at {pond:?}: |u| {speed:.3e} m/s after 600 s");
         (pond, speed)
     });
     for (pond, speed) in speeds {
         assert!(speed < 1e-2, "pond at {pond:?}: |u| = {speed:.3e} m/s");
+    }
+}
+
+/// The same pit with its rim 5 cm under water: next to none of its column can
+/// pass, so the rim must stop it as land does (`closed_share`). With the wall
+/// at dry sills alone it kept 0.97 m/s for 600 s at an element's centre and
+/// 0.28 at a mid-edge node, and on the Frøya coastline a 5 m node behind such
+/// a sill reached 8 m/s on the rising tide.
+#[test]
+fn a_pit_behind_a_covered_sill_stops_its_current() {
+    for pond in [(150.0, 150.0), (150.0, 200.0), (200.0, 200.0)] {
+        let speed = walled_pond_speed(pond, -0.05, 60.0);
+        println!("pit at {pond:?}: |u| {speed:.3e} m/s after 60 s");
+        assert!(speed < 0.2, "pit at {pond:?}: |u| = {speed:.3e} m/s");
+    }
+}
+
+/// Water 0.25 m deep at the landward end of a level shelf, the shelf dry
+/// beyond it and the sea 0.5 m below: beds every 50 m of +4, +4, −0.28,
+/// −0.28 (the shelf), −1.3 and −6 m on, 100 m P2 elements, the film's node
+/// `shift` nodes from an element face. Returns the depth left there after
+/// `t_end`.
+fn film_on_a_shelf(shift: usize, t_end: f64) -> f64 {
+    let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, 1000.0, 0.0, 100.0, 10, 1), 2);
+    let film = 100.0 + 50.0 * shift as f64;
+    let bed = move |x: f64, _y: f64| match ((x - film) / 50.0).round() as i64 {
+        ..0 => 4.0,
+        0 | 1 => -0.28,
+        2 => -1.3,
+        _ => -6.0,
+    };
+    let physics = setup.wet_dry_over(WetDryConfig::DEFAULT_H_DRY, bed);
+    let physics = physics
+        .with_implicit_friction(ManningFriction2D::new(G, 0.025))
+        .build();
+    let mut q = setup.fill(|x, y| {
+        let level = if (x - film).abs() < 1.0 { -0.03 } else { -0.8 };
+        SWEState2D::from_primitives((level - bed(x, y)).max(0.0), 0.0, 0.0)
+    });
+    let mass0 = setup.mass(&q);
+    let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
+    assert!(sim.run(&mut q, 0.0, t_end).success);
+    let drift = (setup.mass(&q) - mass0).abs() / mass0;
+    assert!(drift < 1e-12, "mass drift {drift:e}");
+    let on_film = |&(k, i): &(ElementIndex, usize)| (setup.node_xy(k, i).0 - film).abs() < 1.0;
+    let depths = setup.nodes().filter(on_film);
+    depths.fold(0.0, |most, (k, i)| q.get_state(k, i).h.max(most))
+}
+
+/// The sea at 0.8 m beside a node with its bed at 0.14 m, dry at the start,
+/// 1.7 m of water on the node before it and 16 m on the one before that:
+/// 100 m P2 elements with nodes every 50 m, the dry node `shift` nodes from
+/// an element face, land beyond it. Returns how far below the sea its level is
+/// after `t_end`, and the largest speed.
+fn dry_node_below_the_sea(shift: usize, t_end: f64) -> (f64, f64) {
+    let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, 1000.0, 0.0, 100.0, 10, 1), 2);
+    let node = 500.0 + 50.0 * shift as f64;
+    let bed = move |x: f64, _y: f64| match ((x - node) / 50.0).round() as i64 {
+        ..-1 => -15.0,
+        -1 => -0.9,
+        0 => 0.14,
+        _ => 4.0,
+    };
+    let physics = setup.wet_dry_over(WetDryConfig::DEFAULT_H_DRY, bed);
+    let physics = physics
+        .with_implicit_friction(ManningFriction2D::new(G, 0.025))
+        .build();
+    let at_node = |x: f64| (x - node).abs() < 1.0;
+    let mut q = setup.fill(|x, y| {
+        let h = if at_node(x) {
+            0.0
+        } else {
+            (0.8 - bed(x, y)).max(0.0)
+        };
+        SWEState2D::from_primitives(h, 0.0, 0.0)
+    });
+    let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
+    assert!(sim.run(&mut q, 0.0, t_end).success);
+    // The least level at the node, below the sea's at the far wall
+    let level = |at: &dyn Fn(f64) -> bool| {
+        let nodes = setup.nodes();
+        let nodes = nodes.map(|(k, i)| (setup.node_xy(k, i), q.get_state(k, i).h));
+        nodes
+            .filter(|&((x, _), _)| at(x))
+            .fold(f64::INFINITY, |least, ((x, y), h)| least.min(h + bed(x, y)))
+    };
+    let below = level(&|x| x < 1.0) - level(&at_node);
+    (below, max_speed(&q, 0.05))
+}
+
+/// The depth of the node before it was limited to nothing at the interface
+/// between the two: the node stayed dry (Frøya's element 48 had one for
+/// hours, 0.7 m below the tide).
+#[test]
+fn a_dry_node_below_the_sea_floods_over_a_steep_bed() {
+    for shift in 0..2 {
+        let (below, speed) = dry_node_below_the_sea(shift, 1800.0);
+        println!("dry node {shift} from a face: {below:.4} m below the sea, |u| {speed:.3} m/s");
+        // (0.66 m where it stays dry; the basin still rocks by centimetres)
+        assert!(
+            below.abs() < 0.1,
+            "node {shift}: {below:.3} m below the sea"
+        );
+        assert!(speed < 0.1, "node {shift}: |u| = {speed:.3} m/s");
+    }
+}
+
+/// The film's front reaches the dry shelf and the interface between them must
+/// stay open on level ground. It closed once the shelf's next node held the
+/// dry threshold's 1 mm: these films stood at 0.25–0.40 m and 1.3–2.3 m/s for
+/// an hour, and one on the Frøya coastline at 0.24 m and 0.9 m/s through the
+/// ebb. On meshes four and eight times finer 0.02 m are left after 20 minutes.
+#[test]
+fn a_film_runs_off_a_shelf() {
+    for shift in 0..2 {
+        let depth = film_on_a_shelf(shift, 1200.0);
+        println!("shelf from node {shift} on: {depth:.4} m left after 20 min");
+        assert!(
+            depth < 0.06,
+            "shelf from node {shift} on: {depth:.4} m left"
+        );
     }
 }
 

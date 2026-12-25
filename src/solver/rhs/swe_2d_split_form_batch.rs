@@ -62,7 +62,8 @@ use fearless_simd::{Level, dispatch, f64x8, mask64x8, prelude::*};
 
 use super::{
     ELEMENT_CHUNK, SWESide2D, SplitFormSWE2D, SplitFormWorkspace, SurfaceFlux, VOLUME_BATCH,
-    hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell, reconstruct_subcell_bed,
+    closed_share, hydrostatic_hll_with, hydrostatic_hllc, reconstruct_subcell,
+    reconstruct_subcell_bed,
 };
 use crate::boundary::SWEBoundaryCondition2D;
 use crate::flux::{SWENodeState2D, node_velocity, wintermeyer_flux_2d};
@@ -951,7 +952,15 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                     x_left = x_right;
                 }
 
-                // Interior subcell interfaces
+                // Interior subcell interfaces, with what of each subcell's
+                // column the bed closes at both ends (the end nodes are open
+                // to the next element)
+                let mut closed = [zero; MAX_FACE_NODES];
+                for a in 1..N1 - 1 {
+                    let (left, right) = &faces[a];
+                    let (before, after) = (&faces[a - 1].1, &faces[a + 1].0);
+                    closed[a] = closed_share(before, (left, right), after, g, h_min);
+                }
                 for a in 0..N1 - 1 {
                     let (ia, ib) = (idx(a), idx(a + 1));
                     let m = interfaces[a + 1];
@@ -966,6 +975,7 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         &faces[a + 1].0,
                         head,
                         low_froude,
+                        (closed[a], closed[a + 1]),
                         (m.0, m.1),
                         g,
                         h_min,

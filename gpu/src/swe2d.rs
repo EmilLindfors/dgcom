@@ -63,7 +63,7 @@ use dgcom::solver::rhs::subcells::{
     add_pair_fluxes, deep_lines, is_deep_line, line_node, subcell_slot, telescoped_interfaces,
 };
 use dgcom::solver::rhs::{
-    MassFluxHead, SubcellReconstruction, hydrostatic_hll_with, hydrostatic_hllc,
+    MassFluxHead, SubcellReconstruction, closed_share, hydrostatic_hll_with, hydrostatic_hllc,
     reconstruct_subcell_bed,
 };
 use dgcom::solver::{
@@ -645,6 +645,15 @@ fn line_terms(
         x_left = x_right;
     }
 
+    // What of each subcell's column the bed closes at both ends (the end
+    // nodes are open to the next element)
+    let mut closed = [0.0; N1];
+    #[unroll]
+    for a in 1..N1 - 1 {
+        let (left, right) = &faces[a];
+        closed[a] = closed_share(&faces[a - 1].1, (left, right), &faces[a + 1].0, g, h_min);
+    }
+
     // Interface a + 1/2: node a's term after its first, node a + 1's after
     // the end flux or the interface before it
     #[unroll]
@@ -655,6 +664,7 @@ fn line_terms(
             &faces[a + 1].0,
             if headed { Some(heads[a]) } else { None },
             low_froude,
+            (closed[a], closed[a + 1]),
             m,
             g,
             h_min,
