@@ -166,17 +166,18 @@
 //! levels, over a cliff, with a shore element).
 //!
 //! **An element with a thin column** moves its layers through the GLL
-//! subcell interfaces of the 2D wet/dry kernel, each with its share
-//! `Δσ_l F̄` of the barotropic flux, and exchanges no baroclinic transport
-//! within itself. Between two of its columns that are not thin that flux
-//! moves the stratification along the sloping levels like any other, so the
-//! interface is an edge of the graph too: the reference is advected by the
-//! tangent along it, and the force has the adjoint, a depth-mean term
-//! (`subcell_mean_term`) on the barotropic flow. An interface with a thin
-//! column on one side stays outside (the wet/dry front: the 2D kernel's
-//! hydrostatic reconstruction decides its flux).
+//! subcell interfaces of the 2D wet/dry kernel, between two of its columns
+//! that are not thin with their own transports corrected to the barotropic
+//! flux ([`crate::solver::rhs::subcell_layer_fluxes`]). That flux moves the
+//! stratification along the sloping levels like any other, so the interface
+//! is an edge of the graph too: the reference is advected by the tangent
+//! along it, and the force has the adjoint, level by level
+//! (`subcell_interface_term`). An interface with a thin column on one side
+//! stays outside (the wet/dry front: the 2D kernel's hydrostatic
+//! reconstruction decides its flux).
 //!
-//! Which flux the force is the adjoint of is [`ShorePairing`]'s. By default
+//! Which barotropic flux the force's depth mean is the adjoint of is
+//! [`ShorePairing`]'s. By default
 //! it is the central flux of the two columns' transports,
 //! `½ m·(Q̄_a + Q̄_b)`, which the 2D kernel's flux of limited, reconstructed
 //! states is not; and that kernel's own exchange between the depth-mean
@@ -198,8 +199,8 @@
 //! kernel moves on its subcells: with a column shallower than its subcell
 //! depth ([`crate::solver::rhs::subcells::on_subcells`]; twice the thin
 //! depth in a 3D model), thin or not. Its layers move through the subcell
-//! interfaces with their barotropic shares either way, so the pairs'
-//! volume term of the force has no transport to answer it there. Until
+//! interfaces either way, so the pairs' volume term of the force has no
+//! transport to answer it there. Until
 //! 2026-11-29 an element counted only with a thin column, and one whose
 //! shallowest column lay between the thin depth and twice it took the
 //! pairs' force: with the first-order shore flux the Frøya shore patch
@@ -376,14 +377,12 @@
 //! and feels no pressure difference, and exchanges no baroclinic transport
 //! ([`crate::solver::rhs::LayerTransport::compute`]). An element on the GLL
 //! subcells of the 2D wet/dry kernel (such a column, or one shallower than
-//! the kernel's subcell depth, twice the thin depth) moves its layers there
-//! with their barotropic shares only, so it has no volume term here either:
-//! its columns feel the pressure of their neighbours through its faces and,
-//! about a reference, the depth-mean term along its subcell interfaces. (The
+//! the kernel's subcell depth, twice the thin depth) moves its layers there,
+//! so it has no volume term here either: its columns feel the pressure of
+//! their neighbours through its faces and along its subcell interfaces. (The
 //! DG pairs of a shore element exchanged layer volume with dry nodes that
 //! had no pressure-work partner, and a stratified shore at rest grew within
-//! hours; baroclinic exchange through the subcells with its central-difference
-//! force grew too, with an e-folding of 38 min; TODO P1.3.)
+//! hours.)
 //!
 //! **Reference density.** The integrated density is `ρ − rho_ref`:
 //! `rho_ref = 0` gives the full PGF, whose `ρ`-uniform part is `−g∇η`
@@ -402,7 +401,7 @@ use crate::solver::rhs::subcells::{
     deep_lines, interface_depths, is_deep_line, line_metric, line_node, node_metric, on_subcells,
     subcell_interfaces, subcell_slot, telescoped_interfaces,
 };
-use crate::solver::rhs::transport_3d::{LayerTransport, MAX_N_1D, MetricForm};
+use crate::solver::rhs::transport_3d::{LayerTransport, MAX_N_1D, MetricForm, shear_shares};
 use crate::solver::state::Solution3D;
 use crate::types::ElementIndex;
 use crate::vertical::SigmaGrid;
@@ -428,7 +427,7 @@ pub enum ShorePairing {
     InterfaceDepths { h_min: f64 },
 }
 
-/// Probes (P1.3): bit 0 takes the depth-mean force along a shore element's
+/// Probes (P1.3): bit 0 takes the force along a shore element's
 /// subcell interfaces out, bit 1 the pressure's face terms of a shore
 /// element, bit 2 the depth mean of those face terms alone. Of the mass
 /// flux's head ([`MassFluxHead`]): bit 6 (64) leaves the faces without one,
@@ -1447,8 +1446,7 @@ fn pressure_gradient_element(
 
     // An element on the 2D kernel's subcells (a thin column, or one under
     // twice the thin depth) moves its layers through the subcell interfaces
-    // with their barotropic shares only (`LayerTransport`): no baroclinic
-    // exchange within it, so no force between its pairs either
+    // (`LayerTransport`), so the force goes along those, not its pairs
     let on_subcells = own.shallow[..nn].iter().any(|&s| s);
     // The faces keep their direct edges (the two sides of a face are two
     // columns at one place), and the subcell interfaces do unless their
@@ -1462,20 +1460,30 @@ fn pressure_gradient_element(
         // The element's displacement about its reference, if any
         let displacement = reference.map_or(0.0, |fields| fields.displacement[k]);
         dg_volume_term(k, ops, geom, form, metric, displacement, own, px, py, dp);
-    } else if let Some(fields) = reference.filter(|_| probe_force() & 1 == 0) {
-        // About a reference, the depth-mean force along the subcell
-        // interfaces between its columns that are not thin: the adjoint of
-        // the layers' shares of the barotropic flux there
-        subcell_mean_term(
+    } else if probe_force() & 1 == 0 {
+        // The force along the subcell interfaces between its columns that
+        // are not thin: the adjoint of the layers' fluxes there
+        let (shore, shallow_lines, shore_routes, displacement) = reference.map_or(
+            (ShorePairing::ColumnTransports, false, false, 0.0),
+            |fields| {
+                (
+                    fields.shore,
+                    fields.shallow_lines,
+                    fields.shore_routes,
+                    fields.displacement[k],
+                )
+            },
+        );
+        subcell_interface_term(
             k,
             mesh,
             ops,
             geom,
             sigma,
-            if fields.shore_routes { form } else { direct },
-            fields.displacement[k],
-            fields.shore,
-            fields.shallow_lines,
+            if shore_routes { form } else { direct },
+            displacement,
+            shore,
+            shallow_lines,
             &state.eta.data,
             &bathymetry.data,
             head.filter(|_| probe_force() & 128 == 0),
@@ -1644,27 +1652,34 @@ fn dg_volume_term(
 
 /// The force within an element with a thin column, about a reference: such
 /// an element moves its layers through the GLL subcell interfaces of the 2D
-/// wet/dry kernel, each with its share `Δσ_l F̄` of the barotropic flux
-/// ([`LayerTransport`]). Between two columns that are not thin the reference
-/// is advected by the tangent along the interface
-/// ([`add_reference_advection`]), and the adjoint of that is a force that is
-/// the same at every level, the mean over the column of the pair's pressure
-/// differences `Δp_l`. For the central flux of the columns' transports,
-/// `F̄ = ½ m·(Q̄_a + Q̄_b)` (`m` the interface's metric;
-/// [`ShorePairing::ColumnTransports`]):
+/// wet/dry kernel, between two columns that are not thin with the central
+/// average of their own transports, corrected to the barotropic flux `F̄` by
+/// their shares `Δσ_l` ([`crate::solver::rhs::subcell_layer_fluxes`]):
 ///
 /// ```text
-///     ∂p/∂x at a and at b, every level:  ½ w m (Σ_l Δσ_l Δp_l) / m_node
+///     q_l = ½ m·(c_a Q′_a,l + c_b Q′_b,l) + Δσ_l F̄,      Q′_l = Q_l − Δσ_l Q̄
 /// ```
 ///
-/// (`w` the line's quadrature weight), and for the flux of the 2D kernel's
-/// first-order subcells about rest, `F̄ = ½ m·(h*_a ū_a + h*_b ū_b)`
-/// ([`ShorePairing::InterfaceDepths`]), the same times `h*/D` at each node,
-/// its side's depth at the interface over its own column's: a column's
-/// velocity moves the interface's depth of water, not its own. The
-/// barotropic flow that moves the stratification along a shore element's
-/// sloping levels then feels the anomaly it makes; the layers exchange no
-/// baroclinic transport there, and get no baroclinic force.
+/// (`m` the interface's metric, `c` the columns'
+/// [`crate::solver::rhs::shear_shares`]: one but beside a column of less than
+/// half the depth). The reference is advected by the tangent along the
+/// interface ([`add_reference_advection`]) with `q_l`, and the force is the
+/// adjoint of that. With `Δp_l` the pair's pressure
+/// differences, `⟨Δp⟩ = Σ_l Δσ_l Δp_l` their mean over the column and `w`
+/// the line's quadrature weight, the shear's part gives
+///
+/// ```text
+///     ∂p/∂x at a and at b, level l:  ½ w m c_node (Δp_l − ⟨Δp⟩) / m_node,
+/// ```
+///
+/// and `F̄`'s the same at every level: for the central flux of the columns'
+/// transports, `F̄ = ½ m·(Q̄_a + Q̄_b)` ([`ShorePairing::ColumnTransports`]),
+/// `½ w m ⟨Δp⟩ / m_node`, so that with `c = 1` the two add up to the pair's
+/// own `Δp_l`; for the flux of the 2D kernel's first-order subcells about rest,
+/// `F̄ = ½ m·(h*_a ū_a + h*_b ū_b)` ([`ShorePairing::InterfaceDepths`]), that
+/// times `h*/D` at each node, its side's depth at the interface over its own
+/// column's: a column's velocity moves the interface's depth of water, not
+/// its own.
 ///
 /// With `form` [`PressureGradientForm::EqualHeights`]
 /// ([`ReferenceFields::shore_routes`]) each level's share of the flux
@@ -1680,8 +1695,8 @@ fn dg_volume_term(
 /// `(a, b)` sends `2 w_a D_ab ½ m_ab·(Q̄_a + Q̄_b)` through the cuts from `a`
 /// to `b − 1`, `m_ab` the mean of the two nodes' metrics. Each cut advects
 /// the reference along its own tangent, so the pair's flux works against the
-/// sum of its cuts' mean pressure differences, and the adjoint is, with
-/// `𝒫_c = Σ_l Δσ_l Δp_l` of cut `c` and `S_a = Σ_{c<a} 𝒫_c`:
+/// sum of its cuts' mean pressure differences, and the adjoint of `F̄` is,
+/// with `𝒫_c = ⟨Δp⟩` of cut `c` and `S_a = Σ_{c<a} 𝒫_c`:
 ///
 /// ```text
 ///     ∂p/∂x at a, every level:  w Σ_{b≠a} w_a D_ab m_ab (S_b − S_a) / m_node
@@ -1690,14 +1705,14 @@ fn dg_volume_term(
 /// the split form's derivative of the line's cumulative mean pressure, with
 /// the columns' own depths (the pairs' flux is central in the transports).
 /// At P1 it is the central flux's term above. The lines with a shallow node
-/// keep the interfaces' form.
+/// keep the interfaces' form, and the shear has it on every line.
 ///
 /// `head`: where the interfaces' heads of the 2D mass flux go, the same
 /// means over `ρ₀` ([`MassFluxHead`]), and `ρ₀`. A line that keeps the flux
 /// differencing reads none, and has them for the step of the pass in which a
 /// node of it turns shallow.
 #[allow(clippy::too_many_arguments)]
-fn subcell_mean_term(
+fn subcell_interface_term(
     k: usize,
     mesh: &Mesh2D,
     ops: &DGOperators2D,
@@ -1752,24 +1767,29 @@ fn subcell_mean_term(
                 if let Some((head, rho_0)) = head {
                     head.set_subcell(k, subcell_slot(n1, dir, line, a), mean / rho_0);
                 }
-                if pairs {
-                    summed[a + 1] = summed[a] + mean;
-                    continue;
-                }
+                summed[a + 1] = summed[a] + mean;
                 let (mx, my) = interfaces[a + 1];
-                let half = 0.5 * w[line] * mean;
-                let carried = depths.map(|depths| depths[subcell_slot(n1, dir, line, a)]);
-                for (end, node) in [i, j].into_iter().enumerate() {
-                    let mut scale = half / geom.node_mass(k, node);
-                    if let Some(carried) = carried {
-                        // The node's velocity moves the interface's depth of
-                        // water, not its own column's
-                        let flat = k * nn + node;
-                        scale *= carried[end] / (eta[flat] - bed[flat]);
+                let depth = |i: usize| eta[k * nn + i] - bed[k * nn + i];
+                let ends = [depth(i), depth(j)];
+                let shear = shear_shares(ends[0], ends[1]);
+                // What each end's depth-mean velocity carries, over its own
+                // depth: none of it here on a line of pairs (below)
+                let flow = match depths {
+                    _ if pairs => [0.0; 2],
+                    Some(depths) => {
+                        let carried = depths[subcell_slot(n1, dir, line, a)];
+                        [carried[0] / ends[0], carried[1] / ends[1]]
                     }
-                    for l in 0..nl {
-                        px[node * nl + l] += scale * mx;
-                        py[node * nl + l] += scale * my;
+                    None => [1.0; 2],
+                };
+                for (end, node) in [i, j].into_iter().enumerate() {
+                    let scale = 0.5 * w[line] / geom.node_mass(k, node);
+                    let (shear, rest) = (shear[end], (flow[end] - shear[end]) * mean);
+                    let row = node * nl..(node + 1) * nl;
+                    for ((px, py), dp) in px[row.clone()].iter_mut().zip(&mut py[row]).zip(&*dp) {
+                        let force = scale * (shear * dp + rest);
+                        *px += force * mx;
+                        *py += force * my;
                     }
                 }
             }
@@ -1828,7 +1848,7 @@ pub struct ReferenceFields {
     /// The flux through a shore element's subcell interfaces that the
     /// depth-mean force is the adjoint of.
     pub shore: ShorePairing,
-    /// With [`PressureGradientForm::EqualHeights`]: the depth-mean force
+    /// With [`PressureGradientForm::EqualHeights`]: the force
     /// along a shore element's own interfaces takes the routes' pressure
     /// differences, as the tracers cross them along their routes
     /// ([`LayerTransport::shore_routes`]; the two are set together,
@@ -1839,7 +1859,7 @@ pub struct ReferenceFields {
     /// ([`crate::solver::rhs::SubcellReconstruction::BedOnShallowLines`],
     /// [`deep_lines`]; `Hydrostatic3D::with_shallow_lines`): the depth-mean
     /// force along such a line is then the adjoint of the pairs' water
-    /// through its cuts ([`subcell_mean_term`]), and the step's bound counts
+    /// through its cuts ([`subcell_interface_term`]), and the step's bound counts
     /// their couplings. Off: every line of a shore element is on the
     /// subcells.
     pub shallow_lines: bool,
@@ -2033,7 +2053,7 @@ impl ReferenceFields {
     /// the anomaly's pressure gradient pushes back. `buoyancy` is `g/ρ₀`;
     /// `scratch` holds five numbers per node. In an element with a column
     /// thinner than `min_column_depth` the edges are the subcell interfaces
-    /// between its other columns, the flow the barotropic one (below).
+    /// between its other columns (below).
     ///
     /// In the pseudo-energy's coordinates, `r = ρ′ √(g m H_z/Γ)` and
     /// `v = u √(ρ₀ m H_z)`, the pairs' part of the operator linearised about
@@ -2055,20 +2075,22 @@ impl ReferenceFields {
     /// operator with it (1.2 to 1.5 times its largest singular value).
     /// [`Self::sloping_level_frequency`] measures that value.
     ///
-    /// Along a subcell interface between the columns `a` and `b` every layer
-    /// carries its share of one flux, `Δσ_l w ½ m·(Q̄_a + Q̄_b)`, so the
-    /// partner is the depth-mean velocity, `v̄ = ū √(ρ₀ m D)`:
+    /// Along a subcell interface between the columns `a` and `b` layer `l`
+    /// carries `w ½ m·(c_a Q′_a,l + c_b Q′_b,l) + Δσ_l w ½ m·(f_a Q̄_a + f_b Q̄_b)`:
+    /// the shear with its shares `c` ([`shear_shares`]) and the mean with
+    /// `f = 1`, or with the interfaces' depths in the flux
+    /// ([`ShorePairing::InterfaceDepths`], which needs the `mesh`)
+    /// `f = h*/D`. Over the levels of the pair, `B`'s blocks are then
     ///
     /// ```text
-    ///     B[a, l; a]  = ¼ N_al √Δσ_l (z_b − z_a)_l w m / m_a
-    ///     B[a, l; b]  = ¼ N_al √Δσ_l (z_b − z_a)_l w m √(D_b / (m_a m_b D_a)),
+    ///     B[a; a]  = ¼ w m / m_a                       diag(N_al (z_b − z_a)_l) L_a
+    ///     B[a; b]  = ¼ w m √(D_b / (m_a m_b D_a))      diag(N_al (z_b − z_a)_l) L_b
+    ///     L        = c (I − s sᵀ) + f s sᵀ,            s_l = √Δσ_l,  |s| = 1,
     /// ```
     ///
-    /// bounded in the same way (its rows with the largest `√Δσ`, its columns
-    /// with `Σ √Δσ`). With the interfaces' depths in the flux
-    /// ([`ShorePairing::InterfaceDepths`]: `Δσ_l w ½ m·(h*_a ū_a + h*_b ū_b)`,
-    /// which needs the `mesh`) each column of `B` has its velocity's share
-    /// `h*/D` of its own depth besides. An element on the 2D kernel's
+    /// of norm at most the largest `|N_al (z_b − z_a)_l|` times `max(c, f)`;
+    /// and `‖B‖₂` is at most the root of the largest row sum of its blocks'
+    /// norms times the largest column sum. An element on the 2D kernel's
     /// subcells (a column under `subcell_depth`) has the subcell
     /// interfaces' bound whether or not a column is thin.
     #[allow(clippy::too_many_arguments)]
@@ -2105,7 +2127,6 @@ impl ReferenceFields {
                 element,
                 &self.stratification[k * nn * nl..(k + 1) * nn * nl],
                 sigma.sigma_rho(),
-                sigma.d_sigma(),
                 buoyancy,
                 min_column_depth,
                 scratch,
@@ -2437,18 +2458,17 @@ impl SlopingElement for CpuElement<'_> {
 
 /// [`ReferenceFields::sloping_level_rate`] of the element `e` with its
 /// reference's stratification `stratification` (`[node][level]`) over the
-/// levels `sigma_rho`, `d_sigma`: a device's bound calls it too. `scratch`
-/// holds five numbers per node.
+/// levels `sigma_rho`: a device's bound calls it too. `scratch` holds five
+/// numbers per node.
 pub fn sloping_level_rate_of<E: SlopingElement>(
     e: &E,
     stratification: &[f64],
     sigma_rho: &[f64],
-    d_sigma: &[f64],
     buoyancy: f64,
     min_column_depth: f64,
     scratch: &mut [f64],
 ) -> f64 {
-    let (nn, nl) = (e.n_nodes(), d_sigma.len());
+    let (nn, nl) = (e.n_nodes(), sigma_rho.len());
     let wet = |i: usize| e.eta(i) - e.bed(i) >= min_column_depth;
     // Each column's largest N and largest N |σ|
     let (strata, sums) = scratch[..5 * nn].split_at_mut(2 * nn);
@@ -2489,9 +2509,7 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
         for dir in 0..2 {
             for at in 0..n1 {
                 let pairs = is_deep_line(deep, n1, dir, at);
-                if !pairs {
-                    e.line_interfaces(dir, at, &mut interfaces);
-                }
+                e.line_interfaces(dir, at, &mut interfaces);
                 for a in 0..n1 - 1 {
                     let (i, j) = (line_node(n1, dir, at, a), line_node(n1, dir, at, a + 1));
                     if !(wet(i) && wet(j)) {
@@ -2500,8 +2518,12 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
                     let (d_eta, d_bed) = ((e.eta(j) - e.eta(i)).abs(), (e.bed(j) - e.bed(i)).abs());
                     // N |z_b − z_a| at most, in each end's stratification
                     let rise = |a: usize| largest[a] * d_eta + deepest[a] * d_bed;
+                    // Each velocity's share of its column's depth in the
+                    // flux: its shear's, and its mean's on the interface
+                    let depth = |i: usize| e.eta(i) - e.bed(i);
+                    let [mut share_i, mut share_j] = shear_shares(depth(i), depth(j));
                     if pairs {
-                        // The cut's flux is Σ_c Φ_c·Q̄_c over the line's
+                        // The cut's mean flux is Σ_c Φ_c·Q̄_c over the line's
                         // nodes, Φ_c the sum of c's pairs across the cut:
                         // the interface's `½ w m` for each of its two nodes
                         // becomes `w Φ_c` for every node of the line
@@ -2526,7 +2548,9 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
                             column_x[node] += to_c * mx;
                             column_y[node] += to_c * my;
                         }
-                        continue;
+                    } else {
+                        let flow = e.interface_shares(dir, at, a);
+                        (share_i, share_j) = (share_i.max(flow[0]), share_j.max(flow[1]));
                     }
                     let (mx, my) = interfaces[a + 1];
                     let (mx, my) = (e.weight_1d(at) * mx.abs(), e.weight_1d(at) * my.abs());
@@ -2534,8 +2558,6 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
                     let ratio = (weight(j) / weight(i)).sqrt();
                     // √(D_b / (m_a m_b D_a)), and with a and b exchanged
                     let (cross_ij, cross_ji) = (ratio / m_j, 1.0 / (ratio * m_i));
-                    // Each velocity's share of its column's depth in the flux
-                    let [share_i, share_j] = e.interface_shares(dir, at, a);
                     row[i] += rise(i) * (mx + my) * (share_i / m_i + share_j * cross_ij);
                     row[j] += rise(j) * (mx + my) * (share_j / m_j + share_i * cross_ji);
                     let to_i = (rise(i) / m_i + rise(j) * cross_ji) * share_i;
@@ -2547,14 +2569,8 @@ pub fn sloping_level_rate_of<E: SlopingElement>(
                 }
             }
         }
-        let (mut widest, mut total) = (0.0_f64, 0.0);
-        for &ds in d_sigma {
-            widest = widest.max(ds.sqrt());
-            total += ds.sqrt();
-        }
-        let rows = 0.25 * widest * row.iter().fold(0.0_f64, |m, &r| m.max(r));
+        let rows = 0.25 * row.iter().fold(0.0_f64, |m, &r| m.max(r));
         let columns = 0.25
-            * total
             * column_x
                 .iter()
                 .zip(&*column_y)
@@ -3141,7 +3157,7 @@ pub fn add_reference_advection(
                 // The subcell interfaces between two columns that are not
                 // thin, where the layers carry their shares of the
                 // barotropic flux and the force has its depth-mean term
-                // (`subcell_mean_term`): the flux out of the line's node a
+                // (`subcell_interface_term`): the flux out of the line's node a
                 // towards a + 1 is the interface's times the line's weight
                 let n1 = ops.n_1d;
                 let n_sub = subcell_interfaces(n1);
@@ -4771,7 +4787,8 @@ mod tests {
             if let Some(control) = control {
                 let miss = (potential + control).abs() / scale;
                 println!("  with a thin column alone making a shore element: misses by {miss:.2e}");
-                assert!(miss > 1e-3, "the control holds the identity: {miss:.2e}");
+                // (both forces are level by level: 9.9e-4 at the least)
+                assert!(miss > 1e-4, "the control holds the identity: {miss:.2e}");
             }
             if let Some((lines, on_interfaces)) = on_interfaces {
                 let miss = (potential + on_interfaces).abs() / scale;
@@ -4823,8 +4840,8 @@ mod tests {
     /// least that in every element without a thin column (measured 1.2 to
     /// 1.5 times it; on distorted elements too, in both metric forms). In
     /// the shore element the edges are the subcell interfaces between its
-    /// columns that are not thin and the flow is the barotropic one: `B`
-    /// from the depth-mean velocities, and the bound on it.
+    /// columns that are not thin, whose flux corrects the layers' own to the
+    /// barotropic one.
     ///
     /// The assembled operator has the element's displacement in it, which
     /// the bound does not count. Under a smooth reference (an exponential
@@ -4846,8 +4863,8 @@ mod tests {
         let smooth = TracerReferenceProfile::from_smooth_fn(-130.0, 5.0, 2701, |z| {
             (10.0 + 6.0 * (z / 100.0).exp(), 34.0)
         });
-        // `paired`: the shore element's layers on their shares of the flux
-        // of the 2D kernel's first-order subcells, and the bound with the
+        // `paired`: the shore element's layers under the flux of the 2D
+        // kernel's first-order subcells, and the bound with the
         // interfaces' depths (`ShorePairing::InterfaceDepths`). `lines`: its
         // lines without a shallow node on that kernel's pairs besides
         // (`ReferenceFields::shallow_lines`; `Some(flooded)`: beside the
@@ -5028,21 +5045,20 @@ mod tests {
                 }
             }
             // In an element with a thin column: the subcell interfaces
-            // between its other columns, with the layers' shares of the
-            // barotropic flux. B from the depth-mean velocities, one unit of
-            // √(ρ₀ m D) ū at a node of every such element at a time
+            // between its other columns, one unit of √(ρ₀ m H_z) u at a node
+            // and level of every such element at a time
             let n1 = ops.n_1d;
             let n_sub = subcell_interfaces(n1);
             let deep = |k: usize, i: usize| depth(k, i) >= 0.1;
-            let shore_columns = 2 * nn;
-            let mut shore = vec![0.0; ne * per_element * shore_columns];
-            for column in 0..shore_columns {
+            let mut shore = vec![0.0; ne * per_element * columns];
+            for column in 0..columns {
                 let (at, y) = (column / 2, column % 2 == 1);
+                let (node, level) = (at / nl, at % nl);
                 let mut flow = state.clone();
-                for k in (0..ne).filter(|&k| !wet(k) && deep(k, at)) {
-                    let unit = 1.0 / (RHO0 * geom.node_mass(k, at) * depth(k, at)).sqrt();
+                for k in (0..ne).filter(|&k| !wet(k) && deep(k, node)) {
+                    let unit = 1.0 / (RHO0 * volume(k, node, level)).sqrt();
                     let field = if y { &mut flow.v } else { &mut flow.u };
-                    field[(k * nn + at) * nl..][..nl].fill(unit);
+                    field[k * per_element + at] = unit;
                 }
                 let mut transport = if paired {
                     let (sigma, bed) = (&sigma, &bathymetry);
@@ -5105,7 +5121,7 @@ mod tests {
                         let gamma = fields.stratification[block + row];
                         let h = depth(k, i) * sigma.d_sigma()[l];
                         let rate = -RHO0 * ALPHA * rate_t[block + row] / h;
-                        shore[(block + row) * shore_columns + column] =
+                        shore[(block + row) * columns + column] =
                             rate * (G * volume(k, i, l) / gamma).sqrt();
                     }
                 }
@@ -5175,9 +5191,8 @@ mod tests {
                 let b = &b[k * per_element * columns..(k + 1) * per_element * columns];
                 if !wet(k) {
                     assert!(b.iter().all(|&x| x == 0.0), "pairs act in element {k}");
-                    let rows =
-                        k * per_element * shore_columns..(k + 1) * per_element * shore_columns;
-                    let frequency = largest(&shore[rows], shore_columns);
+                    let rows = k * per_element * columns..(k + 1) * per_element * columns;
+                    let frequency = largest(&shore[rows], columns);
                     println!(
                         "distortion {distort}, {metric:?}, paired {paired}, lines {lines:?}, shore \
                          element {k}: frequency {frequency:.4e} 1/s, bound {bound:.4e} ({:.2})",

@@ -799,7 +799,7 @@ where
     /// - the stratification's depth-mean force along such a line is the
     ///   adjoint of those cut fluxes, each pair working against the sum of
     ///   its cuts' mean pressure differences, with the columns' own depths
-    ///   (`baroclinic`'s `subcell_mean_term`): the exchange of pseudo-energy
+    ///   (`baroclinic`'s `subcell_interface_term`): the exchange of pseudo-energy
     ///   with the reference's advection stays exact;
     /// - the step's bound on the reference's waves counts every node of the
     ///   line in a cut's flux ([`ReferenceFields::sloping_level_rate`]).
@@ -1225,9 +1225,10 @@ where
     /// column shallower than [`Self::SUBCELL_DEPTH_RATIO`] times `depth`
     /// (`SWEPhysics2D::subcell_depth`), and the layers follow it where it
     /// did so throughout the step: an element whose columns are not thin but
-    /// not twice as deep moves its layers on the subcells too, each with its
-    /// share of the barotropic flux, and exchanges no baroclinic transport
-    /// within itself (its faces exchange both).
+    /// not twice as deep moves its layers on the subcells too. Between two
+    /// columns that are not thin a subcell interface exchanges the layers'
+    /// own transports, corrected to the barotropic flux as at the faces
+    /// ([`crate::solver::rhs::subcell_layer_fluxes`]).
     ///
     /// Where the pass still kept an element's balance only as a whole (it
     /// switched to the subcells during the step, or the positivity limiter
@@ -3320,9 +3321,9 @@ where
     /// kernel's subcells (`SWE2DRhsConfig::subcells`: in a 3D model
     /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths; `f64::NEG_INFINITY` if the
     /// 2D module has no subcells). Such an element moves its layers through
-    /// the subcell interfaces with their barotropic shares, thin or not, so
-    /// the force has no term between the pairs of its nodes and the step's
-    /// bound is the subcell interfaces' there
+    /// the subcell interfaces, a column of it thin or not, so the force goes
+    /// along those and not the pairs of its nodes, and the step's bound is
+    /// theirs
     /// ([`crate::solver::rhs::subcells::on_subcells`]).
     pub fn subcell_depth(&self) -> f64 {
         self.swe_physics

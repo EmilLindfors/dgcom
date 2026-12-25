@@ -378,20 +378,28 @@ one (step 5), and the σ-surfaces of the columns that are not thin.
    and by step 3's term. Only the depth-mean force changes, by a term of the
    size of the rule's error; a uniform anomaly still exerts none.
 5. **An element with a thin column** (a shore element) moves its layers
-   through the GLL subcell interfaces of the 2D wet/dry kernel, each with its
-   share `Δσ_l F̄` of the barotropic flux, and exchanges no baroclinic
-   transport within itself (since 2026-10-04). That flux moves the
-   stratification along the element's sloping levels like any other. So an
-   interface between two columns that are not thin is an edge of the graph:
+   through the GLL subcell interfaces of the 2D wet/dry kernel. Between two
+   columns that are not thin each layer carries (`subcell_layer_fluxes`,
+   since 2026-12-25)
+   `q_l = ½ m·(c_a Q′_a,l + c_b Q′_b,l) + Δσ_l F̄`, `Q′_l = Q_l − Δσ_l Q̄`:
+   the central average of the columns' shear and its share of the barotropic
+   flux, with `m` the interface's metric and `c` one, but
+   `2 D_other / D_own` in a column more than twice as deep as the other. That
+   flux moves the
+   stratification along the element's sloping levels like any other. So such
+   an interface is an edge of the graph:
    the reference is advected by the tangent along it (step 2, and step 3 for
-   the element), and the force gets the adjoint of that, which for a flux
-   that is the same share of one barotropic flux at every level is a force
-   that is the same at every level: with `m` the interface's metric and `w`
-   the line's quadrature weight, `∂p/∂x` at both its nodes gets
-   `½ w m Σ_l Δσ_l Δp_l / m_node`, the mean over the column of the pair's
-   pressure differences. The barotropic flow in a shore element then feels
-   the anomaly it makes. The layers there still get no baroclinic force and
-   exchange no baroclinic transport, and an interface with a thin column on
+   the element), and the force gets the adjoint of that. With `w`
+   the line's quadrature weight and `⟨Δp⟩ = Σ_l Δσ_l Δp_l`, `∂p/∂x` at each
+   of its nodes gets
+   `½ w m [c (Δp_l − ⟨Δp⟩) + ⟨Δp⟩] / m_node`: the pair's own `Δp_l` where
+   `c` is one. (From 2026-10-04 to 2026-12-25 the layers carried the shares
+   `Δσ_l F̄` alone and the force was `⟨Δp⟩` at every level: the exchange had
+   grown at rest with an e-folding of 38 min, "Follow-up: baroclinic exchange
+   inside shore elements" above, before the reference took the vertical
+   advection's error out. Without it a sheared current ended at the first
+   subcell of a shore element as at a wall: `notes/3d-numerics.md`, "The wall
+   inside a shore element".) An interface with a thin column on
    one side stays outside (the wet/dry front; the 2D kernel's hydrostatic
    reconstruction decides its flux). The flux written here is the central
    one of the two columns' transports, `½ m·(Q̄_a + Q̄_b)`; the 2D kernel's
@@ -1171,8 +1179,7 @@ the third is the default's too.
    in a shore element takes the same weights
    (`SlopingElement::interface_shares`).
 3. **The force follows the layers in every element on the subcells.** An
-   element's layers move through its subcell interfaces, with their
-   barotropic shares, wherever the barotropic pass moves it on the
+   element's layers move through its subcell interfaces wherever the barotropic pass moves it on the
    subcells: with a column shallower than twice the thin depth
    (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`), thin or not. The force took its
    depth-mean term only in an element with a thin column. In one whose
@@ -2025,7 +2032,7 @@ that graph the three kernels are the pairs':
 ```
 
 (`transport_3d::shore_route_correction` after the level kernel,
-`baroclinic::subcell_mean_term` with the pairs' form, and the subcell
+`baroclinic::subcell_interface_term` with the pairs' form, and the subcell
 branch of `add_reference_advection`.) C* is the centred value with the
 end-cell exception below ("A shore route leaving the bed or surface").
 The momentum and the turbulence's

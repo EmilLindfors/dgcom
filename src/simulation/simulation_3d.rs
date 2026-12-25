@@ -7411,9 +7411,9 @@ mod tests {
     /// The first-order shore flux where an element's shallowest column lies
     /// between the thin depth and twice it. Such an element is on the 2D
     /// kernel's subcells (`Hydrostatic3D::SUBCELL_DEPTH_RATIO`) and moves
-    /// its layers with their barotropic shares, with no thin column in it.
-    /// The force must then take its depth-mean term along the subcell
-    /// interfaces there and not the pairs' volume term, which has no
+    /// its layers through their interfaces, with no thin column in it.
+    /// The force must then go along the subcell interfaces there and not
+    /// the pairs, which have no
     /// transport to be the adjoint of (`subcells::on_subcells`; with the
     /// switch or without since 2026-11-29).
     ///

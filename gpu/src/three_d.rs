@@ -38,12 +38,12 @@
 //!   cell's sum in the CPU's order, each route found twice (once from each
 //!   end). With [`Transport3D::shore_routes`] a subcell element's own
 //!   interfaces between two columns that are not thin take the routes too
-//!   (`shore_route_correction`): each level's share of the interface's flux
+//!   (`shore_route_correction`): each level's flux through the interface
 //!   along its route with the CPU's `shore_hop_value` for the tracers,
 //!   the climbs in the same volume, and the step's bound
 //!   counts those elements (`net_vertical_rates`; one with a column between
-//!   the thin depth and the subcell depth with the central flux of its
-//!   columns' transports, `central_subcell_fluxes`).
+//!   the thin depth and the subcell depth with the central fluxes of its
+//!   columns' layers, `central_subcell_fluxes`).
 //! - **A thin column's interfaces at equal heights** (TODO P1.3;
 //!   [`Transport3D::thin_at_heights`]): a column that is not thin passes
 //!   water to a thin one beside it over the height their interface is open
@@ -81,7 +81,7 @@ use dgcom::solver::rhs::subcells::{
     telescoped_interfaces,
 };
 use dgcom::solver::rhs::transport_3d::{
-    open_height_share, pair_flux, shore_hop_value, supported_interface_value,
+    open_height_share, pair_flux, shear_shares, shore_hop_value, supported_interface_value,
 };
 use dgcom::solver::rhs::{
     Boundaries3D, ColumnCells, ColumnScratch, DeviceTracerBC3D, EndLayerShed, ExteriorField,
@@ -284,6 +284,74 @@ fn subcell_divergence(
         }
     }
     d
+}
+
+/// The layers' fluxes through a subcell interface between two columns that
+/// are not thin (dgcom's `subcell_layer_fluxes`, in its order of sums):
+/// layer `l`'s is `shear(l) + Δσ_l level(F̄)`.
+#[derive(Clone, Copy)]
+struct InterfaceFluxes {
+    m: [f64; 2],
+    /// The two columns (flat nodes), their shares (`shear_shares`) and their
+    /// layers' transports along the metric, summed
+    ends: [usize; 2],
+    shares: [f64; 2],
+    sums: [f64; 2],
+}
+
+impl InterfaceFluxes {
+    /// No interface: no flux.
+    const NONE: Self = Self {
+        m: [0.0; 2],
+        ends: [0; 2],
+        shares: [0.0; 2],
+        sums: [0.0; 2],
+    };
+
+    #[inline(always)]
+    fn new(
+        m: [f64; 2],
+        nl: usize,
+        a: usize,
+        b: usize,
+        hu: &[f64],
+        hv: &[f64],
+        eta: &[f64],
+        bed: &[f64],
+    ) -> Self {
+        let (mut sum_a, mut sum_b) = (0.0, 0.0);
+        for l in 0..nl {
+            sum_a += m[0] * hu[a * nl + l] + m[1] * hv[a * nl + l];
+            sum_b += m[0] * hu[b * nl + l] + m[1] * hv[b * nl + l];
+        }
+        Self {
+            m,
+            ends: [a, b],
+            shares: shear_shares(eta[a] - bed[a], eta[b] - bed[b]),
+            sums: [sum_a, sum_b],
+        }
+    }
+
+    /// The flux's part that the layers share, under the barotropic flux
+    /// `bar` (without one the columns' central one).
+    #[inline(always)]
+    fn level(&self, bar: Option<f64>) -> f64 {
+        let [sum_a, sum_b] = self.sums;
+        let bar = match bar {
+            Some(bar) => bar,
+            None => 0.5 * (sum_a + sum_b),
+        };
+        bar - 0.5 * (self.shares[0] * sum_a + self.shares[1] * sum_b)
+    }
+
+    /// Layer `l`'s own part.
+    #[inline(always)]
+    fn shear(&self, l: usize, nl: usize, hu: &[f64], hv: &[f64]) -> f64 {
+        let (m, [a, b]) = (self.m, self.ends);
+        let q_a = m[0] * hu[a * nl + l] + m[1] * hv[a * nl + l];
+        let q_b = m[0] * hu[b * nl + l] + m[1] * hv[b * nl + l];
+        0.5 * (self.shares[0] * q_a + self.shares[1] * q_b)
+    }
 }
 
 /// The hops of the route of level `l` between the columns `a` and `b` (flat
@@ -705,13 +773,15 @@ pub mod kernels3d {
     }
 
     /// `LayerTransport::compute`'s step 2b, one thread per subcell interface
-    /// of every element (`k·NSUB + slot`), the subcell elements' only: each
-    /// layer's share `Δσ_l` of the flux through the interface, the pass's
-    /// where it moved the element on the subcells (else the column
-    /// transports' central value along the interface, none beside a thin
-    /// column). With `thin_at_heights` an interface between a thin column
-    /// and one that is not holds the fluxes of the column that is not,
-    /// over the height the interface is open (above the higher of the two
+    /// of every element (`k·NSUB + slot`), the subcell elements' only. The
+    /// barotropic flux through the interface is the pass's where it moved
+    /// the element on the subcells (else the column transports' central
+    /// value along the interface, none beside a thin column). Between two
+    /// columns that are not thin the layers carry their own transports
+    /// corrected to it (`subcell_layer_fluxes`), beside a thin one their
+    /// shares `Δσ_l` of it. With `thin_at_heights` an interface between a
+    /// thin column and one that is not holds the fluxes of the column that
+    /// is not, over the height the interface is open (above the higher of the two
     /// beds: `open_height_share`). The other elements' slots are left as
     /// they are (nothing reads them).
     #[kernel]
@@ -748,19 +818,20 @@ pub mod kernels3d {
             k * NN + line_node(N1, dir, line, a + 1),
         );
         let m = sub_metric[t];
-        let bar = if kind & FALLBACK == 0 {
-            bar_subcell[t]
-        } else if thin[ia] != 0 || thin[ib] != 0 {
-            0.0
-        } else {
-            // The column transport along the interface, as the CPU sums it
-            let column = |flat: usize| {
-                (0..nl)
-                    .map(|l| m[0] * hu[flat * nl + l] + m[1] * hv[flat * nl + l])
-                    .sum::<f64>()
-            };
-            0.5 * (column(ia) + column(ib))
-        };
+        let passed = kind & FALLBACK == 0;
+        if thin[ia] == 0 && thin[ib] == 0 {
+            let interface = InterfaceFluxes::new(m, nl, ia, ib, hu, hv, eta, bed);
+            let level = interface.level(if passed { Some(bar_subcell[t]) } else { None });
+            for l in 0..nl {
+                // SAFETY: thread t alone writes interface t's levels (t < n).
+                unsafe {
+                    *sub.get_unchecked_mut(t * nl + l) =
+                        interface.shear(l, nl, hu, hv) + d_sigma[l] * level;
+                }
+            }
+            return;
+        }
+        let bar = if passed { bar_subcell[t] } else { 0.0 };
         // Beside a thin column at equal heights: the column that is not
         // thin, and the other
         let (thin_a, thin_b) = (thin[ia] != 0, thin[ib] != 0);
@@ -1442,8 +1513,8 @@ pub mod kernels3d {
     /// own interfaces (`shore_climbs`), with the layers' fluxes `sub`
     /// through them in a subcell element, and in one with a column between
     /// the two depths (the pass's fluxes are not held outside the stages)
-    /// with the layers' shares of the central flux of its columns'
-    /// transports there (`central_subcell_fluxes`).
+    /// with the central fluxes of its columns' layers there
+    /// (`central_subcell_fluxes`).
     #[kernel]
     pub fn net_vertical_rates(
         nl: u32,
@@ -1509,9 +1580,10 @@ pub mod kernels3d {
                     up,
                 );
             } else if between {
-                // The central flux of the columns' transports through the
-                // node's interfaces, as the CPU sums it
-                let mut bars = [0.0; NSUB];
+                // The central fluxes of the columns' layers through the
+                // node's interfaces, as the CPU sums them
+                let mut through = [InterfaceFluxes::NONE; NSUB];
+                let mut levels = [0.0; NSUB];
                 for dir in 0..2 {
                     let (line, interfaces) = column_interfaces(node, dir);
                     for a in interfaces {
@@ -1519,19 +1591,16 @@ pub mod kernels3d {
                         let (ia, ib) =
                             (line_node(N1, dir, line, a), line_node(N1, dir, line, a + 1));
                         let m = sub_metric[k * NSUB + slot];
-                        let column = |flat: usize| {
-                            (0..nl)
-                                .map(|l| m[0] * hu[flat * nl + l] + m[1] * hv[flat * nl + l])
-                                .sum::<f64>()
-                        };
-                        bars[slot] = 0.5 * (column(k * NN + ia) + column(k * NN + ib));
+                        let (ia, ib) = (k * NN + ia, k * NN + ib);
+                        through[slot] = InterfaceFluxes::new(m, nl, ia, ib, hu, hv, eta, bed);
+                        levels[slot] = through[slot].level(None);
                     }
                 }
                 shore_climbs(
                     idx,
                     nl,
                     |_| false,
-                    |slot, l| d_sigma[l] * bars[slot],
+                    |slot, l| through[slot].shear(l, nl, hu, hv) + d_sigma[l] * levels[slot],
                     w,
                     sigma_rho,
                     eta,
@@ -1588,8 +1657,8 @@ pub mod kernels3d {
     ///
     /// With `shore` (`shore_route_correction`,
     /// `LayerTransport::shore_routes`) a subcell element's own interfaces
-    /// between two columns that are not thin too: each level's share of the
-    /// interface's flux (`sub`), which `advect_horizontal` took along the
+    /// between two columns that are not thin too: each level's
+    /// flux through the interface (`sub`), which `advect_horizontal` took along the
     /// σ-level, along its route. Only the columns of the elements `listed`
     /// (empty: every element).
     #[kernel]
