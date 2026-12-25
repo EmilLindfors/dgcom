@@ -26,6 +26,11 @@ order = 2
 gmsh = "../../data/bodo_coast.msh"
 origin = { lat = 67.275, lon = 14.125 }
 
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: the levels these runs
+# were scored with, which are Mausund's; Bodø's chart datum is at -1.69 m
+water_levels_m = [-1.43, 2.0]
+
 [bathymetry.raster]
 file = "../../data/bodo_topobathy.tif"
 kind = "topobathy"

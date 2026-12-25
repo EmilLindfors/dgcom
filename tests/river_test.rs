@@ -16,8 +16,8 @@ use dgcom::mesh::{Bathymetry2D, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::PhysicsBuilder;
 use dgcom::simulation::Simulation;
-use dgcom::solver::{SWEFormulation2D, SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig};
-use dgcom::source::{BathymetrySource2D, River, RiverSeries, RiverSources};
+use dgcom::solver::{SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig};
+use dgcom::source::{River, RiverSeries, RiverSources};
 use dgcom::time::SSPRK3;
 use dgcom::types::{Depth, ElementIndex};
 
@@ -44,82 +44,65 @@ fn rivers_add_exactly_their_discharge_to_the_volume() {
     // ∫ Q dt: the ramp's mean is 12.5 m³/s
     let added = 12.5 * t_end + 3.0 * t_end;
 
-    for formulation in [SWEFormulation2D::Standard, SWEFormulation2D::WetDry] {
-        let sources =
-            RiverSources::new(rivers.clone(), &mesh, &geom, &bathymetry, SNAP, &[]).unwrap();
-        let builder = PhysicsBuilder::swe_2d(
-            mesh.clone(),
-            ops.clone(),
-            geom.clone(),
-            ShallowWater2D::new(G),
-            Reflective2D::new(),
-        )
-        .with_bathymetry(bathymetry.clone())
-        .with_formulation(formulation)
-        .with_limiter(StandardLimiter2D::Positivity(WetDryConfig::DEFAULT_H_DRY))
-        .with_wet_dry(WetDryConfig::new(
-            Depth::new(WetDryConfig::DEFAULT_H_DRY),
-            G,
-        ))
-        .with_source(sources);
-        let physics = match formulation {
-            SWEFormulation2D::Standard => builder
-                .with_well_balanced(true)
-                .with_source(BathymetrySource2D::new(G)),
-            _ => builder,
-        }
-        .build();
+    let sources = RiverSources::new(rivers.clone(), &mesh, &geom, &bathymetry, SNAP, &[]).unwrap();
+    let physics = PhysicsBuilder::swe_2d(
+        mesh.clone(),
+        ops.clone(),
+        geom.clone(),
+        ShallowWater2D::new(G),
+        Reflective2D::new(),
+    )
+    .with_bathymetry(bathymetry.clone())
+    .with_limiter(StandardLimiter2D::Positivity(WetDryConfig::DEFAULT_H_DRY))
+    .with_wet_dry(WetDryConfig::new(
+        Depth::new(WetDryConfig::DEFAULT_H_DRY),
+        G,
+    ))
+    .with_source(sources)
+    .build();
 
-        let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                let b = bathymetry.get(k, i);
-                q.set_state(k, i, SWEState2D::new((-b).max(0.0), 0.0, 0.0));
-            }
+    let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
+    for k in ElementIndex::iter(mesh.n_elements) {
+        for i in 0..ops.n_nodes {
+            let b = bathymetry.get(k, i);
+            q.set_state(k, i, SWEState2D::new((-b).max(0.0), 0.0, 0.0));
         }
-        let volume0 = q.integrate_depth(&ops, &geom);
-
-        let mut lowest = f64::INFINITY;
-        let sim = Simulation::new(physics, SSPRK3).with_cfl(0.5);
-        let result = sim.run_with_callback(&mut q, 0.0, t_end, |q, _| {
-            lowest = q.h_data().iter().copied().fold(lowest, f64::min);
-        });
-        assert!(result.success, "{formulation:?}: {result:?}");
-
-        let volume = q.integrate_depth(&ops, &geom);
-        let error = (volume - volume0 - added).abs();
-        // Measured 1.8e-8 / 2.1e-8 m³ (Standard / WetDry) against 9300 m³
-        // added to 1.4e6 m³: round-off
-        assert!(
-            error < 1e-12 * volume0,
-            "{formulation:?}: volume grew by {:.6} m³, the rivers added {added} m³",
-            volume - volume0
-        );
-        assert!(lowest >= 0.0, "{formulation:?}: negative depth {lowest:e}");
-        assert_eq!(sim.physics().negative_depth_clips(), 0, "{formulation:?}");
-
-        // The beach river's water went into the sea: the beach, 0.6 m and
-        // more above it, stayed dry (the river in its mouth's beach element,
-        // the rate shared evenly, left 7.0 mm on it). Only where the
-        // formulation keeps a shore at rest: `Standard` leaks 5.8 mm onto the
-        // beach in these 600 s with no rivers at all (it is to be retired,
-        // TODO P1.2)
-        if formulation != SWEFormulation2D::WetDry {
-            continue;
-        }
-        let mut beach = 0.0_f64;
-        for k in ElementIndex::iter(mesh.n_elements) {
-            for i in 0..ops.n_nodes {
-                if bathymetry.get(k, i) > 0.5 {
-                    beach = beach.max(q.get_state(k, i).h);
-                }
-            }
-        }
-        assert!(
-            beach < WetDryConfig::DEFAULT_H_DRY,
-            "{formulation:?}: {beach} m of water on the beach"
-        );
     }
+    let volume0 = q.integrate_depth(&ops, &geom);
+
+    let mut lowest = f64::INFINITY;
+    let sim = Simulation::new(physics, SSPRK3).with_cfl(0.5);
+    let result = sim.run_with_callback(&mut q, 0.0, t_end, |q, _| {
+        lowest = q.h_data().iter().copied().fold(lowest, f64::min);
+    });
+    assert!(result.success, "{result:?}");
+
+    let volume = q.integrate_depth(&ops, &geom);
+    let error = (volume - volume0 - added).abs();
+    // Measured 2.1e-8 m³ against 9300 m³ added to 1.4e6 m³: round-off
+    assert!(
+        error < 1e-12 * volume0,
+        "volume grew by {:.6} m³, the rivers added {added} m³",
+        volume - volume0
+    );
+    assert!(lowest >= 0.0, "negative depth {lowest:e}");
+    assert_eq!(sim.physics().negative_depth_clips(), 0);
+
+    // The beach river's water went into the sea: the beach, 0.6 m and
+    // more above it, stayed dry (the river in its mouth's beach element,
+    // the rate shared evenly, left 7.0 mm on it)
+    let mut beach = 0.0_f64;
+    for k in ElementIndex::iter(mesh.n_elements) {
+        for i in 0..ops.n_nodes {
+            if bathymetry.get(k, i) > 0.5 {
+                beach = beach.max(q.get_state(k, i).h);
+            }
+        }
+    }
+    assert!(
+        beach < WetDryConfig::DEFAULT_H_DRY,
+        "{beach} m of water on the beach"
+    );
 }
 
 /// How far the beach river's mouth may move: from 1900 m to the element of

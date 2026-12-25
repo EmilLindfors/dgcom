@@ -33,7 +33,6 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 - [ ] **P8.6** Chiloé over a spring–neap cycle with a harmonic score per constituent at SHOA's gauges (is Puerto Montt's excess, 22 % over the gauge at neaps and 7–9 % three days later, in M2 or in N2 and the minors?), before any drag tuning or finer mesh. Its inner sea is where η tests dgcom rather than a parent: it is forced by an atlas (TPXO10). The four-day scores and the rest of the list (100–200 m in the channels, a measured bed for Guafo and Moraleda, the shelf, the minor diurnals) are in `notes/case-files.md`.
 - [ ] **P8.2** Retire what has moved: the example's 2D, 3D, wave and farm drivers now duplicate the case runner (`tidal_run`, `tidal_run_3d`, `coupled_waves`, the farm's runs), and its 3D start keeps its own orchestration around the library's blocks for the `debug_3d` switches. Keep the diagnostics (`debug_3d=`, `profile=`, `waves=N`, the farm's wake report) as tools that read case files, and delete the rest with its options; the example's documented commands become case files.
 - [ ] **P8.6** Puerto Montt's gauge lies on the coastline mesh's land, so both its sampling points are on the mesh's wall: 10.8–12.2 m deep and 45–184 m from the gauge over the #231 sweep, moving with the meshed coast. Keep the gauges in the water when meshing (a point to keep at each gauge in `scripts/gmsh_coastline_mesh.py`), so a station is sampled at its own position (`notes/case-files.md`, "a station's current", 2026-11-14).
-- [ ] **P8.12** Mausund's tide as the 3D bed's defaults (#219, the part left; the presets and station lists went 2026-11-10): `[bathymetry.slopes_3d]`'s `pond_low_water_m` −1.43, `high_water_m` 2 and `cliff_depth_m` 20, `[bathymetry] wall_low_water_m` −2, `[bathymetry.raster] land_elevation_m` 5 and the 19 m pycnocline (`free_depth_m`). Derive the levels from the case's tide (± `TidalAtlas::largest_amplitude_sum`), require them without one; Frøya's atlas gives ±1.40 m, so the shipped 3D cases change bits and need their scores rerun (`notes/tech-debt.md`).
 
 ## Salmon farm and cage drag (F.1) — [notes/farm.md](notes/farm.md)
 
@@ -59,10 +58,6 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 ## 2D numerics (P1.1, P1.2) — [notes/2d-numerics.md](notes/2d-numerics.md)
 
 - [ ] **P1.2** Films on land, what is left to rerun on the real beds since the fix of 2026-12-24 (water stood 1–2 m above the tide on dry nodes beside it): on the Frøya coastline bed a 0.2 m film on +0.27 m land ran at 0.8 m/s for hours, and in 3D a 1 m shore element sets the step (0.24 s). If either persists, log the face and subcell mass fluxes at the node first ([notes](notes/2d-numerics.md#films-above-the-tide-found-and-fixed-2026-12-24-p12); the original lines are folded there and in `notes/geometry-mesh.md`).
-
-## Tech debt (P6) — [notes/tech-debt.md](notes/tech-debt.md)
-
-- [ ] **P6** Delete the rest of the legacy 2D path: the `Standard` formulation with its wet/dry cell-average/`linearize` workarounds and `solver/simd/` (its convergence and conservation tests move to `WetDry`), and fold `Simulation3D::run_with_callback` into one time loop that lands callbacks exactly (`notes/tech-debt.md`).
 
 ## GPU (P2.7) — [notes/gpu.md](notes/gpu.md)
 

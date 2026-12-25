@@ -21,7 +21,6 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use dgcom::SWEFluxType2D;
 use dgcom::analysis::{
     HarmonicAnalysis, Inference, PrecomputedExtractor, StabilityMonitor, StabilityThresholds,
     TideGaugeStation, TimeSeries,
@@ -326,7 +325,7 @@ fn main() {
         .with_open(&radiation_bc)
         .with_tidal(&tidal_bc);
 
-    let equation = ShallowWater2D::with_coriolis(G, F_CORIOLIS);
+    let equation = ShallowWater2D::new(G);
     let coriolis = CoriolisSource2D::f_plane(F_CORIOLIS);
 
     // Create bathymetry: bottom at -h0 (so surface elevation = h + B = 0 at rest)
@@ -334,7 +333,6 @@ fn main() {
     let bathymetry = Bathymetry2D::constant(mesh.n_elements, ops.n_nodes, -h0);
 
     let config = SWE2DRhsConfig::new(&equation, &multi_bc)
-        .with_flux_type(SWEFluxType2D::Roe)
         .with_source_terms(&coriolis)
         .with_bathymetry(&bathymetry);
 

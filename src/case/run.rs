@@ -112,6 +112,64 @@ impl Progress {
     }
 }
 
+/// The lowest and highest water a run reached at its outputs
+/// ([`Progress::eta_range`]), against the levels its bed was made for
+/// ([`Domain::water_levels`]). The tide at the boundary does not say how far
+/// a basin amplifies it, nor how high a surge stands on it; the run does.
+struct WaterReached {
+    /// The levels a treatment of the bed used, if one did
+    levels: Option<[f64; 2]>,
+    /// Depth of a thin column on the treated bed (m)
+    thin: f64,
+    lowest: f64,
+    highest: f64,
+}
+
+impl WaterReached {
+    fn new(case: &super::Case, domain: &Domain) -> Self {
+        let (b, three_d) = (&case.bathymetry, case.three_d.as_ref());
+        let used = !b.uses_water_levels(three_d.is_some()).is_empty();
+        Self {
+            levels: domain.water_levels.filter(|_| used),
+            thin: b
+                .slopes_3d_for(three_d.is_some())
+                .unwrap_or_default()
+                .thin_depth(three_d),
+            lowest: f64::INFINITY,
+            highest: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Take the water of an output.
+    fn see(&mut self, progress: &Progress) {
+        let (lowest, highest) = progress.eta_range;
+        self.lowest = self.lowest.min(lowest);
+        self.highest = self.highest.max(highest);
+    }
+
+    /// The warning of a run whose water went beyond the levels by more than
+    /// a thin column: a shore raised to the highest water is then a resolved
+    /// column beside its cliff, which `raise_cliff_shores` is there to
+    /// prevent, and ponds form below the lowest.
+    fn warning(&self) -> Option<String> {
+        let [low, high] = self.levels?;
+        let beyond = self.highest > high + self.thin || self.lowest < low - self.thin;
+        beyond.then(|| {
+            format!(
+                "warning: the water ranged from {:+.2} to {:+.2} m at the outputs (where it is \
+                 at least {} m deep), beyond the {low:+} to {high:+} m the bed is made for by \
+                 more than a thin column ({} m): shores raised to its highest water flood, or \
+                 ponds form below its lowest; set bathymetry.water_levels_m to the levels the \
+                 sea inside reaches",
+                self.lowest,
+                self.highest,
+                Progress::DEPTH,
+                self.thin
+            )
+        })
+    }
+}
+
 /// What a station records at one time: the surface at its `level` point, the
 /// depth-mean current and the water depth at its `current` point
 /// ([`super::StationProbe`]).
@@ -518,6 +576,7 @@ impl CaseFile {
         // stopped run wrote out: only the files that start with this run
         // take it
         let mut at_restart = resumed.is_some();
+        let mut reached = WaterReached::new(case, domain);
         let mut callback = |q: &SWESolution2D, t: f64| {
             if failure.is_some() {
                 return;
@@ -545,10 +604,14 @@ impl CaseFile {
             }
             match written {
                 Ok(false) => {}
-                Ok(true) => progress(&Progress {
-                    max_hs: max_hs(&fields),
-                    ..summarize(domain, q, t, t_end)
-                }),
+                Ok(true) => {
+                    let now = Progress {
+                        max_hs: max_hs(&fields),
+                        ..summarize(domain, q, t, t_end)
+                    };
+                    reached.see(&now);
+                    progress(&now);
+                }
                 Err(e) => {
                     failure = Some(e);
                     stop.store(true, Ordering::Relaxed);
@@ -639,6 +702,7 @@ impl CaseFile {
             notes.push(stats.describe(domain.mesh.n_elements));
         }
         notes.push(format!("{clips} negative-depth clips"));
+        notes.extend(reached.warning());
         if let Some(waves) = &waves {
             let stats = waves.stats();
             notes.push(format!(
@@ -1929,5 +1993,39 @@ mod tests {
         let dry = Progress::of(nodes[4..].iter().copied(), 0.0, 1.0);
         assert!(dry.eta_range.0 > dry.eta_range.1);
         assert_eq!((dry.max_speed, dry.max_film_speed), (0.0, 0.0));
+    }
+
+    /// The water a run reaches is held against the levels its bed was made
+    /// for, with a thin column to spare: a basin that amplifies the tide at
+    /// its mouth is warned of, a run whose bed took no levels is not.
+    #[test]
+    fn water_beyond_the_beds_levels_is_warned_of() {
+        let at = |lowest, highest| Progress {
+            eta_range: (lowest, highest),
+            ..Progress::of(std::iter::empty(), 0.0, 1.0)
+        };
+        let warned = |levels, ranges: &[(f64, f64)]| {
+            let mut reached = WaterReached {
+                levels,
+                thin: 1.0,
+                lowest: f64::INFINITY,
+                highest: f64::NEG_INFINITY,
+            };
+            for &(lowest, highest) in ranges {
+                reached.see(&at(lowest, highest));
+            }
+            reached.warning()
+        };
+        let levels = Some([-1.5, 2.0]);
+        assert_eq!(warned(levels, &[]), None);
+        assert_eq!(warned(levels, &[(-2.4, 0.0), (0.0, 2.9)]), None);
+        let high = warned(levels, &[(-1.0, 1.0), (-0.5, 3.1), (-1.0, 0.0)]).unwrap();
+        assert!(high.contains("from -1.00 to +3.10 m"), "{high}");
+        assert!(
+            high.contains("the -1.5 to +2 m the bed is made for"),
+            "{high}"
+        );
+        assert!(warned(levels, &[(-2.6, 0.0)]).is_some());
+        assert_eq!(warned(None, &[(-9.0, 9.0)]), None);
     }
 }

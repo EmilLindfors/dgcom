@@ -6,6 +6,11 @@ All notable changes to this project should be documented in this file.
 
 ### Fixed
 
+- **`Simulation3D` calls back at `t_start + k·callback_interval` exactly (P6, 2026-12-24; `notes/tech-debt.md` "One time loop").** It called back after the first step past each interval since the last call, and the delays added up (300 s asked, 316 s apart). Case files are not affected: their 3D runs land on multiples of the output interval (`with_landing_interval`).
+  - Both runners step on one loop (`src/simulation/time_loop.rs`). The steps of 2D runs, and of 3D runs with a landing interval or none, keep their bits.
+  - A 3D run's reported step range (`dt_min`, `dt_max`; the case report's `dt_range_s`) is what the stability bounds allowed, as a 2D run's is: steps shortened to land were counted. `dt_min`'s limit is held against that step too.
+  - A 2D run whose step is zero or not a number fails at once; a zero step ran for ever.
+  - Library: `SimulationConfig::landing_interval`, `ModeSplitIntegrator::stable_baroclinic_step`.
 - **A 3D run is read at a point from its water alone (`solver::WaterColumn`, `transport_mean`, P4.6 and P3.1, 2026-12-24; `notes/3d-validation.md` "The water column at a point").** Every 3D current, temperature and salinity read at a point in an element with land changes, and with them the scores near a shore; the runs themselves do not. The tools applied the element's basis to the nodes' values, dry nodes too: a zero for the current, the start's fill or an old value for T and S. In random 500 m shore elements the current read 0.63 of today's at 5–10 m of depth and 0.82 at 10–20 m (medians), while a 2D run's was always transport over depth. At farm-like points of a synthetic coast (18–35 m deep, a quarter of them in elements with land) 3–6 % of the speeds change by more than 10 %.
   - `snapshot_sample_3d`, `norkyst_profiles_3d`, `snapshot_compare_3d`, `patch_effect_3d`, `pen_currents`, `NetExchange`, the farm's cage probes and the 3D particles take it. A layer's velocity is its transport over its depth; a tracer is read at its depth in each node's own column, without the nodes that do not reach it.
   - **2D stations and particles beside a steep shore change too.** The ratio `hu/h` left the range of the element's own velocities by up to 4.3 times their size at 3–10 m of depth; `transport_mean` bounds it (0.8), and is the ratio, bit for bit, where the bed varies little in the element.
@@ -134,6 +139,11 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **The bed's lowest and highest water are the case's own tide: `[bathymetry] water_levels_m` (P8.12, #219, 2026-12-24; `notes/tech-debt.md` "Norway out of the core").** The 3D bed raised cliff shores to +2 m and filled ponds from −1.43 m, one coast's tides, in every case that did not say otherwise. One key, `[lowest, highest]` in metres above mean sea level, replaces `slopes_3d.pond_low_water_m`, `slopes_3d.high_water_m` and `wall_low_water_m`.
+  - Left out, it is the tide at the open boundaries: the sum of the amplitudes of a `[boundary.tide]`, an atlas or a parent's atlas. A bed that needs the levels in a case without such a tide is an error.
+  - A finished run is warned when its water went more than a thin column beyond the levels: a basin that amplifies the tide, or a surge. Levels narrower than the boundary's tide, and a raster's `land_elevation_m` no higher than the highest water, are warned of before the run.
+  - The shipped Frøya and Bodø cases state the levels their runs were made with, so their beds keep their bits; `cases/chiloe/tide_3d.toml` states ±4 m, and its bed changes.
+  - A restart whose case holds a key since removed (every restart before this has `wall_low_water_m`) is compared as written instead of refused: `restart.changes = ["bathymetry.wall_low_water_m"]` lets the key go.
 - **Contact zones take any footprint (F.2, 2026-12-24).** `source::CageFootprint` is `mesh::Footprint` (circle, polygon, ring), and `ContactZone` holds one: `ContactZone::circular` where it had a centre and a radius. The distance a particle must have been beyond the zone it was released in is the zone's (`ContactZone::with_return_distance`, not `ConnectivityRecorder`'s) and holds for every zone around the release, so `ConnectivityRecorder::add` takes the release's position.
 - **`froya_real_data` no longer tracks particles (F.2, 2026-12-24):** `particles=` and its options are `[particles]` in a case file.
 
@@ -409,6 +419,13 @@ All notable changes to this project should be documented in this file.
   - Restart, snapshot and particle files keep their format, so files written before the rename still load.
 
 ### Removed
+
+- **The collocated `Standard` formulation of the 2D equations and everything only it used (P6, `notes/tech-debt.md` "One 2D discretization", 2026-12-24), about 4,000 lines.** Case files do not change: they ran `WetDry` already.
+  - `SWEFormulation2D` is `EntropyConservative`, `EntropyStable` and `WetDry`, and **`WetDry` is the default everywhere** (`SWE2DRhsConfig::new`, `PhysicsBuilder::swe_2d`). It was `Standard` over a flat bed and `EntropyStable` over a sloping one unless wetting and drying was on, so a library user's default run changes; a fully wet element is flux differencing in both.
+  - Its fluxes between elements: `with_flux_type`, `StandardFlux2D`, `SWEFluxType2D`, `NumericalFlux2D`, `roe_flux_swe_2d`, `hll_flux_swe_2d`, `rusanov_flux_swe_2d`, `compute_flux_swe_2d`. A formulation has one flux: the entropy-stable one, or `WetDry`'s HLLC.
+  - Its bed: `BathymetrySource2D`, `SourceTerm2D::includes_bathymetry_slope`, `HydrostaticReconstruction2D`, `with_well_balanced`, `Bathymetry2D::{linearize, to_cell_average}`. `with_bathymetry` is all a bed needs.
+  - The Coriolis term inside the equation: `ShallowWater2D::{with_coriolis, with_beta_plane}` and `SWE2DRhsConfig::with_coriolis`. Use `CoriolisSource2D`. A rotation given to the equation of a `PhysicsBuilder` was ignored without a word.
+  - `solver::simd` (three kernels only `Standard` called), `MetricForm::of`, `benches/flux_bench.rs`, `benches/rhs_swe_2d_bench.rs`.
 
 - **The per-type SSP-RK3 steppers and other legacy 2D code (P6, `notes/tech-debt.md`, 2026-12-24), about 4,000 lines.** No run changes.
   - `ssp_rk3_step`, `ssp_rk3_step_timed`, `ssp_rk3_step_2d*`, `ssp_rk3_swe_step*`, `ssp_rk3_swe_2d_step*`, `run_advection_2d`, `run_swe_simulation`, `run_swe_2d_simulation`, `SWETimeConfig`, `SWE2DTimeConfig`, `SWELimiterType`, the 1D `total_*` functions: step with `SSPRK3` or `SSPRK43` (`TimeIntegrator::step`, `step_with_stage_hook`), run with `Simulation`. `compute_dt` is `MeshCFL::compute_dt`.

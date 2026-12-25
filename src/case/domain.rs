@@ -58,6 +58,10 @@ pub struct Domain {
     pub geom: Arc<GeometricFactors2D>,
     /// The bed elevation B (negative under water)
     pub bathymetry: Arc<Bathymetry2D>,
+    /// The lowest and highest water its bed is made for (m above mean sea
+    /// level): `[bathymetry] water_levels_m`, else the tide's at the open
+    /// boundaries; `None` in a case with neither
+    pub water_levels: Option<[f64; 2]>,
     /// The boundary tags the mesh uses, walls left out
     pub open_tags: Vec<SideTag>,
     /// The projection that places the mesh, if it is placed
@@ -197,8 +201,14 @@ impl CaseFile {
         let case = &self.case;
         let projection = case.projection();
         let mut notes = Vec::new();
+        // The tides come first: the bed is made for their lowest and highest
+        // water. A patch's bed is the whole case's, so all of them count,
+        // those of the boundaries it cuts away too
+        let mut forced = self.forced_atlases()?;
+        let tide_constituents = self.constituents_of(&forced);
+        let water_levels = water_levels(case, &forced, &mut notes);
         let (mut mesh, ops, mut geom, mut bathymetry) =
-            self.mesh_and_bed(&case.mesh, projection.as_ref(), &mut notes)?;
+            self.mesh_and_bed(&case.mesh, projection.as_ref(), water_levels, &mut notes)?;
 
         // `[mesh.patch]`: cut it out of the whole mesh, which is kept to
         // place the stations and rivers on as the whole run does
@@ -234,17 +244,18 @@ impl CaseFile {
             });
         }
 
-        // What the boundaries' tides carry, for the fit of a station's record
-        let tide_constituents = self.tide_constituents()?;
-
         // Tidal atlases: the open faces they do not cover become walls
         let mut atlases = Vec::new();
-        for b in case.boundaries.iter().filter(|b| in_use(b)) {
-            let Some(spec) = &b.atlas else { continue };
-            let path = self.resolve(&spec.file);
-            let mut atlas = read_atlas(&path)?;
-            let (inferred, changes) =
-                self.force_atlas(&mut atlas, &path, spec.correction, spec.gauge.as_ref())?;
+        for (b, forced) in case.boundaries.iter().zip(&mut forced) {
+            let Some(spec) = b.atlas.as_ref().filter(|_| in_use(b)) else {
+                continue;
+            };
+            let ForcedAtlas {
+                path,
+                atlas,
+                inferred,
+                changes,
+            } = forced.take().expect("read with the boundary's atlas");
             let correction = match spec.correction {
                 AtlasCorrection::None => String::new(),
                 AtlasCorrection::Theory => ", corrected from theory".into(),
@@ -288,7 +299,6 @@ impl CaseFile {
             ));
             atlases.push((b.tag, atlas));
         }
-        Self::check_3d_bed_tide(case, &atlases, &mut notes);
 
         // Parent models: the open faces they have no water at become walls,
         // and the bed is blended to theirs across the band
@@ -507,6 +517,7 @@ impl CaseFile {
             ops: Arc::new(ops),
             geom: Arc::new(geom),
             bathymetry: Arc::new(bathymetry),
+            water_levels,
             open_tags,
             projection,
             atlases,
@@ -761,7 +772,8 @@ impl CaseFile {
         let (mesh, ops, geom, bathymetry) = match &spec.mesh {
             Some(m) => {
                 let mut own = Vec::new();
-                let (mesh, ops, geom, bed) = self.mesh_and_bed(m, projection, &mut own)?;
+                let (mesh, ops, geom, bed) =
+                    self.mesh_and_bed(m, projection, domain.water_levels, &mut own)?;
                 notes.push(format!(
                     "waves' own mesh: {} elements of order {} ({} nodes)",
                     mesh.n_elements,
@@ -926,17 +938,6 @@ impl CaseFile {
         Ok(stations)
     }
 
-    /// The case's tide against a 3D bed taken by default
-    /// ([`default_3d_bed_tide_warning`]).
-    fn check_3d_bed_tide(case: &Case, atlases: &[(SideTag, TidalAtlas)], notes: &mut Vec<String>) {
-        let atlases: Vec<&TidalAtlas> = atlases.iter().map(|(_, a)| a).collect();
-        notes.extend(default_3d_bed_tide_warning(
-            &case.bathymetry,
-            case.three_d.is_some(),
-            &atlases,
-        ));
-    }
-
     /// A 3D run's bed against the slope bound of `[bathymetry.slopes_3d]`
     /// (its own, or the defaults' when it is left out): how many elements
     /// let a σ-level cross the pycnocline between two of their resolved
@@ -1004,11 +1005,14 @@ impl CaseFile {
     }
 
     /// `[bathymetry.slopes_3d]`: smooth the element slopes, then raise the
-    /// cliff shores and fill the tidal ponds, raising the wet nodes either
-    /// leaves isolated after each (`froya_real_data slopes3d=on`'s order).
+    /// cliff shores to the highest of the water `levels` and fill the tidal
+    /// ponds between them, raising the wet nodes either leaves isolated
+    /// after each (`froya_real_data slopes3d=on`'s order).
+    #[allow(clippy::too_many_arguments)]
     fn bed_for_3d(
         spec: &Slopes3D,
         thin: f64,
+        levels: impl Fn() -> [f64; 2],
         grid: &Mesh2D,
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
@@ -1029,13 +1033,13 @@ impl CaseFile {
             s.max_change,
             s.elements_after
         ));
-        let high = spec.high_water_m;
         if spec.raise_cliffs {
+            let [_, high] = levels();
             let deep = spec.cliff_depth_m;
             let c = bed.raise_cliff_shores(grid, ops, geom, deep, thin, high, high);
             let raised = bed.raise_isolated_wet_nodes(grid, ops, geom, 0.0);
             notes.push(format!(
-                "cliff shores raised to land (+{high} m) in {} elements deeper than {deep} m: \
+                "cliff shores raised to land ({high:+} m) in {} elements deeper than {deep} m: \
                  {} nodes, by up to {:.1} m, {:.3} km² of water at mean sea level; {raised} \
                  isolated wet nodes raised after",
                 c.elements,
@@ -1045,11 +1049,11 @@ impl CaseFile {
             ));
         }
         if spec.fill_ponds {
-            let low = spec.pond_low_water_m;
+            let [low, high] = levels();
             let p = bed.fill_tidal_ponds(grid, ops, geom, low, high, ops.n_nodes);
             let raised = bed.raise_isolated_wet_nodes(grid, ops, geom, 0.0);
             notes.push(format!(
-                "tidal ponds between {low} and +{high} m filled to their sills: {} ponds, {} \
+                "tidal ponds between {low:+} and {high:+} m filled to their sills: {} ponds, {} \
                  nodes, by up to {:.1} m, {:.3} km², {:.2e} m³; {} larger ponds left; {raised} \
                  isolated wet nodes raised after",
                 p.ponds,
@@ -1249,6 +1253,11 @@ impl CaseFile {
     /// model the eight major ones and its atlas's; each once, in that order.
     /// It reads the atlases and the gauges that correct them, not the mesh.
     pub fn tide_constituents(&self) -> Result<Vec<&'static str>, CaseError> {
+        Ok(self.constituents_of(&self.forced_atlases()?))
+    }
+
+    /// [`Self::tide_constituents`] with the boundaries' atlases `forced`.
+    fn constituents_of(&self, forced: &[Option<ForcedAtlas>]) -> Vec<&'static str> {
         let boundaries = &self.case.boundaries;
         let mut carried: Vec<&'static str> = Vec::new();
         let mut carry = |names: &[&'static str]| {
@@ -1266,22 +1275,46 @@ impl CaseFile {
                 .collect();
             carry(&names);
         }
-        let forced = |file: &std::path::Path, correction, gauge| {
-            let path = self.resolve(file);
-            let mut atlas = read_atlas(&path)?;
-            self.force_atlas(&mut atlas, &path, correction, gauge)?;
-            Ok::<_, CaseError>(atlas.names())
-        };
-        for spec in boundaries.iter().filter_map(|b| b.atlas.as_ref()) {
-            carry(&forced(&spec.file, spec.correction, spec.gauge.as_ref())?);
+        let atlases = || boundaries.iter().zip(forced);
+        for (_, atlas) in atlases().filter(|(b, _)| b.atlas.is_some()) {
+            carry(&atlas.as_ref().expect("the boundary's").atlas.names());
         }
-        for spec in boundaries.iter().filter_map(|b| b.nesting.as_ref()) {
+        for (_, atlas) in atlases().filter(|(b, _)| b.nesting.is_some()) {
             carry(&HarmonicAnalysis::MAJOR);
-            if let Some(file) = &spec.atlas {
-                carry(&forced(file, spec.correction, spec.gauge.as_ref())?);
+            if let Some(parents) = atlas {
+                carry(&parents.atlas.names());
             }
         }
-        Ok(carried)
+        carried
+    }
+
+    /// The tidal atlas of each `[[boundary]]`, its own or its parent's, as
+    /// the run forces with it; `None` for a boundary without one.
+    fn forced_atlases(&self) -> Result<Vec<Option<ForcedAtlas>>, CaseError> {
+        self.case
+            .boundaries
+            .iter()
+            .map(|b| {
+                let (file, correction, gauge) = match (&b.atlas, &b.nesting) {
+                    (Some(a), _) => (&a.file, a.correction, &a.gauge),
+                    (None, Some(n)) => match &n.atlas {
+                        Some(file) => (file, n.correction, &n.gauge),
+                        None => return Ok(None),
+                    },
+                    (None, None) => return Ok(None),
+                };
+                let path = self.resolve(file);
+                let mut atlas = read_atlas(&path)?;
+                let (inferred, changes) =
+                    self.force_atlas(&mut atlas, &path, correction, gauge.as_ref())?;
+                Ok(Some(ForcedAtlas {
+                    path,
+                    atlas,
+                    inferred,
+                    changes,
+                }))
+            })
+            .collect()
     }
 
     /// `atlas` (read from `path`) as the run forces with it: `correction`
@@ -1384,14 +1417,15 @@ impl CaseFile {
         Ok(changes)
     }
 
-    /// The whole mesh, before land is dropped.
     /// The mesh `m` and the case's bed on it, the way the example builds
     /// it (see the module docs): the whole grid, the bed on its nodes and
-    /// treated, the land dropped. For the run's mesh and the waves' own.
+    /// treated for `water_levels` ([`Domain::water_levels`]), the land
+    /// dropped. For the run's mesh and the waves' own.
     fn mesh_and_bed(
         &self,
         m: &MeshSection,
         projection: Option<&LocalProjection>,
+        water_levels: Option<[f64; 2]>,
         notes: &mut Vec<String>,
     ) -> Result<(Mesh2D, DGOperators2D, GeometricFactors2D, Bathymetry2D), CaseError> {
         let case = &self.case;
@@ -1400,6 +1434,8 @@ impl CaseFile {
         let grid_geom = GeometricFactors2D::compute(&grid, &ops);
 
         let b = &case.bathymetry;
+        // Read where a treatment of the bed uses them
+        let levels = || water_levels.expect("validated: levels, or a tide to take them from");
         let mut bed = if let Some(depth) = b.depth_m {
             Bathymetry2D::from_function(&grid, &ops, &grid_geom, |_, _| -depth)
         } else if let Some(ramp) = &b.ramp {
@@ -1417,7 +1453,7 @@ impl CaseFile {
             }
         };
         if b.lower_wall_land {
-            let w = bed.lower_wall_land(&grid, &ops, &grid_geom, b.wall_low_water_m);
+            let w = bed.lower_wall_land(&grid, &ops, &grid_geom, levels()[0]);
             notes.push(format!(
                 "wall land lowered in {} elements: {} nodes, by up to {:.1} m, {:.4} km³ of water added",
                 w.elements,
@@ -1444,14 +1480,14 @@ impl CaseFile {
             if b.slopes_3d == BedFor3D::Default {
                 notes.push(format!(
                     "3D bed: [bathymetry.slopes_3d]'s defaults, as for every 3D run on a raster \
-                     bed: r_x0 ≤ {} below the summer pycnocline's {} m, cliff shores raised to \
-                     +{} m and ponds filled from {} m, Frøya's summer and Mausund's tides (set \
-                     them for another coast; `slopes_3d = false` keeps the bed as it is)",
-                    spec.r_max, spec.free_depth_m, spec.high_water_m, spec.pond_low_water_m
+                     bed: r_x0 ≤ {} below {} m, the bottom of a summer pycnocline (set \
+                     free_depth_m for another), cliff shores raised and ponds filled \
+                     (`slopes_3d = false` keeps the bed as it is)",
+                    spec.r_max, spec.free_depth_m
                 ));
             }
             let thin = spec.thin_depth(case.three_d.as_ref());
-            Self::bed_for_3d(spec, thin, &grid, &ops, &grid_geom, &mut bed, notes);
+            Self::bed_for_3d(spec, thin, levels, &grid, &ops, &grid_geom, &mut bed, notes);
         }
         if let Some(three_d) = &case.three_d {
             Self::report_3d_slopes(
@@ -1933,95 +1969,198 @@ fn open_tags(mesh: &Mesh2D) -> Result<Vec<SideTag>, CaseError> {
     Ok(tags)
 }
 
-/// A 3D bed taken by default (`slopes_3d` left out) against the case's
-/// tide. Its defaults raise cliff shores to +2 m and fill ponds from
-/// −1.43 m (Mausund's tides), a band of 3.43 m. A tide whose range (twice
-/// its tidal atlases' largest sum of amplitudes) is wider than that floods
-/// the raised shores at high water, or leaves ponds below the band, so the
-/// run is warned to set the levels. Frøya's and Bodø's NorKyst atlases give
-/// 2.8–3.3 m. A case without an atlas (a parent model's tide alone) is not
-/// checked: the run's note gives the levels.
-fn default_3d_bed_tide_warning(
-    b: &BathymetrySection,
-    three_d: bool,
-    atlases: &[&TidalAtlas],
-) -> Option<String> {
-    if b.slopes_3d != BedFor3D::Default {
-        return None;
+/// A `[[boundary]]`'s tidal atlas, its own or its parent's, as the run
+/// forces with it ([`CaseFile::forced_atlases`]).
+struct ForcedAtlas {
+    path: std::path::PathBuf,
+    atlas: TidalAtlas,
+    /// The constituents its correction inferred
+    inferred: Vec<&'static str>,
+    /// What a gauge changed
+    changes: Vec<GaugeAdjustment>,
+}
+
+/// The lowest and highest water the bed of `case` is made for (m above mean
+/// sea level): `[bathymetry] water_levels_m`, else the [`tide_levels`] of
+/// its boundaries' atlases `forced`; `None` with neither.
+///
+/// The notes say what they are if the bed's treatment uses them, and warn of
+/// levels narrower than the tide at the boundaries (a shore raised to the
+/// highest water would be a resolved column beside its cliff again at each
+/// high tide), and of a raster's land no higher than the highest water,
+/// which would flood.
+fn water_levels(
+    case: &Case,
+    forced: &[Option<ForcedAtlas>],
+    notes: &mut Vec<String>,
+) -> Option<[f64; 2]> {
+    let atlases = forced.iter().flatten().map(|f| &f.atlas);
+    let tide = tide_levels(&case.boundaries, atlases);
+    let b = &case.bathymetry;
+    let levels @ [low, high] = b.water_levels_m.or(tide)?;
+    if !b.uses_water_levels(case.three_d.is_some()).is_empty() {
+        notes.push(match (b.water_levels_m, tide) {
+            (Some(_), Some([lowest, highest])) if highest - lowest > high - low => format!(
+                "warning: the tide at the open boundaries ranges over {:.2} m ({lowest:+} to \
+                 {highest:+} m, its amplitudes summed), wider than bathymetry.water_levels_m, \
+                 {low:+} to {high:+} m: set them to this coast's lowest and highest water, or \
+                 leave them out to take the tide's",
+                highest - lowest
+            ),
+            (Some(_), _) => {
+                format!("the bed is made for water from {low:+} to {high:+} m, as the case gives")
+            }
+            (None, _) => format!(
+                "the bed is made for water from {low:+} to {high:+} m, the tide's at the open \
+                 boundaries, its amplitudes summed (set bathymetry.water_levels_m where the sea \
+                 inside goes beyond it)"
+            ),
+        });
     }
-    let spec = b.slopes_3d_for(three_d)?;
-    let range = 2.0
-        * atlases
-            .iter()
-            .filter_map(|a| a.largest_amplitude_sum())
-            .fold(0.0, f64::max);
-    (range > spec.high_water_m - spec.pond_low_water_m).then(|| {
-        format!(
-            "warning: the tide's range is up to {range:.2} m (twice the tidal atlas's largest sum \
-             of amplitudes), wider than the default 3D bed's {} to +{} m (Mausund's tides): set \
-             [bathymetry.slopes_3d] pond_low_water_m and high_water_m to this coast's lowest and \
-             highest astronomical tides",
-            spec.pond_low_water_m, spec.high_water_m
-        )
-    })
+    if let Some(raster) = &b.raster
+        && raster.land_elevation_m <= high
+    {
+        notes.push(format!(
+            "warning: bathymetry.raster.land_elevation_m = {} is not above the highest water, \
+             {high:+} m: the land floods; set it higher",
+            raster.land_elevation_m
+        ));
+    }
+    Some(levels)
+}
+
+/// The lowest and highest water of the tide at the `boundaries` (m above
+/// mean sea level), whose `[boundary.atlas]`es and parents' atlases are
+/// `atlases`: the sum of the amplitudes about the mean level, which bounds
+/// the lowest and highest astronomical tides, of the largest of them,
+/// rounded up to the centimetre. `None` without a tide in harmonic
+/// constants. (Frøya's NorKyst atlas gives ±1.41 m, Mausund's gauge has its
+/// lowest astronomical tide at −1.43 m.)
+fn tide_levels<'a>(
+    boundaries: &[BoundarySection],
+    atlases: impl Iterator<Item = &'a TidalAtlas>,
+) -> Option<[f64; 2]> {
+    let uniform = boundaries
+        .iter()
+        .filter_map(|b| b.tide.as_ref())
+        .map(|t| (t.mean_m, t.amplitude_sum()));
+    let varying = atlases
+        .filter_map(TidalAtlas::largest_amplitude_sum)
+        .map(|sum| (0.0, sum));
+    // A sum that is a whole number of centimetres but for round-off is kept
+    let up = |x: f64| (100.0 * x - 1e-6).ceil() / 100.0;
+    uniform
+        .chain(varying)
+        .filter(|&(_, sum)| sum > 0.0)
+        .map(|(mean, sum)| [-up(sum - mean), up(mean + sum)])
+        .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Regression (a side review of the 3D bed's default, 2026-11-10): the
-    /// default's tide levels are Mausund's, and a coast with a larger tide
-    /// (Chiloé's metres) is warned to set its own.
-    #[test]
-    fn a_default_3d_bed_is_checked_against_the_tide() {
-        let case = |bathymetry: &str| {
-            Case::parse(
-                &format!(
-                    "[run]\nduration_hours = 1.0\n[mesh.rectangle]\nx_m = [0.0, 1000.0]\n\
-                     y_m = [0.0, 100.0]\nnx = 4\nny = 1\n[bathymetry]\n{bathymetry}\n\
-                     [bathymetry.raster]\nfile = \"bed.tif\"\nkind = \"topobathy\"\n"
-                ),
-                false,
-                &[],
-            )
-            .unwrap()
-            .bathymetry
-        };
-        let atlas = |amplitudes: &[(&str, f64)]| {
-            let mut text = String::from("# lon lat depth name eta_amp eta_lag\n");
-            for (lon, scale) in [(8.0, 0.5), (8.1, 1.0)] {
-                for (name, amp) in amplitudes {
-                    text += &format!("{lon} 63.6 50.0 {name} {} 0.0\n", amp * scale);
-                }
-            }
-            TidalAtlas::parse(&text).unwrap()
-        };
-        // Frøya's boundary: M2 0.70, S2 0.25, … sums to 1.40 m at most
-        let froya = atlas(&[
-            ("M2", 0.70),
-            ("S2", 0.25),
-            ("N2", 0.25),
-            ("K1", 0.12),
-            ("O1", 0.08),
-        ]);
-        assert!((froya.largest_amplitude_sum().unwrap() - 1.40).abs() < 1e-12);
-        // A macrotidal coast: M2 1.9 m
-        let large = atlas(&[("M2", 1.9), ("S2", 0.6), ("N2", 0.4)]);
+    fn case(bathymetry: &str, sections: &str) -> Case {
+        Case::parse(
+            &format!(
+                "[run]\nduration_hours = 1.0\n[mesh.rectangle]\nx_m = [0.0, 1000.0]\n\
+                 y_m = [0.0, 100.0]\nnx = 4\nny = 1\n[bathymetry]\n{bathymetry}\n\
+                 [bathymetry.raster]\nfile = \"bed.tif\"\nkind = \"topobathy\"\n{sections}\n"
+            ),
+            false,
+            &[],
+        )
+        .unwrap()
+    }
 
-        let default = case("");
-        assert_eq!(default_3d_bed_tide_warning(&default, true, &[&froya]), None);
-        let warning = default_3d_bed_tide_warning(&default, true, &[&froya, &large]).unwrap();
-        assert!(warning.contains("up to 5.80 m"), "{warning}");
-        assert!(warning.contains("-1.43 to +2 m"), "{warning}");
-        // No 3D bed, or one the case set: nothing to say
+    /// An atlas of two points, the second with the amplitudes given and the
+    /// first with half of them.
+    fn atlas(amplitudes: &[(&str, f64)]) -> Option<ForcedAtlas> {
+        let mut text = String::from("# lon lat depth name eta_amp eta_lag\n");
+        for (lon, scale) in [(8.0, 0.5), (8.1, 1.0)] {
+            for (name, amp) in amplitudes {
+                text += &format!("{lon} 63.6 50.0 {name} {} 0.0\n", amp * scale);
+            }
+        }
+        Some(ForcedAtlas {
+            path: "tides.txt".into(),
+            atlas: TidalAtlas::parse(&text).unwrap(),
+            inferred: Vec::new(),
+            changes: Vec::new(),
+        })
+    }
+
+    /// Regression (#219, P8.12): the bed's lowest and highest water were one
+    /// coast's tide (−1.43 and +2 m) for every case that did not set them.
+    /// They are the case's own tide, the largest over its boundaries, about
+    /// a `[boundary.tide]`'s mean level.
+    #[test]
+    fn the_beds_water_levels_are_the_cases_own_tide() {
+        const THREE_D: &str = "[three_d]\nlevels = 5\n";
+        let small = || {
+            atlas(&[
+                ("M2", 0.70),
+                ("S2", 0.25),
+                ("N2", 0.25),
+                ("K1", 0.12),
+                ("O1", 0.083),
+            ])
+        };
+        let large = || atlas(&[("M2", 1.9), ("S2", 0.6), ("N2", 0.4)]);
+        let levels = |case: &Case, forced: &[Option<ForcedAtlas>]| {
+            let mut notes = Vec::new();
+            (water_levels(case, forced, &mut notes), notes)
+        };
+
+        // 1.403 m, up to the centimetre; a whole sum stays
+        let default = case("", THREE_D);
+        let (of_small, notes) = levels(&default, &[small()]);
+        assert_eq!(of_small, Some([-1.41, 1.41]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("from -1.41 to +1.41 m, the tide's"));
+        // The largest of the boundaries'
         assert_eq!(
-            default_3d_bed_tide_warning(&default, false, &[&large]),
-            None
+            levels(&default, &[small(), None, large()]).0,
+            Some([-2.9, 2.9])
         );
-        let set = case("slopes_3d = { high_water_m = 3.5, pond_low_water_m = -3.5 }");
-        assert_eq!(default_3d_bed_tide_warning(&set, true, &[&large]), None);
-        let off = case("slopes_3d = false");
-        assert_eq!(default_3d_bed_tide_warning(&off, true, &[&large]), None);
+        // A uniform tide about its mean level, beside an atlas
+        let uniform = case(
+            "",
+            &format!(
+                "{THREE_D}[[boundary]]\ntag = \"open\"\n[boundary.tide]\nmean_m = 0.5\n\
+                 constituents = [{{ name = \"M2\", amplitude_m = 1.0 }}, \
+                 {{ name = \"S2\", amplitude_m = 0.35 }}]"
+            ),
+        );
+        assert_eq!(levels(&uniform, &[None]).0, Some([-0.85, 1.85]));
+        assert_eq!(levels(&uniform, &[None, small()]).0, Some([-1.41, 1.85]));
+        // No tide, no levels
+        assert_eq!(levels(&default, &[None]).0, None);
+
+        // Given, they are the case's; narrower than the tide, it is warned
+        let given = case("water_levels_m = [-1.43, 2.0]", THREE_D);
+        let (own, notes) = levels(&given, &[small()]);
+        assert_eq!(own, Some([-1.43, 2.0]));
+        assert!(notes[0].contains("from -1.43 to +2 m, as the case gives"));
+        let (own, notes) = levels(&given, &[large()]);
+        assert_eq!(own, Some([-1.43, 2.0]));
+        assert!(
+            notes[0].starts_with("warning: the tide") && notes[0].contains("over 5.80 m"),
+            "{notes:?}"
+        );
+        // A bed no treatment of which uses them: nothing to say
+        assert!(levels(&case("", ""), &[large()]).1.is_empty());
+        assert!(
+            levels(&case("slopes_3d = false", THREE_D), &[large()])
+                .1
+                .is_empty()
+        );
+
+        // Land that the highest water floods is warned of, in 2D too
+        let (_, notes) = levels(&case("", ""), &[atlas(&[("M2", 5.0)])]);
+        assert!(
+            notes[0].contains("land_elevation_m = 5 is not above the highest water, +5 m"),
+            "{notes:?}"
+        );
     }
 }

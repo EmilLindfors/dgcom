@@ -36,6 +36,11 @@ bbox = [8.0, 63.6, 9.2, 64.0]   # west, south, east, north
 nx = 120
 ny = 90
 
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: chart datum at Mausund,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.43, 2.0]
+
 [bathymetry.raster]
 file = "../../data/froya_topobathy.tif"
 kind = "topobathy"

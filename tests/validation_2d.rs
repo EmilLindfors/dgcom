@@ -36,7 +36,7 @@ fn test_circular_dam_break_mass_conservation() {
 
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Circular dam: h = 3 inside r < 20, h = 1 outside
     let cx = 50.0;
@@ -119,7 +119,7 @@ fn test_standing_wave_period() {
 
     let equation = ShallowWater2D::new(G);
     let bc = Reflective2D::new();
-    let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config = SWE2DRhsConfig::new(&equation, &bc);
 
     // Initial condition: η = A*cos(kx), u = v = 0
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
@@ -220,7 +220,7 @@ fn test_geostrophic_balance() {
         (mesh, ops, geom, q)
     };
     let config = |with_coriolis: bool| {
-        let config = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+        let config = SWE2DRhsConfig::new(&equation, &bc);
         if with_coriolis {
             config.with_source_terms(&coriolis)
         } else {
@@ -311,7 +311,7 @@ fn test_sponge_layer_absorption() {
     };
 
     // Run WITHOUT sponge
-    let config_no_sponge = SWE2DRhsConfig::new(&equation, &bc).with_coriolis(false);
+    let config_no_sponge = SWE2DRhsConfig::new(&equation, &bc);
     let mut q_no_sponge = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
     q_no_sponge.set_from_functions(&mesh, &ops, initial, |_, _| 0.0, |_, _| 0.0);
 
@@ -323,9 +323,7 @@ fn test_sponge_layer_absorption() {
         (0.0, lx, 0.0, ly),
         [false, true, false, false], // Right boundary only
     );
-    let config_with_sponge = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
-        .with_source_terms(&sponge);
+    let config_with_sponge = SWE2DRhsConfig::new(&equation, &bc).with_source_terms(&sponge);
     let mut q_with_sponge = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
     q_with_sponge.set_from_functions(&mesh, &ops, initial, |_, _| 0.0, |_, _| 0.0);
 
@@ -399,9 +397,7 @@ fn test_combined_source_terms() {
     );
     let combined = CombinedSource2D::new(vec![&coriolis, &sponge]);
 
-    let config = SWE2DRhsConfig::new(&equation, &bc)
-        .with_coriolis(false)
-        .with_source_terms(&combined);
+    let config = SWE2DRhsConfig::new(&equation, &bc).with_source_terms(&combined);
 
     let mut q = SWESolution2D::new(mesh.n_elements, ops.n_nodes);
     q.set_from_functions(&mesh, &ops, |_, _| 10.0, |_, _| 1.0, |_, _| 0.5);

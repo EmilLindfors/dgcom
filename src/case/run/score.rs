@@ -121,9 +121,10 @@ impl CaseFile {
                  and start compared as written"
             ));
         }
-        let differ = theirs.differences(&restart::flatten_resolved(&self.case), |key| {
-            READS.iter().any(|p| restart::covers(p, key)) && !is_scored_against(key)
-        });
+        let read =
+            |key: &str| READS.iter().any(|p| restart::covers(p, key)) && !is_scored_against(key);
+        let ours = restart::flatten_resolved(&self.case);
+        let differ = theirs.differences(&ours, read, "that run's");
         if differ.is_empty() {
             return Ok(());
         }

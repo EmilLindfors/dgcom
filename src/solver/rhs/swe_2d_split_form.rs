@@ -1,8 +1,8 @@
 //! Split-form DGSEM element kernel for the 2D SWE with bathymetry
 //! (Wintermeyer, Winters, Gassner & Kopriva 2017).
 //!
-//! Selected with `SWEFormulation2D::EntropyStable` or `EntropyConservative`;
-//! the two-point fluxes live in `flux::swe_2d_entropy`.
+//! [`SWEFormulation2D`] picks the interface fluxes and the treatment of dry
+//! nodes; the two-point fluxes live in `flux::swe_2d_entropy`.
 //!
 //! # Semi-discrete form
 //!
@@ -34,7 +34,8 @@
 //! - **Well-balanced**: at lake at rest the pressure part of the volume term is
 //!   `g h_i Σ_c D_ac h_c`, cancelled by `g h_i Σ_c D_ac B_c` up to round-off
 //!   (`Σ_c D_ac η = 0`); at faces `½g h⁻h⁺ + ½g h⁻(B⁺ − B⁻) = ½g h⁻²`.
-//!   Unlike the collocated formulation this holds for bathymetry of any degree.
+//!   Unlike a collocated scheme's (deg B ≤ p/2) this holds for bathymetry of
+//!   any degree.
 //! - **Entropy**: `EntropyConservative` conserves the total energy
 //!   `∫ ½h|u|² + ½gh² + ghB` on periodic domains (up to round-off);
 //!   `EntropyStable` dissipates it at faces. The split form also removes the
@@ -82,9 +83,8 @@
 //!   for the element means). Face depths stay between neighbouring node
 //!   values (`h ≥ 0`), and lake at rest is kept to round-off, dry subcells
 //!   included (see [`reconstruct_subcell`]). On smooth flow the subcells
-//!   converge at second order (first order without the reconstruction, which
-//!   made `WetDry` about 3× less accurate than `Standard` on Thacker's
-//!   paraboloid at P2).
+//!   converge at second order (first order without the reconstruction, about
+//!   3× less accurate on Thacker's paraboloid at P2).
 //!
 //!   In an element with a shallow node (under
 //!   [`SHALLOW_LINE_DEPTH_FACTOR`] times `h_dry`) only the lines through
@@ -117,7 +117,6 @@ use crate::solver::rhs::subcells::{
     add_pair_fluxes, deep_lines, is_deep_line, subcell_slot, telescoped_interfaces,
 };
 use crate::solver::{SWESolution2D, SWEState2D};
-use crate::source::HydrostaticReconstruction2D;
 use crate::types::{ElementIndex, Lane};
 
 use super::swe_2d::{SWE2DRhsConfig, SWEFormulation2D};
@@ -878,15 +877,11 @@ pub(super) struct SplitFormSWE2D<'a, 'c, BC: SWEBoundaryCondition2D> {
     subcells: Option<(f64, f64)>,
     /// What the subcells reconstruct between the nodes
     subcell_reconstruction: SubcellReconstruction,
-    reconstruction: HydrostaticReconstruction2D,
+    /// Depth (m) that desingularizes the velocity of the interface states
+    h_min: f64,
 }
 
 impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
-    /// Returns `None` for the standard (collocated) formulation.
-    ///
-    /// # Panics
-    /// If `config.source_terms` also discretizes the bed slope (e.g. contains
-    /// `BathymetrySource2D`): the split form already includes it.
     pub(super) fn new(
         q: &'a SWESolution2D,
         mesh: &'a Mesh2D,
@@ -894,23 +889,13 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
         geom: &'a GeometricFactors2D,
         config: &'a SWE2DRhsConfig<'c, BC>,
         time: f64,
-    ) -> Option<Self> {
+    ) -> Self {
         let (surface, subcells) = match config.formulation {
-            SWEFormulation2D::Standard => return None,
             SWEFormulation2D::EntropyConservative => (SurfaceFlux::EntropyConservative, None),
             SWEFormulation2D::EntropyStable => (SurfaceFlux::EntropyStable, None),
             SWEFormulation2D::WetDry => (SurfaceFlux::HydrostaticHll, config.subcells()),
         };
-        assert!(
-            !config
-                .source_terms
-                .is_some_and(|s| s.includes_bathymetry_slope()),
-            "SWEFormulation2D::{:?} includes the bed slope −gh∇B in the DG operator; \
-             remove BathymetrySource2D from source_terms",
-            config.formulation
-        );
-
-        Some(Self {
+        Self {
             q,
             mesh,
             ops,
@@ -920,11 +905,8 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             surface,
             subcells,
             subcell_reconstruction: config.subcell_reconstruction,
-            reconstruction: HydrostaticReconstruction2D::new(
-                config.equation.g,
-                config.equation.h_min.meters(),
-            ),
-        })
+            h_min: config.equation.h_min.meters(),
+        }
     }
 
     /// Without the `simd` feature nothing is batched: every element is
@@ -1032,14 +1014,14 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
     ) -> (SWEState2D, SWEState2D) {
         match self.surface {
             SurfaceFlux::HydrostaticHll => {
-                let h_min = self.reconstruction.h_min;
+                let h_min = self.h_min;
                 #[allow(unused_mut)]
                 let (mut f_a, mut f_b) =
                     hydrostatic_hllc(&q_a.into(), &q_b.into(), head, n, g, h_min);
                 #[cfg(test)]
                 {
                     let share = probe::share(&probe::FACE_DISSIPATION);
-                    let h_min = self.reconstruction.h_min;
+                    let h_min = self.h_min;
                     f_a.h = probe::mass_flux(share, &q_a.into(), &q_b.into(), n, h_min, f_a.h);
                     f_b.h = f_a.h;
                 }
@@ -1440,7 +1422,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             let (ia, ib) = (idx(a), idx(a + 1));
             let m = ws.interfaces[a + 1];
             let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
-            let h_min = self.reconstruction.h_min;
+            let h_min = self.h_min;
             #[allow(unused_mut)]
             let (mut f_a, mut f_b) = hydrostatic_hll_with(
                 q_a,
@@ -1453,7 +1435,7 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             );
             #[cfg(test)]
             {
-                let h_min = self.reconstruction.h_min;
+                let h_min = self.h_min;
                 let (q_a, q_b) = (&ws.faces[a].1, &ws.faces[a + 1].0);
                 let (n_a, n_b) = (&ws.nodes[ia], &ws.nodes[ib]);
                 let velocities = ((n_a.u, n_a.v), (n_b.u, n_b.v));
@@ -1653,7 +1635,6 @@ mod tests {
     use crate::operators::{DGOperators2D, GeometricFactors2D};
     use crate::solver::rhs::swe_2d::{SWE2DRhsConfig, SWEFormulation2D, compute_rhs_swe_2d};
     use crate::solver::{SWESolution2D, SWEState2D};
-    use crate::source::{BathymetrySource2D, CombinedSource2D, CoriolisSource2D};
     use crate::types::{Depth, ElementIndex};
 
     const G: f64 = 9.81;
@@ -1695,7 +1676,13 @@ mod tests {
         let mut bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, smooth_bed);
         match bed {
             Bed::Smooth => {}
-            Bed::CellAverage => bathymetry.to_cell_average(),
+            Bed::CellAverage => {
+                for cell in bathymetry.data.chunks_exact_mut(ops.n_nodes) {
+                    let mean = cell.iter().sum::<f64>() / ops.n_nodes as f64;
+                    cell.fill(mean);
+                }
+                bathymetry.compute_gradients(&ops, &geom);
+            }
             Bed::Rough => {
                 let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
                 for b in bathymetry.data.iter_mut() {
@@ -1778,7 +1765,7 @@ mod tests {
 
     #[test]
     fn test_lake_at_rest_any_nodal_bathymetry() {
-        // notes/review-2026-09-25.md §1.1: the collocated scheme balances only
+        // notes/review-2026-09-25.md §1.1: a collocated scheme balances only
         // deg B ≤ p/2. The split form must balance smooth high-degree,
         // cell-averaged and rough nodal beds, with periodic and reflective-wall
         // boundaries.
@@ -1791,7 +1778,6 @@ mod tests {
                     let q = state(&mesh, &ops, &bathymetry, 0.0);
                     for formulation in SPLIT_FORMS {
                         let config = SWE2DRhsConfig::new(&equation, &bc)
-                            .with_coriolis(false)
                             .with_formulation(formulation)
                             .with_bathymetry(&bathymetry);
                         let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -1811,28 +1797,6 @@ mod tests {
     }
 
     #[test]
-    fn test_standard_formulation_not_balanced_for_high_degree_bathymetry() {
-        // Negative control for the test above: the collocated scheme with
-        // BathymetrySource2D is far from balanced on the same smooth bed.
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-        let bathy_source = BathymetrySource2D::new(G);
-        let (mesh, ops, geom, bathymetry) = setup(2, true, Bed::Smooth);
-        let q = state(&mesh, &ops, &bathymetry, 0.0);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&bathy_source)
-            .with_well_balanced(true);
-        let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-        let max_mom = max_momentum_rate(&rhs);
-        assert!(
-            max_mom > 1e-4,
-            "expected a lake-at-rest residual, got {max_mom:.3e}"
-        );
-    }
-
-    #[test]
     fn test_mass_conservation() {
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
@@ -1843,7 +1807,6 @@ mod tests {
                 let mass = integrate(&mesh, &ops, &geom, |k, i| q.get_var(k, i, 0));
                 for formulation in SPLIT_FORMS {
                     let config = SWE2DRhsConfig::new(&equation, &bc)
-                        .with_coriolis(false)
                         .with_formulation(formulation)
                         .with_bathymetry(&bathymetry);
                     let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -1880,7 +1843,6 @@ mod tests {
                     }
 
                     let config = SWE2DRhsConfig::new(&equation, &bc)
-                        .with_coriolis(false)
                         .with_formulation(SWEFormulation2D::EntropyConservative)
                         .with_bathymetry(&bathymetry);
                     let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -1894,7 +1856,6 @@ mod tests {
                     // The hydrostatic-HLL interfaces of WetDry dissipate too
                     for formulation in [SWEFormulation2D::EntropyStable, SWEFormulation2D::WetDry] {
                         let config = SWE2DRhsConfig::new(&equation, &bc)
-                            .with_coriolis(false)
                             .with_formulation(formulation)
                             .with_bathymetry(&bathymetry);
                         let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -1974,7 +1935,7 @@ mod tests {
                 let config = SWE2DRhsConfig::new(&equation, &bc)
                     .with_formulation(formulation)
                     .with_bathymetry(&bathymetry);
-                let split = SplitFormSWE2D::new(&q, &mesh, &ops, &geom, &config, 0.0).unwrap();
+                let split = SplitFormSWE2D::new(&q, &mesh, &ops, &geom, &config, 0.0);
                 let nf = ops.n_face_nodes;
                 let mut slots = vec![SWEState2D::zero(); 2 * nf];
                 let mut nonzero = 0;
@@ -2012,7 +1973,6 @@ mod tests {
                     assert!(q.h_data().contains(&0.0), "no dry nodes");
 
                     let config = SWE2DRhsConfig::new(&equation, &bc)
-                        .with_coriolis(false)
                         .with_formulation(SWEFormulation2D::WetDry)
                         .with_bathymetry(&bathymetry);
                     let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -2052,7 +2012,6 @@ mod tests {
             config: SWE2DRhsConfig<'a, Reflective2D>,
         ) -> SWE2DRhsConfig<'a, Reflective2D> {
             config
-                .with_coriolis(false)
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_subcell_reconstruction(SubcellReconstruction::Bed)
         }
@@ -2191,7 +2150,6 @@ mod tests {
             for i in [round % 2, 1 - round % 2] {
                 let config = SWE2DRhsConfig::new(&eq, &wall)
                     .with_formulation(SWEFormulation2D::WetDry)
-                    .with_coriolis(false)
                     .with_bathymetry(&bed)
                     .with_subcell_depth(2.0)
                     .with_subcell_reconstruction([Bed, BedOnShallowLines][i]);
@@ -2280,7 +2238,6 @@ mod tests {
             };
             let config = SWE2DRhsConfig::new(&equation, &bc)
                 .with_formulation(SWEFormulation2D::WetDry)
-                .with_coriolis(false)
                 .with_bathymetry(&bed)
                 .with_subcell_depth(2.0)
                 .with_subcell_reconstruction(scheme);
@@ -2422,7 +2379,6 @@ mod tests {
                         .enumerate()
                 {
                     let config = SWE2DRhsConfig::new(&equation, &bc)
-                        .with_coriolis(false)
                         .with_formulation(SWEFormulation2D::WetDry)
                         .with_bathymetry(&bathymetry)
                         .with_subcell_depth(1.0)
@@ -2607,7 +2563,6 @@ mod tests {
             assert!(q.h_data().iter().any(|&h| (h - 5e-3).abs() < 1e-12));
 
             let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_bathymetry(&bathymetry);
             let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -2626,7 +2581,6 @@ mod tests {
                 let q = shoreline_state(&mesh, &ops, &bathymetry, 1.0);
                 let mass = integrate(&mesh, &ops, &geom, |k, i| q.get_var(k, i, 0));
                 let config = SWE2DRhsConfig::new(&equation, &bc)
-                    .with_coriolis(false)
                     .with_formulation(SWEFormulation2D::WetDry)
                     .with_bathymetry(&bathymetry);
                 let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -2660,7 +2614,6 @@ mod tests {
         let geom = GeometricFactors2D::compute(&mesh, &ops);
         let bathymetry = Bathymetry2D::from_function(&mesh, &ops, &geom, smooth_bed);
         let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
             .with_formulation(SWEFormulation2D::WetDry)
             .with_bathymetry(&bathymetry);
 
@@ -2728,7 +2681,6 @@ mod tests {
             }
             bathymetry.compute_gradients(&ops, &geom);
             let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_bathymetry(&bathymetry);
             let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -2784,7 +2736,6 @@ mod tests {
         }
         bathymetry.compute_gradients(&ops, &geom);
         let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
             .with_formulation(SWEFormulation2D::WetDry)
             .with_bathymetry(&bathymetry);
         let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
@@ -2808,9 +2759,7 @@ mod tests {
             }
         }
         for formulation in SPLIT_FORMS {
-            let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
-                .with_formulation(formulation);
+            let config = SWE2DRhsConfig::new(&equation, &bc).with_formulation(formulation);
             let rhs = compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
             assert!(
                 rhs.max_abs() < 1e-12,
@@ -2821,37 +2770,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "remove BathymetrySource2D")]
-    fn test_rejects_double_counted_bed_slope() {
-        let equation = ShallowWater2D::new(G);
-        let bc = Reflective2D::new();
-        let (mesh, ops, geom, bathymetry) = setup(1, true, Bed::Smooth);
-        let q = state(&mesh, &ops, &bathymetry, 0.0);
-        let bathy_source = BathymetrySource2D::new(G);
-        let coriolis = CoriolisSource2D::f_plane(1.2e-4);
-        let combined = CombinedSource2D::new(vec![&coriolis, &bathy_source]);
-        let config = SWE2DRhsConfig::new(&equation, &bc)
-            .with_coriolis(false)
-            .with_formulation(SWEFormulation2D::EntropyStable)
-            .with_bathymetry(&bathymetry)
-            .with_source_terms(&combined);
-        compute_rhs_swe_2d(&q, &mesh, &ops, &geom, &config, 0.0);
-    }
-
-    #[test]
     #[cfg(all(feature = "parallel", feature = "simd"))]
     fn test_parallel_matches_serial() {
         use crate::solver::rhs::swe_2d::compute_rhs_swe_2d_parallel;
 
         let equation = ShallowWater2D::new(G);
         let bc = Reflective2D::new();
-        let coriolis = CoriolisSource2D::f_plane(1.2e-4);
+        let coriolis = crate::source::CoriolisSource2D::f_plane(1.2e-4);
         for periodic in [true, false] {
             let (mesh, ops, geom, bathymetry) = setup(3, periodic, Bed::Rough);
             let q = state(&mesh, &ops, &bathymetry, 1.0);
             for formulation in SPLIT_FORMS {
                 let config = SWE2DRhsConfig::new(&equation, &bc)
-                    .with_coriolis(false)
                     .with_formulation(formulation)
                     .with_bathymetry(&bathymetry)
                     .with_source_terms(&coriolis);
@@ -2868,7 +2798,6 @@ mod tests {
             let (mesh, ops, geom, bathymetry) = shoreline_setup(3, periodic, true);
             let q = shoreline_state(&mesh, &ops, &bathymetry, 1.0);
             let config = SWE2DRhsConfig::new(&equation, &bc)
-                .with_coriolis(false)
                 .with_formulation(SWEFormulation2D::WetDry)
                 .with_bathymetry(&bathymetry)
                 .with_source_terms(&coriolis);
@@ -2959,7 +2888,6 @@ mod tests {
                     (SWEFormulation2D::EntropyConservative, &deep, false, State),
                 ] {
                     let mut config = SWE2DRhsConfig::new(&equation, &bc)
-                        .with_coriolis(false)
                         .with_formulation(formulation)
                         .with_subcell_reconstruction(subcells);
                     if subcells.bed_alone() {
@@ -3185,7 +3113,6 @@ mod tests {
                     (SWEFormulation2D::EntropyStable, &deep),
                 ] {
                     let config = SWE2DRhsConfig::new(&equation, &bc)
-                        .with_coriolis(false)
                         .with_formulation(formulation)
                         .with_bathymetry(&bathymetry);
                     let case = format!("P{order}, {name}, {formulation:?}");

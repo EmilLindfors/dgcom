@@ -21,8 +21,9 @@
 //!     .run(&mut state, 0.0, 100.0);
 //! ```
 
-pub(crate) mod runner;
+mod runner;
 mod simulation_3d;
+mod time_loop;
 
 pub use runner::{Simulation, SimulationConfig, SimulationResult};
 pub use simulation_3d::{

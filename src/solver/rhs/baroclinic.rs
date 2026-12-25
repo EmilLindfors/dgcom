@@ -338,7 +338,7 @@
 //! 2D module's mass divergence ([`MetricForm`]), and must be a symmetric
 //! two-point flux to conserve. So the force takes:
 //!
-//! - [`MetricForm::Conservative`] (`Standard` 2D module): each node's own
+//! - [`MetricForm::Conservative`] (no run's, but on parallelograms): each node's own
 //!   metric, `(Dx)_ij = J_i⁻¹[(J∇r)_i (D_r)_ij + (J∇s)_i (D_s)_ij]·x̂`, the
 //!   chain rule, the adjoint of the advection's `{{J∇r·Q}}_ij`;
 //! - [`MetricForm::Averaged`] (the split forms): the pair's mean,

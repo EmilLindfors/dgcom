@@ -474,14 +474,23 @@ pub struct BathymetrySection {
     /// A simplified coastline leaves a strip of the raster's land in front
     /// of its walls, a fraction of a node spacing wide, that keeps the
     /// element partly dry at every water level. Only elements wet off their
-    /// walls below `wall_low_water_m` are lowered.
+    /// walls below the lowest of `water_levels_m` are lowered, so that they
+    /// stay wet through the tide.
     #[serde(default)]
     pub lower_wall_land: bool,
-    /// The lowest water of `lower_wall_land` (m above mean sea level,
-    /// default −2): below the lowest astronomical tide, so that the elements
-    /// it lowers stay wet through the tide.
-    #[serde(default = "default_wall_low_water")]
-    pub wall_low_water_m: f64,
+    /// The coast's lowest and highest water `[lowest, highest]` (m above
+    /// mean sea level), which the bed is made for: `lower_wall_land` and
+    /// `slopes_3d` read them.
+    ///
+    /// Default: the tide at the open boundaries, the sum of its amplitudes
+    /// about mean sea level, which bounds the astronomical tide there
+    /// (`boundary.tide`, `boundary.atlas` and `boundary.nesting.atlas` as
+    /// the run forces with them, the largest of them, rounded up to the
+    /// centimetre). A bed that needs the levels in a case without such a
+    /// tide is an error. Set them where the sea inside goes beyond the tide
+    /// at the boundary: a basin that amplifies it, a storm surge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_levels_m: Option<[f64; 2]>,
     /// The bed for a 3D model ([`Slopes3D`]). Smooths the bed, keeping its
     /// volume, until no element's depth range lets a σ-level cross the
     /// pycnocline between two of its nodes, then raises cliff shores to land
@@ -502,6 +511,21 @@ impl BathymetrySection {
             BedFor3D::Default | BedFor3D::Off => None,
             BedFor3D::On(spec) => Some(spec.clone()),
         }
+    }
+
+    /// The keys that treat the bed between the lowest and the highest water
+    /// (`water_levels_m`) in a run, 3D (`three_d`) or not.
+    pub fn uses_water_levels(&self, three_d: bool) -> Vec<&'static str> {
+        let slopes = self.slopes_3d_for(three_d);
+        let on = |set: fn(&Slopes3D) -> bool| slopes.as_ref().is_some_and(set);
+        [
+            (self.lower_wall_land, "lower_wall_land"),
+            (on(|s| s.raise_cliffs), "slopes_3d.raise_cliffs"),
+            (on(|s| s.fill_ponds), "slopes_3d.fill_ponds"),
+        ]
+        .into_iter()
+        .filter_map(|(used, key)| used.then_some(key))
+        .collect()
     }
 }
 
@@ -578,17 +602,18 @@ impl<'de> Deserialize<'de> for BedFor3D {
 ///    the wetting and drying's and do not move.
 /// 2. With `raise_cliffs`, the shore nodes of elements with a node deeper
 ///    than `cliff_depth_m`, which a tide would make resolved columns beside
-///    the deep ones, are raised to land at `high_water_m`
+///    the deep ones, are raised to land at the highest water
 ///    (`Bathymetry2D::raise_cliff_shores`).
 /// 3. With `fill_ponds`, the tidal ponds of at most one element's nodes at
-///    water levels from `pond_low_water_m` to `high_water_m` (nodes the open
-///    water does not reach along the grid lines) are filled to their sills
+///    levels from the lowest water to the highest (nodes the open water does
+///    not reach along the grid lines) are filled to their sills
 ///    (`Bathymetry2D::fill_tidal_ponds`).
 ///
-/// The defaults are `examples/froya_real_data.rs`'s `slopes3d=on`: a summer
-/// pycnocline whose bottom is 19 m deep, and Mausund's lowest (−1.43 m) and
-/// highest (under +2 m) astronomical tides. Set the tidal range for another
-/// coast.
+/// The lowest and highest water are `[bathymetry] water_levels_m`, the
+/// case's own tide by default. The two depths are not a coast's but the
+/// scheme's, calibrated under a summer pycnocline between 11 and 19 m
+/// ([`crate::mesh::ElementSlopeBound`]): set `free_depth_m` to the bottom of
+/// another pycnocline, and `cliff_depth_m` just below it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slopes3D {
@@ -613,15 +638,6 @@ pub struct Slopes3D {
     /// Fill the tidal ponds (default true).
     #[serde(default = "default_true")]
     pub fill_ponds: bool,
-    /// The lowest water at which a pond is looked for (m above mean sea
-    /// level, default −1.43).
-    #[serde(default = "default_pond_low_water")]
-    pub pond_low_water_m: f64,
-    /// The highest water (m above mean sea level, default 2): where the
-    /// ponds are looked for up to, and the height cliff shores are raised
-    /// to.
-    #[serde(default = "default_high_water")]
-    pub high_water_m: f64,
 }
 
 /// `[bathymetry.slopes_3d]` with every key left out.
@@ -634,8 +650,6 @@ impl Default for Slopes3D {
             raise_cliffs: true,
             cliff_depth_m: default_cliff_depth(),
             fill_ponds: true,
-            pond_low_water_m: default_pond_low_water(),
-            high_water_m: default_high_water(),
         }
     }
 }
@@ -675,17 +689,6 @@ impl Slopes3D {
             return invalid(format!(
                 "cliff_depth_m must be deeper than thin_depth_m ({thin_depth} m), not {}",
                 self.cliff_depth_m
-            ));
-        }
-        if !self.high_water_m.is_finite() {
-            return invalid("high_water_m must be finite".into());
-        }
-        if self.fill_ponds
-            && !(self.pond_low_water_m.is_finite() && self.pond_low_water_m < self.high_water_m)
-        {
-            return invalid(format!(
-                "pond_low_water_m must be below high_water_m ({} m), not {}",
-                self.high_water_m, self.pond_low_water_m
             ));
         }
         Ok(())
@@ -962,6 +965,14 @@ impl BoundarySection {
             } else {
                 1.0
             })
+    }
+
+    /// Whether the boundary has a tide in harmonic constants: a `tide`, an
+    /// `atlas`, or a parent's.
+    pub fn has_tide(&self) -> bool {
+        self.tide.as_ref().is_some_and(|t| t.amplitude_sum() > 0.0)
+            || self.atlas.is_some()
+            || self.nesting.as_ref().is_some_and(|n| n.atlas.is_some())
     }
 }
 
@@ -2249,6 +2260,14 @@ pub struct Tide {
     pub ramp_hours: f64,
 }
 
+impl Tide {
+    /// The sum of the amplitudes (m): how far the tide reaches above and
+    /// below `mean_m` when its constituents peak together.
+    pub fn amplitude_sum(&self) -> f64 {
+        self.constituents.iter().map(|c| c.amplitude_m.abs()).sum()
+    }
+}
+
 /// `[boundary.atlas]`: harmonic constants of the level, and of the
 /// depth-mean current if it has them, at points along the boundary (the
 /// text format of `examples/norkyst_boundary_tides.rs`: lines of
@@ -2724,9 +2743,6 @@ fn default_max_closed() -> f64 {
 fn default_rx0_min_depth() -> f64 {
     3.0
 }
-fn default_wall_low_water() -> f64 {
-    -2.0
-}
 fn default_slopes_r_max() -> f64 {
     0.15
 }
@@ -2828,12 +2844,6 @@ fn default_thin_depth() -> f64 {
 }
 fn default_cliff_depth() -> f64 {
     20.0
-}
-fn default_pond_low_water() -> f64 {
-    -1.43
-}
-fn default_high_water() -> f64 {
-    2.0
 }
 fn default_land_elevation() -> f64 {
     5.0
@@ -3047,11 +3057,31 @@ impl Case {
         if b.rx0_min_depth_m < 0.0 {
             return invalid("bathymetry.rx0_min_depth_m must be ≥ 0".into());
         }
-        if !b.wall_low_water_m.is_finite() {
-            return invalid("bathymetry.wall_low_water_m must be finite".into());
-        }
         if let Some(s) = b.slopes_3d_for(self.three_d.is_some()) {
             s.validate(s.thin_depth(self.three_d.as_ref()))?;
+        }
+        match b.water_levels_m {
+            Some([low, high]) => {
+                if !(low.is_finite() && high.is_finite() && low < high) {
+                    return invalid(format!(
+                        "bathymetry.water_levels_m must be [lowest, highest] (m above mean sea \
+                         level), not [{low}, {high}]"
+                    ));
+                }
+            }
+            None => {
+                let uses = b.uses_water_levels(self.three_d.is_some());
+                if !uses.is_empty() && !self.boundaries.iter().any(BoundarySection::has_tide) {
+                    return invalid(format!(
+                        "bathymetry.water_levels_m = [lowest, highest] (m above mean sea level) \
+                         is needed: bathymetry.{} treat{} the bed between the lowest and the \
+                         highest water, and no [[boundary]] has a tide to take them from \
+                         (`tide`, `atlas` or `nesting.atlas`)",
+                        uses.join(" and bathymetry."),
+                        if uses.len() == 1 { "s" } else { "" }
+                    ));
+                }
+            }
         }
         if let Some(a) = &self.atmosphere {
             if !self.placed() {
