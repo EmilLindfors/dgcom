@@ -1813,6 +1813,19 @@ The pycnocline takes 7 to 10 % off the stream over every bed (1.45 to 1.30, 1.10
 
 **The free depth is the stratification's alone now.** With `free_depth_m = 10`, the pycnocline's top (its bottom, 19, is the default), hours 3 to 8: transports 23.7 % off for 23.5 at 19 m, currents 39.5 for 39.4, elements ever out by > 0.3 °C 5 for 19. On one bed the same step cost the bed that keeps the conveyance its gain in the currents (42 to 50 % off).
 
+**`shallow_lines` under the pycnocline wants that free depth** (hours 3 to 8, the reviewed code; the stream and the strait are over the same hours, so they are not the table's above):
+
+| | `free_depth_m` | transports off | currents off | speed | skerries | stream | strait | η rms off | elements ever out by > 0.3 °C | ... of them shore elements the free depth exempts |
+|---|---|---|---|---|---|---|---|---|---|---|
+| today's bed | 19 | 30.0 % | 45.2 % | ×0.80 | 44 and 52 % | ×1.28 | ×0.76 | 11.6 mm | 16 | 5 |
+| today's bed, lines | 19 | 30.8 % | 44.5 % | ×0.84 | 46 and 50 % | ×1.27 | ×0.81 | 9.3 mm | **49** | 25 |
+| two beds | 19 | 23.5 % | 39.4 % | ×0.70 | 31 and 42 % | ×0.88 | ×0.78 | 11.7 mm | 19 | 8 |
+| two beds, lines | 19 | 23.1 % | 36.6 % | ×0.73 | 30 and 38 % | ×0.92 | ×0.78 | 7.1 mm | **38** | 18 |
+| two beds | 10 | 23.7 % | 39.5 % | ×0.70 | 31 and 42 % | ×0.88 | ×0.77 | 11.5 mm | 5 | 0 |
+| two beds, lines | 10 | 23.3 % | 37.1 % | ×0.73 | 30 and 39 % | ×0.92 | ×0.77 | 7.0 mm | **6** | 0 |
+
+So the lines are worth 3 points of the currents and 5 mm of the level here, nothing of the transports, and they double or treble the strays unless the bound reaches the shoals up to the pycnocline's top. Switch the three on together. The stratified runs of `layers_only` alone above are the reviewed code's too: 25 frames over 8 h, the same bits.
+
 **It settles what the 3D bed should keep:** the layers' bed its volume (the water that is heated, salted and flushed), the flow's bed its conveyance. So with `layers_only` the bound keeps the volume whatever `keeps` says, and `keeps` acts on the projection alone: set it at 750 m, where the projection carries ×1.16. (The bed on which a tide changes least was no better under the layers: their speeds, κ = D/D′ times the flow's, would be 34 % off for the volume's 31 %, by an offline estimate.)
 
 **How the rules were found.**
@@ -1851,6 +1864,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 - **P1.3** (2026-12-25, "Two beds") Read the layers' water on the flow's bed. Their speeds are κ = D/D′ times the flow's, 0.2–0.5 of it over the shoals the bound sinks. A layer's speed times D′/D at the same σ on the real bed has the right transport and depth mean, and T and S come with it (their inventory then is not quite the layers'). As an output (snapshots, `WaterColumn`, particles, `dgcom farm`) it needs the flow's bed in the snapshot, and a patch or a nested run must still get the layers' own. With that bed in the file a box on another mesh could also take the run's current as the flow's by itself (it has to set `transport_scaling` now, by hand), and `nest_check` could compare the two runs' flows.
+- **P1.3** (2026-12-25, "Two beds") Limit the centred value with which the tracers cross a shore element's interfaces between two columns that are not thin, where they are not routed (`LayerContext::flux_divergence`, `½(C_a + C_b)`). The routes' hops have had a limit since "Every hop limited"; the default form's cuts have none, and with `shallow_lines` more water crosses them: T leaves its range in 38 elements for 19 over two beds, 49 for 16 on today's (the table above). Not tested as the cause. At `free_depth_m` = the pycnocline's top it is 6, so it matters only where that cannot be set.
 - **P1.3** (2026-12-25, "The bed's conveyance") `free_depth_m` was set at the pycnocline's bottom by runs at rest. In a tide T leaves its range first in the elements it frees, on either bed; at the pycnocline's top none does, and the currents over the shoals get worse. With two beds they do not ("Two beds"), and the stratification alone decides it. Set it on the stratified day (`TODO.md` P1.3); it is one of P8.12's levels that the case should give.
 - **P1.3** (2026-12-25, "The bed's conveyance") The scheme loses transport over relief at the scale of its nodes: the polynomials of Froan's 750 m bed carry ×0.86 of the reference on their own elements and ×1.06 on 250 m elements (2D, `WetDry`, the same bed). The volume's excess in `Bathymetry2D::project` covers it at 750 m. Find the term (the faces' dissipation across a velocity that changes with the depth is the first suspect: HLLC's normal part, `½ c` on the jump of `hu`), then judge `keeps` on the projection again.
 - **P1.3** (2026-12-25, "The bed's conveyance") Lift the slope bound where it costs the tide most. The least change prices every element of the bound; the dearest 1000 of the nested Frøya box (10 %) freed, a tide at rest is 24 % off instead of 40. A step on the way to no bound at all, if the stratified rest state holds in those elements (the straddle above): try the dearest 100 first, or refine there. With two beds the tide no longer needs it; what it would then help is the layers' speeds (κ nearer 1).

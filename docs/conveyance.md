@@ -25,6 +25,26 @@ tide over it. The second also says how little even the best bed within a slope
 bound can do, and that points to the larger step: a tide need not run on the
 σ-levels' bed at all.
 
+## What to switch on
+
+All of it is off by default. For a 3D run on a raster of a skerry coast, on the
+CPU:
+
+```toml
+[bathymetry.slopes_3d]
+layers_only = true          # the tide on the bed as projected, the layers on the bounded one
+free_depth_m = 10.0         # the top of the case's pycnocline (the default, 19, was one's bottom)
+pond_low_water_m = -1.43    # the coast's lowest tide (the default is Mausund's)
+
+[three_d]
+shallow_lines = true
+```
+
+On elements of 750 m add `[bathymetry] keeps = "conveyance"`, for the projection.
+On the GPU, which has one bed, `keeps = "conveyance"` is what there is, at the
+price of some volume. None of this has run a day of the real coast with its own
+stratification and weather yet ("What it does not hold").
+
 ## What a rough patch carries
 
 **A tide over unresolved relief is a current through a sheet.** Over a patch
@@ -306,7 +326,8 @@ either bed's transports by a quarter, so it judges less here:
 
 T starts between 7.3 and 12 °C, and nothing heats or cools the water, so whatever
 leaves that range is the scheme's error. The rows of hours 3–8 are the same runs
-and three more with the bound's free depth at the pycnocline's top:
+and six more: with the bound's free depth at the pycnocline's top, and with
+`shallow_lines`:
 
 | 3D bed | `free_depth_m` | hours | T (°C) | water out by > 0.1 °C | elements ever out by > 0.3 °C | transports off | currents off |
 |---|---|---|---|---|---|---|---|
@@ -319,13 +340,17 @@ and three more with the bound's free depth at the pycnocline's top:
 | volume | 10 | 3–8 | 7.00–12.34 | 0.05 % | 6 | 31 % | 48 % |
 | conveyance | 10 | 3–8 | 6.69–12.37 | 0.05 % | 9 | 29 % | 50 % |
 | two beds | 10 | 3–8 | 6.99–12.40 | 0.05 % | **5** | **24 %** | **40 %** |
+| volume, `shallow_lines` | 19 | 3–8 | 7.13–12.74 | 0.07 % | **49** | 31 % | 45 % |
+| two beds, `shallow_lines` | 19 | 3–8 | 6.85–12.61 | 0.07 % | **38** | **23 %** | **37 %** |
+| two beds, `shallow_lines` | 10 | 3–8 | 6.69–12.39 | 0.06 % | **6** | **23 %** | **37 %** |
 
 - **Two beds are the closest here too, and the tracers do not pay for it.** The
   transports gain four points over the box and eleven in the skerries, the
   currents five and ten (ten and fifteen over the flow's own depth), and T leaves
-  its range in fewer elements than on today's bed. The stream comes out at ×0.86,
-  but the pycnocline takes about a tenth off it over every bed (×1.45 to 1.30,
-  ×1.10 to 1.02, ×0.94 to 0.86), and the reference has none.
+  its range in fewer elements than on today's bed over the 12 h (over the first
+  five the two are alike). The stream comes out at ×0.86, but the pycnocline takes
+  about a tenth off it over every bed (×1.45 to 1.30, ×1.10 to 1.02, ×0.94 to
+  0.86), and the reference has none.
 - **With the conveyance kept on one bed the skerries and the stream keep their
   gain.** Over the whole box it shrinks to two points.
 - **T leaves its range in twice as many elements on that bed.** Most of them
@@ -343,6 +368,12 @@ and three more with the bound's free depth at the pycnocline's top:
 - **With two beds the tide does not notice it:** transports 23.7 % off for 23.5,
   currents 39.5 for 39.4, and 5 elements leave the range for 19. So the free depth
   can be chosen for the stratification alone.
+- **`shallow_lines` helps the currents here too, and wants that free depth.** Over
+  two beds they are 37 % off for 39, and the level 7 mm for 12; the transports stay.
+  But with the free depth at 19 m T leaves its range in two to three times as many
+  elements as without the lines, on either bed. About half of them are shore
+  elements that the free depth exempts from the bound, and more water crosses those
+  with the lines. At 10 m it is 6 elements, and the tide is the same.
 - One spot stays at either free depth: the bed layer of a trench at the nesting
   band's inner edge cools to 6.7 °C (four elements).
 - At rest under the same pycnocline all three hold over 6 h: no current above
@@ -463,7 +494,8 @@ where NorKyst is under 50 m deep").
 - **The tracers' range over shoals.** In a tide over stratified water T leaves its
   range in twice as many elements as on today's bed if one bed keeps the
   conveyance, unless `free_depth_m` is at the pycnocline's top, which costs the
-  currents their gain (above). Two beds have neither problem.
+  currents their gain (above). Two beds have neither problem; with `shallow_lines`
+  they need that free depth too.
 - **The layers' speeds over two beds**, over shoals above all ("What it costs").
 - **Not run:** a 3D day on the real coast with NorKyst's own stratification,
   weather and rivers, nor anything against measured currents. The GPU has one bed
