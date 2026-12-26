@@ -3191,6 +3191,154 @@ pub fn apply_momentum_transport_3d(
     );
 }
 
+/// `λ Δt` at most this for the damping of the depth-mean flow that the slow
+/// forcing carries ([`relieve_mean_flow_damping`]): AB3 is stable down to
+/// `−6/11` on the negative real axis.
+pub const MEAN_FLOW_DAMPING_LIMIT: f64 = 0.5;
+
+/// The layers' upwinding at a face node, summed over the column
+/// ([`layer_upwinding`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayerUpwinding {
+    /// `Σ_l |F_l|` (m²/s), the layers' volume fluxes whichever way.
+    pub both: f64,
+    /// `|Σ_l F_l|`, the column's.
+    pub net: f64,
+    /// `½ Σ_l |F_l| (u_l⁻ − u_l⁺)` and the same of `v` (m³/s²): what the
+    /// upwind fluxes take out of this side's column beyond the central ones.
+    pub flux: [f64; 2],
+}
+
+/// The layers' upwinding ([`LayerUpwinding`]) in the momentum advection
+/// ([`apply_momentum_transport_3d`]) of `(u, v)` by `transport`, at every
+/// face node between two elements; zero at walls and open faces, where the
+/// layers' velocity has no jump. `[element][face][face node]`.
+pub fn layer_upwinding(
+    transport: &LayerTransport,
+    [u, v]: [&[f64]; 2],
+    mesh: &Mesh2D,
+    ops: &DGOperators2D,
+    out: &mut [LayerUpwinding],
+) {
+    let (nn, nfn, nl) = (ops.n_nodes, ops.n_face_nodes, transport.n_levels);
+    for_each_block(
+        mesh.n_elements,
+        [&mut out[..mesh.n_elements * 4 * nfn]],
+        || (),
+        |_, k, [out]| {
+            for f in 0..4 {
+                let neighbor = mesh.neighbor(ElementIndex::new(k), f);
+                for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
+                    let out = &mut out[f * nfn + fi];
+                    *out = LayerUpwinding::default();
+                    let Some(nb) = neighbor else {
+                        continue;
+                    };
+                    let own = (k * nn + node) * nl;
+                    let other = (nb.element * nn + ops.face_nodes[nb.face][nfn - 1 - fi]) * nl;
+                    let slot = ((k * 4 + f) * nfn + fi) * nl;
+                    let mut net = 0.0;
+                    for l in 0..nl {
+                        let flux = transport.face[slot + l];
+                        let size = flux.abs();
+                        out.both += size;
+                        net += flux;
+                        out.flux[0] += 0.5 * size * (u[own + l] - u[other + l]);
+                        out.flux[1] += 0.5 * size * (v[own + l] - v[other + l]);
+                    }
+                    out.net = net.abs();
+                }
+            }
+        },
+    );
+}
+
+/// Take out of the slow forcing `g = [G_hu, G_hv]` the share of the layers'
+/// upwinding (`upwinding`, [`layer_upwinding`]) that a step `dt` cannot
+/// carry.
+///
+/// A layer's upwind flux dissipates its own jump, `½ |F_l| (u_l⁻ − u_l⁺)`.
+/// With `u_l = ū + u_l'` the column's sum holds `½ Σ_l |F_l| (ū⁻ − ū⁺)`,
+/// where the pass and one layer carrying `ū` have `½ |Σ_l F_l| (ū⁻ − ū⁺)`:
+/// the same while all layers cross the face one way. Where they cross it
+/// both ways, `κ = Σ_l |F_l| − |Σ_l F_l|` is a damping of the mean flow in
+/// `G`, `∂(Dū)/∂t = −ℓ ½ κ (ū⁻ − ū⁺)` with the lift `ℓ = sJ / (w J)`. `G` is
+/// extrapolated over the step from its values at the steps' starts (AB3;
+/// [`crate::time::mode_split`]). The damping's rate at a node is at most
+/// `Σ_f κ_f ℓ_f / D` (Gershgorin, the jump counted twice), over the node's
+/// one or two faces, and an element that takes 8 or 16 steps of its own
+/// within the step goes past AB3's `6/11` there. Its mean flow then swings
+/// with a growing amplitude from step to step (−2 a step at `λ Δt = 1.1`). So
+/// each face keeps
+///
+/// ```text
+///     κ' = min(κ, C/(2 Δt) · min(D⁻/ℓ⁻, D⁺/ℓ⁺)),   C = [`MEAN_FLOW_DAMPING_LIMIT`],
+/// ```
+///
+/// and with it the share `θ = (|Σ_l F_l| + κ')/Σ_l |F_l|` of all of the
+/// layers' upwind flux `½ Σ_l |F_l| (u_l⁻ − u_l⁺)`, the jumps of the shear in it
+/// too: with those left whole the mean flow gains energy from the shear's
+/// jumps (P2 without a net flow: stable to a third of the step at worst).
+/// `θ` is the face's own, so what is taken out is a flux and the momentum is
+/// conserved; the flux vanishes with the jumps, at the scheme's order. The
+/// layers keep their own upwinding in their stages, and the pass that of the
+/// mean flow. Where the step carries `κ`, nothing changes.
+///
+/// `depth` is the columns' depth; `g` stays zero in a column thinner than
+/// `min_depth`, and such a column does not bound its neighbour's `κ'`.
+#[allow(clippy::too_many_arguments)]
+pub fn relieve_mean_flow_damping(
+    g: [&mut [f64]; 2],
+    upwinding: &[LayerUpwinding],
+    depth: impl Fn(usize) -> f64 + Sync,
+    min_depth: f64,
+    dt: f64,
+    mesh: &Mesh2D,
+    ops: &DGOperators2D,
+    geom: &GeometricFactors2D,
+) {
+    let (nn, nfn) = (ops.n_nodes, ops.n_face_nodes);
+    let [g_hu, g_hv] = g;
+    let n = mesh.n_elements * nn;
+    for_each_block(
+        mesh.n_elements,
+        [&mut g_hu[..n], &mut g_hv[..n]],
+        || (),
+        |_, k, [g_hu, g_hv]| {
+            for f in 0..4 {
+                let Some(nb) = mesh.neighbor(ElementIndex::new(k), f) else {
+                    continue;
+                };
+                for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
+                    let layers = &upwinding[(k * 4 + f) * nfn + fi];
+                    let kappa = layers.both - layers.net;
+                    let d = depth(k * nn + node);
+                    if kappa <= 0.0 || d < min_depth {
+                        continue;
+                    }
+                    let other_node = ops.face_nodes[nb.face][nfn - 1 - fi];
+                    let own_lift = geom.lift_scale(k, f, fi, node) * ops.lift[f][(node, fi)];
+                    let mut room = d / own_lift;
+                    let d_other = depth(nb.element * nn + other_node);
+                    if d_other >= min_depth {
+                        // The same face from its other side: `sJ` and `w` are one
+                        let other_lift = own_lift
+                            * (geom.jacobian_inv(nb.element, other_node)
+                                / geom.jacobian_inv(k, node));
+                        room = room.min(d_other / other_lift);
+                    }
+                    let excess = kappa - 0.5 * MEAN_FLOW_DAMPING_LIMIT / dt * room;
+                    if excess > 0.0 {
+                        let relief = own_lift * (excess / layers.both);
+                        g_hu[node] += relief * layers.flux[0];
+                        g_hv[node] += relief * layers.flux[1];
+                    }
+                }
+            }
+        },
+    );
+}
+
 /// One element's block of a [`LayerTransport`] (or of its w-cells,
 /// [`WCellBlock`]): what the transport kernels read of element `k`, indexed
 /// from the element's first node.
@@ -5838,6 +5986,96 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// P4.5: what [`relieve_mean_flow_damping`] leaves in the slow forcing of
+    /// the layers' upwinding, on quadrilaterals of any shape over an uneven
+    /// bed. Whatever the step, what it takes out moves momentum between
+    /// elements and makes none. With layers of one velocity (`u_l = ū`) what
+    /// is left beyond the net flow's own takes energy from the mean flow, at
+    /// a rate of at most `MEAN_FLOW_DAMPING_LIMIT / Δt` at every node. A step
+    /// that carries it all takes nothing out.
+    #[test]
+    fn the_relieved_upwinding_of_the_mean_flow_conserves_dissipates_and_fits_the_step() {
+        for (order, distort) in [(1, true), (2, false), (2, true), (3, true)] {
+            let case = Case::closed_at(order, 4, distort);
+            let transport = case.transport();
+            let (ne, nn, nl) = (case.mesh.n_elements, case.ops.n_nodes, 4);
+            let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
+            let mass = |idx: usize| case.geom.mass[idx];
+            let sum = |f: &dyn Fn(usize) -> f64| (0..ne * nn).map(f).sum::<f64>();
+            // A mean flow with jumps, and the pattern that a face damps most
+            let rough: Vec<f64> = (0..ne * nn).map(|i| (1.7 * i as f64).sin()).collect();
+            let signs: Vec<f64> = (0..ne * nn)
+                .map(|i| {
+                    if (i / nn / 4 + i / nn % 4).is_multiple_of(2) {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                })
+                .collect();
+            let columns = |mean: &[f64], shear: f64| -> Vec<f64> {
+                (0..ne * nn * nl)
+                    .map(|j| mean[j / nl] + shear * (0.9 * j as f64).cos())
+                    .collect()
+            };
+            let relief = |shear: f64, dt: f64| {
+                let (u, v) = (columns(&rough, shear), columns(&signs, shear));
+                let mut upwinding = vec![LayerUpwinding::default(); ne * 4 * case.ops.n_face_nodes];
+                layer_upwinding(&transport, [&u, &v], &case.mesh, &case.ops, &mut upwinding);
+                let mut g = [vec![0.0; ne * nn], vec![0.0; ne * nn]];
+                let [gu, gv] = &mut g;
+                relieve_mean_flow_damping(
+                    [gu, gv],
+                    &upwinding,
+                    depth,
+                    0.1,
+                    dt,
+                    &case.mesh,
+                    &case.ops,
+                    &case.geom,
+                );
+                g
+            };
+            let endless = f64::INFINITY;
+            let mut most = 0.0_f64;
+            for dt in [1e-3, 200.0, 1e3, 1e4] {
+                // All of the excess κ is what an endless step gives back
+                let (whole, out) = (relief(0.0, endless), relief(0.0, dt));
+                for ((out, whole), mean) in out.iter().zip(&whole).zip([&rough, &signs]) {
+                    let scale = sum(&|i| mass(i) * whole[i].abs());
+                    let made = sum(&|i| mass(i) * out[i]);
+                    assert!(made.abs() < 1e-12 * scale, "P{order}, {dt} s: {made:.2e}");
+                    let work = sum(&|i| mass(i) * mean[i] * (out[i] - whole[i]));
+                    assert!(work <= 1e-12 * scale, "P{order}, {dt} s: energy {work:.2e}");
+                    for i in 0..ne * nn {
+                        let rate = (out[i] - whole[i]).abs() / depth(i) * dt;
+                        assert!(
+                            rate <= MEAN_FLOW_DAMPING_LIMIT * (1.0 + 1e-12),
+                            "P{order}, {dt} s: node {i} is damped at {rate:.2} a step"
+                        );
+                    }
+                }
+                let taken = max_abs(out[1].iter().copied());
+                assert!(
+                    dt > 1e-3 || taken == 0.0,
+                    "P{order}: a short step carries it all"
+                );
+                most = most.max(taken);
+                // With a shear of its own in every column
+                let (whole, out) = (relief(0.3, endless), relief(0.3, dt));
+                for (out, whole) in out.iter().zip(&whole) {
+                    let scale = sum(&|i| mass(i) * whole[i].abs());
+                    let made = sum(&|i| mass(i) * out[i]);
+                    assert!(made.abs() < 1e-12 * scale, "P{order}, {dt} s: {made:.2e}");
+                }
+            }
+            assert!(
+                most > 0.0,
+                "P{order}: test regime: a long step carries it all"
+            );
         }
     }
 

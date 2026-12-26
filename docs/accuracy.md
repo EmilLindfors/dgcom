@@ -281,6 +281,8 @@ the pressure gradient its adjoint. The conservative form is tested beside it.
 | Tracer inventories and volume, same run with gradients and the limiter | 2.9e-15 / 1.3e-14 relative |
 | A stratified current over a 25 m hole at one node of an element, and at two side by side, on a sloping bed, 3 h: T and S beyond the start's range; heat (`a_current_over_a_hole_makes_no_water_colder_than_there_is`) | 4e-15 °C and 3e-14 (6.5e-2 °C and 3.9e-2 before `hold_lone_extrema`, 2026-12-25); 6e-14 relative |
 | Momentum, flat periodic bed, shear + viscosity | 5.1e-14 of the transport |
+| The slow forcing's cut of the layers' upwinding on long steps: the momentum it makes, P1 to P3, quadrilaterals of any shape over an uneven bed (`the_relieved_upwinding_of_the_mean_flow_conserves_dissipates_and_fits_the_step`) | 1e-12 of its size; what is left damps the mean flow |
+| A grid-scale mean flow in sheared layers, P2, on coarse steps of the slow forcing's bound and 5 s steps of the elements (four profiles, 40 steps; `a_sheared_mean_flow_holds_on_the_slow_forcings_longest_step`) | falls (blows up on 1.4–2.7 times the bound, by profile) |
 
 Convergence (4 → 32 elements per side, 10 → 80 levels for the PGF):
 

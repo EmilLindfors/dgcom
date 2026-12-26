@@ -1242,7 +1242,8 @@ where
     /// `Hydrostatic3D::element_steps_into` of the device state `s` (its `w`
     /// the last step's, or the start's) into `out`, on the device
     /// (`Bound3D::element_steps`); how many elements had their sloping
-    /// levels' frequency measured.
+    /// levels' frequency measured, and the longest step between two slow
+    /// forcings.
     pub fn element_steps(
         &self,
         s: &State3D,
@@ -1250,7 +1251,7 @@ where
         cfl: f64,
         scheme: SspScheme,
         out: &mut [f64],
-    ) -> usize {
+    ) -> (usize, f64) {
         self.net_vertical_rates(s, work);
         let Work3D {
             statics,
@@ -1709,7 +1710,7 @@ where
         }
     }
 
-    fn slow_forcing(&self, state: &State3D, t: f64, work: &mut Work3D) {
+    fn slow_forcing(&self, state: &State3D, t: f64, dt: f64, work: &mut Work3D) {
         work.history.rotate_right(1);
         {
             let Work3D {
@@ -1773,7 +1774,7 @@ where
         } = work;
         let stress = stress.as_ref().map(|[x, y]| [x, y]);
         let cages = caged.as_ref().map(|caged| (&*vertical, caged));
-        cuda(forcing.compute(state, [&rhs_n[0], &rhs_n[1]], stress, cages));
+        cuda(forcing.compute(state, dt, [&rhs_n[0], &rhs_n[1]], stress, cages));
         let newest = &mut history[0];
         for (to, from) in [&mut newest.h, &mut newest.hu, &mut newest.hv]
             .into_iter()
@@ -2803,8 +2804,8 @@ where
         scheme: SspScheme,
         out: &mut [f64],
         work: &mut Work3D,
-    ) {
-        self.element_steps(state, work, cfl, scheme, out);
+    ) -> f64 {
+        self.element_steps(state, work, cfl, scheme, out).1
     }
 
     fn stencils(&self) -> Vec<RhsStencil> {

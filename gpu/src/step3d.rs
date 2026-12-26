@@ -306,13 +306,13 @@ impl Run {
             return dt;
         }
         let mut element_dt = vec![0.0; physics.mesh.n_elements];
-        physics.element_steps_into(state, CFL, self.scheme, &mut element_dt);
+        let slow = physics.element_steps_into(state, CFL, self.scheme, &mut element_dt);
         let stencils = ModeSplitPhysics::stage_stencils(physics);
         integrator.assign_baroclinic_levels(
             &element_dt,
             &physics.mesh,
             &stencils,
-            Some(DT_MAX),
+            Some(slow.min(DT_MAX)),
             None,
         )
     }
@@ -402,13 +402,13 @@ fn on_device(
         } else {
             let mut element_dt = vec![0.0; physics.mesh.n_elements];
             let work = integrator.work_for(&model, &mut state);
-            model.element_steps(&state, work, CFL, run.scheme, &mut element_dt);
+            let (_, slow) = model.element_steps(&state, work, CFL, run.scheme, &mut element_dt);
             let stencils = ModeSplitPhysics::stage_stencils(physics);
             integrator.assign_baroclinic_levels(
                 &element_dt,
                 &physics.mesh,
                 &stencils,
-                Some(DT_MAX),
+                Some(slow.min(DT_MAX)),
                 None,
             )
         };
@@ -719,13 +719,14 @@ fn gate(
 }
 
 /// `limits`' bounds, by name.
-fn named(limits: &TimeStepLimits) -> [(&'static str, TimeStepLimit); 5] {
+fn named(limits: &TimeStepLimits) -> [(&'static str, TimeStepLimit); 6] {
     [
         ("advection", limits.advection),
         ("vertical", limits.vertical),
         ("Coriolis", limits.coriolis),
         ("sloping levels", limits.sloping_levels),
         ("viscosity", limits.viscosity),
+        ("slow forcing", limits.slow_forcing),
     ]
 }
 
@@ -797,8 +798,11 @@ fn bounds_agree(
             {
                 let ne = physics.mesh.n_elements;
                 let (mut on_cpu, mut on_device) = (vec![0.0; ne], vec![0.0; ne]);
-                physics.element_steps_into(state, cfl, scheme, &mut on_cpu);
-                steps.2 += model.element_steps(&s, &mut work, cfl, scheme, &mut on_device);
+                let slow = physics.element_steps_into(state, cfl, scheme, &mut on_cpu);
+                let (listed, slow_on_device) =
+                    model.element_steps(&s, &mut work, cfl, scheme, &mut on_device);
+                steps.2 += listed;
+                same &= gate::close(slow, slow_on_device);
                 steps.0 += ne;
                 steps.1 += on_cpu
                     .iter()

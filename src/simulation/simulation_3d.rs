@@ -52,7 +52,8 @@ pub trait RunModel3D: SplitModel {
         work: &mut Self::Work,
     ) -> f64;
 
-    /// Every element's own 3D step into `out`, for local time stepping
+    /// Every element's own 3D step into `out`, for local time stepping, and
+    /// the longest coarse step their slow forcing holds
     /// ([`Hydrostatic3D::element_steps_into`]); `work` as for
     /// [`Self::compute_dt_ssp`].
     fn element_steps_into(
@@ -62,7 +63,7 @@ pub trait RunModel3D: SplitModel {
         scheme: SspScheme,
         out: &mut [f64],
         work: &mut Self::Work,
-    );
+    ) -> f64;
 
     /// What a 3D stage value reads, in turn
     /// ([`ModeSplitPhysics::stage_stencils`]).
@@ -113,8 +114,8 @@ where
         scheme: SspScheme,
         out: &mut [f64],
         _: &mut Self::Work,
-    ) {
-        Hydrostatic3D::element_steps_into(self, state, cfl, scheme, out);
+    ) -> f64 {
+        Hydrostatic3D::element_steps_into(self, state, cfl, scheme, out)
     }
 
     fn stencils(&self) -> Vec<RhsStencil> {
@@ -322,14 +323,23 @@ impl<M: RunModel3D> TimeStepper for Simulation3D<M> {
                 return (dt, dt);
             }
             self.element_dt.resize(self.physics.mesh().n_elements, 0.0);
-            self.physics
-                .element_steps_into(state, config.cfl, scheme, &mut self.element_dt, work);
+            // At most the step the slow forcing holds from one to the next
+            let slow_forcing = self.physics.element_steps_into(
+                state,
+                config.cfl,
+                scheme,
+                &mut self.element_dt,
+                work,
+            );
+            let cap = config
+                .dt_max
+                .map_or(slow_forcing, |cap| cap.min(slow_forcing));
             let stencils = self.physics.stencils();
             let fitted = self.integrator.assign_baroclinic_levels(
                 &self.element_dt,
                 self.physics.mesh(),
                 &stencils,
-                config.dt_max,
+                Some(cap),
                 Some(left),
             );
             let stable = self.integrator.stable_baroclinic_step();
@@ -839,7 +849,7 @@ mod tests {
             let mut rhs = Solution3D::new(state.n_elements, state.n_nodes, nl);
             physics.momentum_rhs_into(state, 0.0, &mut rhs);
             let mut g = SWESolution2D::new(state.n_elements, state.n_nodes);
-            physics.slow_forcing_into(state, &rhs, 0.0, &mut g);
+            physics.slow_forcing_into(state, &rhs, 0.0, 1.0, &mut g);
             g.data
                 .iter()
                 .flatten()
@@ -9649,13 +9659,25 @@ mod tests {
         forcing: Forcing,
         viscosity: f64,
     ) -> (Physics, Solution3D) {
+        flat_periodic_3d_on(40e3, 1, depth, n_levels, forcing, viscosity)
+    }
+
+    /// [`flat_periodic_3d`], `side` long and wide in elements of `order`.
+    fn flat_periodic_3d_on(
+        side: f64,
+        order: usize,
+        depth: f64,
+        n_levels: usize,
+        forcing: Forcing,
+        viscosity: f64,
+    ) -> (Physics, Solution3D) {
         let mesh = Arc::new(
-            Mesh2DBuilder::new(0.0, 40e3, 0.0, 40e3)
+            Mesh2DBuilder::new(0.0, side, 0.0, side)
                 .with_resolution(4, 4)
                 .fully_periodic()
                 .build(),
         );
-        let ops = Arc::new(DGOperators2D::new(1));
+        let ops = Arc::new(DGOperators2D::new(order));
         let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
         let bathymetry = Arc::new(Bathymetry2D::constant(mesh.n_elements, ops.n_nodes, -depth));
         let swe = PhysicsBuilder::swe_2d(
@@ -9687,6 +9709,101 @@ mod tests {
         state.salt.fill(eos.s0);
         physics.update_density(&mut state);
         (physics, state)
+    }
+
+    /// P4.5 gate (2026-12-26): the depth-mean flow on coarse steps many
+    /// times the elements' own. Water without stratification, 10 m deep in
+    /// 100 m P2 elements, its layers at up to 1 m/s along x, and a grid-scale
+    /// `v(x)` of 1 cm/s, each layer's its own: the layers carry it along, so
+    /// neither they nor their mean can grow. On 5 s steps of the elements
+    /// and a coarse step of the slow forcing's bound
+    /// ([`TimeStepLimits::slow_forcing`]) they do not. Twice it is too long
+    /// for two opposed layers, and with all of the layers' upwinding in `G`
+    /// ([`relieve_mean_flow_damping`]) so is half of it.
+    /// Frøya's 60 m elements beside a steep shore took 200 s, and blew up.
+    ///
+    /// [`TimeStepLimits::slow_forcing`]: crate::physics::TimeStepLimits::slow_forcing
+    /// [`relieve_mean_flow_damping`]: crate::solver::rhs::relieve_mean_flow_damping
+    #[test]
+    fn a_sheared_mean_flow_holds_on_the_slow_forcings_longest_step() {
+        let (n_levels, amplitude) = (10, 0.01);
+        // The largest |v̄| over the last ten of `steps` coarse steps of
+        // `factor` times the bound, and the bound; the layers' speeds from σ
+        let run = |profile: fn(f64) -> f64, factor: f64, steps: usize| {
+            let (physics, mut state) =
+                flat_periodic_3d_on(400.0, 2, 10.0, n_levels, no_stress(), 0.0);
+            let nn = state.n_nodes;
+            for idx in 0..state.eta.data.len() {
+                // The node's place along x, the same in every row
+                let i = 3 * (idx / nn % 4) + idx % 3;
+                let columns = idx * n_levels..(idx + 1) * n_levels;
+                for (l, j) in columns.clone().enumerate() {
+                    state.u[j] = profile((l as f64 + 0.5) / n_levels as f64 - 1.0);
+                    state.v[j] = amplitude * (2.4 * i as f64 + 1.1 * l as f64).sin();
+                }
+                let mean = |u: &[f64]| u.iter().sum::<f64>() / n_levels as f64;
+                state.ubar.data[idx] = mean(&state.u[columns.clone()]);
+                state.vbar.data[idx] = mean(&state.v[columns]);
+            }
+            physics.update_density(&mut state);
+            physics.post_process(&mut state);
+            let mut own = vec![0.0; physics.mesh.n_elements];
+            let scheme = SspScheme::Rk43;
+            let bound = physics.element_steps_into(&state, 4.0, scheme, &mut own);
+            let limits = physics.time_step_limits(&state, 4.0, scheme);
+            assert_eq!(limits.slow_forcing.dt, bound);
+            // The elements' own steps, one of them with nothing to bound it
+            own.fill(5.0);
+            own[0] = 1e3;
+            let dt = factor * bound;
+            let mut integrator = ModeSplitIntegrator::new()
+                .with_baroclinic_scheme(scheme)
+                .with_baroclinic_levels(5);
+            let stencils = ModeSplitPhysics::stage_stencils(&physics);
+            let mut largest = 0.0_f64;
+            for step in 0..steps {
+                physics.update_density(&mut state);
+                let coarse = integrator.assign_baroclinic_levels(
+                    &own,
+                    &physics.mesh,
+                    &stencils,
+                    Some(dt),
+                    None,
+                );
+                assert_eq!(coarse, dt);
+                integrator.step(&mut state, &physics, dt, step as f64 * dt);
+                physics.post_process(&mut state);
+                let v = max_or_nan(state.vbar.data.iter().map(|v| v.abs()));
+                assert!(v.is_finite(), "blown up at step {step}");
+                if v > 20.0 * amplitude {
+                    return (v, bound);
+                }
+                if step + 10 >= steps {
+                    largest = largest.max(v);
+                }
+            }
+            (largest, bound)
+        };
+        let opposed = |s: f64| if s < -0.5 { -0.5 } else { 0.5 };
+        for (name, profile) in [
+            ("two opposed layers", opposed as fn(f64) -> f64),
+            ("a linear shear about rest", |s| s + 0.5),
+            ("a linear shear on a current", |s| 1.0 + 0.5 * s),
+            ("a current over a layer at rest", |s| {
+                if s < -0.9 { 0.0 } else { 0.5 }
+            }),
+        ] {
+            let (v, bound) = run(profile, 1.0, 40);
+            assert!(
+                v < amplitude,
+                "{name}: the mean flow at {v:.1e} m/s on steps of {bound:.0} s"
+            );
+        }
+        let (v, bound) = run(opposed, 2.0, 40);
+        assert!(
+            v > 10.0 * amplitude,
+            "test regime: two opposed layers hold {v:.1e} m/s on twice {bound:.0} s"
+        );
     }
 
     /// TODO P4.4 gate: wind against quadratic bottom drag over a flat,

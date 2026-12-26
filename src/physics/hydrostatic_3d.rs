@@ -89,13 +89,13 @@ use crate::solver::core::blocks::{
 use crate::solver::rhs::subcells::on_subcells;
 use crate::solver::rhs::{
     AdvectedTracer, BalancedReference, BarotropicFlux, Boundaries3D, Exterior3D,
-    ExtrapolationTracerBC3D, HorizontalViscosity3D, LayerTransport, MetricForm,
+    ExtrapolationTracerBC3D, HorizontalViscosity3D, LayerTransport, LayerUpwinding, MetricForm,
     MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig, ShorePairing,
     TracerBoundaryCondition3D, VerticalAdvection, ViscosityScratch3D, apply_coriolis_3d,
     apply_horizontal_viscosity_3d, apply_momentum_transport_3d, apply_w_point_transport_3d,
     compute_momentum_rhs_3d, compute_transport_rhs_3d, element_dt_viscous_swe_2d,
-    hold_lone_extrema, largest_horizontal_viscosity_3d, viscous_dt, viscous_metric,
-    w_cell_thicknesses,
+    hold_lone_extrema, largest_horizontal_viscosity_3d, layer_upwinding, relieve_mean_flow_damping,
+    viscous_dt, viscous_metric, w_cell_thicknesses,
 };
 use crate::solver::state::SWE_VAR_H;
 use crate::solver::state::Solution3D;
@@ -383,6 +383,12 @@ pub struct TimeStepLimits {
     pub sloping_levels: TimeStepLimit,
     /// Horizontal viscosity.
     pub viscosity: TimeStepLimit,
+    /// The depth mean's exchange with the shear, which the slow forcing
+    /// holds and the splitter extrapolates over the step
+    /// ([`slow_forcing_limit`]). It bounds the step from one slow forcing to
+    /// the next: on local time steps the coarse one
+    /// ([`Hydrostatic3D::element_steps_into`]).
+    pub slow_forcing: TimeStepLimit,
 }
 
 impl TimeStepLimits {
@@ -396,7 +402,8 @@ impl TimeStepLimits {
             .advection
             .dt
             .min(self.coriolis.dt)
-            .min(self.viscosity.dt);
+            .min(self.viscosity.dt)
+            .min(self.slow_forcing.dt);
         if explicit_vertical {
             needed = needed.min(scheme.ssp_coefficient() * self.vertical.dt);
         }
@@ -411,12 +418,34 @@ impl TimeStepLimits {
             .dt
             .min(self.coriolis.dt)
             .min(self.sloping_levels.dt)
-            .min(self.viscosity.dt);
+            .min(self.viscosity.dt)
+            .min(self.slow_forcing.dt);
         if explicit_vertical {
             dt = dt.min(scheme.ssp_coefficient() * self.vertical.dt);
         }
         if dt == f64::INFINITY { 1.0 } else { dt }
     }
+}
+
+/// `√(u' |u|) Δt / h` at most this between two slow forcings at polynomial
+/// order `order` ([`ElementRates::shear`]; `1/h` as [`inverse_length`]).
+///
+/// The slow forcing `G` holds the momentum dispersion `Σ_l A_l(u) − A(ū)` of
+/// the shear `u' = u − ū`, and the shear is what the layers' advection makes
+/// of `ū`: an exchange at the rate of the grid scale's advection by `u'`,
+/// which `G` carries from step to step (AB3, in place while the flow moves
+/// on at `ū`), however short the layers' own steps are. No bound of theirs
+/// sees it. `4/(N + 1)²` is `√(u' |u|) Δt` against the side of a square of
+/// `2/(N + 1)²`: 0.5, 0.22 and 0.125 at P1 to P3. The amplification matrix
+/// of the split step of a flow `v(x)` carried by layers `u_l`
+/// (`scripts/split_step_stability.py`) holds to 0.68, 0.26 and 0.10 at the
+/// least over 40 profiles of 2 to 4 layers with a mean of 0 to 2 times the
+/// shear, and to 0.83, 0.32 and 0.18 in the median (`u'` the root mean square
+/// of the shear over the column, `|u|` the largest layer's speed; neither
+/// alone holds its critical value over the profiles; `notes/3d-numerics.md`,
+/// "The mean flow on long outer steps").
+pub fn slow_forcing_limit(order: usize) -> f64 {
+    4.0 / (order as f64 + 1.0).powi(2)
 }
 
 /// The share of the scheme's reach along the imaginary axis that the step
@@ -512,6 +541,10 @@ pub struct ElementRates {
     pub vertical: f64,
     /// The reference's internal waves along the σ-levels (1/s)
     pub sloping_levels: f64,
+    /// The largest `√(u' |u|)/h` of its columns, `u'` the root mean square of
+    /// the shear `u − ū` over the column and `|u|` its largest speed: what
+    /// the slow forcing's step is held to ([`slow_forcing_limit`])
+    pub shear: f64,
     /// The speed, the internal-wave speed, the length and the depth of the
     /// column that set `wave`
     pub speed: f64,
@@ -597,10 +630,16 @@ pub fn element_column_rates<'a>(
             continue;
         };
         let mut speed = 0.0_f64;
+        let (mut mean_u, mut mean_v, mut square) = (0.0, 0.0, 0.0);
         for l in 0..nl {
             speed = speed.max(crate::math::hypot(c.u[l], c.v[l]));
             rates.vertical = rates.vertical.max(c.w[l].abs() / (d_sigma[l] * c.depth));
+            mean_u += d_sigma[l] * c.u[l];
+            mean_v += d_sigma[l] * c.v[l];
+            square += d_sigma[l] * (c.u[l] * c.u[l] + c.v[l] * c.v[l]);
         }
+        let shear = (square - mean_u * mean_u - mean_v * mean_v).max(0.0).sqrt();
+        rates.shear = rates.shear.max((shear * speed).sqrt() * c.inverse_length);
         let c1 =
             first_mode_speed_bound(c.rho, d_sigma, c.depth, g, rho0).max(MIN_INTERNAL_WAVE_SPEED);
         let wave = (speed + c1) * c.inverse_length;
@@ -2832,13 +2871,18 @@ where
     /// 3 m/s sound, on its own bound, blew the tide up within four coarse
     /// steps). Infinite for an element of thin columns only with no wet
     /// neighbour, which no 3D bound limits.
+    ///
+    /// Returns the longest step from one slow forcing to the next
+    /// ([`TimeStepLimits::slow_forcing`]), the coarse step's bound: it holds
+    /// the whole mesh to the element that needs it most, whatever levels the
+    /// elements take.
     pub fn element_steps_into(
         &self,
         state: &Solution3D,
         cfl: f64,
         scheme: SspScheme,
         out: &mut [f64],
-    ) {
+    ) -> f64 {
         let ne = self.mesh.n_elements;
         assert_eq!(out.len(), ne, "one step per element");
         let order_factor = (self.ops.order as f64 + 1.0).powi(2);
@@ -2847,11 +2891,12 @@ where
         // Each element's rates once: its advective bound, and its vertical
         // rate for the pass below
         let (mut vertical, mut sloping_levels) = (vec![0.0; ne], vec![0.0; ne]);
+        let mut shear = 0.0_f64;
         let scratch = SLOPING_SCRATCH * state.n_nodes * state.n_levels;
         let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
         self.with_reference_fields(state, |reference| {
-            for_each_block(
+            shear = reduce_blocks(
                 ne,
                 [&mut out[..], &mut vertical[..], &mut sloping_levels[..]],
                 || vec![0.0; scratch],
@@ -2860,7 +2905,10 @@ where
                     dt[0] = cfl / rates.wave / order_factor;
                     vertical[0] = rates.vertical;
                     sloping_levels[0] = rates.sloping_levels;
+                    rates.shear
                 },
+                || 0.0,
+                f64::max,
             );
             // The advective bound over the face neighbours too, then the
             // element's own others
@@ -2903,6 +2951,7 @@ where
         if !self.horizontal_viscosity.is_zero() {
             self.viscous_element_steps_into(state, cfl, out);
         }
+        slow_forcing_limit(self.ops.order) / shear
     }
 
     /// Every element's step `out` bounded by its explicit horizontal
@@ -2991,7 +3040,8 @@ where
         let mut sloping_rates = vec![0.0; ne];
         let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
-        let [advection, vertical, coriolis] = self.with_reference_fields(state, |reference| {
+        let slow_limit = slow_forcing_limit(self.ops.order);
+        let limits = self.with_reference_fields(state, |reference| {
             reduce_blocks(
                 ne,
                 [&mut sloping_rates[..]],
@@ -3001,6 +3051,7 @@ where
                         wave: wave_rate,
                         vertical: vertical_rate,
                         sloping_levels,
+                        shear,
                         ..
                     } = self.element_rates(state, k, reference, net_vertical, scratch);
                     sloping_rate[0] = sloping_levels;
@@ -3015,12 +3066,14 @@ where
                         bound(cfl / wave_rate / (self.ops.order as f64 + 1.0).powi(2)),
                         bound(1.0 / vertical_rate),
                         bound(1.0 / f),
+                        bound(slow_limit / shear),
                     ]
                 },
-                || [TimeStepLimit::NONE; 3],
-                |a, b| [0, 1, 2].map(|j| a[j].min(b[j])),
+                || [TimeStepLimit::NONE; 4],
+                |a, b| [0, 1, 2, 3].map(|j| a[j].min(b[j])),
             )
         });
+        let [advection, vertical, coriolis, slow_forcing] = limits;
 
         // The horizontal viscosity, explicit in the SSP stages: BR1
         // couples an element to its face neighbours' gradients, so each
@@ -3069,6 +3122,7 @@ where
             coriolis,
             sloping_levels: TimeStepLimit::NONE,
             viscosity,
+            slow_forcing,
         };
         let needed = limits.needed(self.implicit_vertical_advection.is_none(), scheme);
         limits.sloping_levels = self.with_reference_fields(state, |reference| {
@@ -3271,6 +3325,7 @@ where
         let SlowForcingScratch {
             advection_u,
             advection_v,
+            upwinding,
             advection_of,
             ..
         } = scratch;
@@ -3305,6 +3360,13 @@ where
                 self.momentum_advection_form,
                 self.momentum_vertical_advection,
                 Blocks::All(state.n_elements),
+            );
+            layer_upwinding(
+                transport,
+                [&state.u, &state.v],
+                &self.mesh,
+                &self.ops,
+                upwinding,
             );
         });
         *advection_of = Some(flow_fingerprint(state));
@@ -3383,12 +3445,15 @@ where
 
     /// `G = D·⟨R_PGF+Cor(u)⟩ + Σ_l A_l(u) − A(ū) − D·R_Cor(ū) + (τ_s − τ_b)/ρ₀
     /// − r·(u_b − ū)`, zero in thin columns (see the module docs), with the
-    /// surface stress at `t`.
+    /// surface stress at `t`, less the share of the layers' upwinding in
+    /// `Σ_l A_l(u) − A(ū)` that a step `dt` cannot carry
+    /// ([`relieve_mean_flow_damping`]).
     fn slow_forcing_into(
         &self,
         state: &Solution3D,
         rhs: &Solution3D,
         t: f64,
+        dt: f64,
         g: &mut SWESolution2D,
     ) {
         let (ne, nn, nl) = (state.n_elements, state.n_nodes, state.n_levels);
@@ -3410,6 +3475,7 @@ where
         let SlowForcingScratch {
             advection_u,
             advection_v,
+            upwinding,
             bar,
             bar_rhs,
             bar_transport,
@@ -3546,6 +3612,18 @@ where
                 },
             )
         });
+        // The layers' upwinding as far as a step `dt` of the extrapolated
+        // `G` carries its damping of the mean flow
+        relieve_mean_flow_damping(
+            [&mut g_hu[..ne * nn], &mut g_hv[..ne * nn]],
+            upwinding,
+            |idx| state.eta.data[idx] - self.bathymetry.data[idx],
+            self.min_column_depth,
+            dt,
+            &self.mesh,
+            &self.ops,
+            &self.geom,
+        );
     }
 
     /// `r = C_d|u_b|` of every column from the bottom-layer velocity (the
@@ -3737,6 +3815,8 @@ struct SlowForcingScratch {
     /// `A_l(u)` of every layer, `[element][node][level]`.
     advection_u: Vec<f64>,
     advection_v: Vec<f64>,
+    /// The layers' upwinding in it at every face node ([`layer_upwinding`]).
+    upwinding: Vec<LayerUpwinding>,
     /// The [`flow_fingerprint`] of the state they are of, if any.
     advection_of: Option<u64>,
     /// One layer carrying `ū`, and its advection + Coriolis tendency
@@ -3753,6 +3833,7 @@ impl SlowForcingScratch {
         Self {
             advection_u: vec![0.0; n_elements * nn * n_levels],
             advection_v: vec![0.0; n_elements * nn * n_levels],
+            upwinding: vec![LayerUpwinding::default(); n_elements * 4 * ops.n_face_nodes],
             advection_of: None,
             bar: Solution3D::new(n_elements, nn, 1),
             bar_rhs: Solution3D::new(n_elements, nn, 1),

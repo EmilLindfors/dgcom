@@ -125,10 +125,11 @@ impl<P: ModeSplitPhysics> ModeSplitPhysics for Timed<'_, P> {
         state: &Solution3D,
         rhs: &Solution3D,
         t: f64,
+        dt: f64,
         g: &mut SWESolution2D,
     ) {
         self.time("slow_forcing", || {
-            self.inner.slow_forcing_into(state, rhs, t, g)
+            self.inner.slow_forcing_into(state, rhs, t, dt, g)
         })
     }
 

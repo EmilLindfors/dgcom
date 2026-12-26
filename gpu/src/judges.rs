@@ -749,13 +749,14 @@ fn run_3d(
         } else {
             let mut element_dt = vec![0.0; physics.mesh.n_elements];
             let work = integrator.work_for(&model, &mut state);
-            model.element_steps(&state, work, CFL_3D, SspScheme::Rk43, &mut element_dt);
+            let (_, slow) =
+                model.element_steps(&state, work, CFL_3D, SspScheme::Rk43, &mut element_dt);
             let stencils = ModeSplitPhysics::stage_stencils(physics);
             integrator.assign_baroclinic_levels(
                 &element_dt,
                 &physics.mesh,
                 &stencils,
-                Some(DT_MAX),
+                Some(slow.min(DT_MAX)),
                 None,
             )
         };
@@ -796,13 +797,13 @@ fn run_3d_cpu(
                 .compute_dt_ssp(&state, CFL_3D, SspScheme::Rk43)
                 .min(DT_MAX)
         } else {
-            physics.element_steps_into(&state, CFL_3D, SspScheme::Rk43, &mut element_dt);
+            let slow = physics.element_steps_into(&state, CFL_3D, SspScheme::Rk43, &mut element_dt);
             let stencils = ModeSplitPhysics::stage_stencils(physics);
             integrator.assign_baroclinic_levels(
                 &element_dt,
                 &physics.mesh,
                 &stencils,
-                Some(DT_MAX),
+                Some(slow.min(DT_MAX)),
                 None,
             )
         };

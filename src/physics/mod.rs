@@ -49,7 +49,7 @@ pub use hydrostatic_3d::{
     ColumnState, ElementRates, ElementStep, Hydrostatic3D, ImplicitAdvectionStats,
     SlopingFrequencies, TimeStepLimit, TimeStepLimits, TracerRanges, element_column_rates,
     first_mode_speed_bound, inverse_length, sloping_level_limit, sloping_level_step_unmeasured,
-    thin_columns_to_depth_mean, zero_thin_momentum,
+    slow_forcing_limit, thin_columns_to_depth_mean, zero_thin_momentum,
 };
 pub use implicit_advection::ImplicitVerticalAdvection;
 pub use surface_fluxes::{SeaSurface, SurfaceFluxFields, SurfaceFluxes3D};

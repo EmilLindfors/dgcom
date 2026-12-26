@@ -36,7 +36,7 @@ use dgcom::boundary::SWEBoundaryCondition2D;
 use dgcom::physics::{
     ColumnState, GlsMixing, Hydrostatic3D, LinearEOS, PhysicsModule, SWEPhysics2D, TimeStepLimit,
     TimeStepLimits, element_column_rates, inverse_length, sloping_level_limit,
-    sloping_level_step_unmeasured,
+    sloping_level_step_unmeasured, slow_forcing_limit,
 };
 use dgcom::solver::SWESolution2D;
 use dgcom::solver::rhs::PressureGradientForm;
@@ -216,6 +216,7 @@ pub mod kernels_bound {
         nl: u32,
         cfl: f64,
         order_factor: f64,
+        slow_limit: f64,
         g: f64,
         rho0: f64,
         buoyancy: f64,
@@ -245,6 +246,7 @@ pub mod kernels_bound {
         mut advection: DisjointSlice<f64>,
         mut vertical: DisjointSlice<f64>,
         mut sloping: DisjointSlice<f64>,
+        mut slow_forcing: DisjointSlice<f64>,
     ) {
         let k = thread::index_1d().get();
         if k >= ne as usize {
@@ -324,6 +326,7 @@ pub mod kernels_bound {
             *advection.get_unchecked_mut(k) = cfl / rates.wave / order_factor;
             *vertical.get_unchecked_mut(k) = 1.0 / rates.vertical.max(net);
             *sloping.get_unchecked_mut(k) = rate;
+            *slow_forcing.get_unchecked_mut(k) = slow_limit / rates.shear;
         }
     }
 
@@ -914,6 +917,8 @@ pub struct Bound3D {
     vertical: DeviceBuffer<f64>,
     sloping: DeviceBuffer<f64>,
     steps: DeviceBuffer<f64>,
+    /// Every element's longest step between two slow forcings
+    slow_forcing: DeviceBuffer<f64>,
     /// The elements whose frequency is measured, and how many
     candidates: DeviceBuffer<u32>,
     count: DeviceBuffer<u32>,
@@ -928,7 +933,7 @@ pub struct Bound3D {
     needed: DeviceBuffer<f64>,
     viscosity: ViscosityBound,
     /// The steps on the host
-    host: [Vec<f64>; 3],
+    host: [Vec<f64>; 4],
 }
 
 impl Bound3D {
@@ -993,6 +998,7 @@ impl Bound3D {
             vertical: zeros(ne)?,
             sloping: zeros(ne)?,
             steps: zeros(ne)?,
+            slow_forcing: zeros(ne)?,
             candidates: DeviceBuffer::zeroed(st, ne)?,
             count: DeviceBuffer::zeroed(st, 1)?,
             route_scratch: if routed {
@@ -1004,7 +1010,7 @@ impl Bound3D {
             coriolis_each,
             needed: zeros(ne)?,
             viscosity,
-            host: [vec![0.0; ne], vec![0.0; ne], vec![0.0; ne]],
+            host: std::array::from_fn(|_| vec![0.0; ne]),
         })
     }
 
@@ -1030,9 +1036,10 @@ impl Bound3D {
         let st = &gpu.stream;
         self.rates(statics, physics, baroclinic, s, (w, net_vertical), cfl)?;
         let viscosity = self.viscosity_limit(statics, physics, viscosity, s, cfl)?;
-        let [advection_h, vertical_h, _] = &mut self.host;
+        let [advection_h, vertical_h, _, slow_h] = &mut self.host;
         self.advection.copy_to_host(st, advection_h)?;
         self.vertical.copy_to_host(st, vertical_h)?;
+        self.slow_forcing.copy_to_host(st, slow_h)?;
         let advection = smallest(advection_h);
         let vertical = smallest(vertical_h);
         let mut limits = TimeStepLimits {
@@ -1041,6 +1048,7 @@ impl Bound3D {
             coriolis: self.coriolis,
             sloping_levels: TimeStepLimit::NONE,
             viscosity,
+            slow_forcing: smallest(slow_h),
         };
         let Some(fields) = baroclinic.fields.as_ref() else {
             return Ok((limits, 0));
@@ -1063,8 +1071,9 @@ impl Bound3D {
     /// bound where its excess is implicit), the sloping levels' against the
     /// element's own step so far, the viscosity's with the face neighbours'
     /// `ν`: the CPU's arithmetic on the per-element numbers, which come to
-    /// the host (three arrays of `ne`, where the CPU's function took the
-    /// whole state down). How many frequencies were measured.
+    /// the host (four arrays of `ne`, where the CPU's function took the
+    /// whole state down). How many frequencies were measured, and the
+    /// longest step between two slow forcings.
     pub fn element_steps<BC>(
         &mut self,
         statics: &Statics3D,
@@ -1076,7 +1085,7 @@ impl Bound3D {
         cfl: f64,
         scheme: SspScheme,
         out: &mut [f64],
-    ) -> Result<usize, Box<dyn std::error::Error>>
+    ) -> Result<(usize, f64), Box<dyn std::error::Error>>
     where
         BC: SWEBoundaryCondition2D + Clone + Send + Sync,
         SWEPhysics2D<BC>: PhysicsModule<SWESolution2D>,
@@ -1087,9 +1096,11 @@ impl Bound3D {
         let ne = statics.n_elements;
         assert_eq!(out.len(), ne, "one step per element");
         self.rates(statics, physics, baroclinic, s, (w, net_vertical), cfl)?;
-        let [advection_h, vertical_h, _] = &mut self.host;
+        let [advection_h, vertical_h, _, slow_h] = &mut self.host;
         self.advection.copy_to_host(st, advection_h)?;
         self.vertical.copy_to_host(st, vertical_h)?;
+        self.slow_forcing.copy_to_host(st, slow_h)?;
+        let slow_forcing = smallest(slow_h).dt;
         // The vertical advection's Courant number: one where it is
         // explicit, a few where its excess is implicit
         let courant = if physics.implicit_vertical_advection.is_none() {
@@ -1147,7 +1158,7 @@ impl Bound3D {
                 }
             }
         }
-        Ok(measured)
+        Ok((measured, slow_forcing))
     }
 
     /// Every element's advective and vertical steps and its sloping levels'
@@ -1184,6 +1195,7 @@ impl Bound3D {
                 nl,
                 cfl,
                 (physics.ops.order as f64 + 1.0).powi(2),
+                slow_forcing_limit(physics.ops.order),
                 physics.g,
                 physics.rho0,
                 physics.g / physics.rho0,
@@ -1213,6 +1225,7 @@ impl Bound3D {
                 &mut self.advection,
                 &mut self.vertical,
                 &mut self.sloping,
+                &mut self.slow_forcing,
             )?;
         }
         Ok(())
