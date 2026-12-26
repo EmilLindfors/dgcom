@@ -1098,7 +1098,9 @@ pub struct ThreeDSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfl: Option<f64>,
     /// Longest 3D step (s, default 60): it bounds how far past the end the
-    /// last step reads its forcing.
+    /// last step reads its forcing. With `levels_lts` the cap of the outer
+    /// step, which the currents' shear bounds as well
+    /// ([`crate::physics::slow_forcing_limit`]).
     #[serde(default = "default_dt_max_3d")]
     pub dt_max_s: f64,
     /// Local time stepping levels of the 3D stages (default 0: global).

@@ -9727,9 +9727,8 @@ mod tests {
     #[test]
     fn a_sheared_mean_flow_holds_on_the_slow_forcings_longest_step() {
         let (n_levels, amplitude) = (10, 0.01);
-        // The largest |v̄| over the last ten of `steps` coarse steps of
-        // `factor` times the bound, and the bound; the layers' speeds from σ
-        let run = |profile: fn(f64) -> f64, factor: f64, steps: usize| {
+        // The layers' speeds along x from σ, and the grid-scale v(x)
+        let sheared = |profile: fn(f64) -> f64| {
             let (physics, mut state) =
                 flat_periodic_3d_on(400.0, 2, 10.0, n_levels, no_stress(), 0.0);
             let nn = state.n_nodes;
@@ -9747,8 +9746,14 @@ mod tests {
             }
             physics.update_density(&mut state);
             physics.post_process(&mut state);
+            (physics, state)
+        };
+        let scheme = SspScheme::Rk43;
+        // The largest |v̄| over the last ten of `steps` coarse steps of
+        // `factor` times the bound, and the bound
+        let run = |profile: fn(f64) -> f64, factor: f64, steps: usize| {
+            let (physics, mut state) = sheared(profile);
             let mut own = vec![0.0; physics.mesh.n_elements];
-            let scheme = SspScheme::Rk43;
             let bound = physics.element_steps_into(&state, 4.0, scheme, &mut own);
             let limits = physics.time_step_limits(&state, 4.0, scheme);
             assert_eq!(limits.slow_forcing.dt, bound);
@@ -9804,6 +9809,21 @@ mod tests {
             v > 10.0 * amplitude,
             "test regime: two opposed layers hold {v:.1e} m/s on twice {bound:.0} s"
         );
+
+        // The runner's step where nothing else bounds it, global and local
+        for levels in [0, 5] {
+            let (physics, mut state) = sheared(opposed);
+            let integrator = ModeSplitIntegrator::new()
+                .with_baroclinic_scheme(scheme)
+                .with_baroclinic_levels(levels);
+            let mut sim = Simulation3D::new(physics, integrator).with_cfl(400.0);
+            let config = sim.config.clone();
+            let dt = sim.step_length(&mut state, &config, 1e6).stable;
+            assert!(
+                (dt / bound - 1.0).abs() < 1e-12,
+                "{levels} levels: the runner takes {dt:.1} s for {bound:.1}"
+            );
+        }
     }
 
     /// TODO P4.4 gate: wind against quadratic bottom drag over a flat,

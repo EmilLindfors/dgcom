@@ -2491,9 +2491,9 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
         // (the levels of the step's start state, as the global substep is)
         let (cfl, pass_scheme) = (self.barotropic_cfl, self.barotropic_scheme);
         // Its coarse step: at most Δt over the fewest substeps
+        let dt_cap = dt / self.min_substeps as f64;
         let dt_coarse = (self.barotropic_levels > 0)
             .then(|| {
-                let dt_cap = dt / self.min_substeps as f64;
                 model.assign_pass_levels(work, self.barotropic_levels, pass_scheme, cfl, dt_cap)
             })
             .flatten();
@@ -2502,15 +2502,20 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
             dt_bt_max > 0.0,
             "barotropic time step {dt_bt_max} is not positive"
         );
+        // At the cap, Δt over it is the fewest substeps but for its rounding
+        let substeps = if dt_bt_max >= dt_cap {
+            self.min_substeps as f64
+        } else {
+            (dt / dt_bt_max).ceil()
+        };
         // A blown-up state (wave speeds of 1e100 m/s) would ask for more
         // substeps than memory holds ("capacity overflow" in the filter)
-        let substeps = (dt / dt_bt_max).ceil();
         assert!(
             substeps <= MAX_BAROTROPIC_SUBSTEPS as f64,
             "{substeps:.3e} barotropic substeps for a {dt} s step (barotropic step \
              {dt_bt_max:.3e} s): the state has blown up"
         );
-        let n_bt = (substeps as usize).max(self.min_substeps);
+        let n_bt = substeps as usize;
         if self.filter.as_ref().is_none_or(|f| f.n_bt() != n_bt) {
             self.filter = Some(BarotropicFilter::new(n_bt));
         }

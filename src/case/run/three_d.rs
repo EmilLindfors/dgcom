@@ -715,14 +715,16 @@ impl CaseFile {
                     });
                 let integrator = sim.integrator();
                 let mut steps = vec![0.0; domain.mesh.n_elements];
-                sim.physics()
-                    .element_steps_into(&state, d.cfl(), d.ssp_scheme(), &mut steps);
+                let physics = sim.physics();
+                let slow_forcing =
+                    physics.element_steps_into(&state, d.cfl(), d.ssp_scheme(), &mut steps);
                 Ran3D {
                     last_substeps: integrator.last_substeps(),
-                    clips: sim.physics().swe_physics.negative_depth_clips(),
+                    clips: physics.swe_physics.negative_depth_clips(),
                     barotropic: integrator.barotropic_multirate_stats(),
                     baroclinic: integrator.baroclinic_multirate_stats(),
                     steps,
+                    slow_forcing,
                     result,
                 }
             }
@@ -750,13 +752,15 @@ impl CaseFile {
                     .map_err(|e| CaseError::Invalid(format!("the 3D run on the device: {e}")))?;
                 notes.push(format!("computed on cuda:{ordinal}, {}", report.device));
                 let mut steps = vec![0.0; domain.mesh.n_elements];
-                physics.element_steps_into(&state, d.cfl(), d.ssp_scheme(), &mut steps);
+                let slow_forcing =
+                    physics.element_steps_into(&state, d.cfl(), d.ssp_scheme(), &mut steps);
                 Ran3D {
                     last_substeps: report.last_substeps,
                     clips: report.negative_depth_clips,
                     barotropic: report.barotropic,
                     baroclinic: report.baroclinic,
                     steps,
+                    slow_forcing,
                     result: report.result,
                 }
             }
@@ -802,8 +806,8 @@ impl CaseFile {
                 stats.describe(domain.mesh.n_elements)
             ));
         }
-        let steps = &ran.steps;
-        notes.extend(describe_element_steps(steps, d.dt_max_s).map(|steps| {
+        let steps = describe_element_steps(&ran.steps, d.dt_max_s, ran.slow_forcing);
+        notes.extend(steps.map(|steps| {
             format!(
                 "3D element steps at {:.2} h: {steps}",
                 result.final_time / 3600.0
@@ -904,14 +908,18 @@ struct Ran3D {
     baroclinic: Option<crate::time::MultirateStats>,
     /// Every element's own 3D step at the end
     steps: Vec<f64>,
+    /// The longest step from one slow forcing to the next then
+    slow_forcing: f64,
 }
 
 /// The elements' own 3D steps `steps` (s; infinite where nothing bounds
 /// one) in a line: the smallest, which global steps take, the 1 %, 5 % and
-/// median steps, and the share of the elements that could step past `cap`
-/// (`three_d.dt_max_s`), which the levels of local time stepping cannot
-/// use. Nothing where no element has a bound.
-fn describe_element_steps(steps: &[f64], cap: f64) -> Option<String> {
+/// median steps, and the share of the elements that could step past the
+/// outer step's cap, which the levels of local time stepping cannot use: the
+/// case's `dt_max` (`three_d.dt_max_s`) or, where it is shorter, the longest
+/// step `slow_forcing` that the currents' shear allows. Nothing where no
+/// element has a bound.
+fn describe_element_steps(steps: &[f64], dt_max: f64, slow_forcing: f64) -> Option<String> {
     let mut bounded: Vec<f64> = steps.iter().copied().filter(|dt| dt.is_finite()).collect();
     bounded.sort_by(f64::total_cmp);
     let smallest = *bounded.first()?;
@@ -920,10 +928,16 @@ fn describe_element_steps(steps: &[f64], cap: f64) -> Option<String> {
         let i = ((steps.len() - 1) as f64 * q) as usize;
         bounded.get(i).copied().unwrap_or(f64::INFINITY)
     };
-    let over = steps.iter().filter(|&&dt| dt > cap).count();
+    let cap = if slow_forcing < dt_max {
+        format!("{slow_forcing:.1} s that the currents' shear allows the outer step")
+    } else {
+        format!("{dt_max} s cap (three_d.dt_max_s)")
+    };
+    let longest = dt_max.min(slow_forcing);
+    let over = steps.iter().filter(|&&dt| dt > longest).count();
     Some(format!(
         "smallest {smallest:.1} s, 1 % under {:.1} s, 5 % under {:.1} s, median {:.1} s; \
-         {:.0} % over the {cap} s cap (three_d.dt_max_s)",
+         {:.0} % over the {cap}",
         quantile(0.01),
         quantile(0.05),
         quantile(0.5),
@@ -955,10 +969,18 @@ mod tests {
         let mut steps: Vec<f64> = (1..=100).map(|k| k as f64).collect();
         steps.extend([f64::INFINITY; 100]);
         assert_eq!(
-            describe_element_steps(&steps, 60.0).unwrap(),
+            describe_element_steps(&steps, 60.0, 80.0).unwrap(),
             "smallest 1.0 s, 1 % under 2.0 s, 5 % under 10.0 s, median 100.0 s; \
              70 % over the 60 s cap (three_d.dt_max_s)"
         );
-        assert_eq!(describe_element_steps(&[f64::INFINITY; 4], 60.0), None);
+        assert_eq!(
+            describe_element_steps(&steps, 240.0, 80.0).unwrap(),
+            "smallest 1.0 s, 1 % under 2.0 s, 5 % under 10.0 s, median 100.0 s; \
+             60 % over the 80.0 s that the currents' shear allows the outer step"
+        );
+        assert_eq!(
+            describe_element_steps(&[f64::INFINITY; 4], 60.0, 80.0),
+            None
+        );
     }
 }

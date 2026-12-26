@@ -521,9 +521,11 @@ impl<S: Integrable, B: TimeIntegrator<S>> TimeIntegrator<S> for Multirate<B> {
 /// Levels of the elements for element time steps `element_dt`: the coarse
 /// step `Δt = 2^L·min(element_dt)`, with L the largest level count up to
 /// `max_levels` that keeps `Δt ≤ max(element_dt)` and `Δt ≤ dt_cap`, and
-/// `levels[k]` the smallest ℓ ≤ L with `Δt/2^ℓ ≤ element_dt[k]`.
+/// `levels[k]` the smallest ℓ ≤ L with `Δt/2^ℓ ≤ element_dt[k]`. Where every
+/// element could step past `dt_cap`, `Δt = dt_cap` on one level.
 ///
-/// Returns `(Δt, L)`; `(∞, 0)` when no element limits the step.
+/// Returns `(Δt, L)`; `(∞, 0)` when neither an element nor a cap limits the
+/// step.
 pub fn assign_levels(
     element_dt: &[f64],
     max_levels: usize,
@@ -537,15 +539,16 @@ pub fn assign_levels(
     });
     levels.clear();
     levels.resize(element_dt.len(), 0);
-    if !dt_min.is_finite() {
-        return (f64::INFINITY, 0);
+    let cap = dt_cap.unwrap_or(f64::INFINITY);
+    if dt_min >= cap {
+        return (cap, 0);
     }
 
     let mut finest = 0;
     while finest < max_levels {
         // Powers of two scale exactly: level L steps exactly dt_min
         let coarser = dt_min * (2u64 << finest) as f64;
-        if coarser > dt_max || dt_cap.is_some_and(|cap| coarser > cap) {
+        if coarser > dt_max || coarser > cap {
             break;
         }
         finest += 1;
@@ -1378,11 +1381,16 @@ mod tests {
         assert_eq!(levels, [0, 1]);
         assert_eq!(assign_levels(&element_dt, 0, None, &mut levels), (0.1, 0));
         assert_eq!(levels, [0, 0]);
+        // Below every element's step, and where no element has one
+        let below = Some(0.07);
+        assert_eq!(assign_levels(&element_dt, 8, below, &mut levels), (0.07, 0));
+        assert_eq!(levels, [0, 0]);
         let dry = [f64::INFINITY; 3];
         assert_eq!(
             assign_levels(&dry, 4, None, &mut levels),
             (f64::INFINITY, 0)
         );
+        assert_eq!(assign_levels(&dry, 4, below, &mut levels), (0.07, 0));
         assert_eq!(levels, [0, 0, 0]);
     }
 
