@@ -135,7 +135,17 @@
         - **What it took.** `scripts/chart_soundings.py` writes the chart as a soundings file (193,683 points at Frøya, 240,711 at Bodø), and `[bathymetry.raster.soundings] files` takes a list. The points are one connected net, where the kriging's dense Cholesky factor per cluster would have had 200,000 rows: `SimpleKriging` now solves the sparse system by conjugate gradients (gates `a_net_of_contours_is_solved`, `the_correlations_are_symmetric_and_reach_the_next_cell`).
           `dgcom check` of Frøya's scored case takes 9.3 s with 195,392 points and 9.5 with the farms' 1,709 (four other runs on the machine).
         - **What moves.** Frøya: 586,812 pixels, at the points +5.1 m deeper in the median (quartiles −1.1, +11.7) before and +0.2 (−0.9, +1.3) after, field σ 16.7 m; 877 points on the raster's land dropped, 5,913 pixels held 1 m below mean sea level. Bodø: 552,197 pixels, +0.3 m (−2.2, +3.3) before and +0.1 (−1.0, +1.2) after, σ 9.7 m. The largest changes (to 192 m) are walls, where the chart's 100 and 200 m contours run side by side and the model slopes gently between soundings; 1 % of Frøya's points are more than 60 m off the model, and their neighbours agree with them.
-        - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m. The scored days on this bed are running (2026-12-26).
+        - **A third witness: NorKyst's own bed.** The mesh's mean depth within 400 m of a NorKyst point over NorKyst's depth there, median (quartiles):
+
+          | NorKyst's depth | Frøya, farms' depths only | Frøya, chart too | Bodø, neither | Bodø, both |
+          |---|---|---|---|---|
+          | 3–30 m (115, 5) | 0.83 (0.63, 1.06) | 0.94 (0.77, 1.13) | 0.82 (0.77, 0.93) | 0.78 (0.75, 0.93) |
+          | 30–60 m (650, 50) | 0.86 (0.72, 1.06) | 0.93 (0.80, 1.15) | 0.80 (0.58, 0.96) | 0.81 (0.59, 0.97) |
+          | 60–120 m (622, 461) | 0.93 (0.81, 1.07) | 0.97 (0.86, 1.12) | 0.96 (0.77, 1.10) | 0.96 (0.78, 1.12) |
+          | 120–400 m (1056, 1271) | 1.00 (0.94, 1.04) | 1.00 (0.94, 1.04) | 1.04 (0.96, 1.19) | 1.05 (0.97, 1.20) |
+
+          Its bed is an 800 m smoothing, and what it was made from is not known here (it may hold the same chart), so this is agreement, not proof.
+        - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m. The scored days on this bed are running (2026-12-26). The baseline, Frøya's day with the farms' depths alone at 250 m: Mausund 4.15 cm centred RMSE (bias +7.4) against the observations and 4.53 against the tidal prediction, M2 currents 0.98 of NorKyst's (0.78, 1.18), 5.19 cm/s RMS from them (5.27 at 800 m, 5.20 with no soundings).
       - **Stated in Frøya's cases (2026-12-26).** `cases/froya/scored_2026-06-12.toml` on 12 June 2026 (2D, 24 h, the kernel of 2026-12-25) with the 682 stations and without, both on the datum:
 
         | | datum | datum and soundings |
