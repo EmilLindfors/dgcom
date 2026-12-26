@@ -1718,7 +1718,8 @@ pub struct FarmSection {
 /// - `farm_moorings.csv`: per anchor line its ends, its length and its
 ///   tension in still water, on average and at the most;
 /// - `farm_mooring_series.csv`: per frame how far the cages have moved, and
-///   the tension at the top of every line.
+///   the tension at the top of every line;
+/// - `farm_mooring_design.csv`: the same in each of `design_currents`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MooringsSection {
@@ -1743,6 +1744,37 @@ pub struct MooringsSection {
     pub frame_rope: RopeSection,
     /// The bridles
     pub bridle: RopeSection,
+    /// Currents to hold the farm in besides the run's (default none): a site
+    /// survey's largest in 10 or 50 years, say, by direction. Each is one
+    /// current over the whole farm and the nets' whole depth, with no cage in
+    /// another's lee, in still water at mean sea level, and without waves.
+    ///
+    /// ```text
+    /// design_currents = [
+    ///     { toward_deg = 0.0, speed_m_s = 0.62 },
+    ///     { toward_deg = 45.0, speed_m_s = 0.85 },
+    /// ]
+    /// ```
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub design_currents: Vec<DesignCurrent>,
+}
+
+/// One of `farm.moorings.design_currents`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignCurrent {
+    /// Where it runs to (degrees clockwise from north)
+    pub toward_deg: f64,
+    /// Its speed (m/s)
+    pub speed_m_s: f64,
+}
+
+impl DesignCurrent {
+    /// East and north (m/s).
+    pub fn velocity(&self) -> [f64; 2] {
+        let (east, north) = self.toward_deg.to_radians().sin_cos();
+        [self.speed_m_s * east, self.speed_m_s * north]
+    }
 }
 
 /// A rope or chain of `[farm.moorings]`.
@@ -1788,6 +1820,7 @@ impl Default for MooringsSection {
             anchor_rope: RopeSection::new(500.0, 3e3, 0.0),
             frame_rope: RopeSection::new(700.0, 4e3, 0.0),
             bridle: RopeSection::new(300.0, 2e3, 0.0),
+            design_currents: Vec::new(),
         }
     }
 }
@@ -1843,6 +1876,16 @@ impl MooringsSection {
             return invalid(format!(
                 "{name}.kg_per_m must be finite, not {}",
                 r.kg_per_m
+            ));
+        }
+        // A speed that no coast has is cm/s, or a direction in its place
+        let odd = |c: &&DesignCurrent| {
+            !(positive(c.speed_m_s) && c.speed_m_s <= 5.0 && c.toward_deg.is_finite())
+        };
+        if let Some(c) = self.design_currents.iter().find(odd) {
+            return invalid(format!(
+                "design_currents: {} m/s toward {}° is no current (0 to 5 m/s)",
+                c.speed_m_s, c.toward_deg
             ));
         }
         if !(1..=6).contains(&self.bridles) {

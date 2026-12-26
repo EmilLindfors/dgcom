@@ -1345,6 +1345,10 @@ file = \"parent.nc\"
             ("chain_m = -1.0", "chain_m"),
             ("bridles = 0", "bridles"),
             (
+                "design_currents = [{ toward_deg = 0.0, speed_m_s = 60.0 }]",
+                "60 m/s toward 0° is no current",
+            ),
+            (
                 "bridle = { breaking_kn = 300.0, stiffness_kn = 0.0 }",
                 "bridle.stiffness_kn",
             ),

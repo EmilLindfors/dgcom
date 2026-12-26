@@ -197,6 +197,10 @@ fn a_moored_farm_leans_on_its_lines_up_current(dir: &Path) {
     assert!(lines.lines().all(|l| l.split(',').count() == 12), "{lines}");
     assert!(series.lines().all(|l| l.split(',').count() == 6 + 12));
 
+    assert!(loads.design.is_empty() && !dir.join("cages/farm_mooring_design.csv").exists());
+
+    a_design_current_is_held_as_the_runs_own(dir);
+
     let refused = |sets: &[&str]| case(dir, sets).farm_report().err().unwrap().to_string();
     let e = refused(&["farm.moorings.chain_m=300"]);
     assert!(e.contains("no longer than its chain"), "{e}");
@@ -220,6 +224,60 @@ fn a_moored_farm_leans_on_its_lines_up_current(dir: &Path) {
         assert!(e.contains(why), "{e}");
     }
     fs::write(dir.join("site.txt"), site).unwrap();
+}
+
+/// `design_currents`: each cage takes the drag of the one current by hand,
+/// the lines against it carry it, and the file has a row for each.
+fn a_design_current_is_held_as_the_runs_own(dir: &Path) {
+    let currents = [(90.0_f64, 0.6), (0.0, 0.3)];
+    let list = currents.map(|(to, u)| format!("{{ toward_deg = {to}, speed_m_s = {u} }}"));
+    let r = report(
+        dir,
+        &[
+            "farm.moorings.frame_depth_m=5",
+            "farm.moorings.chain_m=20",
+            &format!("farm.moorings.design_currents=[{}]", list.join(", ")),
+        ],
+    );
+    let loads = r.moorings.as_ref().unwrap();
+    let cages = case(dir, &[]).build_domain().unwrap().cages;
+    assert_eq!(loads.design.len(), 2);
+    for (load, (to, u)) in loads.design.iter().zip(currents) {
+        let by_hand: f64 = cages
+            .iter()
+            .map(|c| {
+                let netting =
+                    c.drag_per_length * net_reach(c.give, u * u) + c.tangential_drag_per_length;
+                let area = std::f64::consts::PI * 25.0_f64.powi(2);
+                0.5 * RHO_WATER * netting * (NET_DEPTH + 3.0) * area * u * u
+            })
+            .sum();
+        let (east, north) = to.to_radians().sin_cos();
+        let along = load.force[0] * east + load.force[1] * north;
+        assert!((along / by_hand - 1.0).abs() < 0.01, "{along} {by_hand}");
+        let line = |i: usize| load.state.anchor[i][1];
+        // West lines (0–3) against east (4–7); south (8, 9) against north
+        let (against, with): (f64, f64) = if to == 90.0 {
+            ((0..4).map(line).sum(), (4..8).map(line).sum())
+        } else {
+            ((8..10).map(line).sum(), (10..12).map(line).sum())
+        };
+        // All of it but the little that the lines across the current take
+        let carried = (against - with) / along;
+        assert!((0.95..1.02).contains(&carried), "{to}: {carried}");
+        let (i, share) = loads.moorings.most_loaded(&load.state);
+        assert!(if to == 90.0 {
+            i < 4
+        } else {
+            (8..10).contains(&i)
+        });
+        assert!((share - line(i) / 500e3).abs() < 1e-12);
+    }
+    let text = fs::read_to_string(dir.join("cages/farm_mooring_design.csv")).unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|l| l.split(',').count() == 4 + 5 + 12));
+    assert!(rows[1].starts_with("90.0,0.600,") && rows[2].starts_with("0.0,0.300,"));
 }
 
 #[test]

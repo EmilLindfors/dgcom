@@ -75,8 +75,8 @@ pub use cable_net::{Cable, CableLine, CableNet, Float, Joint, LineEnd, NetShape,
 pub use ellipse::{EllipseFit, TidalEllipse};
 pub use error::AnalysisError;
 pub use farm_moorings::{
-    AnchorLine, FarmMoorings, LineLoad, MooringBuild, MooringError, MooringLoads, MooringState,
-    Rope,
+    AnchorLine, DesignLoad, FarmMoorings, LineLoad, MooringBuild, MooringError, MooringLoads,
+    MooringState, Rope,
 };
 pub use farm_wake::{
     FarmCurrent, FarmFrame, FarmGrid, FarmRecord, FarmTide, FarmWake, NEAR_M, RAY_M,

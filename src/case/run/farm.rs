@@ -23,7 +23,7 @@ use super::finished::Finished;
 use super::restart;
 use crate::analysis::{
     AnchorLine, FarmCurrent, FarmFrame, FarmGrid, FarmMoorings, FarmRecord, FarmTide, FarmWake,
-    MooringLoads, mean_weights,
+    MooringError, MooringLoads, MooringState, heading, mean_weights,
 };
 use crate::case::{CaseError, CaseFile, FarmReportSection, MooringsSection};
 use crate::io::{
@@ -32,7 +32,8 @@ use crate::io::{
 };
 use crate::mesh::PointLocator2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
-use crate::solver::Probe2D;
+use crate::physics::cage_drag::force_on_cages;
+use crate::solver::{Probe2D, WetDryConfig};
 use crate::source::{CageDrag2D, NetCage};
 use crate::tides::constituent_period;
 use crate::types::ElementIndex;
@@ -214,31 +215,68 @@ impl FarmReport {
         text
     }
 
+    /// `farm_mooring_design.csv`: per design current, where it runs to and its
+    /// speed, its force on the farm (kN), the largest share of its breaking
+    /// load that an anchor line carries, and what the series has per frame.
+    fn mooring_design_csv(&self, loads: &MooringLoads) -> String {
+        let mut text = String::from("toward_deg,speed_m_s,force_kn,share_of_breaking");
+        text.push_str(MOORING_COLUMNS);
+        push_line_names(&mut text, loads);
+        for load in &loads.design {
+            let [u, v] = load.current;
+            let _ = write!(
+                text,
+                "{:.1},{:.3},{:.1},{:.3}",
+                heading(load.current),
+                u.hypot(v),
+                load.force[0].hypot(load.force[1]) / 1e3,
+                loads.moorings.most_loaded(&load.state).1
+            );
+            push_state(&mut text, &load.state);
+        }
+        text
+    }
+
     /// `farm_mooring_series.csv`: per frame the cages' mean offset from still
     /// water and the farthest one's, the largest tension of a frame rope and
     /// of a bridle, and the tension at the top of each anchor line (kN).
     fn mooring_series_csv(&self, loads: &MooringLoads) -> String {
-        let mut text = String::from("time_h,offset_x_m,offset_y_m,farthest_m,frame_kn,bridle_kn");
-        for line in loads.moorings.lines() {
-            let _ = write!(text, ",{}", line.id);
-        }
-        text.push('\n');
+        let mut text = String::from("time_h");
+        text.push_str(MOORING_COLUMNS);
+        push_line_names(&mut text, loads);
         for (t, state) in self.cages.record.times().iter().zip(&loads.states) {
-            let ([x, y], far) = state.farm_offset();
-            let _ = write!(
-                text,
-                "{:.6},{x:.3},{y:.3},{far:.3},{:.2},{:.2}",
-                t / 3600.0,
-                state.frame / 1e3,
-                state.bridle / 1e3
-            );
-            for [_, top] in &state.anchor {
-                let _ = write!(text, ",{:.2}", top / 1e3);
-            }
-            text.push('\n');
+            let _ = write!(text, "{:.6}", t / 3600.0);
+            push_state(&mut text, state);
         }
         text
     }
+}
+
+/// What [`push_state`] writes, before the lines.
+const MOORING_COLUMNS: &str = ",offset_x_m,offset_y_m,farthest_m,frame_kn,bridle_kn";
+
+/// The anchor lines' names, and the end of the header.
+fn push_line_names(text: &mut String, loads: &MooringLoads) {
+    for line in loads.moorings.lines() {
+        let _ = write!(text, ",{}", line.id);
+    }
+    text.push('\n');
+}
+
+/// A state's [`MOORING_COLUMNS`], its anchor lines' tensions at their tops
+/// (kN), and the end of the row.
+fn push_state(text: &mut String, state: &MooringState) {
+    let ([x, y], far) = state.farm_offset();
+    let _ = write!(
+        text,
+        ",{x:.3},{y:.3},{far:.3},{:.2},{:.2}",
+        state.frame / 1e3,
+        state.bridle / 1e3
+    );
+    for [_, top] in &state.anchor {
+        let _ = write!(text, ",{:.2}", top / 1e3);
+    }
+    text.push('\n');
 }
 
 impl Finished {
@@ -327,8 +365,8 @@ impl CaseFile {
     /// what the cages change of the current; with `[farm.moorings]` also the
     /// tension of its anchor lines in it. It writes `farm_wake.csv`,
     /// `farm_series.csv`, `farm_cages.csv` and with moorings
-    /// `farm_moorings.csv` and `farm_mooring_series.csv` beside the run's
-    /// files.
+    /// `farm_moorings.csv`, `farm_mooring_series.csv` and, given currents of
+    /// its own, `farm_mooring_design.csv` beside the run's files.
     ///
     /// The run's farm (its `case.resolved.toml`) must be this case's; the
     /// window starts at this case's spin-up (`output.spinup_hours`).
@@ -455,13 +493,29 @@ impl CaseFile {
             })
             .transpose()?;
         let record = run.record(&grid, &times, Some((&drag, &geom)))?;
+        let designs = farm.moorings.iter().flat_map(|m| &m.design_currents);
         let moorings = moorings
-            .map(|m| {
+            .map(|m| -> Result<_, MooringError> {
+                let design = designs
+                    .map(|c| {
+                        let (u, bed) = (c.velocity(), &run.header.bathymetry);
+                        let one = SigmaGrid::uniform(1);
+                        let force = |cage: &CageDrag2D| {
+                            let dry = WetDryConfig::DEFAULT_H_DRY;
+                            force_on_cages(cage, &geom, &one, dry, |i| -bed[i], |_, _| u)
+                        };
+                        m.in_current(u, &drag.iter().map(force).collect::<Vec<_>>())
+                    })
+                    .collect::<Result<_, _>>()?;
                 let frames = record.times().iter().enumerate();
                 let frames = frames.map(|(k, &t)| (t, record.cage_force(k), record.surface(k)));
-                MooringLoads::over(m, frames).map_err(|e| CaseError::Invalid(e.to_string()))
+                Ok(MooringLoads {
+                    design,
+                    ..MooringLoads::over(m, frames)?
+                })
             })
-            .transpose()?;
+            .transpose()
+            .map_err(|e| CaseError::Invalid(e.to_string()))?;
         let open = open
             .map(|mut open| open.record(&grid, &times, None))
             .transpose()?;
@@ -519,6 +573,9 @@ impl CaseFile {
         if let Some(loads) = &report.moorings {
             files.push(("farm_moorings.csv", report.moorings_csv(loads)));
             files.push(("farm_mooring_series.csv", report.mooring_series_csv(loads)));
+            if !loads.design.is_empty() {
+                files.push(("farm_mooring_design.csv", report.mooring_design_csv(loads)));
+            }
         }
         for (name, text) in files {
             let path = dir.join(name);

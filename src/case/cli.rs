@@ -518,6 +518,26 @@ fn print_farm_moorings(r: &FarmReport, loads: &MooringLoads) {
         mean[0].hypot(mean[1]),
         heading(mean)
     );
+    if !loads.design.is_empty() {
+        println!("  in the design currents (one over the whole farm, no cage in a lee, no waves):");
+    }
+    for load in &loads.design {
+        let (i, share) = loads.moorings.most_loaded(&load.state);
+        println!(
+            "    {:.2} m/s toward {:.0}°: {:.0} kN on the farm; line {} {:.0} kN ({share:.2} of its \
+             breaking load), frame ropes {:.0} ({:.2}), bridles {:.0} ({:.2}); a cage by {:.0} m",
+            load.current[0].hypot(load.current[1]),
+            heading(load.current),
+            load.force[0].hypot(load.force[1]) / 1e3,
+            lines[i].id,
+            load.state.anchor[i][1] / 1e3,
+            load.state.frame / 1e3,
+            load.state.frame / build.frame_rope.breaking,
+            load.state.bridle / 1e3,
+            load.state.bridle / build.bridle.breaking,
+            load.state.farm_offset().1
+        );
+    }
 }
 
 /// A 3D run's layers at the cages' centres, and the speeds within the nets'

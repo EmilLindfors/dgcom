@@ -295,10 +295,23 @@ The other 37 are refused, naming why: a line that leaves something beside the fr
 
 `scripts/fiskeridir_site.sh` puts three slips of the certificates right, with a comment in the file: tops and bottoms swapped (54 sites; Kattholmen's raft line is one), the feed barge's lines filed under the farm (68 sites: they leave something over 30 m beside the frame) and fewer lines than counted (`missing_lines N`, 50 sites).
 
+**A site survey's currents** (2026-12-26). `farm.moorings.design_currents = [{ toward_deg = 45.0, speed_m_s = 0.85 }, …]` holds the farm in each of them besides the run's: one current over the whole farm and all depths, on the case's own bed, no cage in another's lee, still water. The force on a cage is the run's own (`force_on_cages`), so the nets' lift is in it. `dgcom farm` prints a line per current and writes `farm_mooring_design.csv`. These are the 10- and 50-year currents a certificate is made for (NS 9415), without the waves that go with them there. The run's own pattern scaled up was the other way: it would keep the lee between the cages, but its pattern belongs to the tide's directions, not to the survey's.
+
+Grøttingsøy at 0.5 m/s from four sides (a round figure, not its survey's): 1465 kN on the 12 cages (no lee), against 314 at the peak of the run's day.
+
+| toward | most loaded line, kN (of its breaking load) | frame ropes, kN | bridles, kN | a cage moves, m |
+|---|---|---|---|---|
+| 45° | 18b, 158 (0.32) | 124 | 124 | 11 |
+| 135° | 3b, 209 (0.42) | 321 | 148 | 24 |
+| 225° | 4, 206 (0.41) | 124 | 104 | 13 |
+| 315° | 13a, 222 (0.44) | 304 | 116 | 27 |
+
+Along the frame (135° and 315°) the force reaches the end lines through the frame's own ropes, so these take 2.5 times as much as across it.
+
 **An older certificate will not do.** It has the main lines alone (Kattholmen's four): held by those the farm would drift 160 m in 0.2 m/s. `dgcom farm` refuses lines without a depth; a site's own drawing, written into the site file with `depth=`, does.
 
 **Not in it:**
-- waves, which set the largest load at an exposed site; the design currents (10- and 50-year) of NS 9415; it is no mooring analysis;
+- waves, which set the largest load at an exposed site; it is no mooring analysis;
 - the raft and its lines, and the drag on the ropes (1–2 % of the nets');
 - a collar's turning and bending; friction on the bed (the anchors take all of a line's pull).
 
@@ -556,7 +569,6 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.1** The sinker tube's drag (32 m² of a pen's 1,244) and the cone's own funnel are not in the cage drag; with them the formula would be 3–5 % larger at low speed and right in sheared currents (`cage.rs`, `NetBuild`).
 - **F.1** Waves on the moorings: the largest load of an exposed site is the waves', and `FarmMoorings` has the current alone. The spectral wave model gives H_s and T_p at the farm; the simplest addition is a quasi-static amplitude per line from the collars' motion, the honest one a time-domain model of the network.
 - **F.1** The feed raft on its own lines (`mooring … raft` in the site file) and the drag on the ropes: 1–2 % of the nets' for the ropes; the raft hangs beside the frame and does not load it.
-- **F.1** `dgcom farm` for a design current: the run's pattern of current scaled to the site survey's 10- or 50-year speed (NS 9415), which is what a certificate is made for. The nets' lift is in the drag already, so it needs only the scaled force per cage.
 - **F.1** The viewer and Blender could move the frame and cages by `farm_mooring_series.csv` and colour the lines by their tension.
 - **F.5** `NetExchange` counts the still cylinder's inflow and volume; at 0.5 m/s a pen keeps 0.70 of it. `net_reach_in` at the pen's centre gives the share it reaches.
 

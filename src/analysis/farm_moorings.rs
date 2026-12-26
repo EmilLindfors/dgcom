@@ -20,6 +20,10 @@
 //! unevenly. Then [`FarmMoorings::hold`] gives the equilibrium under the
 //! water's force on each cage's net, frame by frame of a run.
 //!
+//! A run's own currents are a few days'. For a site survey's largest in 10 or
+//! 50 years there is [`FarmMoorings::in_current`], one current over the whole
+//! farm, with no cage in another's lee.
+//!
 //! # What it is not
 //!
 //! - **Static.** Each frame is the equilibrium in that frame's current, which
@@ -146,6 +150,20 @@ pub struct MooringLoads {
     pub rest: MooringState,
     /// In each frame's current
     pub states: Vec<MooringState>,
+    /// In each design current asked for
+    pub design: Vec<DesignLoad>,
+}
+
+/// A farm on its moorings in a current from outside the run: a site survey's
+/// for a return period ([`FarmMoorings::in_current`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesignLoad {
+    /// The current (m/s)
+    pub current: [f64; 2],
+    /// Its force on the farm (N)
+    pub force: [f64; 2],
+    /// The lines in it
+    pub state: MooringState,
 }
 
 /// An anchor line's tension at its top through a run ([`MooringLoads::line`]).
@@ -534,6 +552,34 @@ impl FarmMoorings {
         Ok(self.state(shape))
     }
 
+    /// The farm in `current`, whose force on each cage's net is `force` (N),
+    /// with the surface at mean sea level.
+    pub fn in_current(
+        &self,
+        current: [f64; 2],
+        force: &[[f64; 2]],
+    ) -> Result<DesignLoad, MooringError> {
+        let state = self
+            .hold(force, 0.0, &mut self.rest.clone())
+            .map_err(|source| MooringError::Unbalanced {
+                what: format!("the farm in {:.2} m/s", current[0].hypot(current[1])),
+                source,
+            })?;
+        Ok(DesignLoad {
+            current,
+            force: [0, 1].map(|d| force.iter().map(|f| f[d]).sum()),
+            state,
+        })
+    }
+
+    /// The anchor line that carries the largest share of its breaking load in
+    /// `state`, and that share.
+    pub fn most_loaded(&self, state: &MooringState) -> (usize, f64) {
+        let shares = state.anchor.iter().map(|&t| self.utilization(t));
+        let largest = shares.enumerate().max_by(|a, b| a.1.total_cmp(&b.1));
+        largest.expect("a farm has anchor lines")
+    }
+
     /// The tensions in `shape`, and how far it lies from still water.
     pub fn state(&self, shape: &NetShape) -> MooringState {
         let n = self.lines.len();
@@ -664,6 +710,7 @@ impl MooringLoads {
             rest: moorings.state(moorings.rest()),
             moorings,
             states,
+            design: Vec::new(),
         })
     }
 
