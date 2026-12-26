@@ -192,7 +192,7 @@ At 750 m the sea of islands does as well as 375 m elements did before, and at 37
 
 Both go to the same answer. At 2× and 3× the error comes late in the tide (RMS transport 1.01 and 1.08 of the answer's, 0.80 and 0.90 before); over the first half the two are alike (7.7 and 5.7 % at 3×). With friction (the sea of islands, the rough coasts) nothing like it shows, but no real coast has been run: the first scored 2D run of Frøya says whether it matters.
 
-**In the code.** The SIMD batch evaluates both kinds of line and selects per lane, bit for bit the scalar kernel (`test_batched_kernels_are_bit_for_bit`), so #324's 3D switch no longer drops to the scalar kernel. Rest with a dry vertex on distorted quads, P1–P4: `shallow_lines_balance_beside_a_dry_vertex`. The GPU's kernels took the rule already (`subcell_terms`' `line_depth`); its wiring and gates are edited and not compiled (`notes/gpu.md`).
+**In the code.** The SIMD batch evaluates both kinds of line and selects per lane, bit for bit the scalar kernel (`test_batched_kernels_are_bit_for_bit`), so #324's 3D switch no longer drops to the scalar kernel. Rest with a dry vertex on distorted quads, P1–P4: `shallow_lines_balance_beside_a_dry_vertex`. The GPU's kernels took the rule already (`subcell_terms`' `line_depth`); its gates hold on the CPU (`notes/gpu.md`, "Every gate without a card").
 
 **What comes with it.** Horizontal viscosity stops at the subcell depth, so a 2D run with `ν > 0` now leaves out the elements with a node under 5 cm, where it left out those under 1 mm. That should cover the 1.2 cm film node of Kattholmen that ran at the 20 m/s cap at ν = 10 (`TODO.md` P1.2, films on land); not rerun.
 

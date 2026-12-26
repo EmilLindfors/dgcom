@@ -1110,6 +1110,32 @@ fn time(
     Ok(())
 }
 
+/// The whole step on a large beach, timed on each of `models` (its name after
+/// "the whole 3D step").
+fn time_all(gpu: &Arc<Gpu>, models: &[(Terms, &str)]) -> Result<(), Box<dyn Error>> {
+    // 48,000 elements by default: the model takes ≈ 136 kB an element
+    // (6.5 GB at 48,000), and a card that cannot hold it pages to the
+    // host's memory (Chiloé's 96,000 took 53 s a step on the laptop's 8 GB);
+    // `DGCOM_STEP3D_ELEMENTS` sets the size (`time.sh`: 96,000)
+    let elements: usize = std::env::var("DGCOM_STEP3D_ELEMENTS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(48_000);
+    // The beach's shape at any size (96,000: the other gates' 320 × 300)
+    let ny = ((elements as f64 * 300.0 / 320.0).sqrt().round() as usize).max(4);
+    let large = Fixture::new(Shape {
+        nx: (elements / ny).max(4),
+        ny,
+        jitter: 0.15,
+        stretched: true,
+        ..Shape::BEACH
+    });
+    for &(terms, what) in models {
+        time(gpu, &large, terms, what, 3)?;
+    }
+    Ok(())
+}
+
 pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     println!("3D steps, whole: ModeSplitIntegrator with the device's model against the CPU's");
     // Four whole steps. Within a tolerance the first is judged: contraction
@@ -1418,45 +1444,23 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         Shape::BEACH,
         lines(equal_heights),
     )?;
-    // 48,000 elements by default: the model takes ≈ 136 kB an element
-    // (6.5 GB at 48,000), and a card that cannot hold it pages to the
-    // host's memory (Chiloé's 96,000 took 53 s a step on the laptop's 8 GB);
-    // `DGCOM_STEP3D_ELEMENTS` sets the size (`time.sh`: 96,000)
-    let elements: usize = std::env::var("DGCOM_STEP3D_ELEMENTS")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(48_000);
-    // The beach's shape at any size (96,000: the other gates' 320 × 300)
-    let ny = ((elements as f64 * 300.0 / 320.0).sqrt().round() as usize).max(4);
-    let large = Fixture::new(Shape {
-        nx: (elements / ny).max(4),
-        ny,
-        jitter: 0.15,
-        stretched: true,
-        ..Shape::BEACH
-    });
-    time(gpu, &large, Terms::CASE_RUNNER, "", 3)?;
-    time(
-        gpu,
-        &large,
-        equal_heights,
-        ", the scheme at equal heights",
-        3,
-    )?;
-    time(
-        gpu,
-        &large,
-        shore_flux(Terms::CASE_RUNNER),
-        ", the first-order shore flux",
-        3,
-    )?;
-    time(
-        gpu,
-        &large,
-        shore_flux(equal_heights),
-        ", the scheme at equal heights with the first-order shore flux",
-        3,
-    )?;
+    if gpu.is_a_card() {
+        time_all(
+            gpu,
+            &[
+                (Terms::CASE_RUNNER, ""),
+                (equal_heights, ", the scheme at equal heights"),
+                (
+                    shore_flux(Terms::CASE_RUNNER),
+                    ", the first-order shore flux",
+                ),
+                (
+                    shore_flux(equal_heights),
+                    ", the scheme at equal heights with the first-order shore flux",
+                ),
+            ],
+        )?;
+    }
     if !same {
         return Err("the 3D steps differ, or a mutant went uncaught".into());
     }

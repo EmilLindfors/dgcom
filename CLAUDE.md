@@ -225,6 +225,7 @@ cargo clippy
 cd gpu && cargo oxide run --no-fmad                   # the gate against the scalar CPU kernel
 cd gpu && cargo oxide run --no-fmad --features simd   # ... and against the SIMD batch
 cd gpu && cargo oxide run --features simd             # FMA build: the timing
+cd gpu/host && cargo run --release --features simd -- transport3d limiter3d   # the gates on the CPU: no card, no CUDA (gpu/host/README.md)
 
 # Profiling (see scripts/ for details)
 DG_PROFILE=1 cargo run --release --bin dgcom -- run <case.toml>  # The solver's own scopes

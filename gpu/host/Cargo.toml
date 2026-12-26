@@ -1,0 +1,37 @@
+[package]
+name = "dgcom-gpu-host"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE.md"
+description = "dgcom-gpu's kernels and gates on the CPU, without a card or CUDA (README.md)"
+publish = false
+
+# `../src` built against stand-ins for cuda-oxide's crates (the members),
+# with the stable toolchain. A workspace of its own: `../Cargo.toml` names
+# the real ones.
+[workspace]
+members = ["cuda-core", "cuda-device", "cuda-host", "cuda-macros"]
+
+[[bin]]
+name = "dgcom-gpu-host"
+path = "../src/main.rs"
+
+[dependencies]
+cuda-core = { path = "cuda-core" }
+cuda-device = { path = "cuda-device" }
+cuda-host = { path = "cuda-host" }
+dgcom = { path = "../..", default-features = false, features = ["parallel"] }
+
+[features]
+simd = ["dgcom/simd"]
+netcdf = ["dgcom/netcdf"]
+
+# Optimized, with the checks a card does not make: indices, integer
+# overflow and `get_unchecked`'s bounds
+[profile.dev]
+opt-level = 2
+debug = 1
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true

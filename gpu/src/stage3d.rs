@@ -862,6 +862,9 @@ fn time(
     shape: Shape,
     iterations: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !gpu.is_a_card() {
+        return Ok(());
+    }
     let fx = Fixture::new(shape);
     let ne = fx.n_elements();
     let points = (ne * LEVELS) as f64;

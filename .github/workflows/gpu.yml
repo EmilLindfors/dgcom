@@ -1,0 +1,57 @@
+name: gpu
+
+# `gpu/` is a workspace of its own that builds with NVIDIA's cuda-oxide, so
+# ci.yml never sees the kernels. `gpu/host` compiles the same sources for the
+# CPU (gpu/host/README.md): this runs their gates there, against dgcom's own
+# kernels and bit for bit, whenever either changes. No GPU and no CUDA.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "gpu/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/gpu.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "gpu/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/gpu.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in ci.yml: the repository's `.cargo/config.toml` builds for the native
+  # CPU, and a restored cache must run on any hosted runner.
+  RUSTFLAGS: "-C target-cpu=x86-64"
+
+concurrency:
+  group: gpu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gates:
+    name: gpu/ gates on the CPU
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gpu/host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpu/host
+      - name: the stand-in's own tests
+        run: cargo test --release --locked -p cuda-host
+      # Every gate of `all` but the whole step (step3d), the whole runs (nest,
+      # weather) and the judges, which take 10 min and more each: those are for
+      # a card, or by hand
+      - name: the gates
+        run: >-
+          cargo run --release --locked --features simd --
+          phase0 phase1 transport3d momentum3d stage3d limiter3d vertical3d
+          implicit3d forcing3d pass3d parent3d patch

@@ -2,16 +2,15 @@
 # 2D: the Mausund box (22 × 19 km) on a coastline mesh that keeps Kattholmen
 # island and its neighbours, over the pen box's window.
 #
-# `kattholmen_farm.toml`'s run with three changes: (1) the mesh keeps the
-# coast as it is within 1.3 km of the farm (`keep=`: land down to 50 m wide
-# and islands down to 2,000 m², at 40 m quads, 20 m over the farm), where
-# `mausund_kattholmen.msh` has open water in place of the island 100 m west
-# of the frame, and takes it within 1.5 km from Kartverket's lidar
-# (`fine_land=`); (2) the bed takes the pen box's inputs, the sea part moved
+# The mesh keeps the coast as it is within 1.3 km of the farm (`keep=`: land
+# down to 50 m wide and islands down to 2,000 m², at 40 m quads, 20 m over
+# the farm) and takes it within 1.5 km from Kartverket's lidar
+# (`fine_land=`). The bed takes the pen box's inputs, the sea part moved
 # from chart datum to mean sea level and kriged to the farms' measured
 # depths, and the lidar's coast and land (`[bathymetry.raster.fine_land]`:
 # the 50 m model put a headland 45–65 m into the water south-west of the
-# farm, `notes/farm.md`, "The headland in the finer model"); (3) it runs
+# farm, `notes/farm.md`, "The headland in the finer model").
+# `kattholmen_farm.toml` has the same mesh and bed in June. This run is
 # 2025-08-23 18:00 to 2025-08-24 20:00 UTC, twelve hours before the pen
 # box's start for the island's lee to spin up, nested in NorKyst v3 with
 # its tide corrected at Mausund, and writes a frame every 2 minutes for
@@ -19,8 +18,9 @@
 #
 # The quick test of the nesting only: at this farm a 2D run's depth-mean
 # current is several times a 3D run's (`notes/farm.md`), so the pen is judged
-# under `kattholmen_parent_3d.toml`. The inputs, besides
-# `kattholmen_farm.toml`'s and the pen box's (`kattholmen_pen_3d.toml`, its header):
+# under `kattholmen_parent_3d.toml`. The inputs, besides the gauge's and the
+# Mausund box's atlas (`docs/gmsh-meshes.md`, "Mausund sub-domain") and the
+# pen box's (`kattholmen_pen_3d.toml`, its header):
 #
 #   uv run scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95 \
 #       keep=8.6790,63.8710 keep_radius=1300 keep_size=40 keep_min_land=50 \
@@ -55,7 +55,7 @@ file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
-sea_datum_m = 1.434                      # chart datum at Mausund, below mean sea level
+sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box: the filled holes depend on the cut
 [bathymetry.raster.soundings]
 file = "../../data/kattholmen_soundings.csv"   # the pen box's: the same measured bed

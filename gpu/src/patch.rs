@@ -36,22 +36,19 @@ use crate::gate::{self, Bar};
 use crate::swe2d::Gpu;
 
 /// The tidal channel's case files, 2D and 3D.
-const CASES: [(&str, &str); 2] = [
-    (
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../cases/tidal_channel/case.toml"
-        ),
-        "2D",
-    ),
-    (
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../cases/tidal_channel/three_d.toml"
-        ),
-        "3D",
-    ),
-];
+const CASES: [(&str, &str); 2] = [("case.toml", "2D"), ("three_d.toml", "3D")];
+
+/// The tidal channel's case file `name`, in the repository this was built in
+/// (from `gpu/` or `gpu/host/`).
+fn case_file(name: &str) -> PathBuf {
+    let built_in = Path::new(env!("CARGO_MANIFEST_DIR"));
+    built_in
+        .ancestors()
+        .map(|d| d.join("cases/tidal_channel"))
+        .find(|d| d.is_dir())
+        .unwrap_or_default()
+        .join(name)
+}
 
 /// The case's tide with M2 `amplitude` m at the mouth.
 fn tide(amplitude: f64) -> String {
@@ -84,8 +81,8 @@ pub fn run(_gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     // Whole runs, as the case gate's
     gate::start("patch", Bar::within(1e-7));
     let mut all = true;
-    for (path, label) in CASES {
-        let path = Path::new(path);
+    for (name, label) in CASES {
+        let path = &case_file(name);
         let window = if label == "2D" {
             ["run.duration_hours=3.0", "output.interval_minutes=5.0"]
         } else {

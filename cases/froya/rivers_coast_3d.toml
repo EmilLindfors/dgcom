@@ -34,7 +34,7 @@ file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
-sea_datum_m = 1.434             # chart datum at Mausund, below mean sea level
+sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 
 # A 3D run on a raster bed takes the bed σ-levels need by default
 # ([bathymetry.slopes_3d]'s defaults: within an element r_x0 ≤ 0.15 below the

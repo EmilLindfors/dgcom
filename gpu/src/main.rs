@@ -6,7 +6,7 @@
 //! cargo oxide run --no-fmad                   # the gates, against the scalar CPU kernel
 //! cargo oxide run --no-fmad --features simd   # ... against the SIMD batch
 //! cargo oxide run --features simd             # multiply–adds fused: the timing
-//! target\release\dgcom-gpu.exe phase1         # one gate (phase0, phase1, nest, weather, beach,
+//! target\release\dgcom-gpu.exe phase1         # some gates (phase0, phase1, nest, weather, beach,
 //!                                             # transport3d, momentum3d, stage3d,
 //!                                             # limiter3d, vertical3d, implicit3d,
 //!                                             # forcing3d, pass3d, step3d, parent3d, patch;
@@ -190,10 +190,14 @@ fn gates(which: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Error>>
         gate::start("case", bar);
         return case::gate(&path, &overrides);
     }
-    if which != "all" && !GATES.iter().any(|&(name, ..)| name == which) {
-        let names: Vec<&str> = GATES.iter().map(|&(name, ..)| name).collect();
+    let asked: Vec<&str> = [which]
+        .into_iter()
+        .chain(rest.iter().map(String::as_str))
+        .collect();
+    let names: Vec<&str> = GATES.iter().map(|&(name, ..)| name).collect();
+    if let Some(unknown) = asked.iter().find(|a| **a != "all" && !names.contains(*a)) {
         return Err(format!(
-            "no gate {which:?}: all, case or one of {}",
+            "no gate {unknown:?}: all, case or some of {}",
             names.join(", ")
         )
         .into());
@@ -201,7 +205,7 @@ fn gates(which: &str, rest: &[String]) -> Result<(), Box<dyn std::error::Error>>
     // Every gate asked for runs, whatever the others find
     let mut stopped = Vec::new();
     for (name, run, in_all) in GATES {
-        if (which == name || (which == "all" && in_all))
+        if (asked.contains(&name) || (asked.contains(&"all") && in_all))
             && let Err(e) = run(&gpu)
         {
             println!("{name}: {e}");
