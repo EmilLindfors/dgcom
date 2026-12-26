@@ -1790,8 +1790,14 @@ fn soundings_correct_a_raster_bed_and_it_stays_at_rest() {
         "# one station, and one on the island\nlon,lat,depth_m\n8.03,63.57,30\n8.07,63.55,40\n",
     )
     .unwrap();
-    let table =
-        "\n[bathymetry.raster.soundings]\nfile = \"survey.csv\"\nrange_m = 1500\nnoise_m = 1\n";
+    // ... in two files, each with its own columns
+    std::fs::write(
+        dir.path().join("chart.csv"),
+        "kind,depth_m,lat,lon\nshoal,12,60.0,8.03\n",
+    )
+    .unwrap();
+    let table = "\n[bathymetry.raster.soundings]\nfiles = [\"survey.csv\", \"chart.csv\"]\n\
+                 range_m = 1500\nnoise_m = 1\n";
     let file = bay_case(dir.path(), table).unwrap();
     let sounded = file.build_domain().unwrap();
     println!(
@@ -1807,7 +1813,7 @@ fn soundings_correct_a_raster_bed_and_it_stays_at_rest() {
         .unwrap_or_else(|| panic!("{:?}", sounded.notes));
     println!("{note}");
     assert!(
-        note.contains("1 of 2 stations on the raster's sea (0 off it, 1 on its land)")
+        note.contains("1 of 3 stations on the raster's sea (1 off it, 1 on its land)")
             && note.contains("depth +14.5 m"),
         "{note}"
     );

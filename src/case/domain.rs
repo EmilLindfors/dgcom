@@ -1673,12 +1673,18 @@ impl CaseFile {
         };
         let mut raster = raster;
         if let Some(soundings) = &spec.soundings {
-            let file = self.resolve(&soundings.file);
-            let stations = read_soundings_file(&file)
-                .map_err(|e| CaseError::Io(format!("{}: {e}", file.display())))?;
+            let mut stations = Vec::new();
+            let mut files = Vec::new();
+            for file in &soundings.files {
+                let file = self.resolve(file);
+                let read = read_soundings_file(&file)
+                    .map_err(|e| CaseError::Io(format!("{}: {e}", file.display())))?;
+                files.push(format!("{} ({})", file.display(), read.len()));
+                stations.extend(read);
+            }
             let report =
                 raster.correct_to_soundings(&stations, soundings.range_m, soundings.noise_m);
-            notes.push(sounding_note(&file, soundings, &report));
+            notes.push(sounding_note(&files.join(", "), soundings, &report));
         }
         let (width, height) = raster.dimensions();
         notes.push(format!(
@@ -1720,18 +1726,10 @@ impl CaseFile {
 }
 
 /// The log's line for a raster corrected to soundings.
-fn sounding_note(
-    file: &std::path::Path,
-    spec: &super::schema::Soundings,
-    r: &SoundingCorrection,
-) -> String {
+fn sounding_note(files: &str, spec: &super::schema::Soundings, r: &SoundingCorrection) -> String {
     let mut line = format!(
-        "soundings {}: {} of {} stations on the raster's sea ({} off it, {} on its land)",
-        file.display(),
-        r.used,
-        r.stations,
-        r.off_raster,
-        r.on_land
+        "soundings {files}: {} of {} stations on the raster's sea ({} off it, {} on its land)",
+        r.used, r.stations, r.off_raster, r.on_land
     );
     if r.used == 0 {
         return line + ", nothing corrected";

@@ -44,7 +44,10 @@ fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 [bathymetry.raster.soundings]
-file = "../../data/froya_farm_soundings.csv"   # depths at the farms: surveys and mooring lines
+files = [
+    "../../data/froya_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/froya_farm_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
 range_m = 250.0
 noise_m = 3.0
 

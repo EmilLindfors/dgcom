@@ -21,7 +21,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## Inputs and forcing (P1.6) — [notes/inputs-forcing.md](notes/inputs-forcing.md)
 
-- [ ] **P1.6** Rerun Kattholmen on its measured bed: `[bathymetry.raster.soundings]` (2026-11-16) takes the farms' MOM-B survey stations (`scripts/farm_survey_depths.py` → `data/froya_farm_soundings.csv`; `range_m = 250` since 2026-12-26, `noise_m = 3`) into the raster by simple kriging of their residuals, and puts the bed under Kattholmen's frame within 2.0 m RMS of its 14 stations, against 25.3 m too shallow with the chart datum alone; the Frøya box's 653 stations go from +5.5 m (quartiles −3.4, +16.1) to +0.1 (−0.9, +1.3). Rerun the farm's wake, mean current and drag (`notes/farm.md`) with it and the sea's datum (`notes/inputs-forcing.md`, "Into the bed"; Frøya's cases have both).
+- [ ] **P1.6** Rerun Kattholmen on its measured bed, and score the days on it: `[bathymetry.raster.soundings]` takes the sea chart's contours and the farms' surveys and mooring lines (2026-12-26, `notes/inputs-forcing.md` "The sea chart's contours"), which halve Frøya's error at depths it was not given. Next on it: the farm's wake, mean current and drag (`notes/farm.md`), the scored 2D and 3D days of Frøya and Bodø, and the fifteen days.
 
 ## Validation (P3) — [notes/validation.md](notes/validation.md)
 

@@ -45,11 +45,18 @@
 //!
 //! `σ²` is the stations' mean square residual less `τ²` (0 if that is
 //! negative: residuals no larger than the noise correct nothing). Stations
-//! farther than `R` apart do not interact, so the system splits into one
-//! block per cluster of stations within `R` of each other, each solved by
-//! its Cholesky factor.
+//! farther than `R` apart do not interact, so the matrix is sparse. It is
+//! symmetric positive definite, no eigenvalue below `τ²` and none above
+//! `τ² + n σ²` with `n` the most stations within `R` of one, so conjugate
+//! gradients solve it in a number of steps that grows as `√n σ/τ` and not
+//! with the stations: a sea chart's contours, 200,000 points in one
+//! connected net, take seconds.
 //!
 //! # File format
+//!
+//! Farms' surveys and mooring lines come from `scripts/farm_survey_depths.py`,
+//! the public sea chart's contours, soundings and shoals from
+//! `scripts/chart_soundings.py`; a case takes any number of files.
 //!
 //! A CSV file with a header row naming its columns; `lon`, `lat` (degrees)
 //! and `depth_m` (m below mean sea level, positive under water) are read and
@@ -63,6 +70,7 @@
 //! 14042,25633,2026-04-21,8.67452,63.86931,41.0
 //! ```
 
+use std::collections::HashMap;
 use std::path::Path;
 
 /// A measured depth at a point.
@@ -239,29 +247,12 @@ impl SimpleKriging {
         let noise_variance = noise * noise;
         let mean_square = values.iter().map(|v| v * v).sum::<f64>() / n.max(1) as f64;
         let signal_variance = (mean_square - noise_variance).max(0.0);
-        let mut weights = vec![0.0; n];
-        if signal_variance > 0.0 {
-            let distance = |i: usize, j: usize| {
-                (points[i][0] - points[j][0]).hypot(points[i][1] - points[j][1])
-            };
-            for cluster in clusters(n, |i, j| distance(i, j) < range) {
-                let m = cluster.len();
-                let mut matrix = vec![0.0; m * m];
-                for (a, &i) in cluster.iter().enumerate() {
-                    for (b, &j) in cluster.iter().enumerate().take(a + 1) {
-                        let c = signal_variance * spherical_correlation(distance(i, j), range);
-                        matrix[a * m + b] = c;
-                        matrix[b * m + a] = c;
-                    }
-                    matrix[a * m + a] += noise_variance;
-                }
-                let mut rhs: Vec<f64> = cluster.iter().map(|&i| values[i]).collect();
-                cholesky_solve(&mut matrix, &mut rhs, m);
-                for (a, &i) in cluster.iter().enumerate() {
-                    weights[i] = signal_variance * rhs[a];
-                }
-            }
-        }
+        let weights = if signal_variance > 0.0 {
+            // (P + τ²/σ² I) w = e, with w = σ² α
+            Correlations::new(points, range).solve(1.0 + noise_variance / signal_variance, values)
+        } else {
+            vec![0.0; n]
+        };
         Self {
             points: points.to_vec(),
             weights,
@@ -301,70 +292,104 @@ impl SimpleKriging {
     }
 }
 
-/// The connected components of `0..n` under `linked` (each sorted).
-fn clusters(n: usize, linked: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    for i in 0..n {
-        for j in 0..i {
-            if linked(i, j) {
-                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
-                parent[a.max(b)] = a.min(b);
-            }
-        }
-    }
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut slot = vec![usize::MAX; n];
-    for i in 0..n {
-        let r = root(&mut parent, i);
-        if slot[r] == usize::MAX {
-            slot[r] = groups.len();
-            groups.push(Vec::new());
-        }
-        groups[slot[r]].push(i);
-    }
-    groups
+/// The correlations `ρ(|x_i − x_j|/R)` of samples closer than the range: the
+/// strict lower triangle, row by row (the diagonal is the caller's).
+struct Correlations {
+    /// Row `i` is `rows[i]..rows[i + 1]` of the two below
+    rows: Vec<usize>,
+    columns: Vec<u32>,
+    values: Vec<f64>,
 }
 
-/// Solve `A x = b` for a symmetric positive definite `m × m` matrix
-/// (row-major, overwritten by its Cholesky factor), `b` overwritten by `x`.
-fn cholesky_solve(a: &mut [f64], b: &mut [f64], m: usize) {
-    for j in 0..m {
-        let mut d = a[j * m + j];
-        for k in 0..j {
-            d -= a[j * m + k] * a[j * m + k];
-        }
-        assert!(d > 0.0, "the kriging matrix is positive definite");
-        let d = d.sqrt();
-        a[j * m + j] = d;
-        for i in j + 1..m {
-            let mut s = a[i * m + j];
-            for k in 0..j {
-                s -= a[i * m + k] * a[j * m + k];
+impl Correlations {
+    fn new(points: &[[f64; 2]], range: f64) -> Self {
+        // In cells of the range's size, a sample's neighbours lie in its own
+        // cell and the eight around it
+        let cell = |p: &[f64; 2]| p.map(|x| (x / range).floor() as i64);
+        let mut cells: HashMap<[i64; 2], Vec<u32>> = HashMap::new();
+        let mut matrix = Self {
+            rows: vec![0],
+            columns: Vec::new(),
+            values: Vec::new(),
+        };
+        for (i, p) in points.iter().enumerate() {
+            let [cx, cy] = cell(p);
+            for near in (-1..=1).flat_map(|a| (-1..=1).map(move |b| [cx + a, cy + b])) {
+                // The cells hold the samples before this one
+                for &j in cells.get(&near).into_iter().flatten() {
+                    let q = points[j as usize];
+                    let rho = spherical_correlation((p[0] - q[0]).hypot(p[1] - q[1]), range);
+                    if rho > 0.0 {
+                        matrix.columns.push(j);
+                        matrix.values.push(rho);
+                    }
+                }
             }
-            a[i * m + j] = s / d;
+            matrix.rows.push(matrix.columns.len());
+            let index = u32::try_from(i).expect("fewer than 2³² samples");
+            cells.entry([cx, cy]).or_default().push(index);
+        }
+        matrix
+    }
+
+    /// `y = A x`, `A` these correlations with `diagonal` on the diagonal.
+    fn apply(&self, diagonal: f64, x: &[f64], y: &mut [f64]) {
+        for (y, x) in y.iter_mut().zip(x) {
+            *y = diagonal * x;
+        }
+        for i in 0..x.len() {
+            let row = self.rows[i]..self.rows[i + 1];
+            let mut sum = 0.0;
+            for (&j, a) in self.columns[row.clone()].iter().zip(&self.values[row]) {
+                sum += a * x[j as usize];
+                y[j as usize] += a * x[i];
+            }
+            y[i] += sum;
         }
     }
-    for i in 0..m {
-        let mut s = b[i];
-        for k in 0..i {
-            s -= a[i * m + k] * b[k];
+
+    /// Solve `A x = b` by conjugate gradients (Hestenes and Stiefel 1952) to
+    /// a residual of [`Self::TOLERANCE`] of `b`. `A` is positive definite for
+    /// a `diagonal` over 1: the spherical covariance is one in the plane.
+    fn solve(&self, diagonal: f64, b: &[f64]) -> Vec<f64> {
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let mut x = vec![0.0; b.len()];
+        let mut residual = b.to_vec();
+        let mut direction = b.to_vec();
+        let mut image = vec![0.0; b.len()];
+        let mut square = dot(b, b);
+        let enough = Self::TOLERANCE * Self::TOLERANCE * square;
+        let mut steps = 0;
+        while square > enough {
+            assert!(
+                steps < Self::MAX_STEPS,
+                "the kriging system did not converge in {steps} steps (residual {:.1e} of the \
+                 samples'): the noise is too small for samples this close",
+                (square / dot(b, b)).sqrt()
+            );
+            self.apply(diagonal, &direction, &mut image);
+            let step = square / dot(&direction, &image);
+            for ((x, r), (d, q)) in x
+                .iter_mut()
+                .zip(&mut residual)
+                .zip(direction.iter().zip(&image))
+            {
+                *x += step * d;
+                *r -= step * q;
+            }
+            let next = dot(&residual, &residual);
+            let turn = next / square;
+            for (d, r) in direction.iter_mut().zip(&residual) {
+                *d = r + turn * *d;
+            }
+            square = next;
+            steps += 1;
         }
-        b[i] = s / a[i * m + i];
+        x
     }
-    for i in (0..m).rev() {
-        let mut s = b[i];
-        for k in i + 1..m {
-            s -= a[k * m + i] * b[k];
-        }
-        b[i] = s / a[i * m + i];
-    }
+
+    const TOLERANCE: f64 = 1e-10;
+    const MAX_STEPS: usize = 20_000;
 }
 
 #[cfg(test)]
@@ -469,26 +494,66 @@ mod tests {
         assert_eq!(k.estimate([0.0, 0.0]), 0.0);
     }
 
-    /// Stations farther than the range apart are solved in separate blocks.
+    /// The weights solve the kriging system on a net of contours, every point
+    /// of it linked to the others through its neighbours: 3,000 points 25 m
+    /// apart on three wavy lines, each residual checked against the sum over
+    /// all of them.
     #[test]
-    fn clusters_split_by_the_range() {
-        // 0–1–2 and 3–4: the link 2–3 is cut
-        let groups = clusters(5, |i, j| i == j + 1 && i != 3);
-        assert_eq!(groups, vec![vec![0, 1, 2], vec![3, 4]]);
-        let groups = clusters(4, |i, j| i + j == 3);
-        assert_eq!(groups, vec![vec![0, 3], vec![1, 2]]);
+    fn a_net_of_contours_is_solved() {
+        let (range, noise) = (250.0, 3.0);
+        let points: Vec<[f64; 2]> = (0..3000)
+            .map(|k| {
+                let (line, along) = (k % 3, 25.0 * (k / 3) as f64);
+                [
+                    along,
+                    120.0 * line as f64 + 200.0 * (along / 900.0 + line as f64).sin(),
+                ]
+            })
+            .collect();
+        let values: Vec<f64> = points
+            .iter()
+            .map(|p| 9.0 + 12.0 * (p[0] / 1300.0).sin() + 0.02 * p[1])
+            .collect();
+        let k = SimpleKriging::new(&points, &values, range, noise);
+        let ratio = noise * noise / k.signal_variance();
+        let worst = k
+            .terms()
+            .zip(&values)
+            .map(|((p, weight), v)| (k.estimate(p) + ratio * weight - v).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-7, "{worst:e}");
+        // ... and on the lines the estimate is the samples', to the noise
+        let at = k.estimate(points[1501]);
+        assert!((at - values[1501]).abs() < 1.0, "{at} {}", values[1501]);
     }
 
+    /// The product with the stored triangle is the full matrix's.
     #[test]
-    fn cholesky_solves_a_spd_system() {
-        let mut a = vec![4.0, 2.0, 0.6, 2.0, 5.0, 1.0, 0.6, 1.0, 3.0];
-        let x = [1.0, -2.0, 0.5];
-        let mut b: Vec<f64> = (0..3)
-            .map(|i| (0..3).map(|j| a[i * 3 + j] * x[j]).sum())
-            .collect();
-        cholesky_solve(&mut a, &mut b, 3);
-        for (got, want) in b.iter().zip(x) {
-            assert!((got - want).abs() < 1e-14);
+    fn the_correlations_are_symmetric_and_reach_the_next_cell() {
+        // Two pairs across a cell's edge and corner, and one point alone
+        let points = [
+            [99.0, 0.0],
+            [101.0, 0.0],
+            [-1.0, -1.0],
+            [1.0, 1.0],
+            [900.0, 0.0],
+        ];
+        let a = Correlations::new(&points, 100.0);
+        for i in 0..5 {
+            let mut unit = [0.0; 5];
+            unit[i] = 1.0;
+            let mut column = [0.0; 5];
+            a.apply(1.5, &unit, &mut column);
+            for (j, got) in column.iter().enumerate() {
+                let (p, q) = (points[i], points[j]);
+                let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+                let want = if i == j {
+                    1.5
+                } else {
+                    spherical_correlation(d, 100.0)
+                };
+                assert_eq!(*got, want, "{i} {j}");
+            }
         }
     }
 }

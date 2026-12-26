@@ -30,8 +30,9 @@
 #
 # The bed is the parent's: Kartverket's 50 m topobathy as the parent cuts it
 # (`data/froya_topobathy.tif`), moved from chart datum to mean sea level and
-# kriged to the farms' measured MOM-B depths (24–65 m under the frame, where
-# the raster has 11–46 m), with the coast and the land of Kartverket's lidar
+# kriged to the sea chart's contours and the farms' measured depths (24–65 m
+# under the frame, where the raster has 11–46 m), with the coast and the land
+# of Kartverket's lidar
 # (its 1 m level at 2 m, `[bathymetry.raster.fine_land]`; the mesh's coast
 # from the same file). Until 2026-12-02 both runs took the 50 m model's
 # coast, which put a headland 45–65 m into the water 120 m south-west of the
@@ -47,6 +48,8 @@
 #   ./scripts/kartverket_topobathy.sh 8.648 63.8575 8.710 63.8845 2 data/kattholmen_topobathy_2m.tif
 #   uv run scripts/farm_survey_depths.py data/kattholmen_topobathy_50m.tif output/farm_depths \
 #       8.60,63.84,8.75,63.90 1.434 5014 && cp output/farm_depths/soundings.csv data/kattholmen_soundings.csv
+#   uv run scripts/chart_soundings.py output/chart_froya 8.0,63.6,9.2,64.0 1.434 \
+#       data/froya_chart_soundings.csv
 #   uv run scripts/gmsh_coastline_mesh.py dem=data/froya_topobathy.tif \
 #       fine_land=data/kattholmen_topobathy_2m.tif \
 #       bbox=8.66666,63.86561,8.69134,63.87639 coast=25 far=50 dist=350 min_island=2000 \
@@ -99,7 +102,10 @@ land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box, as the parent's
 [bathymetry.raster.soundings]
-file = "../../data/kattholmen_soundings.csv"
+files = [
+    "../../data/froya_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/kattholmen_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
 range_m = 250.0
 noise_m = 3.0
 [bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar

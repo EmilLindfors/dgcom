@@ -767,21 +767,23 @@ pub struct FineLandModel {
 }
 
 /// `[bathymetry.raster.soundings]`: measured depths at points (a survey's
-/// stations, `io::read_soundings_file`'s CSV of `lon`, `lat`, `depth_m`
-/// below mean sea level), which correct the raster's sea within `range_m`
-/// of them by simple kriging of their residuals
+/// stations, a sea chart's contours; `io::read_soundings_file`'s CSV of
+/// `lon`, `lat`, `depth_m` below mean sea level), which correct the raster's
+/// sea within `range_m` of them by simple kriging of their residuals
 /// (`BedRaster::correct_to_soundings`). Beyond the range the raster stands,
 /// and the coast does not move.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Soundings {
-    /// The CSV file.
-    pub file: PathBuf,
+    /// The CSV files, their points taken together.
+    pub files: Vec<PathBuf>,
     /// How far a station's residual reaches (m): the range of the spherical
     /// covariance, where the residuals stop being correlated. 250 m for the
     /// depths of farms' surveys and mooring lines (`scripts/farm_survey_depths.py`):
     /// farther than that a survey under the cages makes the slopes round
-    /// them worse than the raster has them (`notes/inputs-forcing.md` P1.6).
+    /// them worse than the raster has them. The chart's contours
+    /// (`scripts/chart_soundings.py`) lie close enough for any reach from
+    /// 150 to 600 m (`notes/inputs-forcing.md` P1.6).
     pub range_m: f64,
     /// A station's own error (m, standard deviation): its position, the tide
     /// when it was sounded and the bed's slope inside a pixel. The farms'
@@ -3365,6 +3367,9 @@ impl Case {
                     );
                 }
                 if let Some(s) = &r.soundings {
+                    if s.files.is_empty() {
+                        return invalid("bathymetry.raster.soundings.files names no file".into());
+                    }
                     if !positive(s.range_m) {
                         return invalid(format!(
                             "bathymetry.raster.soundings.range_m must be positive, not {}",
