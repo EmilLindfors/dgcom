@@ -28,9 +28,10 @@
 //! `single_point`, `dynamic_positioning`, `other`). NYTEK reports them for
 //! certificates in its current format: every line of the installation, with
 //! these. Older certificates (Kattholmen's of 2022) have only the main lines'
-//! ends. `cage` lines (longitude, latitude, and optionally radius and net
-//! depth in m) give the cages where they are known. Neither public source
-//! has them.
+//! ends. `missing_lines` is how many lines on the farm the certificate counts
+//! beyond those it lists (50 sites in December 2026). `cage` lines (longitude,
+//! latitude, and optionally radius and net depth in m) give the cages where
+//! they are known. Neither public source has them.
 //!
 //! # The cage layout
 //!
@@ -155,6 +156,8 @@ pub struct FarmSite {
     pub boundary: Vec<[f64; 2]>,
     /// Mooring lines
     pub moorings: Vec<Mooring>,
+    /// Lines on the farm that the certificate counts but does not list
+    pub missing_lines: usize,
     /// Cages given in the file
     pub cages: Vec<SiteCage>,
 }
@@ -256,6 +259,7 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
     let mut position = None;
     let mut capacity = None;
     let (mut boundary, mut moorings, mut cages) = (Vec::new(), Vec::new(), Vec::new());
+    let mut missing_lines = 0;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -296,6 +300,11 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
                 let (value, unit) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 let value = value.parse().map_err(|e| error(format!("capacity: {e}")))?;
                 capacity = Some((value, unit.trim().to_string()));
+            }
+            "missing_lines" => {
+                missing_lines = rest
+                    .parse()
+                    .map_err(|e| error(format!("missing_lines: {e}")))?;
             }
             "boundary" => {
                 let v = numbers(2..=2)?;
@@ -375,6 +384,7 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
         capacity,
         boundary,
         moorings,
+        missing_lines,
         cages,
     })
 }
@@ -602,6 +612,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         assert_eq!(site.moorings[0].kind, MooringKind::Raft);
         assert_eq!(site.moorings[1].to, [8.68565, 63.8724667]);
         assert_eq!((site.moorings[1].depth, site.moorings[1].end), (None, None));
+        assert_eq!(site.missing_lines, 0);
     }
 
     /// A certificate in NYTEK's current format reports each line's bottom
@@ -611,9 +622,11 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         let site = parse_farm_site_str(
             "site 11144 TEST\n\
              mooring 13.166183 66.76745 13.166236 66.766518 farm depth=13 end=bolt id=F101 system=frame\n\
-             mooring 13.1667 66.767212 13.163717 66.768633 raft depth=62.5 end=anchor id=104\n",
+             mooring 13.1667 66.767212 13.163717 66.768633 raft depth=62.5 end=anchor id=104\n\
+             missing_lines 3\n",
         )
         .unwrap();
+        assert_eq!(site.missing_lines, 3);
         let [a, b] = &site.moorings[..] else {
             panic!("two lines")
         };

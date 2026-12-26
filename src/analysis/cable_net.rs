@@ -11,7 +11,8 @@
 //! T = EA max(l/l₀ − 1, 0),
 //! ```
 //!
-//! with their weight in water halved onto their two ends. Lines meet in
+//! (rounded over a stretch of 10⁻⁵ about `l = l₀`, so that its slope has no
+//! jump) with their weight in water halved onto their two ends. Lines meet in
 //! joints ([`Joint`]): a coupling plate under its buoy, or a cage's collar,
 //! a rigid ring that moves without turning, each line at its own point of
 //! it. A joint's float lifts in proportion to how deep it is drawn, up to
@@ -30,7 +31,8 @@
 //! take and is the only one but for slack lines, and a Newton iteration with
 //! a line search gets there from any start. The line search needs the
 //! gradient alone: along a descent direction the derivative of a convex
-//! function grows, and the step is where it has nearly vanished.
+//! function grows, and the step is where it has nearly vanished, short of
+//! Newton's own or beyond it.
 //!
 //! Each Newton step eliminates a line's inner points one after another (a
 //! block-tridiagonal system, 3 × 3 blocks), which leaves a dense system of
@@ -57,6 +59,13 @@ const BED_STIFFNESS: f64 = 1e5;
 const HOLD: f64 = 5.0;
 /// The equilibrium's largest force out of balance at a point (N).
 const BALANCED: f64 = 1e-2;
+/// The range of stretch, half on either side of none, over which an element
+/// takes its stiffness up in proportion: a jump there from none to `EA` has
+/// Newton's method step back and forth over it at a line that is all but
+/// slack. A line that is taut pulls as if it were not there.
+const TAUT: f64 = 1e-5;
+/// The farthest a step goes along Newton's direction, over the whole step.
+const FARTHEST: f64 = 1e4;
 /// Newton steps before giving up.
 const MAX_STEPS: usize = 500;
 
@@ -225,12 +234,20 @@ impl Element {
         let along = sub(to, from);
         let l = norm(along);
         let stretch = l / self.length - 1.0;
-        if stretch <= 0.0 {
+        if stretch <= -0.5 * TAUT {
             return ([0.0; 3], [[0.0; 3]; 3]);
         }
         let n = along.map(|x| x / l);
-        let tension = self.stiffness * stretch;
-        let (axial, across) = (self.stiffness / self.length, tension / l);
+        let (tension, axial) = if stretch < 0.5 * TAUT {
+            let share = stretch / TAUT + 0.5;
+            (
+                0.5 * self.stiffness * TAUT * share * share,
+                self.stiffness * share,
+            )
+        } else {
+            (self.stiffness * stretch, self.stiffness)
+        };
+        let (axial, across) = (axial / self.length, tension / l);
         let k = [0, 1, 2].map(|i| {
             [0, 1, 2].map(|j| (axial - across) * n[i] * n[j] + if i == j { across } else { 0.0 })
         });
@@ -368,33 +385,38 @@ impl CableNet {
                 return Ok(step);
             }
             let direction = self.newton(shape, &force, surface, &mut work);
-            let mut trial = shape.moved(&direction, 1.0);
-            let mut there = self.unbalanced(&trial, loads, surface);
-            // −dE/dα along the direction: it falls from `begin` as α grows
+            // −dE/dα along the direction falls as α grows, from `begin`: to
+            // where it is at most half of that, either way. Its zero is past
+            // the whole step where the net is softer than `HOLD`
             let begin = force.dot(&direction);
-            let mut end = there.dot(&direction);
-            let (mut low, mut high) = ((0.0, begin), (1.0, end));
-            let mut whole = true;
-            while end < -0.5 * begin || (end > 0.5 * begin && !whole) {
-                let width = high.0 - low.0;
-                if width < 1e-9 {
+            let (mut low, mut high) = ((0.0, begin), None::<(f64, f64)>);
+            let mut alpha = 1.0;
+            loop {
+                let trial = shape.moved(&direction, alpha);
+                force = self.unbalanced(&trial, loads, surface);
+                let there = (alpha, force.dot(&direction));
+                let along = 0.5 * begin;
+                if there.1 > along {
+                    low = there;
+                } else if there.1 < -along {
+                    high = Some(there);
+                }
+                let secant = |to: (f64, f64)| low.0 + (to.0 - low.0) * low.1 / (low.1 - to.1);
+                let next = match high {
+                    // Kept off the ends
+                    Some(high) => {
+                        let width = high.0 - low.0;
+                        secant(high).clamp(low.0 + 0.2 * width, high.0 - 0.2 * width)
+                    }
+                    None => (alpha * begin / (begin - there.1)).clamp(2.0 * alpha, 10.0 * alpha),
+                };
+                let found = there.1.abs() <= along;
+                if found || (next - alpha).abs() < 1e-9 || next > FARTHEST {
+                    *shape = trial;
                     break;
                 }
-                // The secant's zero, kept off the ends
-                let secant = low.0 + width * low.1 / (low.1 - high.1);
-                let alpha = secant.clamp(low.0 + 0.2 * width, high.0 - 0.2 * width);
-                trial = shape.moved(&direction, alpha);
-                there = self.unbalanced(&trial, loads, surface);
-                end = there.dot(&direction);
-                if end >= 0.0 {
-                    low = (alpha, end);
-                } else {
-                    high = (alpha, end);
-                }
-                whole = false;
+                alpha = next;
             }
-            *shape = trial;
-            force = there;
         }
         Err(Unbalanced {
             steps: MAX_STEPS,
@@ -744,6 +766,63 @@ mod tests {
         for at in &found[1..] {
             assert!(norm(sub(*at, found[0])) < 1e-3, "{found:?}");
         }
+    }
+
+    /// An element's stiffness is its pull's slope through the range where it
+    /// takes it up, without a jump, and past that its pull is `EA` times its
+    /// stretch.
+    #[test]
+    fn an_element_takes_its_stiffness_up() {
+        let element = Element {
+            length: 5.0,
+            stiffness: 1e7,
+            weight: 0.0,
+        };
+        let pull = |stretch: f64| {
+            let (pull, k) = element.pull([0.0; 3], [5.0 * (1.0 + stretch), 0.0, 0.0]);
+            (pull[0], k[0][0])
+        };
+        assert_eq!(pull(-0.51 * TAUT), (0.0, 0.0));
+        assert!((pull(1e-3).0 - 1e4).abs() < 1e-6);
+        let step = 1e-3 * TAUT;
+        for i in -600..600 {
+            let at = i as f64 * step;
+            let ((low, k), (high, k_next)) = (pull(at), pull(at + step));
+            let slope = (high - low) / (5.0 * step);
+            assert!((slope - 0.5 * (k + k_next)).abs() < 2.0, "{i} {slope} {k}");
+            assert!((k_next - k).abs() < 2.1e3, "{i} {k} {k_next}");
+        }
+    }
+
+    /// The joint turns by 90° against a stiffness of 0.01 N/m, far under
+    /// [`HOLD`]: the steps go on past the whole one.
+    #[test]
+    fn a_slight_pull_swings_a_long_rope_round() {
+        let rope = Cable {
+            length: 100.0,
+            stiffness: 1e6,
+            weight: 0.0,
+        };
+        let line = CableLine {
+            ends: [
+                LineEnd::Fixed([0.0; 3]),
+                LineEnd::Joint {
+                    joint: 0,
+                    arm: [0.0; 3],
+                },
+            ],
+            cables: vec![rope],
+            bed: Vec::new(),
+        };
+        let joint = Joint {
+            start: [0.0, 100.0, 0.0],
+            float: None,
+        };
+        let net = CableNet::new(vec![joint], &[line], 10.0);
+        let mut shape = net.start();
+        net.balance(&[[1.0, 0.0, 0.0]], 0.0, &mut shape).unwrap();
+        let [x, y, _] = shape.joints()[0];
+        assert!((x - 100.0).abs() < 0.02 && y.abs() < 1.5, "{x} {y}");
     }
 
     /// Nothing holds this joint: said, not looped on.

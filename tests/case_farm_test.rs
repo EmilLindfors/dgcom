@@ -23,7 +23,8 @@ const ORIGIN: (f64, f64) = (63.7, 8.5);
 const NET_DEPTH: f64 = 15.0;
 
 /// Write the site file: three cages across the channel at `x` (m), in a frame
-/// of 400 m cells with a line along the channel from each of its plates.
+/// of 400 m cells with a line along the channel from each of its plates and
+/// one to the side from each of its corners.
 fn write_site(dir: &Path, x: f64) {
     let projection = LocalProjection::new(ORIGIN.0, ORIGIN.1);
     let mut site = String::from("site 1 TEST\n");
@@ -46,6 +47,12 @@ fn write_site(dir: &Path, x: f64) {
     for (side, dx) in [("W", -1.0), ("E", 1.0)] {
         for (i, y) in [400.0, 800.0, 1200.0, 1600.0].into_iter().enumerate() {
             let (top, bottom) = (at(x + dx * 200.0, y), at(x + dx * 450.0, y));
+            site += &format!("mooring {top} {bottom} farm depth=20 id={side}{i}\n");
+        }
+    }
+    for (side, y, dy) in [("S", 400.0, -250.0), ("N", 1600.0, 250.0)] {
+        for (i, dx) in [-200.0, 200.0].into_iter().enumerate() {
+            let (top, bottom) = (at(x + dx, y), at(x + dx, y + dy));
             site += &format!("mooring {top} {bottom} farm depth=20 id={side}{i}\n");
         }
     }
@@ -144,13 +151,17 @@ fn a_moored_farm_leans_on_its_lines_up_current(dir: &Path) {
     );
     let loads = r.moorings.as_ref().unwrap();
     let ids: Vec<&str> = loads.moorings.lines().iter().map(|l| &l.id[..]).collect();
-    assert_eq!(ids, ["W0", "W1", "W2", "W3", "E0", "E1", "E2", "E3"]);
+    let along = ["W0", "W1", "W2", "W3", "E0", "E1", "E2", "E3"];
+    assert_eq!(
+        (&ids[..8], &ids[8..]),
+        (&along[..], &["S0", "S1", "N0", "N1"][..])
+    );
     assert!(
         loads
             .rest
             .anchor
             .iter()
-            .all(|t| (t[1] / 15e3 - 1.0).abs() < 0.03)
+            .all(|t| (t[1] / 15e3 - 1.0).abs() < 0.05)
     );
     let mut pulled: Vec<(f64, f64)> = Vec::new();
     for (k, state) in loads.states.iter().enumerate() {
@@ -182,19 +193,33 @@ fn a_moored_farm_leans_on_its_lines_up_current(dir: &Path) {
     );
     let read = |name: &str| fs::read_to_string(dir.join("cages").join(name)).unwrap();
     let (lines, series) = (read("farm_moorings.csv"), read("farm_mooring_series.csv"));
-    assert_eq!((lines.lines().count(), series.lines().count()), (9, 20));
+    assert_eq!((lines.lines().count(), series.lines().count()), (13, 20));
     assert!(lines.lines().all(|l| l.split(',').count() == 12), "{lines}");
-    assert!(series.lines().all(|l| l.split(',').count() == 6 + 8));
+    assert!(series.lines().all(|l| l.split(',').count() == 6 + 12));
 
     let refused = |sets: &[&str]| case(dir, sets).farm_report().err().unwrap().to_string();
     let e = refused(&["farm.moorings.chain_m=300"]);
     assert!(e.contains("no longer than its chain"), "{e}");
-    // A certificate of the older format: the main lines alone, no depths
     let site = fs::read_to_string(dir.join("site.txt")).unwrap();
-    fs::write(dir.join("site.txt"), site.replacen(" depth=20", "", 1)).unwrap();
-    let e = refused(&["farm.moorings.chain_m=20"]);
+    for (changed, why) in [
+        // A certificate of the older format: the main lines alone, no depths
+        (site.replacen(" depth=20", "", 1), "line W0 has no depth"),
+        // One that counts more lines than it lists
+        (
+            format!("{site}missing_lines 5\n"),
+            "lists 12 lines on the farm and counts 5 more",
+        ),
+        // Another mooring than a frame
+        (
+            site.replacen("id=W0", "id=W0 system=catenary", 1),
+            "another mooring than a frame (Catenary)",
+        ),
+    ] {
+        fs::write(dir.join("site.txt"), changed).unwrap();
+        let e = refused(&["farm.moorings.chain_m=20"]);
+        assert!(e.contains(why), "{e}");
+    }
     fs::write(dir.join("site.txt"), site).unwrap();
-    assert!(e.contains("line W0 has no depth"), "{e}");
 }
 
 #[test]

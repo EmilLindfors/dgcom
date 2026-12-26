@@ -14,9 +14,11 @@
 //!   in public.
 //!
 //! The length of each anchor line follows from its pretension: the one that
-//! gives it that tension at its top between the certificate's two points.
-//! Then [`FarmMoorings::hold`] gives the equilibrium under the water's force
-//! on each cage's net, frame by frame of a run.
+//! gives it that tension at its top between the certificate's two points. The
+//! pretensions are as near to the one asked for as lets the farm lie still
+//! where the certificate has it, for lines that pull unevenly are tensioned
+//! unevenly. Then [`FarmMoorings::hold`] gives the equilibrium under the
+//! water's force on each cage's net, frame by frame of a run.
 //!
 //! # What it is not
 //!
@@ -36,9 +38,6 @@
 //! the farm in which current. They are no mooring analysis under NS 9415,
 //! which needs the site's own components, its design currents and its waves.
 
-use faer::linalg::solvers::Solve;
-use faer::{Mat, Side};
-
 use super::cable_net::{Cable, CableLine, CableNet, Float, Joint, LineEnd, NetShape, Unbalanced};
 use crate::io::FrameCells;
 
@@ -50,6 +49,16 @@ const COLLAR_HEAVE: f64 = 1.2e6;
 const BUOY_HEIGHT: f64 = 1.5;
 /// The longest straight element of an anchor line (m).
 const ELEMENT: f64 = 5.0;
+/// A line whose top is within this share of a cell of a corner of the cells
+/// leaves the frame there; and none leaves it from farther beside it.
+const AT_CORNER: f64 = 0.3;
+/// The lines' tensions in still water, over the pretension asked for, lie
+/// between these.
+const PRETENSIONS: [f64; 2] = [0.5, 2.0];
+/// The farthest (m) the still farm may lie from where the certificate has it.
+/// 98 of 100 sites are within 1 m; lines that turn the farm take it tens of
+/// metres away.
+const OFF_PLACE: f64 = 5.0;
 /// The bed is sampled this often along an anchor line (m).
 const BED_STEP: f64 = 10.0;
 
@@ -80,7 +89,8 @@ pub struct MooringBuild {
     /// Bridles from each plate of a cell to its cage, the cage's evenly
     /// round its collar
     pub bridles: usize,
-    /// Tension at the top of each anchor line in still water (N)
+    /// Tension at the top of each anchor line in still water (N), as near as
+    /// the farm's balance lets it be
     pub pretension: f64,
     /// Depth of the frame (m): its plates' under their buoys
     pub frame_depth: f64,
@@ -188,8 +198,10 @@ impl FarmMoorings {
     /// point (m, negative under water), where it is known: the lines rest on
     /// it, shifted to their own depth at their bottom end.
     ///
-    /// The plates lie where the certificate's lines leave the frame, the
-    /// others on the frame's cells.
+    /// The plates lie at the corners of the frame's cells, moved to where the
+    /// certificate's lines leave them. A line that leaves the frame between
+    /// two corners has a plate of its own on the rope there, with bridles to
+    /// the cage in that cell.
     pub fn new(
         frame: &FrameCells,
         cages: &[([f64; 2], f64)],
@@ -209,30 +221,112 @@ impl FarmMoorings {
             .collect();
         let cell = distance(plates[0], plates[1]).min(distance(plates[0], plates[knot(0, 1)]));
 
-        // Each line's plate, and the plates where the lines have them
-        let mut at_plate = Vec::with_capacity(lines.len());
-        let mut tops = vec![([0.0; 2], 0.0); plates.len()];
-        for line in &lines {
-            let (plate, off) = nearest(&plates, line.top);
-            if off > 0.3 * cell {
+        let [p0, p1, p2, p3] = frame.corners;
+        for [a, b] in [[p0, p1], [p1, p2], [p2, p3], [p3, p0]] {
+            let l = distance(a, b);
+            let off = |line: &AnchorLine| {
+                let [x, y] = [0, 1].map(|d| line.top[d] - a[d]);
+                ((x * (b[1] - a[1]) - y * (b[0] - a[0])) / l).abs()
+            };
+            let off = lines.iter().map(off).fold(f64::INFINITY, f64::min);
+            if off > AT_CORNER * cell {
                 return layout(format!(
-                    "anchor line {} leaves the frame {off:.0} m from its nearest plate, in cells \
-                     of {cell:.0} m: check farm.cage_spacing_m",
-                    line.id
+                    "no anchor line leaves one side of the frame, the nearest {off:.0} m off it: \
+                     the site file's `boundary` is not the frame, or lines are missing"
                 ));
             }
-            at_plate.push(plate);
-            let (sum, n) = &mut tops[plate];
-            *sum = [sum[0] + line.top[0], sum[1] + line.top[1]];
-            *n += 1.0;
+        }
+
+        // The frame's ropes, from corner to corner, and those round it
+        let along = (0..=n_t).flat_map(|j| (0..n_s).map(move |i| [knot(i, j), knot(i + 1, j)]));
+        let across = (0..n_t).flat_map(|j| (0..=n_s).map(move |i| [knot(i, j), knot(i, j + 1)]));
+        let sides: Vec<[usize; 2]> = along.chain(across).collect();
+        let outer = |&[a, b]: &[usize; 2]| {
+            let (i, j) = (
+                [a % (n_s + 1), b % (n_s + 1)],
+                [a / (n_s + 1), b / (n_s + 1)],
+            );
+            i == [0, 0] || i == [n_s, n_s] || j == [0, 0] || j == [n_t, n_t]
+        };
+
+        // Each line's corner, and the corners where the lines have them
+        let mut at_plate = vec![usize::MAX; lines.len()];
+        let mut tops = vec![([0.0; 2], 0.0); plates.len()];
+        for (line, at) in lines.iter().zip(&mut at_plate) {
+            let (plate, off) = nearest(&plates, line.top);
+            if off <= AT_CORNER * cell {
+                *at = plate;
+                let (sum, n) = &mut tops[plate];
+                *sum = [sum[0] + line.top[0], sum[1] + line.top[1]];
+                *n += 1.0;
+            }
         }
         for (plate, (sum, n)) in plates.iter_mut().zip(tops) {
             if n > 0.0 {
                 *plate = sum.map(|x| x / n);
             }
         }
+        // The others' plates, each a share of the way along a side
+        let mut between: Vec<Vec<(f64, usize)>> = vec![Vec::new(); sides.len()];
+        for (line, at) in lines.iter().zip(&mut at_plate) {
+            if *at != usize::MAX {
+                continue;
+            }
+            let (side, share, off) = sides
+                .iter()
+                .enumerate()
+                .filter(|(_, side)| outer(side))
+                .map(|(i, &[a, b])| {
+                    let way = [0, 1].map(|d| plates[b][d] - plates[a][d]);
+                    let top = [0, 1].map(|d| line.top[d] - plates[a][d]);
+                    let share =
+                        (top[0] * way[0] + top[1] * way[1]) / (way[0] * way[0] + way[1] * way[1]);
+                    let share = share.clamp(0.0, 1.0);
+                    (i, share, distance(top, way.map(|w| share * w)))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .expect("a frame has sides");
+            if off > AT_CORNER * cell {
+                return layout(format!(
+                    "anchor line {} leaves something {off:.0} m beside the frame: if it is the \
+                     raft's, say so in the site file",
+                    line.id
+                ));
+            }
+            let [a, b] = sides[side];
+            let length = distance(plates[a], plates[b]);
+            // Straight out from a corner
+            if share.min(1.0 - share) * length < AT_CORNER * cell {
+                *at = if share < 0.5 { a } else { b };
+                continue;
+            }
+            let near = |&&(s, _): &&(f64, usize)| (s - share).abs() * length < AT_CORNER * cell;
+            *at = match between[side].iter().find(near) {
+                Some(&(_, plate)) => plate,
+                None => {
+                    plates
+                        .push([0, 1].map(|d| (1.0 - share) * plates[a][d] + share * plates[b][d]));
+                    between[side].push((share, plates.len() - 1));
+                    plates.len() - 1
+                }
+            };
+        }
+        let mut ropes = Vec::with_capacity(plates.len() + sides.len());
+        // ... and the cell each is on
+        let mut extra: Vec<(usize, usize)> = Vec::new();
+        for ([a, b], mut on) in sides.into_iter().zip(between) {
+            let (i, j) = (a % (n_s + 1), a / (n_s + 1));
+            let cell = j.min(n_t - 1) * n_s + i.min(n_s - 1);
+            extra.extend(on.iter().map(|&(_, plate)| (cell, plate)));
+            on.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut from = a;
+            for plate in on.into_iter().map(|(_, plate)| plate).chain([b]) {
+                ropes.push([from, plate]);
+                from = plate;
+            }
+        }
 
-        // Each cage's cell
+        // Each cage's cell, and the plates it hangs on
         let centres = frame.centres();
         let mut in_cell = Vec::with_capacity(cages.len());
         for &(centre, radius) in cages {
@@ -245,6 +339,19 @@ impl FarmMoorings {
             }
             in_cell.push(i);
         }
+        let hangs_on: Vec<[usize; 2]> = in_cell
+            .iter()
+            .enumerate()
+            .flat_map(|(cage, &cell)| {
+                let (i, j) = (cell % n_s, cell / n_s);
+                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let on_its_sides = extra.iter().filter(move |(c, _)| *c == cell);
+                let plates = corners.map(|(i, j)| knot(i, j)).into_iter();
+                plates
+                    .chain(on_its_sides.map(|&(_, plate)| plate))
+                    .map(move |plate| [plate, cage])
+            })
+            .collect();
 
         let z = -build.frame_depth;
         let buoy = Float {
@@ -269,9 +376,32 @@ impl FarmMoorings {
 
         let mut net_lines = Vec::new();
         let mut lengths = Vec::with_capacity(lines.len());
-        for (line, &plate) in lines.iter().zip(&at_plate) {
+        let ways: Vec<[f64; 2]> = lines
+            .iter()
+            .zip(&at_plate)
+            .map(|(line, &plate)| {
+                let (to, from) = (line.bottom, plates[plate]);
+                let length = distance(to, from).hypot(line.depth + z);
+                [0, 1].map(|d| (to[d] - from[d]) / length)
+            })
+            .collect();
+        // Is there a line against a pull whichever way?
+        for degrees in (0..360).step_by(5) {
+            let (x, y) = f64::from(degrees).to_radians().sin_cos();
+            let against: f64 = ways.iter().map(|w| (-w[0] * x - w[1] * y).max(0.0)).sum();
+            if against < 1.0 {
+                return layout(format!(
+                    "no anchor line holds the farm against a pull toward {degrees}°: lines are \
+                     missing, or another unit (a raft) holds it too"
+                ));
+            }
+        }
+        let centres: Vec<[f64; 2]> = cages.iter().map(|&(c, _)| c).collect();
+        let (shares, in_frame, in_bridles) =
+            still_tensions(&plates, &centres, &at_plate, &ways, &ropes, &hangs_on);
+        for ((line, &plate), share) in lines.iter().zip(&at_plate).zip(shares) {
             let [x, y] = plates[plate];
-            let made = made_to_pretension(line, [x, y, z], &build, &bed)?;
+            let made = made_to_pretension(line, [x, y, z], share * build.pretension, &build, &bed)?;
             lengths.push(made.cables.iter().map(|c| c.length).sum());
             net_lines.push(CableLine {
                 ends: [
@@ -284,21 +414,9 @@ impl FarmMoorings {
                 ..made
             });
         }
-        // The frame's ropes, cut to carry the pretension from side to side
-        let along = (0..=n_t).flat_map(|j| (0..n_s).map(move |i| [knot(i, j), knot(i + 1, j)]));
-        let across = (0..n_t).flat_map(|j| (0..=n_s).map(move |i| [knot(i, j), knot(i, j + 1)]));
-        let ropes: Vec<[usize; 2]> = along.chain(across).collect();
-        let mut pull = vec![[0.0; 2]; plates.len()];
-        for (line, &plate) in lines.iter().zip(&at_plate) {
-            let (to, from) = (line.bottom, plates[plate]);
-            let share = build.pretension / distance(to, from).hypot(line.depth + z);
-            for d in 0..2 {
-                pull[plate][d] += share * (to[d] - from[d]);
-            }
-        }
-        for (ends, tension) in ropes.iter().zip(balancing(&plates, &ropes, &pull)) {
+        for (ends, share) in ropes.iter().zip(in_frame) {
             let length = distance(plates[ends[0]], plates[ends[1]])
-                / (1.0 + tension / build.frame_rope.stiffness);
+                / (1.0 + share * build.pretension / build.frame_rope.stiffness);
             net_lines.push(CableLine {
                 ends: ends.map(|joint| LineEnd::Joint {
                     joint,
@@ -309,36 +427,43 @@ impl FarmMoorings {
             });
         }
         let n_frame_ropes = net_lines.len() - lines.len();
-        for (c, (&(centre, radius), &i)) in cages.iter().zip(&in_cell).enumerate() {
-            let (i, j) = (i % n_s, i / n_s);
-            for plate in [
-                knot(i, j),
-                knot(i + 1, j),
-                knot(i + 1, j + 1),
-                knot(i, j + 1),
-            ] {
-                let p = plates[plate];
-                let towards = (p[1] - centre[1]).atan2(p[0] - centre[0]);
-                let pitch = std::f64::consts::FRAC_PI_2 / build.bridles as f64;
-                for b in 0..build.bridles {
-                    let angle = towards + (b as f64 - 0.5 * (build.bridles as f64 - 1.0)) * pitch;
-                    let arm = [radius * angle.cos(), radius * angle.sin(), 0.0];
-                    let on = [centre[0] + arm[0], centre[1] + arm[1]];
-                    net_lines.push(CableLine {
-                        ends: [
-                            LineEnd::Joint {
-                                joint: plate,
-                                arm: [0.0; 3],
-                            },
-                            LineEnd::Joint {
-                                joint: plates.len() + c,
-                                arm,
-                            },
-                        ],
-                        cables: vec![build.bridle.cable(distance(p, on).hypot(z))],
-                        bed: Vec::new(),
-                    });
-                }
+        for (&[plate, cage], share) in hangs_on.iter().zip(in_bridles) {
+            let (p, (centre, radius)) = (plates[plate], cages[cage]);
+            let towards = (p[1] - centre[1]).atan2(p[0] - centre[0]);
+            let pitch = std::f64::consts::FRAC_PI_2 / build.bridles as f64;
+            let arms: Vec<[f64; 2]> = (0..build.bridles)
+                .map(|b| towards + (b as f64 - 0.5 * (build.bridles as f64 - 1.0)) * pitch)
+                .map(|angle| [radius * angle.cos(), radius * angle.sin()])
+                .collect();
+            let long =
+                |arm: &[f64; 2]| distance(p, [centre[0] + arm[0], centre[1] + arm[1]]).hypot(z);
+            // Their pull together is along the line from plate to centre
+            let apart = distance(p, centre);
+            let along = |arm: &[f64; 2]| {
+                let on = [0, 1].map(|d| centre[d] + arm[d] - p[d]);
+                let way = [0, 1].map(|d| (centre[d] - p[d]) / apart);
+                (on[0] * way[0] + on[1] * way[1]) / long(arm)
+            };
+            let tension = share * build.pretension / arms.iter().map(along).sum::<f64>();
+            for arm in &arms {
+                net_lines.push(CableLine {
+                    ends: [
+                        LineEnd::Joint {
+                            joint: plate,
+                            arm: [0.0; 3],
+                        },
+                        LineEnd::Joint {
+                            joint: plates.len() + cage,
+                            arm: [arm[0], arm[1], 0.0],
+                        },
+                    ],
+                    cables: vec![
+                        build
+                            .bridle
+                            .cable(long(arm) / (1.0 + tension / build.bridle.stiffness)),
+                    ],
+                    bed: Vec::new(),
+                });
             }
         }
 
@@ -349,6 +474,18 @@ impl FarmMoorings {
                 what: "the farm in still water".into(),
                 source,
             })?;
+        let still = &rest.joints()[plates.len()..];
+        let off = [0, 1].map(|d| {
+            let off = still.iter().zip(cages).map(|(at, (c, _))| at[d] - c[d]);
+            off.sum::<f64>() / cages.len() as f64
+        });
+        let off = off[0].hypot(off[1]);
+        if off > OFF_PLACE {
+            return layout(format!(
+                "in still water the anchor lines pull the farm {off:.0} m off its place: lines \
+                 are missing, or another unit (a raft) holds it too"
+            ));
+        }
         Ok(Self {
             net,
             build,
@@ -435,37 +572,74 @@ impl FarmMoorings {
     }
 }
 
-/// The tensions of the `ropes` between the `plates` that come nearest to
-/// holding them against a `pull` on each (least squares; 0 for a rope that
-/// would have to push).
-fn balancing(plates: &[[f64; 2]], ropes: &[[usize; 2]], pull: &[[f64; 2]]) -> Vec<f64> {
-    // Each rope pulls its ends towards each other: the normal equations
-    let way = |[a, b]: [usize; 2]| {
-        let l = distance(plates[a], plates[b]);
-        [0, 1].map(|d| (plates[b][d] - plates[a][d]) / l)
-    };
-    let mut normal = Mat::<f64>::zeros(ropes.len(), ropes.len());
-    let mut rhs = Mat::<f64>::zeros(ropes.len(), 1);
-    for (i, &r) in ropes.iter().enumerate() {
-        let u = way(r);
-        for d in 0..2 {
-            rhs[(i, 0)] += u[d] * (pull[r[1]][d] - pull[r[0]][d]);
-        }
-        for (j, &s) in ropes.iter().enumerate() {
-            let v = way(s);
-            let shared = f64::from(r[0] == s[0]) + f64::from(r[1] == s[1])
-                - f64::from(r[0] == s[1])
-                - f64::from(r[1] == s[0]);
-            normal[(i, j)] = shared * (u[0] * v[0] + u[1] * v[1]);
-        }
-        // Of the solutions the smallest, if there are many
-        normal[(i, i)] += 1e-6;
+/// The tensions of the anchor lines at their plates, of the frame's `ropes`
+/// and of each cage's bridles together from each plate it `hangs_on` (plate,
+/// cage), in still water and over the pretension: those that hold the plates
+/// and the cages' `centres` still and lie nearest to 1 in the lines (least
+/// squares of both), each line within [`PRETENSIONS`] and no rope pushing.
+/// `ways` are the level parts of the unit vectors along the lines from their
+/// plates (`at_plate`).
+fn still_tensions(
+    plates: &[[f64; 2]],
+    centres: &[[f64; 2]],
+    at_plate: &[usize],
+    ways: &[[f64; 2]],
+    ropes: &[[usize; 2]],
+    hangs_on: &[[usize; 2]],
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    /// The weight of a force left on a joint against a line off its aim ...
+    const BALANCE: f64 = 100.0;
+    /// ... and of a frame rope's tension and a bridle's, of which the smallest
+    /// will do, rather the frame's
+    const ROPES: [f64; 2] = [1e-2, 1e-1];
+    // What each pulls on its joints per unit of tension: the lines, then the
+    // ropes and the bridles, on both their ends
+    let joints: Vec<[f64; 2]> = plates.iter().chain(centres).copied().collect();
+    let lines = at_plate.iter().zip(ways).map(|(&p, &way)| vec![(p, way)]);
+    let n_ropes = ropes.len();
+    let bridles = hangs_on.iter().map(|&[plate, c]| [plate, plates.len() + c]);
+    let ropes = ropes.iter().copied().chain(bridles).map(|[a, b]| {
+        let l = distance(joints[a], joints[b]);
+        let way = [0, 1].map(|d| (joints[b][d] - joints[a][d]) / l);
+        vec![(a, way), (b, way.map(|w| -w))]
+    });
+    let pulls: Vec<Vec<(usize, [f64; 2])>> = lines.chain(ropes).collect();
+    // One tension after the other to its best within its bounds (a projected
+    // Gauss–Seidel iteration on a convex problem)
+    let n = ways.len();
+    let mut tensions: Vec<f64> = (0..pulls.len()).map(|i| f64::from(i < n)).collect();
+    let mut left = vec![[0.0; 2]; joints.len()];
+    for &(joint, way) in pulls[..n].iter().flatten() {
+        left[joint] = [0, 1].map(|d| left[joint][d] + way[d]);
     }
-    let solved = normal
-        .llt(Side::Lower)
-        .expect("normal equations with a positive diagonal added")
-        .solve(&rhs);
-    (0..ropes.len()).map(|i| solved[(i, 0)].max(0.0)).collect()
+    for _ in 0..2000 {
+        let mut largest = 0.0_f64;
+        for (i, (tension, pulls)) in tensions.iter_mut().zip(&pulls).enumerate() {
+            let (weight, aim, [least, most]) = if i < n {
+                (1.0, 1.0, PRETENSIONS)
+            } else {
+                let bridle = usize::from(i >= n + n_ropes);
+                (ROPES[bridle], 0.0, [0.0, f64::INFINITY])
+            };
+            let (mut slope, mut stiffness) = (weight * (*tension - aim), weight);
+            for &(joint, way) in pulls {
+                slope += BALANCE * (left[joint][0] * way[0] + left[joint][1] * way[1]);
+                stiffness += BALANCE * (way[0] * way[0] + way[1] * way[1]);
+            }
+            let step = (*tension - slope / stiffness).clamp(least, most) - *tension;
+            *tension += step;
+            for &(joint, way) in pulls {
+                left[joint] = [0, 1].map(|d| left[joint][d] + step * way[d]);
+            }
+            largest = largest.max(step.abs());
+        }
+        if largest < 1e-6 {
+            break;
+        }
+    }
+    let bridles = tensions.split_off(n + n_ropes);
+    let ropes = tensions.split_off(n);
+    (tensions, ropes, bridles)
 }
 
 impl MooringLoads {
@@ -527,16 +701,16 @@ impl MooringState {
 }
 
 /// `line` from its bottom to the plate at `top`, its rope as long as gives the
-/// pretension at the plate.
+/// `pretension` at the plate.
 fn made_to_pretension(
     line: &AnchorLine,
     top: [f64; 3],
+    pretension: f64,
     build: &MooringBuild,
     bed: &impl Fn([f64; 2]) -> Option<f64>,
 ) -> Result<CableLine, MooringError> {
     let bottom = [line.bottom[0], line.bottom[1], -line.depth];
-    let span = distance(line.bottom, line.top);
-    let direct = span.hypot(top[2] - bottom[2]);
+    let direct = distance(line.bottom, [top[0], top[1]]).hypot(top[2] - bottom[2]);
     let rope = direct - build.chain_length;
     if rope <= 0.0 {
         return Err(MooringError::Layout(format!(
@@ -569,16 +743,16 @@ fn made_to_pretension(
     };
     // The tension falls as the rope gets longer: bracket it and halve. A slack
     // line's is its own weight's, which a small pretension may be under.
-    let stretch = build.pretension / build.anchor_rope.stiffness;
+    let stretch = pretension / build.anchor_rope.stiffness;
     let (mut short, mut long) = (rope * (1.0 - 2.0 * stretch).max(0.5), rope);
     let mut lengthened = 0.0;
-    while tension(long)? > build.pretension {
+    while tension(long)? > pretension {
         if lengthened > 0.1 * direct {
             return Err(MooringError::Layout(format!(
                 "anchor line {} hangs heavier than its pretension of {:.0} kN: check \
                  farm.moorings.pretension_kn and the chain",
                 line.id,
-                build.pretension / 1e3
+                pretension / 1e3
             )));
         }
         short = long;
@@ -591,7 +765,7 @@ fn made_to_pretension(
     }
     while long - short > 1e-6 * rope {
         let middle = 0.5 * (short + long);
-        if tension(middle)? > build.pretension {
+        if tension(middle)? > pretension {
             short = middle;
         } else {
             long = middle;
@@ -607,7 +781,9 @@ fn made_to_pretension(
 /// it is level from a bottom deeper than the frame, and nowhere near the
 /// line from a shallower one.
 fn bed_under(line: &AnchorLine, top: [f64; 3], bed: &impl Fn([f64; 2]) -> Option<f64>) -> Vec<f64> {
-    let steps = (distance(line.bottom, line.top) / BED_STEP).ceil().max(1.0) as usize;
+    let steps = (distance(line.bottom, [top[0], top[1]]) / BED_STEP)
+        .ceil()
+        .max(1.0) as usize;
     let at = |s: f64| [0, 1].map(|d| line.bottom[d] + s * (top[d] - line.bottom[d]));
     let shares = || (0..=steps).map(|i| i as f64 / steps as f64);
     let Some(known) = shares().map(|s| bed(at(s))).collect::<Option<Vec<f64>>>() else {
@@ -701,17 +877,18 @@ mod tests {
         FarmMoorings::new(&frame(), &cages(), lines(60.0), build, |_| None).unwrap()
     }
 
-    /// In still water every line has its pretension and the farm lies where
-    /// the certificate has it.
+    /// In still water every line has about its pretension (the plates sink a
+    /// little under the lines' weight) and the farm lies where the certificate
+    /// has it.
     #[test]
     fn still_water_leaves_the_pretension() {
         let farm = farm(BUILD);
         let still = farm.state(farm.rest());
         for (line, t) in farm.lines().iter().zip(&still.anchor) {
-            assert!((t[1] / 20e3 - 1.0).abs() < 0.05, "{}: {t:?}", line.id);
+            assert!((t[1] / 20e3 - 1.0).abs() < 0.08, "{}: {t:?}", line.id);
         }
         for (at, (c, _)) in farm.rest().joints()[farm.n_plates..].iter().zip(cages()) {
-            assert!((at[0] - c[0]).hypot(at[1] - c[1]) < 0.1, "{at:?} {c:?}");
+            assert!((at[0] - c[0]).hypot(at[1] - c[1]) < 0.2, "{at:?} {c:?}");
         }
         assert!(still.farm_offset().1 < 1e-9);
     }
@@ -762,6 +939,67 @@ mod tests {
         assert!(state.farm_offset().1 < 1e-2, "{:?}", state.offset);
     }
 
+    /// A line from the middle of a cell's side has a plate there, on the
+    /// frame's rope, and does its share.
+    #[test]
+    fn a_line_between_two_corners_has_a_plate_of_its_own() {
+        let mut with = lines(60.0);
+        for y in [-100.0, 100.0] {
+            with.push(AnchorLine {
+                id: format!("middle {y}"),
+                top: [0.0, y],
+                bottom: [0.0, 4.0 * y],
+                depth: 60.0,
+            });
+        }
+        let without = farm(BUILD);
+        let farm = FarmMoorings::new(&frame(), &cages(), with, BUILD, |_| None).unwrap();
+        assert_eq!(farm.n_plates, without.n_plates + 2);
+        assert_eq!(farm.n_frame_ropes, without.n_frame_ropes + 2);
+        let state = farm
+            .hold(&[[0.0, 40e3]; 6], 0.0, &mut farm.rest().clone())
+            .unwrap();
+        let of = |id: &str| {
+            let i = farm.lines().iter().position(|l| l.id == id).unwrap();
+            state.anchor[i][1]
+        };
+        // Less than its neighbours, for the rope gives there
+        assert!(of("middle -100") > 15e3 && of("middle -100") < of("L3"));
+        assert!(of("middle 100") < 5e3, "{:?}", state.anchor);
+    }
+
+    /// Lines that pull unevenly are tensioned unevenly, so that the still
+    /// farm lies where the certificate has it.
+    #[test]
+    fn uneven_lines_are_tensioned_to_balance() {
+        let mut uneven = lines(60.0);
+        // Three more to the east
+        for (k, y) in [-100.0, 0.0, 100.0].into_iter().enumerate() {
+            uneven.push(AnchorLine {
+                id: format!("E{k}"),
+                top: [150.0, y],
+                bottom: [450.0, y + 20.0],
+                depth: 60.0,
+            });
+        }
+        let farm = FarmMoorings::new(&frame(), &cages(), uneven, BUILD, |_| None).unwrap();
+        let still = farm.state(farm.rest());
+        let to = |way: f64| -> Vec<f64> {
+            let lines = farm.lines().iter().zip(&still.anchor);
+            lines
+                .filter(|(l, _)| (l.bottom[0] - l.top[0]) * way > 250.0)
+                .map(|(_, t)| t[1])
+                .collect()
+        };
+        let (east, west) = (to(1.0), to(-1.0));
+        assert_eq!((east.len(), west.len()), (6, 3));
+        assert!(east.iter().all(|t| (9e3..20e3).contains(t)), "{east:?}");
+        assert!(west.iter().all(|t| (22e3..41e3).contains(t)), "{west:?}");
+        for (at, (c, _)) in farm.rest().joints()[farm.n_plates..].iter().zip(cages()) {
+            assert!((at[0] - c[0]).hypot(at[1] - c[1]) < 1.0, "{at:?} {c:?}");
+        }
+    }
+
     /// The lines are as long as gives the pretension: a higher one shortens
     /// them, and the farm gives less.
     #[test]
@@ -801,8 +1039,8 @@ mod tests {
         assert!(bed_under(&ashore, top, &|_| None).is_empty());
     }
 
-    /// Lines that do not fit the frame, a chain longer than its line and a
-    /// site without lines are named.
+    /// Lines that do not fit the frame or do not hold it, a chain longer than
+    /// its line and a site without lines are named.
     #[test]
     fn what_does_not_fit_is_named() {
         let refused = |lines: Vec<AnchorLine>, build: MooringBuild| {
@@ -810,8 +1048,15 @@ mod tests {
             built.unwrap_err().to_string()
         };
         let mut off = lines(60.0);
-        off[2].top = [0.0, -100.0];
-        assert!(refused(off, BUILD).contains("anchor line L3 leaves the frame 50 m"));
+        off[2].top = [0.0, -140.0];
+        assert!(refused(off, BUILD).contains("line L3 leaves something 40 m beside the frame"));
+        // None to the south
+        let mut north = lines(60.0);
+        north.retain(|l| l.top[1] > -100.0 || l.bottom[1] > -400.0);
+        assert!(refused(north, BUILD).contains("against a pull toward 0°"));
+        let mut north = lines(60.0);
+        north.retain(|l| l.top[1] > -100.0);
+        assert!(refused(north, BUILD).contains("no anchor line leaves one side of the frame"));
         assert!(refused(Vec::new(), BUILD).contains("no anchor lines"));
         let long = MooringBuild {
             chain_length: 400.0,

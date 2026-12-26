@@ -27,7 +27,8 @@ use crate::analysis::{
 };
 use crate::case::{CaseError, CaseFile, FarmReportSection, MooringsSection};
 use crate::io::{
-    CoordinateProjection, FarmSite, LocalProjection, MooringKind, SnapshotFrame, SnapshotHeader,
+    CoordinateProjection, FarmSite, LocalProjection, MooringKind, MooringSystem, SnapshotFrame,
+    SnapshotHeader,
 };
 use crate::mesh::PointLocator2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
@@ -576,6 +577,24 @@ fn moored(
     bed: impl Fn([f64; 2]) -> Option<f64>,
 ) -> Result<FarmMoorings, CaseError> {
     let invalid = |m: String| CaseError::Invalid(format!("farm.moorings: {m}"));
+    let farm = || site.moorings.iter().filter(|m| m.kind == MooringKind::Farm);
+    if let Some(system) = farm()
+        .filter_map(|m| m.system)
+        .find(|&s| s != MooringSystem::Frame)
+    {
+        return Err(invalid(format!(
+            "the certificate has another mooring than a frame ({system:?}), and a frame with a ring \
+             in each cell is all that is modelled"
+        )));
+    }
+    if site.missing_lines > 0 {
+        return Err(invalid(format!(
+            "the certificate lists {} lines on the farm and counts {} more: write them into the \
+             site file, or take its `missing_lines` out to hold the farm on those it has",
+            farm().count(),
+            site.missing_lines
+        )));
+    }
     let frame = site
         .frame_cells(projection, spacing)
         .ok_or_else(|| invalid("the site file has no frame (`boundary` lines)".into()))?;
@@ -583,8 +602,7 @@ fn moored(
         let (x, y) = projection.geo_to_xy(lat, lon);
         [x, y]
     };
-    let farm = site.moorings.iter().filter(|m| m.kind == MooringKind::Farm);
-    let lines = farm
+    let lines = farm()
         .enumerate()
         .map(|(i, m)| {
             let id = m.id.clone().unwrap_or_else(|| (i + 1).to_string());

@@ -25,7 +25,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::FontSize;
 use dgcom::analysis::{LayeredVelocity, NetExchange, PenWater};
 use dgcom::io::{SnapshotFrame, SnapshotReader};
-use dgcom::source::{NetBuild, NetCage};
+use dgcom::source::NetCage;
 
 use crate::actions::{Act, Action};
 use crate::playback::Playback;
@@ -754,6 +754,7 @@ fn toggle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dgcom::source::NetBuild;
 
     #[test]
     fn the_pen_is_the_circular_cage_nearest_the_point() {

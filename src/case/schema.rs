@@ -1705,12 +1705,13 @@ pub struct FarmSection {
 ///
 /// Where the lines run is in the site file, from the installation's
 /// certificate if that is in NYTEK's current format; an older one reports the
-/// main lines alone, without depths, and is refused. What the lines are made
-/// of no public source has. The defaults are typical figures
-/// for 160 m rings in cells of 90 to 100 m (chain of 30 mm, ropes of 56 mm to
-/// the anchors, 64 mm in the frame and 44 mm in the bridles, of a
-/// polypropylene and polyethylene mix); give the site's own where they are
-/// known. The equilibrium is static, without waves: it is no mooring analysis
+/// main lines alone, without depths, and is refused, as is one with another
+/// mooring than a frame, or with fewer lines than it counts. What the lines
+/// are made of no public source has. The defaults are typical figures for
+/// 160 m rings in cells of 90 to 100 m (chain of 30 mm, ropes of 56 mm to the
+/// anchors, 64 mm in the frame and 44 mm in the bridles, of a polypropylene
+/// and polyethylene mix); give the site's own where they are known. The
+/// equilibrium is static, without waves: it is no mooring analysis
 /// under NS 9415.
 ///
 /// The outputs, in the run's directory:
@@ -1722,7 +1723,8 @@ pub struct FarmSection {
 #[serde(deny_unknown_fields, default)]
 pub struct MooringsSection {
     /// Tension at the top of each anchor line in still water (kN, default 20):
-    /// the lines are as long as it takes
+    /// the lines are as long as it takes, some more and some less where they
+    /// would otherwise pull the farm off its place
     pub pretension_kn: f64,
     /// Depth of the frame's ropes and plates (m, default 8)
     pub frame_depth_m: f64,

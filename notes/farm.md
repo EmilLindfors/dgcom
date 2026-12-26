@@ -244,15 +244,17 @@ The run's cage drag (`source/swe_2d/cage.rs`, 2D, 3D and GPU) now has the net's 
 **Offline and one way.** The farm gives by metres in the tides of the sites here, less than the model's elements at a farm (20 m), so the current does not feel it, and a run need not be made again to try another rope.
 
 **The network** (typical practice for a frame-moored farm):
-- a plate at each knot of the frame, 8 m down, under a buoy of 15 kN;
+- a plate at each knot of the frame, 8 m down, under a buoy of 15 kN, moved to where the certificate's lines leave it (within 0.3 of a cell); a line that leaves the frame between two knots has a plate of its own on the rope there, with bridles to that cell's cage;
 - frame ropes between the plates;
 - each cage's collar on bridles from its cell's four plates, two from each; the collar is a rigid ring that moves and does not turn;
 - the anchor lines from the certificate's tops to its bottoms at its depths: 27.5 m of chain at the bottom, rope above, on the run's own bed (shifted to the certificate's depth at the anchor, and never above the straight line to the frame);
 - on each collar the net's drag, from the run's own current and the lifted nets (`FarmRecord::cage_force`).
 
-**What the certificate does not say** is the case's: strengths, stiffnesses, weights, and the pretension (20 kN at the top in still water). Each line is made as long as gives it the pretension between the certificate's two points, and the frame's ropes are tensioned so that the still farm lies where the certificate has it (least squares over the frame's ropes).
+**What the certificate does not say** is the case's: strengths, stiffnesses, weights, and the pretension (20 kN at the top in still water). Each line is made as long as gives it its tension between the certificate's two points. The tensions of the lines, the frame's ropes and the bridles are found together: every plate and cage in balance where the certificate has it, each line between half and twice the pretension and as near to it as that allows (bounded least squares, `still_tensions`). The same pretension in every line would pull a farm with uneven lines off its place, with some of them slack.
 
-**The solver.** The network's potential energy is convex (tension-only elements, linear floats, a stiff bed), so its equilibrium is one, whatever the start. Newton's method with each line's inner points eliminated (a block tridiagonal solve per line) onto the joints. Grøttingsøy: 40 lines, 33 joints, about 0.2 ms a step and 20–100 steps a frame.
+**The solver.** The network's potential energy is convex (tension-only elements, linear floats, a stiff bed), so its equilibrium is one, whatever the start. Newton's method with each line's inner points eliminated (a block tridiagonal solve per line) onto the joints. Grøttingsøy: 40 lines, 33 joints, about 0.2 ms a step and 20–100 steps a frame. Two things the sites below asked for:
+- the line search goes on past Newton's whole step where the net is softer than the 5 N/m that holds its points: a long rope swung round crept there by 0.3 % a step and gave up after 500;
+- an element takes its stiffness up over a stretch of 10⁻⁵ about none. With a jump there Newton stepped back and forth over it at a line all but slack, 6 N out of balance for good. A taut line pulls as before.
 
 **Checks.**
 - A hanging line against Irvine's elastic catenary, at second order in the element's length; a chain partly on the bed against Jonkman's (2007).
@@ -264,25 +266,34 @@ The run's cage drag (`source/swe_2d/cage.rs`, 2D, 3D and GPU) now has the net's 
 
 | | 0.2 m/s: kN | m | 0.4 m/s: kN | m |
 |---|---|---|---|---|
-| default | 60 | 4.1 | 220 | 20 |
-| pretension 5 kN | 59 | 6.8 | 246 | 25 |
-| pretension 40 kN | 84 | 3.4 | 200 | 15 |
-| every rope half as stiff | 60 | 6.9 | 213 | 35 |
-| every rope twice as stiff | 61 | 2.6 | 220 | 11 |
-| no chain | 57 | 4.3 | 204 | 21 |
-| chain twice as heavy | 61 | 4.1 | 221 | 20 |
-| frame 5 m deep | 58 | 3.4 | 221 | 19 |
-| frame 12 m deep | 64 | 5.5 | 214 | 23 |
-| one bridle a corner | 59 | 5.2 | 209 | 23 |
+| default | 55 | 4.1 | 221 | 21 |
+| pretension 5 kN | 59 | 7.1 | 247 | 25 |
+| pretension 40 kN | 73 | 2.9 | 199 | 16 |
+| every rope half as stiff | 54 | 6.6 | 214 | 37 |
+| every rope twice as stiff | 57 | 2.6 | 222 | 12 |
+| no chain | 53 | 4.2 | 205 | 22 |
+| chain twice as heavy | 55 | 4.1 | 223 | 21 |
+| frame 5 m deep | 52 | 3.2 | 221 | 20 |
+| frame 12 m deep | 60 | 5.6 | 214 | 24 |
+| one bridle a corner | 55 | 4.8 | 209 | 24 |
 
 The buoys' lift (7.5 to 30 kN) changes nothing. So in a strong current the tensions follow from the drag and the certificate's geometry, within about 12 %; how far the farm gives follows from the ropes' stiffness, and in a weak current the tension from the pretension. The drag itself (the nets' solidity and weights, no shielding in this table) matters more.
 
 **The first real current** (2026-12-26): Grøttingsøy (12435, 12 cages, 40 farm lines) in the 5 km patch of the scored Frøya day around it, 12 June 2026, 2D on the CPU with the farm soundings, 11 minutes for 24 h beside other work. `cases/froya/scored_2026-06-12.toml` with `mesh.patch.center={lat=63.8795,lon=8.5425}`, `mesh.patch.radius_km=5`, `boundary.0.nesting.atlas_coverage_m=30000`, `bathymetry.raster.soundings`, viscosity 0.1 and Smagorinsky 0.1, frames every 10 minutes, `farm.site` from `scripts/fiskeridir_site.sh 12435`. The mesh is the coastline mesh's, 256–427 m elements at the farm, so this shows the tool at work and is no figure for the site.
 - Over the last M2 period (11.6–24 h): 0.11 m/s mean at the farm's centre, 0.21 at most; 117 kN mean on the farm, 314 at most.
-- The lines have 16–26 kN in still water. The most loaded, 7b toward the north-east, takes 44 kN at the peak (0.09 of the assumed 500 kN) and 28 on average, the next four 38–41 kN, toward the south-east.
-- The frame's ropes have up to 62 kN in still water, for each end's lines pull along the frame, and up to 104 kN in the current (0.15 of their strength); the bridles up to 34 kN.
-- A cage moves by at most 6.0 m, the farm by 3.2 m on average then.
+- The lines have 15–22 kN in still water. The most loaded, 7b toward the north-east, takes 44 kN at the peak (0.09 of the assumed 500 kN) and 27 on average, the next four 36–39 kN, toward the south-east.
+- The frame's ropes have up to 51 kN in still water, for each end's lines pull along the frame, and up to 94 kN in the current (0.13 of their strength); the bridles up to 32 kN.
+- A cage moves by at most 6.7 m, the farm by 3.5 m on average then.
 - The report reads the run and solves its 145 frames in a second.
+
+**Any site?** (2026-12-26, a scratch tool over all of NYTEK, 55 kN on every cage from eight directions, 90 m cells.) Of 647 sites with farm lines in the current format, 111 have an area without four corners, 8 have two farms, 54 another mooring than a frame and 50 fewer lines than they count: `dgcom farm` refuses those. Of the other 423, 386 (91 %) hold in every direction:
+- in still water a farm's least pulled line has 12 kN in the median and its most pulled one 22 (one farm in ten: under 6, over 26), and 98 of 100 farms lie within 1 m of the certificate's place;
+- under the load the most loaded line takes 123 kN in the median, over 177 at one farm in ten and 384 at the most; the cage that moves farthest moves 19 m in the median;
+- 28 have a line under 5 kN in still water, 12 of them an all but slack one (under 1), where a plate has nothing to pull against.
+
+The other 37 are refused, naming why: a line that leaves something beside the frame (14), a side of the frame without a line (9), a cell smaller than the 160 m ring (6), nothing against a pull one way (5), a line shorter than the 27.5 m of chain (2), lines that turn the farm (1). Most look like an area drawn round more than the frame, or lines filed under another unit: the site's own drawing settles them.
+
+`scripts/fiskeridir_site.sh` puts three slips of the certificates right, with a comment in the file: tops and bottoms swapped (54 sites; Kattholmen's raft line is one), the feed barge's lines filed under the farm (68 sites: they leave something over 30 m beside the frame) and fewer lines than counted (`missing_lines N`, 50 sites).
 
 **An older certificate will not do.** It has the main lines alone (Kattholmen's four): held by those the farm would drift 160 m in 0.2 m/s. `dgcom farm` refuses lines without a depth; a site's own drawing, written into the site file with `depth=`, does.
 
