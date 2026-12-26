@@ -21,7 +21,7 @@ mod waves;
 mod wind;
 
 pub use atmospheric::{AtmosphericPressure2D, P_STANDARD, RHO_WATER_PRESSURE};
-pub use cage::{CageDrag2D, CageNode, NetCage, loland_drag_coefficient};
+pub use cage::{CageDrag2D, CageNode, NetBuild, NetCage, loland_drag_coefficient, net_reach};
 pub use coriolis::{CoriolisSource2D, coriolis_beta, coriolis_parameter};
 pub use friction::{
     BottomFriction2D, ChezyFriction2D, DeviceFriction2D, ManningFriction2D,

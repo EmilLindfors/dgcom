@@ -1641,6 +1641,10 @@ impl RiversSection {
 /// in 2D, on the layers the nets reach in 3D. The defaults are a 160 m ring
 /// frame's (`CageGrid::RING_160M`).
 ///
+/// A current lifts a net and so lessens its drag: `sinker_kg_per_m` says what
+/// holds it down. The default is a typical figure, and it sets how a farm
+/// drags above about 0.3 m/s; give the site's own where it is known.
+///
 /// `drag_share` scales the drag: 0 runs the same case without the cages,
 /// a small share (0.1) a control run, so a farm's effect is the
 /// difference between runs of one case (`--set farm.drag_share=0`).
@@ -1649,15 +1653,28 @@ impl RiversSection {
 pub struct FarmSection {
     /// The site file
     pub site: PathBuf,
-    /// Cell size of the frame (m, default 90)
+    /// Cell size of the frame (m, default 90), about: the site's anchor
+    /// lines say how many cells it has where they are all in the file
+    /// (`FarmSite::frame_cells`)
     #[serde(default = "default_cage_spacing")]
     pub cage_spacing_m: f64,
     /// Cage radius unless the file gives one (m, default 25.5)
     #[serde(default = "default_cage_radius")]
     pub cage_radius_m: f64,
-    /// Net depth unless the file gives one (m, default 20)
+    /// Depth of the nets' walls unless the file gives one (m, default 20)
     #[serde(default = "default_net_depth")]
     pub net_depth_m: f64,
+    /// How far the tip of a net's cone hangs below its wall (m, default 12;
+    /// 0: a flat bottom)
+    #[serde(default = "default_cone_depth")]
+    pub cone_depth_m: f64,
+    /// What holds a net down against the current, which lifts it and with it
+    /// lessens its drag (`NetBuild`): the weight in water of the sinker tube,
+    /// with the weight under the cone, per metre of the net's circumference
+    /// (kg/m, default 60; `inf`: a net that keeps its still shape). A
+    /// builder's or the farm's own figure: tubes of 40 to 100 are usual.
+    #[serde(default = "default_sinker")]
+    pub sinker_kg_per_m: f64,
     /// Net solidity, the share of the net's area that is twine (default
     /// 0.25)
     #[serde(default = "default_solidity")]
@@ -1675,6 +1692,207 @@ pub struct FarmSection {
     /// and where.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<FarmReportSection>,
+    /// `[farm.moorings]`: with it `dgcom farm` holds the farm on its anchor
+    /// lines in the run's current, and reports their tension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moorings: Option<MooringsSection>,
+}
+
+/// `[farm.moorings]`: what the farm hangs in, for the tension of its anchor
+/// lines in the run's current (`dgcom farm`, `analysis::FarmMoorings`; TODO
+/// F.1). The run itself does not read it: the farm moves by metres, which the
+/// current does not see.
+///
+/// Where the lines run is in the site file, from the installation's
+/// certificate if that is in NYTEK's current format; an older one reports the
+/// main lines alone, without depths, and is refused, as is one with another
+/// mooring than a frame, or with fewer lines than it counts. What the lines
+/// are made of no public source has. The defaults are typical figures for
+/// 160 m rings in cells of 90 to 100 m (chain of 30 mm, ropes of 56 mm to the
+/// anchors, 64 mm in the frame and 44 mm in the bridles, of a polypropylene
+/// and polyethylene mix); give the site's own where they are known. The
+/// equilibrium is static, without waves: it is no mooring analysis
+/// under NS 9415.
+///
+/// The outputs, in the run's directory:
+/// - `farm_moorings.csv`: per anchor line its ends, its length and its
+///   tension in still water, on average and at the most;
+/// - `farm_mooring_series.csv`: per frame how far the cages have moved, and
+///   the tension at the top of every line;
+/// - `farm_mooring_design.csv`: the same in each of `design_currents`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MooringsSection {
+    /// Tension at the top of each anchor line in still water (kN, default 20):
+    /// the lines are as long as it takes, some more and some less where they
+    /// would otherwise pull the farm off its place
+    pub pretension_kn: f64,
+    /// Depth of the frame's ropes and plates (m, default 8)
+    pub frame_depth_m: f64,
+    /// Lift of the buoy over each plate, drawn under (kN, default 15)
+    pub buoy_lift_kn: f64,
+    /// Length of the chain at the bottom end of each anchor line (m, default
+    /// 27.5; 0: none)
+    pub chain_m: f64,
+    /// Bridles from each corner of a cell to its cage (default 2)
+    pub bridles: usize,
+    /// The chain
+    pub chain: RopeSection,
+    /// The anchor lines' rope
+    pub anchor_rope: RopeSection,
+    /// The frame's ropes
+    pub frame_rope: RopeSection,
+    /// The bridles
+    pub bridle: RopeSection,
+    /// Currents to hold the farm in besides the run's (default none): a site
+    /// survey's largest in 10 or 50 years, say, by direction. Each is one
+    /// current over the whole farm and the nets' whole depth, with no cage in
+    /// another's lee, in still water at mean sea level, and without waves.
+    ///
+    /// ```text
+    /// design_currents = [
+    ///     { toward_deg = 0.0, speed_m_s = 0.62 },
+    ///     { toward_deg = 45.0, speed_m_s = 0.85 },
+    /// ]
+    /// ```
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub design_currents: Vec<DesignCurrent>,
+}
+
+/// One of `farm.moorings.design_currents`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignCurrent {
+    /// Where it runs to (degrees clockwise from north)
+    pub toward_deg: f64,
+    /// Its speed (m/s)
+    pub speed_m_s: f64,
+}
+
+impl DesignCurrent {
+    /// East and north (m/s).
+    pub fn velocity(&self) -> [f64; 2] {
+        let (east, north) = self.toward_deg.to_radians().sin_cos();
+        [self.speed_m_s * east, self.speed_m_s * north]
+    }
+}
+
+/// A rope or chain of `[farm.moorings]`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RopeSection {
+    /// Its breaking load (kN)
+    pub breaking_kn: f64,
+    /// Its stiffness: the tension over the share it stretches (kN)
+    pub stiffness_kn: f64,
+    /// Its weight in water (kg/m, default 0; negative if it floats)
+    #[serde(default)]
+    pub kg_per_m: f64,
+}
+
+impl RopeSection {
+    const fn new(breaking_kn: f64, stiffness_kn: f64, kg_per_m: f64) -> Self {
+        Self {
+            breaking_kn,
+            stiffness_kn,
+            kg_per_m,
+        }
+    }
+
+    fn rope(&self) -> crate::analysis::Rope {
+        crate::analysis::Rope {
+            breaking: 1e3 * self.breaking_kn,
+            stiffness: 1e3 * self.stiffness_kn,
+            weight: 9.81 * self.kg_per_m,
+        }
+    }
+}
+
+impl Default for MooringsSection {
+    fn default() -> Self {
+        Self {
+            pretension_kn: 20.0,
+            frame_depth_m: 8.0,
+            buoy_lift_kn: 15.0,
+            chain_m: 27.5,
+            bridles: 2,
+            chain: RopeSection::new(700.0, 77e3, 15.6),
+            anchor_rope: RopeSection::new(500.0, 3e3, 0.0),
+            frame_rope: RopeSection::new(700.0, 4e3, 0.0),
+            bridle: RopeSection::new(300.0, 2e3, 0.0),
+            design_currents: Vec::new(),
+        }
+    }
+}
+
+impl MooringsSection {
+    /// What the lines are made of.
+    pub fn build(&self) -> crate::analysis::MooringBuild {
+        crate::analysis::MooringBuild {
+            anchor_rope: self.anchor_rope.rope(),
+            chain: self.chain.rope(),
+            chain_length: self.chain_m,
+            frame_rope: self.frame_rope.rope(),
+            bridle: self.bridle.rope(),
+            bridles: self.bridles,
+            pretension: 1e3 * self.pretension_kn,
+            frame_depth: self.frame_depth_m,
+            buoy_lift: 1e3 * self.buoy_lift_kn,
+        }
+    }
+
+    fn validate(&self) -> Result<(), CaseError> {
+        let invalid = |m: String| Err(CaseError::Invalid(format!("farm.moorings.{m}")));
+        let ropes = [
+            ("chain", &self.chain),
+            ("anchor_rope", &self.anchor_rope),
+            ("frame_rope", &self.frame_rope),
+            ("bridle", &self.bridle),
+        ];
+        let of_ropes = ropes.iter().flat_map(|(name, r)| {
+            [
+                (format!("{name}.breaking_kn"), r.breaking_kn),
+                (format!("{name}.stiffness_kn"), r.stiffness_kn),
+            ]
+        });
+        let own = [
+            ("pretension_kn", self.pretension_kn),
+            ("frame_depth_m", self.frame_depth_m),
+            ("buoy_lift_kn", self.buoy_lift_kn),
+        ];
+        for (key, value) in own
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .chain(of_ropes)
+        {
+            if !(positive(value) && value.is_finite()) {
+                return invalid(format!("{key} must be positive, not {value}"));
+            }
+        }
+        if !(non_negative(self.chain_m) && self.chain_m.is_finite()) {
+            return invalid(format!("chain_m must be ≥ 0, not {}", self.chain_m));
+        }
+        if let Some((name, r)) = ropes.iter().find(|(_, r)| !r.kg_per_m.is_finite()) {
+            return invalid(format!(
+                "{name}.kg_per_m must be finite, not {}",
+                r.kg_per_m
+            ));
+        }
+        // A speed that no coast has is cm/s, or a direction in its place
+        let odd = |c: &&DesignCurrent| {
+            !(positive(c.speed_m_s) && c.speed_m_s <= 5.0 && c.toward_deg.is_finite())
+        };
+        if let Some(c) = self.design_currents.iter().find(odd) {
+            return invalid(format!(
+                "design_currents: {} m/s toward {}° is no current (0 to 5 m/s)",
+                c.speed_m_s, c.toward_deg
+            ));
+        }
+        if !(1..=6).contains(&self.bridles) {
+            return invalid(format!("bridles must be 1 to 6, not {}", self.bridles));
+        }
+        Ok(())
+    }
 }
 
 /// `[farm.report]`: the farm's report (`dgcom farm`, `CaseFile::farm_report`),
@@ -1705,7 +1923,8 @@ pub struct FarmSection {
 ///   (`scripts/farm_wake_map.py` draws it);
 /// - `farm_series.csv`: per frame the current at the farm's centre, the force
 ///   on the farm and the runs' departure from the open one;
-/// - `farm_cages.csv`: the cages.
+/// - `farm_cages.csv`: the cages, and how far down the current lets their nets
+///   hang.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FarmReportSection {
@@ -1773,12 +1992,16 @@ impl FarmReportSection {
 impl FarmSection {
     /// The site's frame and cages.
     pub fn grid(&self) -> crate::io::CageGrid {
-        let grid =
-            crate::io::CageGrid::new(self.cage_spacing_m, self.cage_radius_m, self.net_depth_m)
-                .with_solidity(self.solidity);
-        match self.net_band_m {
-            Some(width) => grid.with_net_band(width),
-            None => grid,
+        crate::io::CageGrid {
+            spacing: self.cage_spacing_m,
+            radius: self.cage_radius_m,
+            net: crate::source::NetBuild {
+                depth: self.net_depth_m,
+                cone: self.cone_depth_m,
+                solidity: self.solidity,
+                sinker: self.sinker_kg_per_m,
+            },
+            net_band: self.net_band_m,
         }
     }
 
@@ -1786,6 +2009,9 @@ impl FarmSection {
         let invalid = |m: String| Err(CaseError::Invalid(format!("farm.{m}")));
         if let Some(report) = &self.report {
             report.validate(regions)?;
+        }
+        if let Some(moorings) = &self.moorings {
+            moorings.validate()?;
         }
         if !placed {
             return invalid(
@@ -1802,6 +2028,18 @@ impl FarmSection {
             if !(positive(value) && value.is_finite()) {
                 return invalid(format!("{key} must be positive, not {value}"));
             }
+        }
+        if !(non_negative(self.cone_depth_m) && self.cone_depth_m.is_finite()) {
+            return invalid(format!(
+                "cone_depth_m must be ≥ 0, not {}",
+                self.cone_depth_m
+            ));
+        }
+        if !positive(self.sinker_kg_per_m) {
+            return invalid(format!(
+                "sinker_kg_per_m must be positive (inf: a net that keeps its shape), not {}",
+                self.sinker_kg_per_m
+            ));
         }
         if !(self.solidity > 0.0 && self.solidity < 1.0) {
             return invalid(format!(
@@ -2847,10 +3085,16 @@ fn default_cage_radius() -> f64 {
     crate::io::CageGrid::RING_160M.radius
 }
 fn default_net_depth() -> f64 {
-    crate::io::CageGrid::RING_160M.net_depth
+    crate::io::CageGrid::RING_160M.net.depth
+}
+fn default_cone_depth() -> f64 {
+    crate::io::CageGrid::RING_160M.net.cone
+}
+fn default_sinker() -> f64 {
+    crate::io::CageGrid::RING_160M.net.sinker
 }
 fn default_solidity() -> f64 {
-    crate::io::CageGrid::RING_160M.solidity
+    crate::io::CageGrid::RING_160M.net.solidity
 }
 fn default_drag_share() -> f64 {
     1.0

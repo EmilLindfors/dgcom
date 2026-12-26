@@ -2,21 +2,25 @@
 //!
 //! The 3D form of [`crate::source::CageDrag2D`]: the netting removes
 //! momentum per unit volume at `S = −½ C_d a |u| u` wherever it hangs, from
-//! the surface (the collar floats, so the net rides `η`) down to the net
-//! depth `d`. On σ-layer `l` of a column of depth `D` that is a linear sink
+//! the surface (the collar floats, so the net rides `η`) down to the depth
+//! it reaches in the current, `d cos θ`. On σ-layer `l` of a column of depth
+//! `D` that is a linear sink
 //!
 //! ```text
-//!     ∂u_l/∂t = −λ_l u_l,    λ_l = ½ a φ χ_l (C_d |u_l| + c |n̂·u_l|),
+//!     ∂u_l/∂t = −λ_l u_l,
+//!     λ_l = ½ φ χ_l [(c a + 0.04 a_t/cos θ) |u_l| + c a |n̂·u_l|],
 //! ```
 //!
 //! with `φ` the node's share of the cage footprint (the weights of
 //! [`CageDrag2D`]) and `χ_l` the fraction of the layer above the net bottom
-//! `z = η − d` ([`net_fraction`]); the second term is a net band's drag on
-//! the flow across its net (normal n̂, [`CageNode::normal`]; zero for a
-//! footprint). Only the layers the net reaches feel it, each with its own
-//! velocity. Over the column, `Σ_l Δσ_l χ_l = min(d, D)/D`, so for a
-//! velocity uniform in depth the column-mean rate `Λ̄ = Σ_l Δσ_l λ_l` is the
-//! 2D cage drag's ([`CageDrag2D::damping_rate`]) times `min(d, D)/D`.
+//! `z = η − d cos θ` ([`net_fraction`]); the last term is a net band's drag
+//! on the flow across its net (normal n̂, [`CageNode::normal`]), the first a
+//! footprint's. The tilt is the column's own ([`crate::source::net_reach`]),
+//! under the load of its current, `|u|²` meaned over the still net's depth
+//! `d`. Only the layers the net reaches feel it, each with its own velocity.
+//! Over the column, `Σ_l Δσ_l χ_l = min(d cos θ, D)/D`, so for a velocity
+//! uniform in depth the column-mean rate `Λ̄ = Σ_l Δσ_l λ_l` is the 2D cage
+//! drag's ([`CageDrag2D::damping_rate`]).
 //!
 //! # Time discretisation (with [`crate::time::ModeSplitIntegrator`])
 //!
@@ -41,7 +45,7 @@
 //! What the netting takes from the water loads the farm: [`force_on_cages`].
 
 use crate::operators::GeometricFactors2D;
-use crate::source::{CageDrag2D, CageNode, RHO_WATER};
+use crate::source::{CageDrag2D, CageNode, RHO_WATER, net_reach};
 use crate::vertical::SigmaGrid;
 
 /// Fraction of σ-layer `level` that lies above the bottom of a net hanging
@@ -65,69 +69,70 @@ pub fn net_fraction_on(
     ((top - bottom) / d_sigma[level]).max(0.0)
 }
 
-/// One cage entry as the rates read it: `(coefficient, net depth,
-/// normal)` of a [`CageNode`].
-pub type CageEntry = (f64, f64, [f64; 2]);
-
-/// The entry `e` of `entries`, as [`layer_rate_on`] reads it.
+/// The share of its still depth `drag_depth` (m) that a net of
+/// [`crate::source::NetCage::give`] `give` reaches in a column of depth
+/// `depth > 0` ([`net_reach`]), under the load of the layers' velocities
+/// `velocity(l)`: `|u|²` meaned over the still net's depth, on `[σ_w, Δσ]`.
 #[inline]
-pub fn cage_entry(entries: &[CageNode], e: usize) -> CageEntry {
-    let n = &entries[e];
-    (n.coefficient, n.net_depth, n.normal)
-}
-
-/// The drag rate `λ_l` (1/s) of the cage entries of one node on σ-layer
-/// `level` with velocity `[u, v]`, in a column of depth `depth > 0`.
-#[inline]
-pub fn layer_rate(
-    entries: &[CageNode],
-    sigma: &SigmaGrid,
-    level: usize,
-    depth: f64,
-    velocity: [f64; 2],
-) -> f64 {
-    layer_rate_on(
-        entries.len(),
-        |e| cage_entry(entries, e),
-        [sigma.sigma_w(), sigma.d_sigma()],
-        level,
-        depth,
-        velocity,
-    )
-}
-
-/// [`layer_rate`] of `n` entries ([`CageEntry`]) on `[σ_w, Δσ]`:
-/// `Σ_e χ_e coefficient_e · |u|`, the speed [`crate::math::hypot`]'s (the
-/// GPU's bits), plus `Σ_e χ_e |normal_e·u|`, which is zero for footprints
-/// (their rates keep the bits of the speed term alone).
-#[inline]
-pub fn layer_rate_on(
-    n: usize,
-    entry: impl Fn(usize) -> CageEntry,
+pub fn net_reach_in(
+    give: f64,
+    drag_depth: f64,
     levels: [&[f64]; 2],
-    level: usize,
     depth: f64,
-    [u, v]: [f64; 2],
+    velocity: impl Fn(usize) -> [f64; 2],
 ) -> f64 {
-    let (mut along, mut across) = (0.0, 0.0);
-    for e in 0..n {
-        let (coefficient, net_depth, normal) = entry(e);
-        let chi = net_fraction_on(levels, level, net_depth, depth);
-        along += coefficient * chi;
-        across += chi * (normal[0] * u + normal[1] * v).abs();
+    if give == 0.0 {
+        return 1.0;
     }
-    along * crate::math::hypot(u, v) + across
+    let (mut load, mut hung) = (0.0, 0.0);
+    for (l, &ds) in levels[1].iter().enumerate() {
+        let share = ds * net_fraction_on(levels, l, drag_depth, depth);
+        let [u, v] = velocity(l);
+        load += share * (u * u + v * v);
+        hung += share;
+    }
+    if hung > 0.0 {
+        net_reach(give, load / hung)
+    } else {
+        1.0
+    }
 }
 
-/// The cage-drag rates `λ_l` (1/s, [`layer_rate_on`]) of every layer of a
-/// column of depth `depth` (m) under `n` cage entries ([`CageEntry`]) into
-/// `rate`, on `[σ_w, Δσ]`: with the layers' velocities `[u, v]`, or the
-/// depth mean's `mean` in a column shallower than `thin_depth`; zero where
-/// it is dry.
+/// The drag rate `λ_l` (1/s) of each of the `n` cage entries of one node, on
+/// every σ-layer of `[σ_w, Δσ]` its net reaches in a column of depth
+/// `depth > 0` with the layers' velocities `velocity(l)`: call
+/// `add(l, rate)`, so that a layer's rate is the sum over its calls.
+#[inline]
+pub fn for_each_layer_rate(
+    n: usize,
+    entry: impl Fn(usize) -> CageNode,
+    levels: [&[f64]; 2],
+    depth: f64,
+    velocity: impl Fn(usize) -> [f64; 2],
+    mut add: impl FnMut(usize, f64),
+) {
+    for e in 0..n {
+        let net = entry(e);
+        let reach = net_reach_in(net.give, net.drag_depth, levels, depth, &velocity);
+        for l in 0..levels[1].len() {
+            let chi = net_fraction_on(levels, l, reach * net.drag_depth, depth);
+            if chi > 0.0 {
+                let [u, v] = velocity(l);
+                // The speed as the GPU has it
+                add(l, chi * net.rate(reach, [u, v], crate::math::hypot(u, v)));
+            }
+        }
+    }
+}
+
+/// The cage-drag rates `λ_l` (1/s, [`for_each_layer_rate`]) of every layer
+/// of a column of depth `depth` (m) under `n` cage entries into `rate`, on
+/// `[σ_w, Δσ]`: with the layers' velocities `[u, v]`, or the depth mean's
+/// `mean` in a column shallower than `thin_depth`; zero where it is dry.
 #[allow(clippy::too_many_arguments)]
 pub fn cage_rates(
     n: usize,
-    entry: impl Fn(usize) -> CageEntry,
+    entry: impl Fn(usize) -> CageNode,
     levels: [&[f64]; 2],
     depth: f64,
     thin_depth: f64,
@@ -135,15 +140,13 @@ pub fn cage_rates(
     mean: [f64; 2],
     rate: &mut [f64],
 ) {
+    rate.fill(0.0);
     if depth <= 0.0 {
-        rate.fill(0.0);
         return;
     }
     let thin = depth < thin_depth;
-    for (l, r) in rate.iter_mut().enumerate() {
-        let velocity = if thin { mean } else { [u[l], v[l]] };
-        *r = layer_rate_on(n, &entry, levels, l, depth, velocity);
-    }
+    let velocity = |l: usize| if thin { mean } else { [u[l], v[l]] };
+    for_each_layer_rate(n, entry, levels, depth, velocity, |l, r| rate[l] += r);
 }
 
 /// The force of the water on the cages (N, in the mesh axes), all of them
@@ -153,10 +156,10 @@ pub fn cage_rates(
 ///     F = ρ₀ ∫ Σ_l H_l λ_l u_l dA,
 /// ```
 ///
-/// by the nodes' quadrature (`geom.mass`), with `λ_l` as [`layer_rate`], the
-/// column's `depth(node)` and each layer's `velocity(node, level)` on the
+/// by the nodes' quadrature (`geom.mass`), with `λ_l` as
+/// [`for_each_layer_rate`], the column's `depth(node)` and each layer's `velocity(node, level)` on the
 /// σ-levels `sigma`. A 2D run is one layer ([`SigmaGrid::uniform`]`(1)`) of
-/// its depth mean: `χ = min(d, D)/D`, [`CageDrag2D::damping_rate`]'s. Columns
+/// its depth mean, with [`CageDrag2D::damping_rate`]'s rate. Columns
 /// no deeper than `h_dry` carry none.
 pub fn force_on_cages(
     cages: &CageDrag2D,
@@ -173,13 +176,19 @@ pub fn force_on_cages(
         if depth <= h_dry {
             continue;
         }
-        for (l, &ds) in sigma.d_sigma().iter().enumerate() {
-            let u = velocity(node, l);
-            let rate = layer_rate(entries, sigma, l, depth, u);
-            let weight = RHO_WATER * geom.mass[node] * ds * depth * rate;
-            force[0] += weight * u[0];
-            force[1] += weight * u[1];
-        }
+        for_each_layer_rate(
+            entries.len(),
+            |e| entries[e],
+            [sigma.sigma_w(), sigma.d_sigma()],
+            depth,
+            |l| velocity(node, l),
+            |l, rate| {
+                let u = velocity(node, l);
+                let weight = RHO_WATER * geom.mass[node] * sigma.d_sigma()[l] * depth * rate;
+                force[0] += weight * u[0];
+                force[1] += weight * u[1];
+            },
+        );
     }
     force
 }
@@ -285,24 +294,91 @@ mod tests {
     #[test]
     fn overlapping_cages_add_layer_by_layer() {
         let sigma = SigmaGrid::new(2, UniformStretching);
-        let entry = |coefficient, net_depth| CageNode {
+        let entry = |coefficient, drag_depth| CageNode {
             node: 0,
             coefficient,
-            net_depth,
+            tangential: 0.0,
             normal: [0.0; 2],
+            drag_depth,
+            give: 0.0,
+        };
+        let u = [1.2, 1.6];
+        let rates = |entries: &[CageNode]| {
+            let mut rate = [f64::NAN; 2];
+            cage_rates(
+                entries.len(),
+                |e| entries[e],
+                [sigma.sigma_w(), sigma.d_sigma()],
+                10.0,
+                0.1,
+                [&[u[0]; 2], &[u[1]; 2]],
+                u,
+                &mut rate,
+            );
+            rate
         };
         // Shallow and deep net over a 10 m column of two layers, at speed 2
-        let entries = [entry(0.01, 5.0), entry(0.02, 10.0)];
-        let u = [1.2, 1.6];
-        assert!((layer_rate(&entries, &sigma, 1, 10.0, u) - 0.06).abs() < 1e-15);
-        assert!((layer_rate(&entries, &sigma, 0, 10.0, u) - 0.04).abs() < 1e-15);
+        let [low, high] = rates(&[entry(0.01, 5.0), entry(0.02, 10.0)]);
+        assert!((high - 0.06).abs() < 1e-15 && (low - 0.04).abs() < 1e-15);
         // A band's entry adds its speed across the net, |n·u| = 0.6 · 1.6
         let band = CageNode {
             normal: [0.0, 0.6],
             ..entry(0.01, 5.0)
         };
-        let rate = layer_rate(&[band], &sigma, 1, 10.0, u);
-        assert!((rate - (0.02 + 0.96)).abs() < 1e-15, "{rate}");
-        assert_eq!(layer_rate(&[band], &sigma, 0, 10.0, u), 0.0);
+        let [low, high] = rates(&[band]);
+        assert!((high - (0.02 + 0.96)).abs() < 1e-15 && low == 0.0);
+    }
+
+    /// A net that gives to the current drags on the layers above its lifted
+    /// bottom alone, as the still net does but for the netting's tangential
+    /// drag, which the lost depth packs together; the load is the current's
+    /// over the still net's depth.
+    #[test]
+    fn a_lifted_net_leaves_the_layers_below_it() {
+        let sigma = SigmaGrid::new(20, UniformStretching);
+        let still = CageNode {
+            node: 0,
+            coefficient: 0.01,
+            tangential: 0.002,
+            normal: [0.0; 2],
+            drag_depth: 26.0,
+            give: 0.0,
+        };
+        let net = CageNode { give: 9.0, ..still };
+        // 0.8 m/s above 10 m of 40 and 0.4 below: |u|² over the net's 26 m
+        let speed = |l: usize| if l >= 15 { 0.8 } else { 0.4 };
+        let (u, v): ([f64; 20], _) = (std::array::from_fn(speed), [0.0; 20]);
+        let rates = |entry: CageNode| {
+            let mut rate = [f64::NAN; 20];
+            let levels = [sigma.sigma_w(), sigma.d_sigma()];
+            cage_rates(
+                1,
+                |_| entry,
+                levels,
+                40.0,
+                0.1,
+                [&u, &v],
+                [0.5, 0.0],
+                &mut rate,
+            );
+            rate
+        };
+        let load = (10.0 * 0.64 + 16.0 * 0.16) / 26.0;
+        let reach = net_reach(9.0, load);
+        assert!((0.6..0.8).contains(&reach), "{reach}");
+        let (lifted, flat) = (rates(net), rates(still));
+        for l in 0..20 {
+            // Layers of 2 m, the lowest first
+            let top = 2.0 * (19 - l) as f64;
+            let share = |bottom: f64| ((bottom - top) / 2.0).clamp(0.0, 1.0);
+            let expect = share(26.0) * 0.012 * speed(l);
+            assert!(
+                (flat[l] - expect).abs() < 1e-15,
+                "still, {top} m: {}",
+                flat[l]
+            );
+            let expect = share(26.0 * reach) * (0.01 + 0.002 / reach) * speed(l);
+            assert!((lifted[l] - expect).abs() < 1e-14, "{top} m: {}", lifted[l]);
+        }
     }
 }

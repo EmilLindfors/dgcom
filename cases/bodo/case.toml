@@ -16,8 +16,7 @@
 #   ./scripts/kartverket_gauge.sh Bodo 67.288 14.391 2024-07-01 2025-07-01
 #   dgcom run cases/bodo/case.toml
 #
-# The beta plane is at Bodø's latitude (f = 1.345e-4); the `scored_*` cases
-# here keep the f-plane of the runs they reproduce, Frøya's 1.31e-4.
+# The beta plane is at Bodø's latitude (f = 1.345e-4).
 
 [run]
 name = "bodo"

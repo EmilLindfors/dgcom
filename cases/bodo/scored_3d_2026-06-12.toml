@@ -18,8 +18,10 @@
 #       out=data/bodo_boundary_tides_2026-06.txt
 #   dgcom run cases/bodo/scored_3d_2026-06-12.toml
 #
-# This case is `output/p34_2026-06-12/run.sh bodo_3d` bit for bit
-# (`notes/case-files.md`). It took 8517 s for the day on 16 threads.
+# The run first scored (`output/p34_2026-06-12/run.sh bodo_3d`, 8517 s for the
+# day on 16 threads) had the raster's sea 1.69 m too shallow, in chart datum,
+# and Frøya's tidal range and Coriolis parameter (`notes/inputs-forcing.md`,
+# P1.6). This case has not been run since.
 
 [run]
 name = "bodo_3d_2026-06-12"
@@ -32,9 +34,9 @@ gmsh = "../../data/bodo_coast.msh"
 origin = { lat = 67.275, lon = 14.125 }
 
 [bathymetry]
-# The lowest and highest water the 3D bed is made for: the levels these runs
-# were scored with, which are Mausund's; Bodø's chart datum is at -1.69 m
-water_levels_m = [-1.43, 2.0]
+# The lowest and highest water the 3D bed is made for: chart datum at Bodø,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.69, 2.0]
 
 [bathymetry.raster]
 file = "../../data/bodo_topobathy.tif"
@@ -47,7 +49,7 @@ sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
 # (thin_depth_m: [three_d]'s)
 
 [physics]
-coriolis = { f_plane = 1.31e-4 }      # the bed friction is [three_d]'s drag
+coriolis = "beta_plane"               # the bed friction is [three_d]'s drag
 
 [[boundary]]
 tag = "open"

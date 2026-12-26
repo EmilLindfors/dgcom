@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use dgcom::case::{Case, CaseError, CaseFile, StationSeries};
+use dgcom::source::NetCage;
 use dgcom::tides::constituent_period;
 
 const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/cases/tidal_channel/case.toml");
@@ -1298,9 +1299,16 @@ fn a_farms_cages_slow_the_current_through_it() {
     let snapshot =
         dgcom::io::SnapshotReader::open(dir.path().join("out").join("case.dgsnap")).unwrap();
     let header = snapshot.header();
-    let cages = header.cages();
-    assert_eq!(cages, domain.cages);
-    assert_eq!(cages.len(), 3);
+    // ... each with its still net's depth and drag
+    let still = |cages: &[NetCage]| {
+        let still = cages.iter().map(|c| {
+            let circle = c.footprint.circle().unwrap();
+            (circle, c.net_depth, c.still_drag_per_length())
+        });
+        still.collect::<Vec<_>>()
+    };
+    assert_eq!(still(&header.cages()), still(&domain.cages));
+    assert_eq!(domain.cages.len(), 3);
     let particles = particles.expect("the case has particles");
     let names: Vec<&str> = particles.zones.iter().map(|z| z.name.as_str()).collect();
     assert_eq!(names, ["cage 1", "cage 2", "cage 3", "neighbour"]);

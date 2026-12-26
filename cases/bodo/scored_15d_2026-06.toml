@@ -4,9 +4,9 @@
 #
 # `scored_2026-06-12.toml` with the window and a 2D parent file of 15 days
 # swapped in, and nothing else changed: the coastline mesh, the 3D model's
-# bed, Frøya's f-plane (1.31e-4), NorKyst-800's tide corrected from theory
-# with no gauge. The scores cover hours 3–363 at the Bodø gauge. The raw run,
-# NorKyst's tide as it is, is the same case with
+# bed, NorKyst-800's tide corrected from theory with no gauge. The scores
+# cover hours 3–363 at the Bodø gauge. The raw run, NorKyst's tide as it is,
+# is the same case with
 # `--set boundary.0.nesting.correction=none --set run.name=bodo_15d_2026-06_raw`.
 # The inputs, besides `scored_2026-06-12.toml`'s mesh, raster and atlas:
 #
@@ -27,9 +27,9 @@ gmsh = "../../data/bodo_coast.msh"
 origin = { lat = 67.275, lon = 14.125 }
 
 [bathymetry]
-# The lowest and highest water the 3D bed is made for: the levels these runs
-# were scored with, which are Mausund's; Bodø's chart datum is at -1.69 m
-water_levels_m = [-1.43, 2.0]
+# The lowest and highest water the 3D bed is made for: chart datum at Bodø,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.69, 2.0]
 
 [bathymetry.raster]
 file = "../../data/bodo_topobathy.tif"
@@ -42,7 +42,7 @@ sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
 
 [physics]
-coriolis = { f_plane = 1.31e-4 }
+coriolis = "beta_plane"
 friction = { manning = 0.025 }
 
 [[boundary]]

@@ -42,8 +42,9 @@ use super::{
     TrackReport,
 };
 use crate::analysis::{
-    AnalysisError, CurrentSkill, CurrentStatistics, DailySkill, FarmWake, NEAR_M, ParentComparison,
-    ParentSurface, RAY_M, SLACK_SPEED, SkillScore, WAKE_LEVELS, heading,
+    AnalysisError, CurrentSkill, CurrentStatistics, DailySkill, FarmWake, MooringLoads,
+    MooringState, NEAR_M, ParentComparison, ParentSurface, RAY_M, SLACK_SPEED, SkillScore,
+    WAKE_LEVELS, heading,
 };
 
 const USAGE: &str = "\
@@ -415,6 +416,19 @@ fn print_farm(r: &FarmReport) {
             hours(c.max_drag.1)
         );
     }
+    let nets = &r.cages.current.net_reach;
+    let row = |i: usize| {
+        let shares: Vec<String> = nets.iter().map(|n| format!("{:.2}", n[i])).collect();
+        shares.join(", ")
+    };
+    println!(
+        "  the nets reach, of their still depth: mean {}; least {}",
+        row(0),
+        row(1)
+    );
+    if let Some(loads) = &r.moorings {
+        print_farm_moorings(r, loads);
+    }
     let Some(open) = &r.open else {
         if r.cages.current.layers.len() > 1 {
             print_farm_layers(r);
@@ -440,6 +454,90 @@ fn print_farm(r: &FarmReport) {
         print_farm_layers(r);
     }
     print_farm_wake(r);
+}
+
+/// The farm's anchor lines in the run's current: the ones that carry most,
+/// and how far the farm gives. Every line is in `farm_moorings.csv`.
+fn print_farm_moorings(r: &FarmReport, loads: &MooringLoads) {
+    let hours = |k: usize| r.cages.record.times()[k] / 3600.0;
+    let build = loads.moorings.build();
+    let lines = loads.moorings.lines();
+    let still = loads.rest.anchor.iter().map(|t| t[1]);
+    println!(
+        "  moorings: {} anchor lines, {:.0} to {:.0} kN in still water (pretension {:.0}); the \
+         {:.1} m of chain, the ropes and the pretension are the case's, not the certificate's",
+        lines.len(),
+        still.clone().fold(f64::INFINITY, f64::min) / 1e3,
+        still.fold(0.0, f64::max) / 1e3,
+        build.pretension / 1e3,
+        build.chain_length
+    );
+    let mut most: Vec<_> = (0..lines.len())
+        .map(|i| (i, loads.line(i, &r.weights)))
+        .collect();
+    most.sort_by(|a, b| b.1.largest.0.total_cmp(&a.1.largest.0));
+    for (i, load) in most.iter().take(5) {
+        let line = &lines[*i];
+        let way = [0, 1].map(|d| line.bottom[d] - line.top[d]);
+        println!(
+            "    line {} toward {:.0}°: largest {:.1} kN at {:.2} h ({:.2} of its breaking load), \
+             mean {:.1}",
+            line.id,
+            heading(way),
+            load.largest.0 / 1e3,
+            hours(load.largest.1),
+            load.utilization,
+            load.mean / 1e3
+        );
+    }
+    let in_window = || {
+        let all = loads.states.iter().zip(&r.weights).enumerate();
+        all.filter(|(_, (_, w))| **w > 0.0)
+            .map(|(k, (s, _))| (k, s))
+    };
+    let largest = |of: &dyn Fn(&MooringState) -> f64| {
+        let all = in_window().map(|(k, s)| (of(s), k));
+        all.fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+    };
+    let (frame, bridle) = (largest(&|s| s.frame), largest(&|s| s.bridle));
+    println!(
+        "    frame ropes up to {:.1} kN ({:.2} of theirs; {:.1} in still water), bridles up to {:.1} \
+         ({:.2}; {:.1})",
+        frame.0 / 1e3,
+        frame.0 / build.frame_rope.breaking,
+        loads.rest.frame / 1e3,
+        bridle.0 / 1e3,
+        bridle.0 / build.bridle.breaking,
+        loads.rest.bridle / 1e3
+    );
+    let (far, k) = largest(&|s| s.farm_offset().1);
+    let mean = loads.states[k].farm_offset().0;
+    println!(
+        "    the farm gives most at {:.2} h: a cage by {far:.1} m, all by {:.1} m toward {:.0}°",
+        hours(k),
+        mean[0].hypot(mean[1]),
+        heading(mean)
+    );
+    if !loads.design.is_empty() {
+        println!("  in the design currents (one over the whole farm, no cage in a lee, no waves):");
+    }
+    for load in &loads.design {
+        let (i, share) = loads.moorings.most_loaded(&load.state);
+        println!(
+            "    {:.2} m/s toward {:.0}°: {:.0} kN on the farm; line {} {:.0} kN ({share:.2} of its \
+             breaking load), frame ropes {:.0} ({:.2}), bridles {:.0} ({:.2}); a cage by {:.0} m",
+            load.current[0].hypot(load.current[1]),
+            heading(load.current),
+            load.force[0].hypot(load.force[1]) / 1e3,
+            lines[i].id,
+            load.state.anchor[i][1] / 1e3,
+            load.state.frame / 1e3,
+            load.state.frame / build.frame_rope.breaking,
+            load.state.bridle / 1e3,
+            load.state.bridle / build.bridle.breaking,
+            load.state.farm_offset().1
+        );
+    }
 }
 
 /// A 3D run's layers at the cages' centres, and the speeds within the nets'

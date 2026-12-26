@@ -22,7 +22,10 @@ use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{PhysicsBuilder, SWEPhysics2DBuilder};
 use dgcom::simulation::Simulation;
 use dgcom::solver::{SWESolution2D, SWEState2D, WetDryConfig};
-use dgcom::source::{CageDrag2D, NetCage, SourceContext2D, SourceTerm2D, loland_drag_coefficient};
+use dgcom::source::{
+    CageDrag2D, NetBuild, NetCage, SourceContext2D, SourceTerm2D, loland_drag_coefficient,
+    net_reach,
+};
 use dgcom::time::SSPRK3;
 use dgcom::types::{Depth, ElementIndex};
 
@@ -94,12 +97,13 @@ impl Setup {
             .sum()
     }
 
-    /// Σ wJ φ over the cage nodes, per unit ½C_d·a: the weighted footprint
-    /// area
-    fn weighted_area(&self, drag: &CageDrag2D, drag_per_length: f64) -> f64 {
+    /// Σ wJ φ over the nodes of `cage`, `φ` from its still net's
+    /// coefficients on `|u|`: the weighted footprint area
+    fn weighted_area(&self, drag: &CageDrag2D, cage: &NetCage) -> f64 {
+        let whole = 0.5 * (cage.drag_per_length + cage.tangential_drag_per_length);
         drag.nodes()
             .iter()
-            .map(|n| self.weight(n.node) * n.coefficient / (0.5 * drag_per_length))
+            .map(|n| self.weight(n.node) * (n.coefficient + n.tangential) / whole)
             .sum()
     }
 
@@ -170,9 +174,9 @@ fn footprint_weights_integrate_to_the_cage_area() {
             order,
         );
         for center in [[200.0, 200.0], [213.7, 187.1], [180.0, 240.0]] {
-            let cage = NetCage::circular(center, radius, 20.0, 0.25);
+            let cage = NetCage::circular(center, radius, NetBuild::stiff(20.0, 0.25));
             let drag = setup.cages(std::slice::from_ref(&cage));
-            let weighted = setup.weighted_area(&drag, cage.drag_per_length);
+            let weighted = setup.weighted_area(&drag, &cage);
             assert!(
                 (weighted / area - 1.0).abs() < 5e-5,
                 "P{order} at {center:?}: {weighted} vs {area}"
@@ -181,7 +185,7 @@ fn footprint_weights_integrate_to_the_cage_area() {
                 && n.coefficient <= 0.5 * cage.drag_per_length * (1.0 + 1e-12)));
         }
         let cage = NetCage::new(square.clone(), 15.0, 0.02);
-        let weighted = setup.weighted_area(&setup.cages(std::slice::from_ref(&cage)), 0.02);
+        let weighted = setup.weighted_area(&setup.cages(std::slice::from_ref(&cage)), &cage);
         assert!(
             (weighted / square.area() - 1.0).abs() < 5e-5,
             "P{order} square: {weighted} vs {}",
@@ -192,16 +196,17 @@ fn footprint_weights_integrate_to_the_cage_area() {
 
 /// Pen scale: the net's band (`Footprint::Ring`) is weighted onto the
 /// nodes with its exact area on fine and coarse meshes, and in a uniform
-/// current the ring drags with Løland's angle-resolved total over the
-/// cylinder, ½U²Rd(2π·0.04 + 4c) (each node at its own angle to the net:
-/// the node sum of |cos φ| converges to the integral as the band is
-/// resolved, 2e-6 at pen scale, 4 % with three P1 nodes across a wide band),
-/// within 6 % of the footprint form.
+/// current the ring drags with the still net's total,
+/// ½U²[4cRd + 0.04(2πRd + πR²)], as the footprint form does; and so do both
+/// of a net the current lifts. Each of the ring's nodes has its own angle to
+/// the net: the node sum of |cos φ| converges to the integral as the band is
+/// resolved, 2e-6 at pen scale, 4 % with three P1 nodes across a wide band.
 #[test]
 fn a_net_band_drags_with_lolands_total_over_the_ring() {
     let (radius, depth, solidity, u, h) = (25.5, 20.0, 0.25, 0.3, 50.0);
     let c = loland_drag_coefficient(solidity, 0.0) - 0.04;
-    let exact = 0.5 * u * u * radius * depth * (2.0 * PI * 0.04 + 4.0 * c);
+    let tangential = 0.04 * PI * radius * (2.0 * depth + radius);
+    let exact = 0.5 * u * u * (4.0 * c * radius * depth + tangential);
     for (n, order, width, tolerance) in [
         (100, 2, 3.0, 1e-5),
         (40, 2, 8.0, 5e-3),
@@ -213,9 +218,14 @@ fn a_net_band_drags_with_lolands_total_over_the_ring() {
             Mesh2D::uniform_periodic(0.0, 400.0, 0.0, 400.0, n, n),
             order,
         );
-        let wall = NetCage::circular_wall([201.3, 196.8], radius, depth, solidity, width);
+        let wall = NetCage::circular_wall(
+            [201.3, 196.8],
+            radius,
+            NetBuild::stiff(depth, solidity),
+            width,
+        );
         let drag = setup.cages(std::slice::from_ref(&wall));
-        let area = setup.weighted_area(&drag, wall.drag_per_length);
+        let area = setup.weighted_area(&drag, &wall);
         let ring = 2.0 * PI * radius * width;
         assert!(
             (area / ring - 1.0).abs() < 1e-4,
@@ -228,17 +238,43 @@ fn a_net_band_drags_with_lolands_total_over_the_ring() {
             "{n}×P{order}, δ {width}: {force} vs {exact}"
         );
         // The footprint form, for comparison
-        let volume = NetCage::circular([201.3, 196.8], radius, depth, solidity);
+        let volume = NetCage::circular([201.3, 196.8], radius, NetBuild::stiff(depth, solidity));
         let footprint = setup.integrated_drag(&setup.cages(std::slice::from_ref(&volume)), &q);
-        let ratio = force / footprint;
-        assert!((1.0..1.06).contains(&ratio), "ring over footprint {ratio}");
+        assert!(
+            (footprint / exact - 1.0).abs() < 5e-5,
+            "footprint {footprint} vs {exact}"
+        );
+        // The net held down by 20 kg/m, at 80 % of its depth
+        let net = NetBuild {
+            sinker: 20.0,
+            ..NetBuild::stiff(depth, solidity)
+        };
+        let forms = [
+            NetCage::circular_wall([201.3, 196.8], radius, net, width),
+            NetCage::circular([201.3, 196.8], radius, net),
+        ];
+        let reach = net_reach(forms[0].give, u * u);
+        assert!((0.7..0.9).contains(&reach), "{reach}");
+        let lifted = 0.5 * u * u * (4.0 * c * radius * depth * reach + tangential);
+        for form in &forms {
+            let force = setup.integrated_drag(&setup.cages(std::slice::from_ref(form)), &q);
+            assert!(
+                (force / lifted - 1.0).abs() < tolerance.max(5e-5),
+                "{n}×P{order}, δ {width}: {force} vs {lifted}"
+            );
+        }
     }
     // Nothing of the band is inside the cage away from the net
     let setup = Setup::new(
         Mesh2D::uniform_periodic(0.0, 400.0, 0.0, 400.0, 100, 100),
         2,
     );
-    let wall = NetCage::circular_wall([200.0, 200.0], radius, depth, solidity, 3.0);
+    let wall = NetCage::circular_wall(
+        [200.0, 200.0],
+        radius,
+        NetBuild::stiff(depth, solidity),
+        3.0,
+    );
     for n in setup.cages(std::slice::from_ref(&wall)).nodes() {
         let (k, i) = (
             ElementIndex::new(n.node / setup.ops.n_nodes),
@@ -256,9 +292,9 @@ fn footprint_weights_on_distorted_quadrilaterals() {
     // area on any quadrilateral, not only on parallelograms
     let setup_area = |order| {
         let setup = Setup::new(distorted_mesh(400.0, 10), order);
-        let cage = NetCage::circular([190.0, 215.0], 25.0, 20.0, 0.25);
+        let cage = NetCage::circular([190.0, 215.0], 25.0, NetBuild::stiff(20.0, 0.25));
         let drag = setup.cages(std::slice::from_ref(&cage));
-        setup.weighted_area(&drag, cage.drag_per_length) / (PI * 625.0) - 1.0
+        setup.weighted_area(&drag, &cage) / (PI * 625.0) - 1.0
     };
     for order in 1..=4 {
         let error = setup_area(order);
@@ -449,8 +485,8 @@ fn lake_at_rest_over_a_rough_bed_with_cages_is_exact() {
     let bed = |x: f64, y: f64| -20.0 + 6.0 * (0.03 * x).sin() * (0.02 * y).cos();
     let bathymetry = Bathymetry2D::from_function(&setup.mesh, &setup.ops, &setup.geom, bed);
     let cages = [
-        NetCage::circular([150.0, 180.0], 25.0, 15.0, 0.3),
-        NetCage::circular([180.0, 200.0], 25.0, 30.0, 0.3),
+        NetCage::circular([150.0, 180.0], 25.0, NetBuild::stiff(15.0, 0.3)),
+        NetCage::circular([180.0, 200.0], 25.0, NetBuild::stiff(30.0, 0.3)),
     ];
     let physics = setup
         .builder()
@@ -473,7 +509,7 @@ fn cages_conserve_mass_and_only_remove_momentum() {
     // A current through two overlapping cages on a distorted mesh
     let setup = Setup::new(distorted_mesh(400.0, 8), 2);
     let cages = [
-        NetCage::circular([200.0, 200.0], 25.0, 10.0, 0.3),
+        NetCage::circular([200.0, 200.0], 25.0, NetBuild::stiff(10.0, 0.3)),
         NetCage::new(
             Footprint::Polygon(vec![
                 [190.0, 190.0],
@@ -519,9 +555,9 @@ fn cages_conserve_mass_and_only_remove_momentum() {
 
 #[test]
 fn circular_cage_default_coefficients() {
-    // Løland at normal incidence for S_n = 0.25 and a = 4/(πR)
-    let cage = NetCage::circular([0.0, 0.0], 25.0, 20.0, 0.25);
-    let expected = loland_drag_coefficient(0.25, 0.0) * 4.0 / (PI * 25.0);
+    // Løland across the netting for S_n = 0.25 and a = 4/(πR)
+    let cage = NetCage::circular([0.0, 0.0], 25.0, NetBuild::stiff(20.0, 0.25));
+    let expected = (loland_drag_coefficient(0.25, 0.0) - 0.04) * 4.0 / (PI * 25.0);
     assert!((cage.drag_per_length - expected).abs() < 1e-15);
 }
 
@@ -540,10 +576,18 @@ fn parallel_cage_drag_matches_serial() {
     // chunk (4096), plus a few elsewhere
     let chunk_element = ElementIndex::new(4096 / setup.ops.n_nodes);
     let [xc, yc] = setup.mesh.reference_to_physical(chunk_element, 0.0, 0.0);
-    let mut cages = vec![NetCage::circular([xc, yc], 30.0, 15.0, 0.3)];
-    cages.extend(
-        (0..6).map(|c| NetCage::circular([150.0 * c as f64 + 60.0, 800.0], 30.0, 15.0, 0.3)),
-    );
+    let mut cages = vec![NetCage::circular(
+        [xc, yc],
+        30.0,
+        NetBuild::stiff(15.0, 0.3),
+    )];
+    cages.extend((0..6).map(|c| {
+        NetCage::circular(
+            [150.0 * c as f64 + 60.0, 800.0],
+            30.0,
+            NetBuild::stiff(15.0, 0.3),
+        )
+    }));
     let drag = setup.cages(&cages);
     let nodes: Vec<_> = drag.nodes().iter().map(|n| n.node).collect();
     assert!(nodes.iter().any(|&n| n < 4096) && nodes.iter().any(|&n| n >= 4096));

@@ -645,13 +645,25 @@ fn line_terms(
         x_left = x_right;
     }
 
-    // What of each subcell's column the bed closes at both ends (the end
-    // nodes are open to the next element)
+    // What of each subcell's column the bed closes at both ends (for an end
+    // node one of them is the next element's first node, if there is one)
     let mut closed = [0.0; N1];
     #[unroll]
-    for a in 1..N1 - 1 {
+    for a in 0..N1 {
         let (left, right) = &faces[a];
-        closed[a] = closed_share(&faces[a - 1].1, (left, right), &faces[a + 1].0, g, h_min);
+        let (before, has_before) = if a > 0 {
+            (faces[a - 1].1, true)
+        } else {
+            (SWESide2D::from(&ends[0].0), ends[0].2)
+        };
+        let (after, has_after) = if a + 1 < N1 {
+            (faces[a + 1].0, true)
+        } else {
+            (SWESide2D::from(&ends[1].0), ends[1].2)
+        };
+        if has_before && has_after {
+            closed[a] = closed_share(&before, (left, right), &after, g, h_min);
+        }
     }
 
     // Interface a + 1/2: node a's term after its first, node a + 1's after

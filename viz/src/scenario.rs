@@ -36,7 +36,7 @@ use dgcom::mesh::{Bathymetry2D, BoundaryTag, ElementSlopeBound, Mesh2D, read_gms
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::particles::ClearSkyLight;
 use dgcom::solver::{SWESolution2D, SWEState2D};
-use dgcom::source::NetCage;
+use dgcom::source::{NetBuild, NetCage};
 use dgcom::time::ModelClock;
 use dgcom::types::ElementIndex;
 use dgcom::vertical::{SigmaGrid, SongHaidvogelStretching, UniformStretching};
@@ -161,8 +161,8 @@ impl Scenario {
         Ok(Self {
             name: "Fjord farm: M2 0.8 m, two 50 m cages".into(),
             cages: vec![
-                NetCage::circular([FARM[0] - 40.0, FARM[1]], 25.0, 20.0, 0.25),
-                NetCage::circular([FARM[0] + 40.0, FARM[1]], 25.0, 20.0, 0.25),
+                NetCage::circular([FARM[0] - 40.0, FARM[1]], 25.0, NetBuild::stiff(20.0, 0.25)),
+                NetCage::circular([FARM[0] + 40.0, FARM[1]], 25.0, NetBuild::stiff(20.0, 0.25)),
             ],
             farm: FARM,
             places: Vec::new(),
@@ -275,7 +275,7 @@ impl Scenario {
         let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
         let bathymetry = Arc::new(Bathymetry2D::constant(mesh.n_elements, ops.n_nodes, -DEPTH));
         let cages = [-60.0, 60.0]
-            .map(|dy| NetCage::circular([FARM[0], FARM[1] + dy], 25.0, 20.0, 0.25))
+            .map(|dy| NetCage::circular([FARM[0], FARM[1] + dy], 25.0, NetBuild::stiff(20.0, 0.25)))
             .to_vec();
         Self {
             name: "Farm channel, 3D: M2 0.5 m/s, 2 C thermocline at 10 m, two 50 m cages".into(),

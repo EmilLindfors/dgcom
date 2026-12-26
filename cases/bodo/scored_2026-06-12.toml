@@ -6,8 +6,7 @@
 # and P1 at NorKyst's own ratios, and the correction moves them to the
 # equilibrium ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is
 # the 3D model's (`[bathymetry.slopes_3d]`), as in the scored runs, which
-# shared the bed with their 3D runs, and the Coriolis parameter is
-# Frøya's f-plane (1.31e-4), as theirs was. At the Bodø gauge this run scores 3.0 cm
+# shared the bed with their 3D runs. At the Bodø gauge this run scores 3.0 cm
 # centred RMSE against the observations over hours 3–24 (11.8 cm without
 # `correction`, NorKyst's tide as it is). The inputs, fetched once:
 #
@@ -24,8 +23,9 @@
 # gauge, `notes/norkyst-issues.md`; the mesh and bed raster are
 # `nested.toml`'s.)
 #
-# This case reproduces the scored run (`output/p34_2026-06-12/run.sh
-# bodo_2d_theory`) bit for bit (`notes/case-files.md`).
+# The run first scored (`output/p34_2026-06-12/run.sh bodo_2d_theory`, 3.0 cm
+# too) had the raster's sea 1.69 m too shallow, in chart datum, and Frøya's
+# tidal range and Coriolis parameter (`notes/inputs-forcing.md`, P1.6).
 
 [run]
 name = "bodo_2026-06-12"
@@ -38,9 +38,9 @@ gmsh = "../../data/bodo_coast.msh"
 origin = { lat = 67.275, lon = 14.125 }
 
 [bathymetry]
-# The lowest and highest water the 3D bed is made for: the levels these runs
-# were scored with, which are Mausund's; Bodø's chart datum is at -1.69 m
-water_levels_m = [-1.43, 2.0]
+# The lowest and highest water the 3D bed is made for: chart datum at Bodø,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.69, 2.0]
 
 [bathymetry.raster]
 file = "../../data/bodo_topobathy.tif"
@@ -53,7 +53,7 @@ sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
 
 [physics]
-coriolis = { f_plane = 1.31e-4 }
+coriolis = "beta_plane"
 friction = { manning = 0.025 }
 
 [[boundary]]

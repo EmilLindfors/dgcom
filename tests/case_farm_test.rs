@@ -8,25 +8,53 @@
 //!    of the open run is compared from its restart on.
 //! 2. In 3D the layers within the nets' depth are slowed more than the one
 //!    below them, and the force is the layers'.
-//! 3. Runs that cannot be compared are refused, naming why.
+//! 3. On its moorings the farm gives down-current, and the lines up-current
+//!    carry it.
+//! 4. Runs that cannot be compared are refused, naming why.
 
 use std::fs;
 use std::path::Path;
 
 use dgcom::case::{CaseFile, FarmReport};
 use dgcom::io::{CoordinateProjection, LocalProjection};
-use dgcom::source::RHO_WATER;
+use dgcom::source::{RHO_WATER, net_reach};
 
 const ORIGIN: (f64, f64) = (63.7, 8.5);
 const NET_DEPTH: f64 = 15.0;
 
-/// Write the site file: three cages across the channel at `x` (m).
+/// Write the site file: three cages across the channel at `x` (m), in a frame
+/// of 400 m cells with a line along the channel from each of its plates and
+/// one to the side from each of its corners.
 fn write_site(dir: &Path, x: f64) {
     let projection = LocalProjection::new(ORIGIN.0, ORIGIN.1);
     let mut site = String::from("site 1 TEST\n");
     for y in [600.0, 1000.0, 1400.0] {
         let (lat, lon) = projection.xy_to_geo(x, y);
         site += &format!("cage {lon} {lat} 25 {NET_DEPTH}\n");
+    }
+    let at = |x: f64, y: f64| {
+        let (lat, lon) = projection.xy_to_geo(x, y);
+        format!("{lon} {lat}")
+    };
+    for (dx, y) in [
+        (-200.0, 400.0),
+        (200.0, 400.0),
+        (200.0, 1600.0),
+        (-200.0, 1600.0),
+    ] {
+        site += &format!("boundary {}\n", at(x + dx, y));
+    }
+    for (side, dx) in [("W", -1.0), ("E", 1.0)] {
+        for (i, y) in [400.0, 800.0, 1200.0, 1600.0].into_iter().enumerate() {
+            let (top, bottom) = (at(x + dx * 200.0, y), at(x + dx * 450.0, y));
+            site += &format!("mooring {top} {bottom} farm depth=20 id={side}{i}\n");
+        }
+    }
+    for (side, y, dy) in [("S", 400.0, -250.0), ("N", 1600.0, 250.0)] {
+        for (i, dx) in [-200.0, 200.0].into_iter().enumerate() {
+            let (top, bottom) = (at(x + dx, y), at(x + dx, y + dy));
+            site += &format!("mooring {top} {bottom} farm depth=20 id={side}{i}\n");
+        }
     }
     fs::write(dir.join("site.txt"), site).unwrap();
 }
@@ -64,6 +92,9 @@ fn write_case(dir: &Path, hours: f64, [nx, ny]: [usize; 2], rest: &str) {
         still = {{}}
         [farm]
         site = "site.txt"
+        cone_depth_m = 6.0
+        sinker_kg_per_m = 20.0
+        cage_spacing_m = 400.0
         [farm.report]
         open = "open"
         control = "control"
@@ -104,6 +135,151 @@ fn run_three(dir: &Path) {
     run(dir, &[]);
 }
 
+/// `[farm.moorings]` given after the run: the farm gives down-current, by
+/// more the harder it is pulled, the lines up-current take the drag and the
+/// files have every line.
+fn a_moored_farm_leans_on_its_lines_up_current(dir: &Path) {
+    assert!(report(dir, &[]).moorings.is_none());
+    assert!(!dir.join("cages/farm_moorings.csv").exists());
+    let r = report(
+        dir,
+        &[
+            "farm.moorings.pretension_kn=15",
+            "farm.moorings.frame_depth_m=5",
+            "farm.moorings.chain_m=20",
+        ],
+    );
+    let loads = r.moorings.as_ref().unwrap();
+    let ids: Vec<&str> = loads.moorings.lines().iter().map(|l| &l.id[..]).collect();
+    let along = ["W0", "W1", "W2", "W3", "E0", "E1", "E2", "E3"];
+    assert_eq!(
+        (&ids[..8], &ids[8..]),
+        (&along[..], &["S0", "S1", "N0", "N1"][..])
+    );
+    assert!(
+        loads
+            .rest
+            .anchor
+            .iter()
+            .all(|t| (t[1] / 15e3 - 1.0).abs() < 0.05)
+    );
+    let mut pulled: Vec<(f64, f64)> = Vec::new();
+    for (k, state) in loads.states.iter().enumerate() {
+        let force = r.cages.record.force(k)[0];
+        let ([x, y], _) = state.farm_offset();
+        if force.abs() < 2e3 {
+            continue;
+        }
+        assert!(
+            x * force > 0.0 && y.abs() < 0.2 * x.abs(),
+            "{force} {x} {y}"
+        );
+        pulled.push((force.abs(), x.abs()));
+        let side = |lines: std::ops::Range<usize>| -> f64 {
+            state.anchor[lines].iter().map(|t| t[1]).sum()
+        };
+        // Lines along the channel: the sides' difference is the drag, but for
+        // their slope of 15 m in 250
+        let (west, east) = (side(0..4), side(4..8));
+        assert!(
+            ((west - east) / force - 1.0).abs() < 0.03,
+            "{west} {east} {force}"
+        );
+    }
+    pulled.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        pulled.len() > 8 && pulled.windows(2).all(|w| w[0].1 < w[1].1),
+        "{pulled:?}"
+    );
+    let read = |name: &str| fs::read_to_string(dir.join("cages").join(name)).unwrap();
+    let (lines, series) = (read("farm_moorings.csv"), read("farm_mooring_series.csv"));
+    assert_eq!((lines.lines().count(), series.lines().count()), (13, 20));
+    assert!(lines.lines().all(|l| l.split(',').count() == 12), "{lines}");
+    assert!(series.lines().all(|l| l.split(',').count() == 6 + 12));
+
+    assert!(loads.design.is_empty() && !dir.join("cages/farm_mooring_design.csv").exists());
+
+    a_design_current_is_held_as_the_runs_own(dir);
+
+    let refused = |sets: &[&str]| case(dir, sets).farm_report().err().unwrap().to_string();
+    let e = refused(&["farm.moorings.chain_m=300"]);
+    assert!(e.contains("no longer than its chain"), "{e}");
+    let site = fs::read_to_string(dir.join("site.txt")).unwrap();
+    for (changed, why) in [
+        // A certificate of the older format: the main lines alone, no depths
+        (site.replacen(" depth=20", "", 1), "line W0 has no depth"),
+        // One that counts more lines than it lists
+        (
+            format!("{site}missing_lines 5\n"),
+            "lists 12 lines on the farm and counts 5 more",
+        ),
+        // Another mooring than a frame
+        (
+            site.replacen("id=W0", "id=W0 system=catenary", 1),
+            "another mooring than a frame (Catenary)",
+        ),
+    ] {
+        fs::write(dir.join("site.txt"), changed).unwrap();
+        let e = refused(&["farm.moorings.chain_m=20"]);
+        assert!(e.contains(why), "{e}");
+    }
+    fs::write(dir.join("site.txt"), site).unwrap();
+}
+
+/// `design_currents`: each cage takes the drag of the one current by hand,
+/// the lines against it carry it, and the file has a row for each.
+fn a_design_current_is_held_as_the_runs_own(dir: &Path) {
+    let currents = [(90.0_f64, 0.6), (0.0, 0.3)];
+    let list = currents.map(|(to, u)| format!("{{ toward_deg = {to}, speed_m_s = {u} }}"));
+    let r = report(
+        dir,
+        &[
+            "farm.moorings.frame_depth_m=5",
+            "farm.moorings.chain_m=20",
+            &format!("farm.moorings.design_currents=[{}]", list.join(", ")),
+        ],
+    );
+    let loads = r.moorings.as_ref().unwrap();
+    let cages = case(dir, &[]).build_domain().unwrap().cages;
+    assert_eq!(loads.design.len(), 2);
+    for (load, (to, u)) in loads.design.iter().zip(currents) {
+        let by_hand: f64 = cages
+            .iter()
+            .map(|c| {
+                let netting =
+                    c.drag_per_length * net_reach(c.give, u * u) + c.tangential_drag_per_length;
+                let area = std::f64::consts::PI * 25.0_f64.powi(2);
+                0.5 * RHO_WATER * netting * (NET_DEPTH + 3.0) * area * u * u
+            })
+            .sum();
+        let (east, north) = to.to_radians().sin_cos();
+        let along = load.force[0] * east + load.force[1] * north;
+        assert!((along / by_hand - 1.0).abs() < 0.01, "{along} {by_hand}");
+        let line = |i: usize| load.state.anchor[i][1];
+        // West lines (0–3) against east (4–7); south (8, 9) against north
+        let (against, with): (f64, f64) = if to == 90.0 {
+            ((0..4).map(line).sum(), (4..8).map(line).sum())
+        } else {
+            ((8..10).map(line).sum(), (10..12).map(line).sum())
+        };
+        // All of it but the little that the lines across the current take
+        let carried = (against - with) / along;
+        assert!((0.95..1.02).contains(&carried), "{to}: {carried}");
+        let (i, share) = loads.moorings.most_loaded(&load.state);
+        assert!(if to == 90.0 {
+            i < 4
+        } else {
+            (8..10).contains(&i)
+        });
+        assert!((share - line(i) / 500e3).abs() < 1e-12);
+    }
+    let text = fs::read_to_string(dir.join("cages/farm_mooring_design.csv")).unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|l| l.split(',').count() == 4 + 5 + 12));
+    assert!(rows[1].starts_with("90.0,0.600,") && rows[2].starts_with("0.0,0.300,"));
+}
+
 #[test]
 fn a_farms_report_finds_its_drag_and_its_wake() {
     let dir = tempfile::tempdir().unwrap();
@@ -127,14 +303,17 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
     assert_eq!(cages.record.times().len(), 19);
 
     // The drag, by hand: ½ ρ C_d a V |u| u of three cages of 25 m radius in
-    // the current at the centre
+    // the current at the centre, V down to where it lifts the nets
     let farm = case(dir, &[]).build_domain().unwrap().cages;
-    for (run, share, within) in [(cages, 1.0, 0.25), (control, 0.1, 0.03)] {
+    for (run, share, within) in [(cages, 1.0, 0.3), (control, 0.1, 0.03)] {
         let mut largest = 0.0_f64;
-        for (u, f) in run.record.centre().iter().zip(run.record.force()) {
+        for (k, u) in run.record.centre().iter().enumerate() {
+            let f = run.record.force(k);
             let per_speed = farm.iter().map(|c| {
                 let area = std::f64::consts::PI * 25.0_f64.powi(2);
-                0.5 * share * RHO_WATER * c.drag_per_length * NET_DEPTH * area
+                let reach = net_reach(c.give, u[0] * u[0] + u[1] * u[1]);
+                let netting = c.drag_per_length * reach + c.tangential_drag_per_length;
+                0.5 * share * RHO_WATER * netting * (NET_DEPTH + 3.0) * area
             });
             let by_hand = per_speed.sum::<f64>() * u[0].hypot(u[1]) * u[0];
             if u[0].abs() > 0.02 {
@@ -147,7 +326,20 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
         assert!(largest < within, "{largest}");
         assert!(run.current.mean_drag > 0.0 && run.current.max_drag.0 > run.current.mean_drag);
     }
-    assert!(open.record.force().iter().all(|&f| f == [0.0, 0.0]));
+    assert!((0..19).all(|k| open.record.force(k) == [0.0, 0.0]));
+    // How far down the nets hang, on average and in the strongest current at
+    // the cage
+    for (&[mean, least], &speed) in cages
+        .current
+        .net_reach
+        .iter()
+        .zip(&cages.current.cage_speeds)
+    {
+        let at = |u: f64| net_reach(farm[0].give, u * u);
+        println!("nets at {mean:.3} of their depth, at the least {least:.3}");
+        assert!(least < mean && mean < 1.0 && least < at(speed));
+        assert!(least > at(1.1 * cages.current.max_speed), "{least}");
+    }
 
     // The current runs along the channel, and is slower behind the farm
     let along = r.tide.axis[0].abs();
@@ -194,7 +386,9 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
     assert_eq!(series.lines().count(), 1 + 19);
     let columns = series.lines().next().unwrap().split(',').count();
     assert!(series.lines().all(|l| l.split(',').count() == columns));
-    assert_eq!(read("farm_cages.csv").lines().count(), 1 + 3);
+    let nets = read("farm_cages.csv");
+    assert_eq!(nets.lines().count(), 1 + 3);
+    assert!(nets.lines().all(|l| l.split(',').count() == 5), "{nets}");
 
     // The region's file has the same elements at the farm, twice as often
     let region = report(
@@ -206,12 +400,14 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
         let j = region.cages.record.times().iter().position(|&s| s == t);
         let j = j.unwrap();
         assert_eq!(region.cages.record.centre()[j], cages.record.centre()[k]);
-        let (a, b) = (region.cages.record.force()[j], cages.record.force()[k]);
+        let (a, b) = (region.cages.record.force(j), cages.record.force(k));
         assert!(
             (a[0] - b[0]).abs() < 1e-6 * b[0].abs() + 1e-9,
             "{a:?} {b:?}"
         );
     }
+
+    a_moored_farm_leans_on_its_lines_up_current(dir);
 
     // A branch from the open run's state at 1 h: compared from there on, with
     // the open run it left

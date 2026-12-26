@@ -21,8 +21,8 @@ Coordinates are `io::LocalProjection`'s about the frame's centre (x east,
 y north, metres; WGS84 radii at the centre's latitude), z up from mean sea
 level. Writes:
 
-- `site.json`: the frame's corners, its cells (`FarmSite::frame_cells`: about
-  90 m), the grid's nodes, the cage centres (`FarmSite::cage_centres`), the
+- `site.json`: the frame's corners, its cells (`FarmSite::frame_cells`: as
+  the anchor lines show them, else about 90 m), the grid's nodes, the cage centres (`FarmSite::cage_centres`), the
   mooring lines (from the frame or raft to the anchor, with the bed's height
   at the anchor), the feed raft (the first point of the `raft` line, as the
   viewer draws it) and the bed under each node and cage.
@@ -95,12 +95,30 @@ def read_site(path):
     return site
 
 
-def frame_cells(corners, spacing):
-    """`FarmSite::frame_cells`: the cell counts along the first and second side."""
-    p0, p1, p2, p3 = (np.asarray(c) for c in corners)
-    length = lambda a, b: float(np.hypot(*(b - a)))
-    cells = lambda l: max(int(round(l / spacing)), 1)
-    return cells(0.5 * (length(p0, p1) + length(p3, p2))), cells(0.5 * (length(p1, p2) + length(p0, p3)))
+def frame_cells(corners, tops, spacing):
+    """`FarmSite::frame_cells`: the cell counts along the first and second side
+    of the frame the farm's anchor lines leave at `tops`."""
+    p0, p1, p2, p3 = (np.asarray(c, float) for c in corners)
+    axes = np.stack([(p1 + p2 - p0 - p3) / 2, (p2 + p3 - p0 - p1) / 2])
+    shares = np.zeros((0, 2))
+    if len(tops):
+        shares = 0.5 + (np.asarray(tops, float) - (p0 + p1 + p2 + p3) / 4) @ np.linalg.inv(axes)
+        shares = shares[((shares >= -0.1) & (shares < 1.1)).all(axis=1)]
+
+    def cells(length, along):
+        about = max(int(round(length / spacing)), 1)
+        inner = along[(along >= 0.05) & (along < 0.95)]
+        if not len(inner):
+            return about
+        fits = [
+            n
+            for n in range(1, int(np.ceil(length / (0.6 * spacing))) + 1)
+            if 0.6 <= length / n / spacing <= 1.6
+            and np.abs(inner * n - np.round(inner * n)).max() <= 0.15
+        ]
+        return min(fits, key=lambda n: abs(np.log(length / n / spacing)), default=about)
+
+    return tuple(cells(float(np.hypot(*axes[d])), shares[:, d]) for d in (0, 1))
 
 
 def frame_point(corners, s, t):
@@ -273,7 +291,8 @@ def main(argv):
 
     # --- the site ----------------------------------------------------------
     corners = [list(map(float, to_xy(*b))) for b in site["boundary"]]
-    n_s, n_t = frame_cells(corners, CELL_SPACING)
+    tops = [to_xy(*m["from"]) for m in site["moorings"] if m["kind"] == "farm"]
+    n_s, n_t = frame_cells(corners, [list(map(float, t)) for t in tops], CELL_SPACING)
     nodes = [
         [list(map(float, frame_point(corners, i / n_s, j / n_t))) for i in range(n_s + 1)]
         for j in range(n_t + 1)

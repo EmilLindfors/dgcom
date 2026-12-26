@@ -49,6 +49,7 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "three_d.barotropic_levels",
     "particles",
     "farm.report",
+    "farm.moorings",
     "restart",
 ];
 

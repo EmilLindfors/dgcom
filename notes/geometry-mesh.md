@@ -1768,7 +1768,24 @@ The measurements again, on the scheme as it is now (HLLC at the element faces, #
 - **Tests:** `a_whole_elements_pairs_cannot_export_the_receivers_anomaly`, `a_pairs_hop_into_the_next_level_is_central`. The GPU's kernel takes the same function; `transport3d` holds bit for bit on `gpu/host`, and with the kernel's hops put back to the mean nine of its fixtures fail.
 - **What is left**: 0.027 % of the cells out by more than 0.1 °C where the smoothed bed has 0.003–0.007, the worst by 0.42 °C. The two worst (18 h) are bed cells at 67–89 m of elements that reach up to 13 m, 0.4 °C from the water at their height and within that of the deeper columns beside them (8.0–8.3 °C): water that came up the slope, or too little mixing with what is there. No cell runs away.
 
-**Next.** (1) `shallow_lines` by default on the smoothed bed: this day is for it (0.53 → 0.93 beside dry nodes, the tracers and the steps as before). Left before: the rest checks over days on the device and one whole Frøya day scored at Mausund. (2) The bed as it is by default (`slopes_3d` off): the same two, and the replay of the 8462 patch (its case and restart are on the machine that ran it). GitHub issue #323 has the whole list.
+**100 hours at rest on the same patch (2026-12-26).** `diagnose_3d` on the CPU: walls all round, the parent's mean profile with 0.01 °C of noise, nothing forcing it, 6,000 steps of 60 s. Largest speed, kinetic energy and largest change of T:
+
+| | 25 h | 67 h | 100 h |
+|---|---|---|---|
+| **the scheme alone** (constant mixing, no limiter) | | | |
+| smoothed bed, today's default | 1.4 mm/s, 28, 0.018 °C | 1.6 mm/s, 12, 0.033 °C | 1.4 mm/s, 10, 0.039 °C |
+| smoothed bed, `shallow_lines` | 1.4 mm/s, 28, 0.015 °C | 1.6 mm/s, 12, 0.039 °C | 1.4 mm/s, 10, 0.104 °C |
+| bed as it is, `equal_heights` and `shallow_lines` | 1.7 mm/s, 50, 0.009 °C | 1.1 mm/s, 15, 0.017 °C | 0.9 mm/s, 10, 0.024 °C |
+| **as a run steps it** (limiter and closure) | | | |
+| smoothed bed, today's default | 2.7 mm/s, 48, 0.010 °C | 4.5 mm/s, 99, 0.030 °C | 6.4 mm/s, 277, 0.025 °C |
+| smoothed bed, `shallow_lines` | 2.7 mm/s, 48, 0.016 °C | 4.4 mm/s, 100, 0.162 °C | 6.1 mm/s, 274, 0.300 °C |
+| bed as it is, `equal_heights` and `shallow_lines` | 2.7 mm/s, 89, 0.021 °C | 2.9 mm/s, 70, 0.037 °C | not run to the end |
+
+- **No mode grows.** With the scheme alone the energy falls from the first hours to the last on every bed.
+- **With the closure the energy rises on the smoothed bed, with the lines and without them alike.** The pycnocline diffuses over the slopes and drives a slow flow along them, which is physics. The bed as it is stays quieter.
+- **The lines' larger change of T is one column**, 0.8–0.9 m deep beside one of 15–18 m (elements 48 and 151): 0.3 mm/s of residual current carries the deep column's water up into it. It is carried and does not feed back: the speed and the energy are the default's.
+
+**Next.** (1) `shallow_lines` by default on the smoothed bed: this day is for it (0.53 → 0.93 beside dry nodes, the tracers and the steps as before), and so is the rest. Left before: one whole Frøya day scored at Mausund. (2) The bed as it is by default (`slopes_3d` off): the same day, and the replay of the 8462 patch (its case and restart are on the machine that ran it). GitHub issue #323 has the whole list.
 
 ## Out of TODO.md (2026-11-15)
 

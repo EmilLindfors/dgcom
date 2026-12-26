@@ -137,7 +137,8 @@ src/
 └── analysis/         # Harmonic (tidal) analysis, tidal current ellipses,
                       # skill metrics, tide gauge (and a nested run's parent
                       # there), ADCP, stability monitoring, a fish farm's
-                      # current, drag and wake (farm_wake.rs)
+                      # current, drag and wake (farm_wake.rs) and its moorings
+                      # (farm_moorings.rs, on a network of cables, cable_net.rs)
 ```
 
 Layering intent (dependencies point up this list): `types` → DG core →
@@ -160,7 +161,7 @@ Summary as of 2026-10-10; the details and open items are in `notes/` and `TODO.m
 | Boundaries/nesting | One characteristic OBC (`CharacteristicOBC` + external-state providers), NorKyst boundary tides from a harmonic atlas corrected to the gauges, `ModelClock`; 2D and 3D NorKyst nesting with a relaxation band; gridded MET Nordic/MEPS wind and pressure. Open: a real NorKyst 3D nested run (P1.5) |
 | Waves | Spectral action balance on the DG mesh (F.4): DIA, implicit refraction and frequency shifting, a depth limit, MET Norway boundary spectra, coupled to the currents on a mesh of its own (radiation stress or dissipation force, Stokes drift, bed stress, GLS roughness) |
 | Particles | 2D and 3D tracking on the DG velocity, random walks, salmon-lice behaviour, site-to-site connectivity (F.2); in case files at a depth or with the depth mean, from the run's snapshots (`[particles]`, `dgcom track`) |
-| Fish farms | Net-cage drag in 2D and on the 3D layers the nets reach, over a cage's footprint or on a band astride its net (`[farm]`); the current at the farm, the drag on it and its wake against a run without the cages, with a control's noise floor, from the runs' snapshots (`[farm.report]`, `dgcom farm`; F.1). Open: the nets' deformed shape and the moorings |
+| Fish farms | Net-cage drag in 2D and on the 3D layers the nets reach, over a cage's footprint or on a band astride its net, which the current lifts (`[farm]`); the current at the farm, the drag on it and its wake against a run without the cages, with a control's noise floor, from the runs' snapshots (`[farm.report]`, `dgcom farm`; F.1); the tension of its anchor lines and how far it gives in that current, static and without waves (`[farm.moorings]`) |
 | Validation | Mausund gauge, 15 days on the coastline mesh: RSS 3.37 cm over the main constituents (NorKyst 14 cm). Open: M2 gain, weak overtides, a month-long run, observed currents, the ROMS cost benchmark (P3) |
 | Performance | SoA + rayon, local time stepping, SSP-RK(4,3), the split form batched across elements with fearless_simd. The speed claim against ROMS is unproven (P3.2); the cost levers are in P2 |
 | GPU | Starting (P2.7, `notes/gpu.md`): CUDA first, kernels in Rust with NVIDIA's cuda-oxide over pointwise physics shared with the CPU kernels; the Burn prototype is deleted |

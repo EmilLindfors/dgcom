@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cuda_core::DeviceBuffer;
-use dgcom::physics::cage_drag::{cage_entry, cage_rates, for_each_caged_node};
+use dgcom::physics::cage_drag::{cage_rates, for_each_caged_node};
 use dgcom::physics::vertical_mixing::Forcing;
 use dgcom::physics::{
     BottomDrag3D, GlsMixing, JerlovWater, SurfaceFields, SurfaceTracerFluxes,
@@ -29,7 +29,7 @@ use dgcom::physics::{
 };
 use dgcom::solver::Blocks;
 use dgcom::solver::state::Solution3D;
-use dgcom::source::{CageDrag2D, NetCage};
+use dgcom::source::{CageDrag2D, NetBuild, NetCage};
 use dgcom::time::StepDrag;
 
 use crate::gate::{self, Bar};
@@ -115,25 +115,23 @@ impl Surface {
 }
 
 /// A farm of four net cages of 50 m radius, 3 to 20 m deep (two of them
-/// overlapping), and a pen's net band (its drag across the net by each
-/// node's normal, unless `across` is false: a mutant), where `fx` is deep.
-fn cages(fx: &Fixture, across: bool) -> CageDrag2D {
-    let wall = NetCage::circular_wall([560.0, 300.0], 80.0, 10.0, 0.25, 30.0);
+/// overlapping, one keeping its still shape), and a pen's net band (its drag
+/// across the net by each node's normal), where `fx` is deep, each cage as
+/// `change` leaves it (a mutant's).
+fn cages(fx: &Fixture, change: impl Fn(NetCage) -> NetCage) -> CageDrag2D {
+    let net = |depth, solidity| NetBuild {
+        cone: 0.3 * depth,
+        sinker: 10.0,
+        ..NetBuild::stiff(depth, solidity)
+    };
     let cages = [
-        NetCage::circular([300.0, 500.0], 50.0, 3.0, 0.25),
-        NetCage::circular([420.0, 500.0], 50.0, 8.0, 0.2),
-        NetCage::circular([300.0, 650.0], 50.0, 12.0, 0.3),
-        NetCage::circular([340.0, 680.0], 50.0, 20.0, 0.25),
-        if across {
-            wall
-        } else {
-            NetCage {
-                normal_drag_per_length: 0.0,
-                ..wall
-            }
-        },
+        NetCage::circular([300.0, 500.0], 50.0, NetBuild::stiff(3.0, 0.25)),
+        NetCage::circular([420.0, 500.0], 50.0, net(8.0, 0.2)),
+        NetCage::circular([300.0, 650.0], 50.0, net(12.0, 0.3)),
+        NetCage::circular([340.0, 680.0], 50.0, net(20.0, 0.25)),
+        NetCage::circular_wall([560.0, 300.0], 80.0, net(10.0, 0.25), 30.0),
     ];
-    CageDrag2D::new(&fx.mesh, &fx.ops, &cages)
+    CageDrag2D::new(&fx.mesh, &fx.ops, &cages.map(change))
 }
 
 /// The CPU's step of `start` in `config`: the rates, then the vertical step.
@@ -195,7 +193,7 @@ fn cpu_step(
                 let column = idx * nl..(idx + 1) * nl;
                 cage_rates(
                     entries.len(),
-                    |e| cage_entry(entries, e),
+                    |e| entries[e],
                     [sigma.sigma_w(), sigma.d_sigma()],
                     state.eta.data[idx] - bed[idx],
                     thin,
@@ -356,9 +354,14 @@ fn gate(
     let statics = fx.statics(gpu)?;
     let surface = Surface::new(&fx);
     let uploaded = Uploaded::new(gpu, &surface)?;
-    // A mutant's: the net band's drag across its net left out
-    let without_across = cages(&fx, false);
-    let cages = cages(&fx, true);
+    // Mutants': the net band's drag across its net left out, and nets that
+    // keep their still shape
+    let without_across = cages(&fx, |cage| NetCage {
+        normal_drag_per_length: 0.0,
+        ..cage
+    });
+    let still = cages(&fx, |cage| NetCage { give: 0.0, ..cage });
+    let cages = cages(&fx, |cage| cage);
     let n_thin = (0..ne * NN)
         .filter(|&idx| start.eta.data[idx] - fx.bathymetry.data[idx] < fx.min_column_depth)
         .count();
@@ -495,6 +498,10 @@ fn gate(
                     thin,
                 )?,
             ),
+            (
+                "the nets in their still shape",
+                on_device(gpu, &fx, &statics, &start, base, &uploaded, &still, thin)?,
+            ),
         ];
         for (what, device) in runs {
             same &= report_mutant(what, &cpus[0], &pad(&cpus[0], device));
@@ -534,7 +541,7 @@ fn time(
     let points = (ne * LEVELS) as f64;
     let start = step_state(&fx);
     let surface = Surface::new(&fx);
-    let cages = cages(&fx, true);
+    let cages = cages(&fx, |cage| cage);
     let config = Config::case_runner();
     let mut cpu_time = 0.0;
     let mut state = start.clone();

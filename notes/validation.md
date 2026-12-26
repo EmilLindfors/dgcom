@@ -357,6 +357,7 @@ Not a pre-registered score. The correction was designed from the 2026-06-12 diag
 | Mausund | 0.172 m | 0.079 m | |
 
 - The bias is unchanged (+5.9 and +7.3 cm): the datum, not the tide.
+- With the sea's bed on mean sea level (`notes/inputs-forcing.md`, P1.6; 2D, 2026-12-25 and 12-26) the same day gives 3.0 cm at Bodø and 4.2 at Mausund, 4.1 with the farms' soundings.
 - Bodø's 3.0 cm is inside score 1's 5 cm mark. It does not count: the correction was designed after this day's diagnosis and checked on the parent before the run. What it shows is that a gauge-free correction of the parent's tide carries through the nesting to the gauge within 0.2 cm of the parent-only prediction. That makes `parent_tide_check` a cheap stand-in for gauge scores of the nested 2D tide. The 15-day score (TODO P3.4) remains the test, now with `nest_tides=theory` as a candidate default (TODO P1.5).
 
 #### Fifteen days, raw against theory (pre-registered 2026-11-15, before any input was fetched or run made)

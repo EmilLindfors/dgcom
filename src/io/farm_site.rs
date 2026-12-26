@@ -28,17 +28,21 @@
 //! `single_point`, `dynamic_positioning`, `other`). NYTEK reports them for
 //! certificates in its current format: every line of the installation, with
 //! these. Older certificates (Kattholmen's of 2022) have only the main lines'
-//! ends. `cage` lines (longitude, latitude, and optionally radius and net
-//! depth in m) give the cages where they are known. Neither public source
-//! has them.
+//! ends. `missing_lines` is how many lines on the farm the certificate counts
+//! beyond those it lists (50 sites in December 2026). `cage` lines (longitude,
+//! latitude, and optionally radius and net depth in m) give the cages where
+//! they are known. Neither public source has them.
 //!
 //! # The cage layout
 //!
 //! [`FarmSite::cage_layout`] gives the site's cages as [`NetCage`]s in mesh
 //! coordinates. These are the `cage` lines if the file has any. Otherwise it
-//! lays out a frame mooring: the boundary is the frame (`n_s × n_t` cells of
-//! about `spacing` m, with one cage per cell at the cell's centre), and
-//! [`CageGrid`] sets the spacing, radius, net depth and solidity. A
+//! lays out a frame mooring: the boundary is the frame, `n_s × n_t` cells
+//! with one cage each at the cell's centre, and [`CageGrid`] sets the radius
+//! and the nets' build. The certificate's lines leave the frame at the corners
+//! of its cells, so where they are all there they say how many there are
+//! ([`FarmSite::frame_cells`]); [`CageGrid`]'s spacing decides where they do
+//! not. A
 //! four-sided boundary is mapped bilinearly, so a skewed frame keeps its
 //! cells. Any other polygon gets the rectangle along its longest edge that
 //! holds it. Count the cells against the site's real frame before trusting
@@ -49,7 +53,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use super::projection::CoordinateProjection;
-use crate::source::NetCage;
+use crate::source::{NetBuild, NetCage};
 
 /// Errors reading a farm site file.
 #[derive(Debug, Error)]
@@ -152,6 +156,8 @@ pub struct FarmSite {
     pub boundary: Vec<[f64; 2]>,
     /// Mooring lines
     pub moorings: Vec<Mooring>,
+    /// Lines on the farm that the certificate counts but does not list
+    pub missing_lines: usize,
     /// Cages given in the file
     pub cages: Vec<SiteCage>,
 }
@@ -160,14 +166,12 @@ pub struct FarmSite {
 /// own dimensions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CageGrid {
-    /// Frame cell size (m)
+    /// Frame cell size (m), about, where the anchor lines do not show it
     pub spacing: f64,
     /// Cage radius (m), unless the file gives one
     pub radius: f64,
-    /// Net depth (m), unless the file gives one
-    pub net_depth: f64,
-    /// Net solidity, for the drag ([`NetCage::circular`])
-    pub solidity: f64,
+    /// The nets' build; the wall's depth unless the file gives one
+    pub net: NetBuild,
     /// The width (m) of the band astride the net that carries the drag
     /// ([`NetCage::circular_wall`], pen scale), or `None` for the drag over
     /// the footprint ([`NetCage::circular`])
@@ -176,41 +180,20 @@ pub struct CageGrid {
 
 impl CageGrid {
     /// The common ring of 160 m circumference (radius 25.5 m) in frame cells
-    /// of 90 m, nets 20 m deep of solidity 0.25: Kattholmen's 180 × 365 m
-    /// frame holds 2 × 4 of them.
+    /// of 90 m, its net 20 m deep with a cone of 12 m, solidity 0.25, held
+    /// down by 60 kg/m in water (typical figures; builders give sinker tubes
+    /// of 40 to 100): Kattholmen's 180 × 365 m frame holds 2 × 4 of them.
     pub const RING_160M: Self = Self {
         spacing: 90.0,
         radius: 25.5,
-        net_depth: 20.0,
-        solidity: 0.25,
+        net: NetBuild {
+            depth: 20.0,
+            cone: 12.0,
+            solidity: 0.25,
+            sinker: 60.0,
+        },
         net_band: None,
     };
-
-    /// Cages of `radius` and `net_depth` (m) in frame cells of `spacing` m,
-    /// nets of solidity 0.25.
-    pub fn new(spacing: f64, radius: f64, net_depth: f64) -> Self {
-        assert!(spacing > 0.0 && radius > 0.0 && net_depth > 0.0);
-        Self {
-            spacing,
-            radius,
-            net_depth,
-            solidity: 0.25,
-            net_band: None,
-        }
-    }
-
-    /// The same with net solidity `solidity`.
-    pub fn with_solidity(mut self, solidity: f64) -> Self {
-        self.solidity = solidity;
-        self
-    }
-
-    /// The same with each net's drag on a band `width` m wide astride it
-    /// (pen scale).
-    pub fn with_net_band(mut self, width: f64) -> Self {
-        self.net_band = Some(width);
-        self
-    }
 }
 
 /// The frame of a site in mesh coordinates, divided into cells of about a
@@ -276,6 +259,7 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
     let mut position = None;
     let mut capacity = None;
     let (mut boundary, mut moorings, mut cages) = (Vec::new(), Vec::new(), Vec::new());
+    let mut missing_lines = 0;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -316,6 +300,11 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
                 let (value, unit) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 let value = value.parse().map_err(|e| error(format!("capacity: {e}")))?;
                 capacity = Some((value, unit.trim().to_string()));
+            }
+            "missing_lines" => {
+                missing_lines = rest
+                    .parse()
+                    .map_err(|e| error(format!("missing_lines: {e}")))?;
             }
             "boundary" => {
                 let v = numbers(2..=2)?;
@@ -395,6 +384,7 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
         capacity,
         boundary,
         moorings,
+        missing_lines,
         cages,
     })
 }
@@ -403,6 +393,25 @@ pub fn parse_farm_site_str(text: &str) -> Result<FarmSite, FarmSiteError> {
 fn centroid(points: &[[f64; 2]]) -> [f64; 2] {
     let n = points.len() as f64;
     [0, 1].map(|d| points.iter().map(|p| p[d]).sum::<f64>() / n)
+}
+
+/// The number of cells along a frame's side of `length` m whose lines leave it
+/// at the shares `tops` of it ([`FarmSite::frame_cells`]).
+fn cells_between(tops: &[f64], length: f64, spacing: f64) -> usize {
+    let about = ((length / spacing).round() as usize).max(1);
+    let inner = |s: &&f64| (0.05..0.95).contains(*s);
+    if tops.iter().filter(inner).count() == 0 {
+        return about;
+    }
+    let cell = |n: usize| length / n as f64 / spacing;
+    let at_corners = |n: usize| {
+        let mut cells = tops.iter().filter(inner).map(|s| s * n as f64);
+        cells.all(|s| (s - s.round()).abs() <= 0.15)
+    };
+    (1..=(length / (0.6 * spacing)).ceil() as usize)
+        .filter(|&n| (0.6..=1.6).contains(&cell(n)) && at_corners(n))
+        .min_by(|&n, &m| cell(n).ln().abs().total_cmp(&cell(m).ln().abs()))
+        .unwrap_or(about)
 }
 
 /// `p` projected to mesh coordinates.
@@ -420,10 +429,20 @@ impl FarmSite {
             .collect()
     }
 
-    /// The frame in mesh coordinates, in cells of about `spacing` m: the
-    /// boundary if it has four vertices, else the rectangle along its
-    /// longest edge that holds it (see the [module docs](self)). `None`
-    /// without a boundary polygon.
+    /// The frame in mesh coordinates: the boundary if it has four vertices,
+    /// else the rectangle along its longest edge that holds it (see the
+    /// [module docs](self)). `None` without a boundary polygon.
+    ///
+    /// A side is divided as the anchor lines leave it, each at a corner of a
+    /// cell: into cells of 0.6 to 1.6 × `spacing` (m), all the lines' tops
+    /// within 0.15 of a cell of a corner, and of such divisions the one
+    /// nearest `spacing`. Into cells of about `spacing` if there is none, or
+    /// the lines hold only the frame's own corners (an older certificate).
+    ///
+    /// Of the 527 sites with lines and a single frame of four corners in
+    /// December 2026, 219 are divided otherwise than into cells of about
+    /// 90 m (the median), and more of them into cells that are square within
+    /// a quarter.
     pub fn frame_cells(
         &self,
         projection: &impl CoordinateProjection,
@@ -431,12 +450,33 @@ impl FarmSite {
     ) -> Option<FrameCells> {
         let corners = self.frame(projection)?;
         let [p0, p1, p2, p3] = corners;
-        let length = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
-        let cells = |l: f64| ((l / spacing).round() as usize).max(1);
+        // The frame's middle, and its axes from side to side
+        let middle = [0, 1].map(|d| 0.25 * (p0[d] + p1[d] + p2[d] + p3[d]));
+        let a = [0, 1].map(|d| 0.5 * (p1[d] + p2[d] - p0[d] - p3[d]));
+        let b = [0, 1].map(|d| 0.5 * (p2[d] + p3[d] - p0[d] - p1[d]));
+        let area = a[0] * b[1] - a[1] * b[0];
+        let tops: Vec<[f64; 2]> = self
+            .moorings
+            .iter()
+            .filter(|m| m.kind == MooringKind::Farm)
+            .map(|m| {
+                let p = project(projection, m.from);
+                let [x, y] = [p[0] - middle[0], p[1] - middle[1]];
+                [
+                    0.5 + (x * b[1] - y * b[0]) / area,
+                    0.5 + (a[0] * y - a[1] * x) / area,
+                ]
+            })
+            .filter(|st| st.iter().all(|s| (-0.1..1.1).contains(s)))
+            .collect();
+        let cells = |axis: usize, side: [f64; 2]| {
+            let tops: Vec<f64> = tops.iter().map(|st| st[axis]).collect();
+            cells_between(&tops, side[0].hypot(side[1]), spacing)
+        };
         Some(FrameCells {
             corners,
-            n_s: cells(0.5 * (length(p0, p1) + length(p3, p2))),
-            n_t: cells(0.5 * (length(p1, p2) + length(p0, p3))),
+            n_s: cells(0, a),
+            n_t: cells(1, b),
         })
     }
 
@@ -519,12 +559,13 @@ impl FarmSite {
             .map(|(i, centre)| {
                 let given = self.cages.get(i);
                 let radius = given.and_then(|c| c.radius).unwrap_or(grid.radius);
-                let net_depth = given.and_then(|c| c.net_depth).unwrap_or(grid.net_depth);
+                let net = NetBuild {
+                    depth: given.and_then(|c| c.net_depth).unwrap_or(grid.net.depth),
+                    ..grid.net
+                };
                 match grid.net_band {
-                    Some(width) => {
-                        NetCage::circular_wall(centre, radius, net_depth, grid.solidity, width)
-                    }
-                    None => NetCage::circular(centre, radius, net_depth, grid.solidity),
+                    Some(width) => NetCage::circular_wall(centre, radius, net, width),
+                    None => NetCage::circular(centre, radius, net),
                 }
             })
             .collect()
@@ -536,6 +577,11 @@ mod tests {
     use super::*;
     use crate::io::LocalProjection;
     use crate::mesh::Footprint;
+
+    const GRID: CageGrid = CageGrid {
+        radius: 25.0,
+        ..CageGrid::RING_160M
+    };
 
     const KATTHOLMEN: &str = "\
 # Fiskeridirektoratet site 14042
@@ -566,6 +612,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         assert_eq!(site.moorings[0].kind, MooringKind::Raft);
         assert_eq!(site.moorings[1].to, [8.68565, 63.8724667]);
         assert_eq!((site.moorings[1].depth, site.moorings[1].end), (None, None));
+        assert_eq!(site.missing_lines, 0);
     }
 
     /// A certificate in NYTEK's current format reports each line's bottom
@@ -575,9 +622,11 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         let site = parse_farm_site_str(
             "site 11144 TEST\n\
              mooring 13.166183 66.76745 13.166236 66.766518 farm depth=13 end=bolt id=F101 system=frame\n\
-             mooring 13.1667 66.767212 13.163717 66.768633 raft depth=62.5 end=anchor id=104\n",
+             mooring 13.1667 66.767212 13.163717 66.768633 raft depth=62.5 end=anchor id=104\n\
+             missing_lines 3\n",
         )
         .unwrap();
+        assert_eq!(site.missing_lines, 3);
         let [a, b] = &site.moorings[..] else {
             panic!("two lines")
         };
@@ -602,7 +651,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
     fn lays_out_cages_on_the_frame() {
         let site = parse_farm_site_str(KATTHOLMEN).unwrap();
         let projection = LocalProjection::new(63.871, 8.679);
-        let cages = site.cage_layout(&projection, &CageGrid::new(90.0, 25.0, 20.0));
+        let cages = site.cage_layout(&projection, &GRID);
         assert_eq!(cages.len(), 8);
         let xy: Vec<[f64; 2]> = cages.iter().map(centre).collect();
         let frame = site.boundary_xy(&projection);
@@ -645,13 +694,57 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         // Each centre is the mean of its cell's corners on a parallelogram,
         // and the layout's cages are the centres
         let centres = frame.centres();
-        let cages = site.cage_layout(&projection, &CageGrid::new(90.0, 25.0, 20.0));
+        let cages = site.cage_layout(&projection, &GRID);
         assert!(
             centres
                 .iter()
                 .zip(&cages)
                 .all(|(&p, c)| close(p, centre(c)))
         );
+    }
+
+    /// A 609 × 202 m frame whose lines leave it every 101 m (Grøttingsøy's)
+    /// has 6 × 2 cells, where cells of about 90 m would be 7 × 2; lines at
+    /// the corners alone, or at no even division, leave it to the spacing.
+    #[test]
+    fn the_anchor_lines_show_the_frames_cells() {
+        let projection = LocalProjection::new(63.88, 8.54);
+        let site = |tops: &[[f64; 2]]| {
+            let (e, n) = ([0.93, -0.37], [0.37, 0.93]);
+            let l = f64::hypot(0.93, 0.37);
+            let line = |key: &str, [s, t]: [f64; 2]| {
+                let (s, t) = (609.0 * s / l, 202.0 * t / l);
+                let (x, y) = (s * e[0] + t * n[0], s * e[1] + t * n[1]);
+                let (lat, lon) = projection.xy_to_geo(x, y);
+                match key {
+                    "boundary" => format!("boundary {lon} {lat}\n"),
+                    _ => format!("mooring {lon} {lat} 8.55 63.89 {key}\n"),
+                }
+            };
+            let mut text = String::from("site 12435 TEST\n");
+            for corner in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                text += &line("boundary", corner);
+            }
+            for &top in tops {
+                text += &line("farm", top);
+            }
+            // The raft's lines are its own
+            text += &line("raft", [0.41, 0.0]);
+            parse_farm_site_str(&text).unwrap()
+        };
+        let cells = |tops: &[[f64; 2]]| {
+            let frame = site(tops).frame_cells(&projection, 90.0).unwrap();
+            (frame.n_s, frame.n_t)
+        };
+        let along = [0.0, 0.168, 0.333, 0.5, 0.665, 0.834, 1.0].map(|s| [s, 0.0]);
+        let mut tops = along.to_vec();
+        assert_eq!(cells(&tops), (6, 2));
+        // A few of them are enough
+        assert_eq!(cells(&[[0.168, 0.0], [0.834, 1.0], [0.0, 0.5]]), (6, 2));
+        assert_eq!(cells(&[[0.0, 0.0], [1.0, 1.0]]), (7, 2));
+        // One line out of step with the others fits no division
+        tops.push([0.42, 1.0]);
+        assert_eq!(cells(&tops), (7, 2));
     }
 
     /// `cage` lines win over the frame, with their own dimensions; a
@@ -661,7 +754,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         let text = format!("{KATTHOLMEN}cage 8.678 63.872 30 15\ncage 8.679 63.871\n");
         let site = parse_farm_site_str(&text).unwrap();
         let projection = LocalProjection::new(63.871, 8.679);
-        let cages = site.cage_layout(&projection, &CageGrid::new(90.0, 25.0, 20.0));
+        let cages = site.cage_layout(&projection, &GRID);
         assert_eq!(cages.len(), 2);
         assert_eq!(cages[0].net_depth, 15.0);
         assert_eq!(cages[1].net_depth, 20.0);

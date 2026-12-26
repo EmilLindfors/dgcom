@@ -1269,13 +1269,24 @@ file = \"parent.nc\"
             (
                 ring.spacing,
                 ring.radius,
-                ring.net_depth,
-                ring.solidity,
+                ring.net.depth,
+                ring.net.solidity,
                 1.0
             )
         );
+        assert_eq!(f.grid(), ring);
+        let stiff = parse(&format!("{placed}{}", farm("sinker_kg_per_m = inf"))).unwrap();
+        stiff.validate().unwrap();
         for (text, says) in [
             (format!("{MINIMAL}{}", farm("")), "placed"),
+            (
+                format!("{placed}{}", farm("sinker_kg_per_m = 0.0")),
+                "sinker_kg_per_m",
+            ),
+            (
+                format!("{placed}{}", farm("cone_depth_m = -1.0")),
+                "cone_depth_m",
+            ),
             (format!("{placed}{}", farm("solidity = 1.0")), "solidity"),
             (
                 format!("{placed}{}", farm("drag_share = -0.1")),
@@ -1295,6 +1306,62 @@ file = \"parent.nc\"
             ),
         ] {
             let err = parse(&text).unwrap().validate().unwrap_err().to_string();
+            assert!(err.contains(says), "{says}: {err}");
+        }
+    }
+
+    /// `[farm.moorings]`: its table alone takes the defaults, and what no farm
+    /// hangs in is refused by name.
+    #[test]
+    fn a_farms_moorings_take_typical_ropes() {
+        let with = |moorings: &str| {
+            let placed = MINIMAL.replace(
+                "[bathymetry]",
+                "[mesh.origin]\nlat = 63.7\nlon = 8.5\n\n[bathymetry]",
+            );
+            format!("{placed}\n[farm]\nsite = \"site.txt\"\n[farm.moorings]\n{moorings}\n")
+        };
+        let build = |text: &str| {
+            let case = parse(&with(text)).unwrap();
+            case.validate().unwrap();
+            case.farm.unwrap().moorings.unwrap().build()
+        };
+        let typical = build("");
+        assert_eq!((typical.pretension, typical.bridles), (20e3, 2));
+        let own = build(
+            "pretension_kn = 30.0\nchain_m = 0.0\n\
+             anchor_rope = { breaking_kn = 800.0, stiffness_kn = 6e3, kg_per_m = -0.1 }",
+        );
+        assert_eq!((own.pretension, own.chain_length), (30e3, 0.0));
+        assert_eq!(
+            (own.anchor_rope.breaking, own.anchor_rope.stiffness),
+            (800e3, 6e6)
+        );
+        assert!((own.anchor_rope.weight + 0.981).abs() < 1e-12);
+        assert_eq!(own.frame_rope.stiffness, typical.frame_rope.stiffness);
+        for (text, says) in [
+            ("pretension_kn = 0.0", "farm.moorings.pretension_kn"),
+            ("frame_depth_m = -1.0", "frame_depth_m"),
+            ("chain_m = -1.0", "chain_m"),
+            ("bridles = 0", "bridles"),
+            (
+                "design_currents = [{ toward_deg = 0.0, speed_m_s = 60.0 }]",
+                "60 m/s toward 0° is no current",
+            ),
+            (
+                "bridle = { breaking_kn = 300.0, stiffness_kn = 0.0 }",
+                "bridle.stiffness_kn",
+            ),
+            (
+                "chain = { breaking_kn = 7e2, stiffness_kn = 7e4, kg_per_m = inf }",
+                "chain.kg_per_m",
+            ),
+        ] {
+            let err = parse(&with(text))
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string();
             assert!(err.contains(says), "{says}: {err}");
         }
     }

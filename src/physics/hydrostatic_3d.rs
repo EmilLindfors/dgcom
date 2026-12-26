@@ -70,7 +70,7 @@ use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::SWEPhysics2D;
 use crate::physics::air_sea::JerlovWater;
 use crate::physics::bottom_drag::BottomDrag3D;
-use crate::physics::cage_drag::{cage_entry, cage_rates, for_each_caged_node, layer_rate};
+use crate::physics::cage_drag::{cage_rates, for_each_caged_node};
 use crate::physics::eos::EquationOfState;
 use crate::physics::implicit_advection::{
     ImplicitVerticalAdvection, apply_implicit_vertical_fluxes, split_vertical_velocity,
@@ -84,7 +84,7 @@ use crate::physics::vertical_diffusion::{
 use crate::physics::vertical_mixing::{Forcing, VerticalMixing};
 use crate::solver::SWESolution2D;
 use crate::solver::core::blocks::{
-    Blocks, Neighbourhood, for_each_block, reduce_blocks, update_with,
+    Blocks, Neighbourhood, Pooled, for_each_block, reduce_blocks, update_with,
 };
 use crate::solver::rhs::subcells::on_subcells;
 use crate::solver::rhs::{
@@ -1818,7 +1818,7 @@ where
         let column = idx * state.n_levels..(idx + 1) * state.n_levels;
         cage_rates(
             entries.len(),
-            |e| cage_entry(entries, e),
+            |e| entries[e],
             [self.sigma.sigma_w(), self.sigma.d_sigma()],
             state.eta.data[idx] - self.bathymetry.data[idx],
             self.min_column_depth,
@@ -3486,8 +3486,8 @@ where
             for_each_block(
                 ne,
                 [&mut g_hu[..ne * nn], &mut g_hv[..ne * nn]],
-                || (),
-                |_, k, [g_hu, g_hv]| {
+                || Pooled::take(|r: &Vec<f64>| r.len() == nl, || vec![0.0; nl]),
+                |rates, k, [g_hu, g_hv]| {
                     let bed = self.bathymetry.element(ElementIndex::new(k));
                     for (i, &b) in bed.iter().enumerate() {
                         let idx = k * nn + i;
@@ -3532,11 +3532,12 @@ where
                             }
                             let (ubar, vbar) = (state.ubar.data[idx], state.vbar.data[idx]);
                             let (mut drag_x, mut drag_y) = (0.0, 0.0);
-                            for (l, &ds) in self.sigma.d_sigma().iter().enumerate() {
-                                let (u, v) = (state.u[idx * nl + l], state.v[idx * nl + l]);
-                                let rate = layer_rate(entries, &self.sigma, l, depth, [u, v]);
-                                drag_x += ds * rate * (u - ubar);
-                                drag_y += ds * rate * (v - vbar);
+                            self.cage_rates_into(entries, state, idx, rates);
+                            for (l, (&ds, rate)) in
+                                self.sigma.d_sigma().iter().zip(&**rates).enumerate()
+                            {
+                                drag_x += ds * rate * (state.u[idx * nl + l] - ubar);
+                                drag_y += ds * rate * (state.v[idx * nl + l] - vbar);
                             }
                             g_hu[i] -= depth * drag_x;
                             g_hv[i] -= depth * drag_y;

@@ -1,9 +1,12 @@
 # Frøya–Smøla–Hitra: tides on real bathymetry.
 #
 # The domain is a longitude/latitude box meshed as a 120 × 90 rectangle,
-# with its bed from Kartverket's 50 m topobathy model. The elements with no
-# node below mean sea level are dropped, their faces becoming the
-# coastline's walls, and the box's sides are open where they cross water.
+# with its bed from Kartverket's 50 m topobathy model, corrected at the fish
+# farms to the depths their environmental surveys measured (the model is
+# 6 m too shallow there in the median, and off by 10–40 m at some). The
+# elements with no node below mean sea level are dropped, their faces
+# becoming the coastline's walls, and the box's sides are open where they
+# cross water.
 #
 # The open boundary carries NorKyst-800's tide: twelve constituents of level
 # and depth-mean current varying along the boundary, from a tidal atlas
@@ -13,6 +16,9 @@
 # fetched once (free, no account needed):
 #
 #   ./scripts/kartverket_topobathy.sh 8.0 63.6 9.2 64.0 50 data/froya_topobathy.tif
+#   uv run scripts/farm_survey_depths.py data/froya_topobathy.tif output/farm_depths_froya \
+#       8.0,63.6,9.2,64.0 1.434 5014 5056 1573 5055 5057 && \
+#       cp output/farm_depths_froya/soundings.csv data/froya_farm_soundings.csv
 #   cargo run --release --example norkyst_boundary_tides -- \
 #       bbox=8.0,63.6,9.2,64.0 out=data/froya_boundary_tides.txt \
 #       points=8.665231,63.869331 points_out=data/froya_station_tides.txt
@@ -41,6 +47,10 @@ kind = "topobathy"              # land heights and depths in one grid
 fill_zero_holes = true          # the model marks missing depths with 0
 land_elevation_m = 5.0          # land is capped here: it never floods
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
+[bathymetry.raster.soundings]
+file = "../../data/froya_farm_soundings.csv"   # the farms' MOM-B stations
+range_m = 800.0
+noise_m = 3.0
 
 [physics]
 coriolis = { f_plane = 1.31e-4 }
