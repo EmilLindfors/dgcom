@@ -33,7 +33,6 @@ CPU:
 ```toml
 [bathymetry.slopes_3d]
 layers_only = true          # the tide on the bed as projected, the layers on the bounded one
-free_depth_m = 10.0         # the top of the case's pycnocline (the default, 19, was one's bottom)
 
 [three_d]
 shallow_lines = true
@@ -251,6 +250,13 @@ depth-mean pass needs a fifth more element steps on it.
 
 ## Measurements
 
+Every sea below that comes from Kartverket's raster is 1.43 m too shallow, the
+references' as well as the coarse runs'. The raster holds its depths below chart
+datum, and these runs read them as below mean sea level (`[bathymetry.raster]
+sea_datum`, which a case has to state since 2026-12-25). It decides nothing here:
+with the datum right the identity puts a tide at rest 45 % off on today's 3D bed of
+the nested box, and 38 % on the best within the bound, for the 47 and 40 % below.
+
 ### The theorem in the solver
 
 `tests/conveyance_test.rs` lets a pulse of slope run through a periodic sea over
@@ -271,49 +277,45 @@ The Frøya box of `cases/froya/nested.toml` (59 × 45 km, 500 m elements, 2D,
 nested in NorKyst-800 from 15 June 2025), 15 h on each bed against the same run
 on 250 m elements: hours 3 to 15, more than 4.5 km from the open boundary. "Off"
 is the rms error on 1.5 km blocks. The skerries are the three boxes of the next
-sections. All tides of this document are from the code just before the shores
-changed on 2026-12-25 (`CHANGELOG.md`: a sheared current passes an element with a
-dry node, a covered sill is a wall, films run off, and the tracers' limits), which
-moves every run near land.
+sections.
 
 | Bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
 |---|---|---|---|---|---|---|---|
-| projected, volume | 12 % | 24 % | ×0.97 | 23 % | 28 % | ×0.98 | ×0.88 |
-| projected, conveyance | 13 % | 23 % | ×0.98 | 23 % | 26 % | ×0.97 | ×0.89 |
-| the pixel at each node (`sampling = "point"`) | 13 % | 24 % | ×0.94 | 23 % | 27 % | ×0.93 | ×0.87 |
-| 3D bed, volume (today's) | 30 % | 54 % | ×1.00 | 55 % | 64 % | **×1.48** | ×0.95 |
-| 3D bed, conveyance | **24 %** | **50 %** | ×1.07 | **44 %** | **58 %** | **×1.18** | ×1.02 |
-| two beds: the depth-mean flow's | **13 %** | **26 %** | ×0.96 | **24 %** | **31 %** | **×0.99** | ×0.91 |
+| projected, volume | 12 % | 24 % | ×0.97 | 22 % | 28 % | ×0.98 | ×0.88 |
+| projected, conveyance | 12 % | 22 % | ×0.97 | 22 % | 26 % | ×0.96 | ×0.89 |
+| the pixel at each node (`sampling = "point"`) | 13 % | 23 % | ×0.94 | 22 % | 26 % | ×0.93 | ×0.87 |
+| 3D bed, volume (today's) | 30 % | 54 % | ×1.00 | 55 % | 64 % | ×1.48 | ×0.95 |
+| 3D bed, conveyance | 24 % | 50 % | ×1.07 | 44 % | 58 % | ×1.18 | ×1.01 |
+| two beds: the depth-mean flow's | 13 % | 26 % | ×0.96 | 24 % | 30 % | ×0.98 | ×0.91 |
 
 The same half day in the 3D model, six layers of uniform water, against the same
 2D run on 250 m elements:
 
 | 3D model | Bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
 |---|---|---|---|---|---|---|---|---|
-| as it is by default | 3D bed, volume (today's) | 29 % | 53 % | ×0.90 | 53 % | 63 % | **×1.45** | ×0.86 |
-| | 3D bed, conveyance | **24 %** | **49 %** | ×0.95 | **43 %** | **57 %** | **×1.10** | ×0.93 |
-| | two beds, volume | **15 %** | **37 %** | ×0.75 | **29 %** | **43 %** | **×0.94** | ×0.89 |
-| with `shallow_lines` | 3D bed, volume | 29 % | 51 % | ×0.96 | 52 % | 60 % | **×1.44** | ×0.91 |
-| | 3D bed, conveyance | **23 %** | **47 %** | ×1.02 | **42 %** | **55 %** | **×1.15** | ×0.98 |
-| | two beds, volume | **13 %** | **32 %** | ×0.80 | **25 %** | **37 %** | **×0.99** | ×0.90 |
-| | projected, no slope bound (control) | 13 % | 24 % | ×0.90 | 22 % | 27 % | ×0.94 | ×0.82 |
+| as it is by default | 3D bed, volume (today's) | 29 % | 53 % | ×0.90 | 54 % | 63 % | ×1.46 | ×0.86 |
+| | 3D bed, conveyance | 24 % | 49 % | ×0.95 | 43 % | 58 % | ×1.10 | ×0.93 |
+| | two beds, volume | 15 % | 38 % | ×0.75 | 29 % | 44 % | ×0.93 | ×0.89 |
+| with `shallow_lines` | two beds, volume | 13 % | 32 % | ×0.79 | 25 % | 37 % | ×0.98 | ×0.89 |
+| | projected, no slope bound (control) | 13 % | 25 % | ×0.88 | 23 % | 28 % | ×0.91 | ×0.81 |
 
 - **With the conveyance kept the 3D bed's transports are a fifth less off** and
-  its currents 7–10 %, in both models. The stream over the skerry field, which
+  its currents 7 %, in both models. The stream over the skerry field, which
   today's bed makes nearly half as strong again, is left 10–18 % too strong.
-- **Two beds halve the transports' error**, over the whole box and in the
-  skerries, and bring the stream within 6 % of the finer run's. The shores that the
-  beds share cost the tide less than a point (the 2D row: 13.0 % for 12.3).
+- **Two beds halve the transports' error**, over the whole box (29 to 15 %) and in
+  the skerries (54 to 29 %), and bring the stream within 7 % of the finer run's.
+  The shores that the beds share cost the tide less than a point (the 2D rows:
+  12.9 % for 12.2).
 - **With `[three_d] shallow_lines` too, the 3D tide is as close as the 2D model's**
-  on the same bed: 13.4 % for 13.0 over the box, 25 for 24 in the skerries, the
-  stream ×0.99 for ×0.99. (Without the switch one shallow node puts its whole element
-  on the pass's first-order subcells.) That is within a point of the same model
-  without a slope bound, 3 in the skerries, with today's bed under the layers,
-  volume and all.
-- **The layers' currents gain less**, 53 to 37 % off (51 to 32 with the lines), and
-  their speeds are low (×0.75, ×0.80): they are over the layers' depth. Over the
-  flow's own they are 33 % off and ×0.86 (27 % and ×0.94, where the 2D model has 26 %
-  and ×0.96), in the skerries 39 % and ×0.84 (33 % and ×0.94).
+  on the same bed: 13.3 % for 12.9 over the box, 25 for 24 in the skerries, the
+  stream ×0.98 for ×0.98. (Without the switch one shallow node puts its whole element
+  on the pass's first-order subcells.) That is as close as the same model
+  comes without a slope bound (13.3 %; in the skerries 25 for 23), with today's
+  bed under the layers, volume and all.
+- **The layers' currents gain less**, 53 to 38 % off (32 with the lines), and their
+  speeds are low (×0.75, ×0.79): they are over the layers' depth. Over the flow's
+  own they are 33 % off and ×0.85 (27 % and ×0.93, where the 2D model has 26 % and
+  ×0.96), in the skerries 40 % and ×0.82 (32 % and ×0.92).
 - **On the bed as projected the switch changes next to nothing** at 500 m here.
 - **On one bed the slope bound stays the largest error**, in both models. The best
   bed within it is twice as far off as a bed without it, and the 3D model on a bed
@@ -321,72 +323,39 @@ The same half day in the 3D model, six layers of uniform water, against the same
   bound). The identity says as much before any run: the least change within the
   bound takes this box's tide at rest 40 % off, the volume's exchanges 47 %.
 
-**Under a pycnocline.** The same half day in the 3D model over an idealised June
-pycnocline (12 °C and 31.5 at the surface, 11.5 °C and 32 at 10 m, 9.5 °C and
-33.3 at 19 m, 8 °C and 34.2 at 30 m; ten layers, otherwise the defaults), against
-the same 2D run. That run has no pycnocline, and the pycnocline alone changes
-either bed's transports by a quarter, so it judges less here:
+**Under a pycnocline.** The 3D model over an idealised June pycnocline (12 °C and
+31.5 at the surface, 11.5 °C and 32 at 10 m, 9.5 °C and 33.3 at 19 m, 8 °C and
+34.2 at 30 m; ten layers, otherwise the defaults), hours 3 to 8 against the same
+2D run. That run has no pycnocline, and the pycnocline alone changes either bed's
+transports by a quarter, so it judges less here:
 
 | 3D bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
 |---|---|---|---|---|---|---|---|
-| volume (today's) | 31 % | 50 % | ×0.81 | 50 % | 59 % | **×1.30** | ×0.83 |
-| conveyance | 29 % | 48 % | ×0.86 | **44 %** | **54 %** | **×1.02** | ×0.87 |
-| two beds, volume | **27 %** | **45 %** | ×0.68 | **39 %** | **49 %** | ×0.86 | ×0.81 |
+| volume (today's) | 30 % | 46 % | ×0.81 | 45 % | 53 % | ×1.29 | ×0.78 |
+| conveyance | 27 % | 43 % | ×0.87 | 39 % | 49 % | ×1.01 | ×0.87 |
+| two beds, volume | 23 % | 40 % | ×0.69 | 30 % | 43 % | ×0.87 | ×0.77 |
+| two beds, volume, with `shallow_lines` | 22 % | 36 % | ×0.73 | 29 % | 39 % | ×0.91 | ×0.77 |
 
-T starts between 7.3 and 12 °C, and nothing heats or cools the water, so whatever
-leaves that range is the scheme's error. The rows of hours 3–8 are the same runs
-and six more: with the bound's free depth at the pycnocline's top, and with
-`shallow_lines`:
-
-| 3D bed | `free_depth_m` | hours | T (°C) | water out by > 0.1 °C | elements ever out by > 0.3 °C | transports off | currents off |
-|---|---|---|---|---|---|---|---|
-| volume | 19 (default) | 3–15 | 6.93–12.57 | 0.14 % | 47 of 9848 | 31 % | 50 % |
-| conveyance | 19 | 3–15 | 6.70–12.94 | 0.16 % | **89** of 9781 | 29 % | 48 % |
-| two beds | 19 | 3–15 | 6.94–12.54 | 0.12 % | **28** of 9848 | **27 %** | **45 %** |
-| volume | 19 | 3–8 | 7.15–12.52 | 0.06 % | 16 | 30 % | 45 % |
-| conveyance | 19 | 3–8 | 6.70–12.83 | 0.07 % | **48** | 28 % | 42 % |
-| two beds | 19 | 3–8 | 6.94–12.52 | 0.06 % | 19 | **24 %** | **39 %** |
-| volume | 10 | 3–8 | 7.00–12.34 | 0.05 % | 6 | 31 % | 48 % |
-| conveyance | 10 | 3–8 | 6.69–12.37 | 0.05 % | 9 | 29 % | 50 % |
-| two beds | 10 | 3–8 | 6.99–12.40 | 0.05 % | **5** | **24 %** | **40 %** |
-| volume, `shallow_lines` | 19 | 3–8 | 7.13–12.74 | 0.07 % | **49** | 31 % | 45 % |
-| two beds, `shallow_lines` | 19 | 3–8 | 6.85–12.61 | 0.07 % | **38** | **23 %** | **37 %** |
-| two beds, `shallow_lines` | 10 | 3–8 | 6.69–12.39 | 0.06 % | **6** | **23 %** | **37 %** |
-
-- **Two beds are the closest here too, and the tracers do not pay for it.** The
-  transports gain four points over the box and eleven in the skerries, the
-  currents five and ten (ten and fifteen over the flow's own depth), and T leaves
-  its range in fewer elements than on today's bed over the 12 h (over the first
-  five the two are alike). The stream comes out at ×0.86, but the pycnocline takes
-  about a tenth off it over every bed (×1.45 to 1.30, ×1.10 to 1.02, ×0.94 to
-  0.86), and the reference has none.
-- **With the conveyance kept on one bed the skerries and the stream keep their
-  gain.** Over the whole box it shrinks to two points.
-- **T leaves its range in twice as many elements on that bed.** Most of them
-  are no deeper than `free_depth_m`, where the bound lets an element be as steep
-  as it likes: the new bed has 1033 such elements steeper than the bound where
-  today's has 568, and 61 of its 89 are among them (9 of today's 47). The
-  default, 19 m, is the pycnocline's bottom, found with water at rest. Here the
-  water is stratified from 10 m down, and it moves.
-- **`free_depth_m` at the pycnocline's top closes that gap and, on one bed, gives
-  the currents' gain away.** With 10 m no such element leaves the range by even
-  0.1 °C, on any of the beds. But the bound then reaches the shoals too: in the 2D
-  model over hours 3–15 the currents on the bed that keeps the conveyance go from
-  50 to 59 % off (today's from 54 to 57 %) and its transports from 24 to 26 % (30
-  to 31 %).
-- **With two beds the tide does not notice it:** transports 23.7 % off for 23.5,
-  currents 39.5 for 39.4, and 5 elements leave the range for 19. So the free depth
-  can be chosen for the stratification alone.
-- **`shallow_lines` helps the currents here too, and wants that free depth.** Over
-  two beds they are 37 % off for 39, and the level 7 mm for 12; the transports stay.
-  But with the free depth at 19 m T leaves its range in two to three times as many
-  elements as without the lines, on either bed. About half of them are shore
-  elements that the free depth exempts from the bound, and more water crosses those
-  with the lines. At 10 m it is 6 elements, and the tide is the same.
-- One spot stays at either free depth: the bed layer of a trench at the nesting
-  band's inner edge cools to 6.7 °C (four elements).
-- At rest under the same pycnocline all three hold over 6 h: no current above
-  0.6 mm/s (two beds 0.34, as today's), and T within 0.008 °C.
+- **Two beds are the closest here too.** With the lines the transports gain 7½
+  points over the box and 16 in the skerries, the currents 10 and 14 (17 and 22
+  over the flow's own depth). The stream comes out at ×0.91, but the pycnocline
+  takes about a tenth off it over every bed (×1.44 to 1.29 on today's, ×1.01 to
+  0.91 on these), and the reference has none.
+- **One bed that keeps the conveyance gains less:** 2½ and 3 points over the box, 5
+  and 4 in the skerries.
+- **T keeps its range on every bed.** It starts between 7.3 and 12 °C and nothing
+  heats or cools the water, so whatever leaves that range is the scheme's error. No
+  element strays by 0.3 °C, and at most 0.002 % of the water by 0.1 °C. (Until the
+  limiters of 2026-12-25, `CHANGELOG.md`, 16 to 48 elements did, and the cure was
+  `free_depth_m` at the pycnocline's top, 10 m for 19. It changes nothing now:
+  transports 22.2 % off for 22.1, currents 36.9 for 36.5.)
+- **At rest** under the same pycnocline the switches change nothing. After 6 h the
+  largest current is 2.7 mm/s on today's bed and on two, 2.8 with the lines, at the
+  bed of columns of 3–5 m beside ones of 19 m, which the bound leaves alone; 18–20
+  of 9848 elements have one over 1 mm/s, and T moved by 0.009 °C. It is the levels
+  refined at the bed that show it (0.65 mm/s with `[three_d.stretching] theta_b = 0`),
+  and it still grows. It starts up the slope, as the flow does that mixing drives
+  over a sloping bed.
 
 At rest, against the raster itself (`∇·(h ∇η) = 0` on its 50 m pixels, over the
 whole box, west–east and south–north; "×" is the transport along the raster's):
@@ -432,7 +401,9 @@ conveyance, not the mesh's size.
 
 An M2 slope drives the same boxes, periodic west–east between walls, 15.5 h;
 the last 12.42 h are scored against the 2D model on 188 m elements. Means over
-the three boxes; "transport" is the whole channel's.
+the three boxes; "transport" is the whole channel's. These runs are from just
+before the shores and the levels changed on 2026-12-25 (`CHANGELOG.md`), which
+moved the nested box's scores above by about a point at most.
 
 | Elements, model | Bed | transport | transports on 1.5 km off | currents on 1.5 km off | speed |
 |---|---|---|---|---|---|
@@ -500,11 +471,6 @@ where NorKyst is under 50 m deep").
 - **Direction.** A channel or a ridge that a cell cuts lengthwise conveys more
   along than across; one depth cannot say so. This concerns `restore_conveyance`
   only: the least change knows which way the tide runs.
-- **The tracers' range over shoals.** In a tide over stratified water T leaves its
-  range in twice as many elements as on today's bed if one bed keeps the
-  conveyance, unless `free_depth_m` is at the pycnocline's top, which costs the
-  currents their gain (above). Two beds have neither problem; with `shallow_lines`
-  they need that free depth too.
 - **The layers' speeds over two beds**, over shoals above all ("What it costs").
 - **Not run:** a 3D day on the real coast with NorKyst's own stratification,
   weather and rivers, nor anything against measured currents. The GPU has one bed

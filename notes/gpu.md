@@ -1402,7 +1402,7 @@ The tracers' advective tendencies at the cells below the beds of at least half t
 
 ## Two beds: refused on a device (P1.3, 2026-12-25)
 
-`[bathymetry.slopes_3d] layers_only` gives a 3D run's depth-mean flow a bed of its own (`docs/conveyance.md`, "Two beds"). `Model3D::new` refuses such a physics by name; written without the toolchain, so the refusal is **not compiled**. To port it, all from `dgcom::time::TwoBeds` per column (three factors of `D/D′`; plain arithmetic, no state of its own):
+`[bathymetry.slopes_3d] layers_only` gives a 3D run's depth-mean flow a bed of its own (`docs/conveyance.md`, "Two beds"). `Model3D::new` refuses such a physics by name. Tried on `gpu/host` (2026-12-26): `dgcom-gpu case cases/tidal_channel/three_d.toml` with `layers_only`, `r_max = 0.01` and `free_depth_m = 2` is refused; with the bound's defaults the channel's two beds are one, so there is nothing to refuse, and the run is the CPU's bit for bit. To port it, all from `dgcom::time::TwoBeds` per column (three factors of `D/D′`; plain arithmetic, no state of its own):
 
 - `Vertical3D::drag_rates`: the layers' rates times `layer_drag`, and the pass's own bottom rate (`pass_drag · exchange · r′`) beside them; `BarotropicPass3D::column_drag` times `pass_drag`.
 - `forcing.rs`'s slow forcing: everything but the stresses times `exchange`, and no `G` where either depth is thin.
@@ -1411,7 +1411,7 @@ The tracers' advective tendencies at the cells below the beds of at least half t
 
 The CPU's gates to mirror: `a_flow_over_its_own_bed_is_the_model_on_that_bed`, `beach_tracers_are_constant_and_conserved_over_two_beds`, `a_pycnocline_at_rest_settles_over_two_beds`, `a_steep_shore_settles_with_its_flow_on_the_bed_that_is_not_smoothed`, and the identity's gate in `solver::rhs::baroclinic` over two beds.
 
-The CPU functions that `gpu/` calls got an argument with that (2026-12-25): `BalancedReference::new` and `Rhs3DConfig` the flow's bed (`None`: a device has one), `net_vertical_rates_into` the flow's depths (the columns' own). `gpu/src/momentum3d.rs` and `transport3d.rs` pass them, **not compiled**. To rerun: `dgcom-gpu momentum3d` and `transport3d`, bit for bit without contraction as before.
+The CPU functions that `gpu/` calls got an argument with that (2026-12-25): `BalancedReference::new` and `Rhs3DConfig` the flow's bed (`None`: a device has one), `net_vertical_rates_into` the flow's depths (the columns' own). `gpu/src/momentum3d.rs` and `transport3d.rs` pass them, and hold: CI's twelve gates on `gpu/host` (2026-12-26), 95 fixtures bit for bit. Not yet run on a card.
 
 ## On the RTX PRO 6000: what to run and what to record
 
