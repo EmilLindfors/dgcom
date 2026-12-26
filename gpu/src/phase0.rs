@@ -479,8 +479,10 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     gate::start("phase0", Bar::MIRRORED);
     run_case("parallelograms", &Case::new(48, 40, 0.0), gpu, 0)?;
     run_case("jittered", &Case::new(48, 40, 0.15), gpu, 0)?;
-    run_case("jittered, timing", &Case::new(320, 300, 0.15), gpu, 20)?;
-    run_case("parallelograms, timing", &Case::new(320, 300, 0.0), gpu, 20)?;
+    if gpu.is_a_card() {
+        run_case("jittered, timing", &Case::new(320, 300, 0.15), gpu, 20)?;
+        run_case("parallelograms, timing", &Case::new(320, 300, 0.0), gpu, 20)?;
+    }
     println!("== The RHS: WetDry, a drying beach with walls ==");
     run_case(
         "films, parallelograms",
@@ -538,17 +540,19 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         gpu,
         0,
     )?;
-    run_case(
-        "films, jittered, timing",
-        &Case::beach(320, 300, 0.2, true),
-        gpu,
-        20,
-    )?;
-    run_case(
-        "shoreline, jittered, timing",
-        &Case::beach(320, 300, 0.2, false),
-        gpu,
-        20,
-    )?;
+    if gpu.is_a_card() {
+        run_case(
+            "films, jittered, timing",
+            &Case::beach(320, 300, 0.2, true),
+            gpu,
+            20,
+        )?;
+        run_case(
+            "shoreline, jittered, timing",
+            &Case::beach(320, 300, 0.2, false),
+            gpu,
+            20,
+        )?;
+    }
     Ok(())
 }

@@ -98,7 +98,9 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
     gate::start("phase1", Bar::within(1e-8));
     run_case("parallelograms", &Case::new(48, 40, 0.0), gpu, 30.0)?;
     run_case("jittered", &Case::new(48, 40, 0.15), gpu, 30.0)?;
-    run_case("jittered, timing", &Case::new(320, 300, 0.15), gpu, 30.0)?;
+    if gpu.is_a_card() {
+        run_case("jittered, timing", &Case::new(320, 300, 0.15), gpu, 30.0)?;
+    }
     println!("== Phase 1: Simulation of a wet/dry beach on the GPU ==");
     run_case(
         "beach, parallelograms",
@@ -118,11 +120,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         gpu,
         30.0,
     )?;
-    run_case(
-        "beach, jittered, timing",
-        &Case::beach(320, 300, 0.2, false),
-        gpu,
-        30.0,
-    )?;
+    if gpu.is_a_card() {
+        run_beach(gpu)?;
+    }
     Ok(())
 }

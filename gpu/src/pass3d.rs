@@ -1224,15 +1224,17 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let large = Fixture::new(Shape {
-        nx: 320,
-        ny: 300,
-        jitter: 0.15,
-        stretched: true,
-        ..Shape::BEACH
-    });
-    time(gpu, &large, Run::global(SspScheme::Rk3), 3)?;
-    time(gpu, &large, Run::CASE_RUNNER, 3)?;
+    if gpu.is_a_card() {
+        let large = Fixture::new(Shape {
+            nx: 320,
+            ny: 300,
+            jitter: 0.15,
+            stretched: true,
+            ..Shape::BEACH
+        });
+        time(gpu, &large, Run::global(SspScheme::Rk3), 3)?;
+        time(gpu, &large, Run::CASE_RUNNER, 3)?;
+    }
     if !failed.is_empty() {
         println!("(failed: {})", failed.join("; "));
     }

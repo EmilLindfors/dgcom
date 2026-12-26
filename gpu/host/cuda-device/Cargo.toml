@@ -1,0 +1,11 @@
+[package]
+name = "cuda-device"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Stand-in for cuda-oxide's cuda-device: a launch runs on the CPU, warp by warp"
+
+[dependencies]
+corosensei = "0.3"
+cuda-macros = { path = "../cuda-macros" }
+rayon = "1"
