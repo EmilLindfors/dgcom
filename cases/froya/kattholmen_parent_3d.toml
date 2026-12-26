@@ -44,7 +44,10 @@ land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box: the filled holes depend on the cut
 [bathymetry.raster.soundings]
-file = "../../data/kattholmen_soundings.csv"   # the pen box's: the same measured bed
+files = [
+    "../../data/froya_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/kattholmen_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
 range_m = 250.0
 noise_m = 3.0
 [bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar

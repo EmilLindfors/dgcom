@@ -1790,8 +1790,14 @@ fn soundings_correct_a_raster_bed_and_it_stays_at_rest() {
         "# one station, and one on the island\nlon,lat,depth_m\n8.03,63.57,30\n8.07,63.55,40\n",
     )
     .unwrap();
-    let table =
-        "\n[bathymetry.raster.soundings]\nfile = \"survey.csv\"\nrange_m = 1500\nnoise_m = 1\n";
+    // ... in two files, each with its own columns
+    std::fs::write(
+        dir.path().join("chart.csv"),
+        "kind,depth_m,lat,lon\nshoal,12,60.0,8.03\n",
+    )
+    .unwrap();
+    let table = "\n[bathymetry.raster.soundings]\nfiles = [\"survey.csv\", \"chart.csv\"]\n\
+                 range_m = 1500\nnoise_m = 1\n";
     let file = bay_case(dir.path(), table).unwrap();
     let sounded = file.build_domain().unwrap();
     println!(
@@ -1807,10 +1813,26 @@ fn soundings_correct_a_raster_bed_and_it_stays_at_rest() {
         .unwrap_or_else(|| panic!("{:?}", sounded.notes));
     println!("{note}");
     assert!(
-        note.contains("1 of 2 stations on the raster's sea (0 off it, 1 on its land)")
+        note.contains("1 of 3 stations on the raster's sea (1 off it, 1 on its land)")
             && note.contains("depth +14.5 m"),
         "{note}"
     );
+    // The bed says how far it is from each file's stations, as the raster
+    // lies on the mesh and as the run steps on it: the station's 30 m is
+    // finer than the 1.2 km elements, and nothing treats this bed
+    let at = |what: &str, file: &str| {
+        let line = sounded
+            .notes
+            .iter()
+            .find(|n| n.starts_with(what) && n.contains(file))
+            .unwrap_or_else(|| panic!("{:?}", sounded.notes));
+        println!("{line}");
+        line.split_once("stations").unwrap().1.to_string()
+    };
+    let survey = at("the raster on the mesh", "survey.csv");
+    assert!(survey.contains("(0 off it, 1 on its land)"), "{survey}");
+    assert_eq!(survey, at("the run's bed", "survey.csv"));
+    assert!(at("the run's bed", "chart.csv").contains("(1 off it, 0 on its land)"));
     let (speed, eta, _) = rest_departure(&file);
     assert!(speed < 1e-9 && eta < 1e-9, "|u| {speed}, |η| {eta}");
 

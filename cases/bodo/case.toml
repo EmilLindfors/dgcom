@@ -11,6 +11,8 @@
 #   uv run scripts/farm_survey_depths.py data/bodo_topobathy.tif output/farm_depths_bodo \
 #       13.7,67.05,14.55,67.5 1.688 1804 1838 1839 1841 && \
 #       cp output/farm_depths_bodo/soundings.csv data/bodo_farm_soundings.csv
+#   uv run scripts/chart_soundings.py output/chart_bodo 13.7,67.05,14.55,67.5 1.688 \
+#       data/bodo_chart_soundings.csv
 #   uv run scripts/gmsh_coastline_mesh.py dem=data/bodo_topobathy.tif \
 #       bbox=13.7,67.05,14.55,67.5 out=data/bodo_coast.msh
 #   cargo run --release --example norkyst_boundary_tides -- \
@@ -38,7 +40,10 @@ fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
 [bathymetry.raster.soundings]
-file = "../../data/bodo_farm_soundings.csv"   # depths at the farms: surveys and mooring lines
+files = [
+    "../../data/bodo_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/bodo_farm_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
 range_m = 250.0
 noise_m = 3.0
 

@@ -6,7 +6,7 @@
 # and P1 at NorKyst's own ratios, and the correction moves them to the
 # equilibrium ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is
 # the 3D model's (`[bathymetry.slopes_3d]`), as in the scored runs, which
-# shared the bed with their 3D runs. At the Bodø gauge this run scores 3.0 cm
+# shared the bed with their 3D runs. At the Bodø gauge this run scores 2.9 cm
 # centred RMSE against the observations over hours 3–24 (11.8 cm without
 # `correction`, NorKyst's tide as it is). The inputs, fetched once:
 #
@@ -23,8 +23,8 @@
 # gauge, `notes/norkyst-issues.md`; the mesh and bed raster are
 # `nested.toml`'s.)
 #
-# The run first scored (`output/p34_2026-06-12/run.sh bodo_2d_theory`, 3.0 cm
-# too) had the raster's sea 1.69 m too shallow, in chart datum, and Frøya's
+# The run first scored (`output/p34_2026-06-12/run.sh bodo_2d_theory`, 3.0 cm)
+# had the raster's sea 1.69 m too shallow, in chart datum, and Frøya's
 # tidal range and Coriolis parameter (`notes/inputs-forcing.md`, P1.6).
 
 [run]
@@ -49,7 +49,10 @@ fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
 [bathymetry.raster.soundings]
-file = "../../data/bodo_farm_soundings.csv"   # depths at the farms: surveys and mooring lines
+files = [
+    "../../data/bodo_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/bodo_farm_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
 range_m = 250.0
 noise_m = 3.0
 

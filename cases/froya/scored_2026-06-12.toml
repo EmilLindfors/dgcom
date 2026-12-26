@@ -8,7 +8,7 @@
 # ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is the 3D
 # model's (`[bathymetry.slopes_3d]`), as in the scored runs, which shared
 # the bed with their 3D runs. At Kartverket's Mausund gauge this run scores
-# 4.1 cm centred RMSE against the observations over hours 3–24 (9.5 cm
+# 4.0 cm centred RMSE against the observations over hours 3–24 (9.5 cm
 # without `correction`, NorKyst's tide as it is). The inputs, besides
 # `case.toml`'s raster and soundings, fetched once:
 #
@@ -51,7 +51,10 @@ fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 [bathymetry.raster.soundings]
-file = "../../data/froya_farm_soundings.csv"   # depths at the farms: surveys and mooring lines
+files = [
+    "../../data/froya_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/froya_farm_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
 range_m = 250.0
 noise_m = 3.0
 

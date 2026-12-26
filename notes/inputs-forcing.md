@@ -84,7 +84,7 @@
       | Frøya | 10.5 | 23 | 42 | 96 | 181 | 322 | 258 | 371 |
       | Bodø | 49 (2 pairs) | 27 | 48 | 96 | 137 | 122 | 54 | 210 |
 
-      Nearly linear from a small nugget to the sill, levelled off by about 800 m at Frøya (400–800 at Bodø): the spherical covariance, whose range `range_m` (800) is where a residual stops mattering, its correction exactly 0 beyond it with no taper to choose. *(Too long; 250 m since 2026-12-26, below.)* The nugget, 10.5 m² at Frøya's stations under 25 m apart, is a station's own error (position, the tide when sounded, the slope inside a pixel): `noise_m` 3. The field's variance is the stations' mean square residual less the noise's. The system splits into one Cholesky solve per cluster of stations within the range of each other (a farm's stations), so it scales with the survey. A sea pixel never rises above 1 m below mean sea level (or its own depth if shallower), so a correction never moves the coast; the log counts the pixels it holds. Log-ratios (measured/raster depth) were weighed and rejected: they keep the coast by themselves but blow up where the raster has 1.4–3 m at a station measured at 26–55 m (Rauodden, Svellungen, Langholmen).
+      Nearly linear from a small nugget to the sill, levelled off by about 800 m at Frøya (400–800 at Bodø): the spherical covariance, whose range `range_m` (800) is where a residual stops mattering, its correction exactly 0 beyond it with no taper to choose. *(Too long; 250 m since 2026-12-26, below.)* The nugget, 10.5 m² at Frøya's stations under 25 m apart, is a station's own error (position, the tide when sounded, the slope inside a pixel): `noise_m` 3. The field's variance is the stations' mean square residual less the noise's. The system split until 2026-12-26 into one Cholesky solve per cluster of stations within the range of each other (a farm's stations); conjugate gradients on the sparse matrix since. A sea pixel never rises above 1 m below mean sea level (or its own depth if shallower), so a correction never moves the coast; the log counts the pixels it holds. Log-ratios (measured/raster depth) were weighed and rejected: they keep the coast by themselves but blow up where the raster has 1.4–3 m at a station measured at 26–55 m (Rauodden, Svellungen, Langholmen).
       - **Typos in the register.** Six stations lie 5.7–49 km from their site's others (Rataren 28636 at 8.05918° E for 8.5…, 40 m where the raster has 240; two of Ruggstein 37197 at 63.718° N for 63.768, 38–42 m on 132–134; Aursøysva, Lille Torsøy on land, Hestholmen N at Bodø), where the farms' stations lie within 875 m of their site's median position: `scripts/farm_survey_depths.py` drops a station more than 2 km from it and names it. With Rataren's in, one pixel was lifted 190 m. It writes `soundings.csv`, the case's file (`data/froya_farm_soundings.csv`, `data/bodo_farm_soundings.csv`).
       - **Frøya's rebuilt (2026-12-15).** `data/froya_farm_soundings.csv` was gone from the laptop; `uv run scripts/farm_survey_depths.py data/froya_topobathy.tif output/farm_depths_froya 8.0,63.6,9.2,64.0 1.434 5014 5056 1573 5055 5057` now gives 670 stations at 42 sites (the register has more surveys than on 2026-11-15, Olausskjæret's of 2025-12-17 among them), measured less raster a median +5.6 m (quartiles −3.3, +16.6), the raster more than 5 m too shallow at 51 %. `data/froya_farm_soundings_moorings.csv` adds Olausskjæret's three current moorings (61, 66, 64 m; `notes/validation.md` P3.1), where the raster has 46, 12 and 34 m.
       - **What it does** (`dgcom check`/`mesh` with `sea_datum_m` and `range_m = 800`, `noise_m = 3`): the measured less the raster's depth at the stations, median (quartiles), before → after: Frøya box +5.5 m (−3.4, +16.1) → +0.1 (−0.9, +1.3), 39,658 pixels moved, 772 held; Bodø −1.2 (−5.3, +2.6) → 0.0 (−1.1, +1.4), 12,863 moved; Mausund box (Kattholmen's crop, 292 stations of 14 farms) +9.4 (+2.9, +19.7) → +0.2 (−0.8, +1.4). At the mesh's nodes under Kattholmen's frame (after the projection and the 3D bed's smoothing), the 14 stations' depth against the nearest node: 26.6 m RMS too shallow (median +24.0) as shipped, 25.3 with the datum, **2.0 m RMS (median +0.4, −5.6 to +3.5)** with the soundings; the model's depths there go from 8.7–45 m to 27–64.5 m. The deeper bed costs 8 % more element evaluations at rest (coarse step 14.36 → 14.17 s). (Until 2026-12-26 only the Kattholmen cases stated it.)
@@ -103,7 +103,75 @@
 
         - **Both kinds together, 250 m, held out by 50 m cells in eight parts** (median error's size, RMS): Frøya's surveys 10.1, 16.9 → 2.8, 6.5 m, bolts 7.8, 13.9 → 4.0, 8.8, anchors 8.7, 18.8 → 4.1, 11.8; Bodø's 3.9, 14.3 → 3.1, 8.0, 4.5, 13.7 → 2.8, 10.1 and 3.8, 9.6 → 3.1, 5.5. With the surveys alone at 800 m, as the cases had it for a day, Frøya's bolts were at 10.1, 16.3 and its anchors at 9.4, 17.9. A cell's neighbours come from the same certificate, so an error common to one does not show here.
         - **Now:** `farm_survey_depths.py` writes both (a column `kind`; certificates with the lines' ends swapped are turned, as `fiskeridir_site.sh` does), all Frøya cases have `range_m = 250`, and Bodø's five have the soundings too. Kattholmen's own certificate has no depths. Its bed under the frame moves by 1–2 m at the stations (quartiles 40, 54, 60 → 38, 52, 59 m), and within 300 m of the site's position, by the island, it is 6–11 m shallower in the median, back to the raster's.
-        - **Left:** the slopes beyond 250 m of a farm are the raster's, 8–10 m off in the median at Frøya; a chart's own soundings near the farms would be the next source.
+      - **The sea chart's contours, along the whole coast (2026-12-26).** Beyond 250 m of a farm the bed was still the elevation model's, 8–10 m off in the median at Frøya's farms. The public chart (WFS `wfs.dybdedata`) has more than the soundings the datum was found with: 12,310 depth contours in the Frøya box and 8,453 in Bodø's, and 10,577 and 6,794 shoals with their least depth.
+        - **Frøya's elevation model does not follow the chart's contours.** Chart depth less the model's, both in chart datum, within 2 km of a farm (median, median size, RMS):
+
+          | | Frøya | Bodø |
+          |---|---|---|
+          | soundings | +1.3, 1.5, 2.6 m | +0.1, 1.7, 3.6 m |
+          | shoals | −0.8, 1.0, 2.3 | −4.4, 4.4, 6.5 |
+          | 10 m contour | +3.8, 6.4, 11.7 | −1.5, 2.0, 5.8 |
+          | 20 m contour | +7.3, 10.2, 13.8 | −0.5, 2.0, 4.9 |
+          | 50 m contour | +12.4, 15.4, 21.1 | +0.5, 2.2, 5.0 |
+          | 100 m contour | +13.7, 16.5, 26.9 | +1.8, 3.9, 9.2 |
+
+          It holds the soundings and shoals and is something else between them, too shallow where they are far apart. Bodø's box has fifteen times the soundings, and its model follows the contours.
+        - **The farms' own depths side with the contours.** The model corrected by the chart alone, at the farms' depths, none of which it was given (250 m, noise 3 m, one point of a kind per 50 m; median size of the error, RMS clipped at 60 m):
+
+          | | surveys | anchors | bolts |
+          |---|---|---|---|
+          | Frøya (682, 435, 577): elevation model | 10.1, 16.9 | 8.7, 19.2 | 8.6, 15.2 |
+          | ... with the contours | 5.2, 8.9 | 5.0, 11.4 | 3.7, 7.7 |
+          | ... with the soundings, or the shoals, alone | 10.1, 16.9 | 8.9, 19.2 | 8.9, 15.3 |
+          | ... with all three | 4.6, 8.5 | 4.6, 11.0 | 3.6, 7.5 |
+          | Bodø (198, 226, 215): elevation model | 3.9, 14.2 | 3.8, 10.5 | 4.9, 18.1 |
+          | ... with all three | 3.3, 12.3 | 3.3, 10.2 | 3.9, 18.1 |
+          | the farms' depths alone, held out in eight parts: Frøya | 3.0, 6.4 | 3.9, 11.7 | 4.5, 9.2 |
+          | ... with the chart's: Frøya | 2.9, 5.6 | 2.9, 8.6 | 3.2, 6.9 |
+          | ... alone: Bodø | 2.8, 8.9 | 2.9, 7.2 | 3.4, 13.4 |
+          | ... with the chart's: Bodø | 2.6, 8.8 | 2.8, 6.8 | 3.2, 14.4 |
+
+          The reach hardly matters where the points lie this close (150 to 600 m: 5.0–5.8, 4.6–5.2, 3.6–3.7 m with the contours), nor does the noise (1 to 6 m), so the farms' 250 m and 3 m serve both. One point per 100 m instead of 50 costs a metre (5.2, 5.8, 4.7).
+        - **What it took.** `scripts/chart_soundings.py` writes the chart as a soundings file (193,683 points at Frøya, 240,711 at Bodø), and `[bathymetry.raster.soundings] files` takes a list. The points are one connected net, where the kriging's dense Cholesky factor per cluster would have had 200,000 rows: `SimpleKriging` now solves the sparse system by conjugate gradients (gates `a_net_of_contours_is_solved`, `the_correlations_are_symmetric_and_reach_the_next_cell`).
+          `dgcom check` of Frøya's scored case takes 9.3 s with 195,392 points and 9.5 with the farms' 1,709 (four other runs on the machine).
+        - **What moves.** Frøya: 586,812 pixels, at the points +5.1 m deeper in the median (quartiles −1.1, +11.7) before and +0.2 (−0.9, +1.3) after, field σ 16.7 m; 877 points on the raster's land dropped, 5,913 pixels held 1 m below mean sea level. Bodø: 552,197 pixels, +0.3 m (−2.2, +3.3) before and +0.1 (−1.0, +1.2) after, σ 9.7 m. The largest changes (to 192 m) are walls, where the chart's 100 and 200 m contours run side by side and the model slopes gently between soundings; 1 % of Frøya's points are more than 60 m off the model, and their neighbours agree with them.
+        - **A third witness: NorKyst's own bed.** The mesh's mean depth within 400 m of a NorKyst point over NorKyst's depth there, median (quartiles):
+
+          | NorKyst's depth | Frøya, farms' depths only | Frøya, chart too | Bodø, neither | Bodø, both |
+          |---|---|---|---|---|
+          | 3–30 m (115, 5) | 0.83 (0.63, 1.06) | 0.94 (0.77, 1.13) | 0.82 (0.77, 0.93) | 0.78 (0.75, 0.93) |
+          | 30–60 m (650, 50) | 0.86 (0.72, 1.06) | 0.93 (0.80, 1.15) | 0.80 (0.58, 0.96) | 0.81 (0.59, 0.97) |
+          | 60–120 m (622, 461) | 0.93 (0.81, 1.07) | 0.97 (0.86, 1.12) | 0.96 (0.77, 1.10) | 0.96 (0.78, 1.12) |
+          | 120–400 m (1056, 1271) | 1.00 (0.94, 1.04) | 1.00 (0.94, 1.04) | 1.04 (0.96, 1.19) | 1.05 (0.97, 1.20) |
+
+          Its bed is an 800 m smoothing, and what it was made from is not known here (it may hold the same chart), so this is agreement, not proof.
+        - **The scored 2D days on it (2026-12-26).** `scored_2026-06-12.toml`, 24 h; Frøya against the farms' depths alone (250 m), Bodø against the raster on its datum:
+
+          | | Frøya, before | Frøya, chart | Bodø, before | Bodø, chart |
+          |---|---|---|---|---|
+          | gauge, observations: centred RMSE, bias | 4.15, +7.4 cm | 4.02, +7.4 cm | 2.97, +6.1 cm | 2.89, +6.0 cm |
+          | gauge, tidal prediction: centred RMSE | 4.53 cm | 4.54 cm | 3.44 cm | 3.37 cm |
+          | M2 current over NorKyst's, median (quartiles) | 0.98 (0.78, 1.18) | 0.97 (0.77, 1.16) | 0.94 (0.79, 1.12) | 0.94 (0.79, 1.10) |
+          | ... RMS from it | 5.19 cm/s | 5.12 cm/s | 1.96 cm/s | 1.95 cm/s |
+          | ... 3–30 m deep in NorKyst: RMS, transport over NorKyst's | 7.35 cm/s, 0.78 | 7.07 cm/s, 0.90 | (5 points) | |
+          | ... 30–60 m | 8.51 cm/s, 0.95 | 8.36 cm/s, 0.95 | 3.62 cm/s, 0.70 | 3.61 cm/s, 0.70 |
+
+          The currents' scores move by less than their chance (paired at the 2,443 common points, resampled in 5 km blocks: Frøya's mean square −0.74 cm²/s², 95 % −4.3 to +3.0). Only the transport in under 30 m is nearer NorKyst's beyond it (mean |ln ratio| −0.19, −0.35 to −0.08), and that is mostly the depth.
+        - **A farm's current is another one on it, and that is the bed (2026-12-26).** The day's mean speed (hours 4–24) at Frøya's 43 farms, the farms' depths alone → the chart too: 20 % apart in the median, over 10 % at 27 and over 25 % at 19; the vectors 0.72 of the mean speed apart (RMS). The mean over the farms does not move (ln ratio 0.01 ± 0.09), and a farm's change does not follow its own depth's (r = −0.1): eddies and jets lie elsewhere. Bodø's 15: 5 % in the median.
+          It is not chance. The same day at another Courant number (`numerics.cfl = 1.25`, so other elements on other time levels) stays 0.1–2 µm/s away in the median and 0.05 mm/s in the RMS for all 24 h and never grows, so at 380 m the flow does not forget its start; and the change is the same in the day's two halves (r = 0.85 between the farms' log ratios of hours 4–14 and 14–24). On Kattholmen's 18 m elements runs do part (`notes/farm.md`). So one day compares two beds at 380 m, and what limits a farm's current there is the bed, until a measured one says more (P3.1).
+        - **The mesh's bed at the farms is not the raster's (2026-12-26).** Measured less the bed the run steps on (the element's polynomial at the point; median, median size, RMS clipped at 60 m), both beds from the same corrected raster:
+
+          | | surveys | anchors | bolts |
+          |---|---|---|---|
+          | Frøya (682, 433, 582), as run | +13.3, 16.4, 24.9 | −1.1, 13.9, 25.4 | −11.1, 12.2, 17.5 |
+          | ... without `slopes_3d` | +5.2, 6.8, 13.8 | −1.2, 6.0, 19.1 | −2.9, 5.1, 9.6 |
+          | Bodø (198, 223, 218), as run | +3.4, 13.7, 23.0 | −0.9, 13.1, 23.3 | −43.4, 43.4, 44.2 |
+          | ... without `slopes_3d` | −0.6, 3.4, 7.9 | +1.3, 2.7, 6.5 | −3.8, 4.8, 14.4 |
+
+          The 3D model's slope bound (r_x0 ≤ 0.15, volume kept) does most of it: farms stand on slopes, in 57 m of water in the mean over Frøya's 43, where the smoothed bed has 45 (53 without it). The rest is the mesh (elements of 380 m there, 250 at Bodø). The scored 2D cases, and Kattholmen's, carry that bed to share it with their 3D runs. Under Kattholmen, on 18 m elements, the smoothed bed is 1.9 m off (14 stations), so its own runs stand; over all 19 farms of its box (290 stations) it is 13.7.
+          A run logs both since (`io::BedAtSoundings`): `the raster on the mesh at <file>` and `the run's bed at <file>`, so a bed that has left its soundings says so at the start. At the chart's points (median size): Frøya 5.1 m as the raster lies on the mesh and 17.3 as run (the bed 11.1 too deep in the median), Bodø 5.6 and 34.4 (21.2 too deep).
+          Days on the bed without the bound are running (2D, `r_max = 0.99`, cliffs and ponds treated, and without `slopes_3d`). In September the unsmoothed bed had the worse currents (`notes/validation.md`, P3.1: 0.02 for 0.19 m/s at the NorKyst point), but on the raster in chart datum, without the chart and with untreated cliffs and ponds. For 3D, `layers_only` (PR #335, open) keeps the flow's bed as projected.
+        - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m.
       - **Stated in Frøya's cases (2026-12-26).** `cases/froya/scored_2026-06-12.toml` on 12 June 2026 (2D, 24 h, the kernel of 2026-12-25) with the 682 stations and without, both on the datum:
 
         | | datum | datum and soundings |
@@ -225,6 +293,7 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **P1.6** What a farm's current is worth on a bed that is not known exactly (2026-12-26): at 380 m two beds of one coast put 20 % between a farm's mean speeds (over 25 % at 19 of 43) and a day repeats to 0.05 mm/s, so a handful of days on conditional draws of the soundings' field (`SimpleKriging` gives the residual's mean; a draw is an unconditional field plus the kriging of its own error at the stations) would give each farm a spread to print beside its current, and say where a sounding is worth taking. About 2 h on one core each.
 - **P1.6** The 3D bed smoothing is not continuous in its input (2026-11-29, `notes/gpu.md` "R4"): when the GLL nodes' middle node moved by 6.1e-17 in the reference element (≈ 1e-14 m on Frøya's mesh), `Bathymetry2D::smooth_element_slopes` changed 20,660 nodes instead of 20,662, its largest change 247.7 m instead of 248.5, and the runs' T differed by up to 0.47 °C at a node from t = 0. Its sweeps' threshold decisions amplify any change of the sampled bed (another raster resampling, a mesh nudge, platform maths). Worth knowing before comparing two runs whose beds were built apart; a smoothing that is a projection (each element's excess removed in one solve, not by sweeps in an order) would be continuous.
 
 - **P1.6** `BedRaster::correct_to_soundings` corrects pixel centres, so an isolated station keeps only `ρ(d)` of its residual at a pixel centre `d` from it (1 − 1.5 d/R: 7 % lost at 35 m with R = 800), and the bilinear sampling between them loses more on coarse rasters (the case test's 165 × 371 m pixels kept 11.5 of 14.5 m). Within a farm's cluster the field is flat and this does not show (Kattholmen 2.0 m RMS at the nodes). If single stations matter, correct the bed at the mesh's nodes instead (the same field, sampled where the projection reads it), 2026-11-16.
@@ -234,7 +303,6 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.6** Put the coastline mesh's walls in the water in `scripts/gmsh_coastline_mesh.py` (dilate the opened land back, or the projected bed's 0 contour), never closing a sound.
 - **P1.6** `scripts/gmsh_coastline_mesh.py` leaves non-convex quads at coarse sizes when `min_water` is under 2 × `coast` (Chiloé `coast=833 min_water=1500`: 24; Mausund `coast=333`: 3; `smooth=` and `recombine_quality=` do not help), and only reports them: fix them in the script (split or move the node), or refuse with the size that works (`notes/2d-numerics.md`, mixed order).
 - **P1.6** A farm-scale bed. The land and the coast are done (`[bathymetry.raster.fine_land]`, 2026-12-02, `notes/farm.md` "The headland in the finer model"); the sea is the 50 m model's. Depths finer than that are restricted in Norway: an operator's survey of its site, or Kartverket's release on application, would come in as a third layer of `BedRaster` (its own datum, its extent as the fine land's window). Ask the user before asking anyone for data.
-- **P1.6** The chart's depths near a shore (2026-12-02). Under `fine_land` the sea runs on to the lidar's coast at the depth of the nearest 50 m sea pixels: at Kattholmen's east flank 30–50 m of water within 20 m of the coast, where the chart's 10 and 20 m contours lie 10–30 m off it and its 50 m contour 40–60 m. The chart's contours, shoals and soundings are public (`scripts/kartverket_chart.sh`): points along its contours (chart datum, the case's 1.434 m at Mausund) as soundings for `correct_to_soundings` with a short range, or a run-on that falls to 0 at the coast over the chart's distance to its 10 m contour. Worth it only where a run asks: the 3D smoothing (r_x0 ≤ 0.15) takes most of the wall back anyway (791 nodes moved by up to 41 m in the pen box).
 - **P1.6** Pass the last step's `RiverInflow` to `Hydrostatic3D::update_vertical_velocity` (output Ω spreads river volume over the column).
 - **P1.6** UTM33/Lambert projections for coast-scale domains (the local projection's error grows with the domain).
 - **P1.6** A spatial index for point-in-polygon and GSHHS inner rings in `coastline.rs:81-95` (the land mask costs ≈ 20 s of setup at Frøya).
