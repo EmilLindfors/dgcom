@@ -1616,7 +1616,7 @@ mod tests {
     /// the shore routes: out of interior cells, in hops into other levels.
     /// With the centred value on those hops (until 2026-12-24) the cells
     /// near the 38.6 m column's bed fell 0.100 °C below the coldest water of
-    /// the start; [`crate::solver::rhs::transport_3d::shore_hop_value`]
+    /// the start; [`crate::solver::rhs::transport_3d::hop_value`]
     /// limits every such hop now, and 0.021 °C is left.
     #[test]
     fn the_first_flood_over_a_shoal_keeps_the_stratifications_range() {
@@ -7636,18 +7636,19 @@ mod tests {
     /// at 2.2 m/s) the elements whose pairs the routes take keep T and S
     /// near the range of their start, with the scheme at equal heights and
     /// the runs' limiter. Measured over every step of the first 5 min (5 s
-    /// steps): 6.8e-2 °C and 3.0e-2 in S at the most (9.4e-2 and 3.9e-2
-    /// until the advection held the cells below the beds beside them,
-    /// `rhs::hold_lone_extrema`, 2026-12-25; the bed that is smoothed, with
-    /// σ-pairs: 0.17 °C and 6.3e-2 within 10 min). Asserted: 0.15 °C and
-    /// 7e-2.
+    /// steps): 1.8e-15 °C and 3.4e-3 in S at the most, the whole patch
+    /// 1.1e-4 °C. Until the hops across more than a level kept only the
+    /// jump the reference supports (`transport_3d::PAIR_REACH`, 2026-12-25)
+    /// it was 6.8e-2 °C and 3.0e-2; until the advection held the cells below
+    /// the beds beside them (`rhs::hold_lone_extrema`, the same day) 9.4e-2
+    /// and 3.9e-2 (the bed that is smoothed, with σ-pairs: 0.17 °C and
+    /// 6.3e-2 within 10 min). Asserted: 1e-3 °C and 7e-3.
     ///
     /// The control is the same scheme with the routes' climbs at the central
     /// value of their two cells beside `Ω` at the vertical scheme's
     /// ([`Hydrostatic3D::with_net_vertical_flux`] off, the scheme until the
-    /// review): 0.22 °C and 0.16 (1.0 and 0.42 in a cell at the
-    /// pycnocline's base of an element with columns of 6 to 59 m, until
-    /// that cell was held). Asserted: outside the scheme's bounds. The shore
+    /// review): 1.7e-2 °C and 1.3e-2 (0.22 and 0.16 until the hops kept
+    /// the supported jump alone). Asserted: over 5e-3 °C and 7e-3. The shore
     /// routes are not taken then, whatever
     /// [`Hydrostatic3D::with_shore_routes`] says (asserted: the same run
     /// to the bit). Their climbs at central values, explicit beside a split
@@ -7659,9 +7660,8 @@ mod tests {
     /// until then) the patch as a whole was further out, 1.3 °C and 0.49:
     /// a shore element's 63 m column beside its dry node, its levels
     /// joined along σ to its neighbours' of 6 to 9 m. With them the patch
-    /// is where its routed elements are (9.5e-2 °C and 4.0e-2). Asserted:
-    /// the patch under 0.15 °C and 7e-2, and over 0.5 °C without the shore
-    /// routes.
+    /// is where its routed elements are. Asserted: the patch under 1e-3 °C
+    /// and 7e-3, and over 0.5 °C without the shore routes.
     ///
     /// The runs take the vertical advection's implicit split
     /// ([`Hydrostatic3D::with_implicit_vertical_advection`]), and so does
@@ -7703,13 +7703,13 @@ mod tests {
         }
         let [t, s] = reports[1].most_outside_off_subcells;
         assert!(
-            t < 0.15 && s < 0.07,
+            t < 1e-3 && s < 7e-3,
             "T or S of the routed elements outside the start's range: {:?}",
             reports[1]
         );
         let [t, s] = reports[1].most_outside;
         assert!(
-            t < 0.15 && s < 0.07,
+            t < 1e-3 && s < 7e-3,
             "T or S of the patch outside the start's range: {:?}",
             reports[1]
         );
@@ -7720,7 +7720,7 @@ mod tests {
         );
         let [t, s] = control[1].most_outside_off_subcells;
         assert!(
-            t > 0.15 && s > 0.07,
+            t > 5e-3 && s > 7e-3,
             "the control: the climbs at central values keep the range ({:?})",
             control[1]
         );

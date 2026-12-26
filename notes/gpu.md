@@ -1349,6 +1349,7 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 | HLLC at the element faces; a 2D run's shallow lines; a dry node's flat subcell; covered sills and films | `phase0`, `phase1`, `pass3d` | bit for bit. The mutant asked for, `closed` at zero, planted in the kernel: `phase0`'s drying beaches and `phase1`'s all fail, so a covered pit is in them |
 | Every shore hop limited; the jump a shore interface carries | `transport3d` | bit for bit. Its new mutant had no effect with the shore routes, where those edges are central on both backends (`Interface::DonorBesideThin`): asked only without them now, and caught (T up to 1.8e-2) |
 | The limiter at heights by default; the lone cells' extrema | `limiter3d`, `step3d` | bit for bit, `hold_gate`'s four mutants caught |
+| The pairs' hops limited (the same day, below) | `transport3d`, `stage3d`, `step3d` | bit for bit; put back to the mean in the kernel, nine fixtures of `transport3d` fail |
 | A shore element's own shear | `transport3d`, `momentum3d`, `step3d`, `pass3d` | bit for bit. `shear_shares` at `[0, 0]`, planted: `transport3d`'s beaches fail. `momentum3d`'s mutant of the interfaces' force had gone blind: it cleared the column sums, and the force reads the levels' differences since. It clears both now, and a second one puts the depth mean in place of each level's, both caught |
 
 So no kernel was wrong; two gates were, and would have stopped the next run on a card. A third finding is the host's own: `merged_pass_through` read its neighbours' values through `get_unchecked_mut`, several threads at one value. They only read, so a card gives the same numbers, but the accessor promises a value to one thread: it reads by the pointer now.
@@ -1377,7 +1378,11 @@ So no kernel was wrong; two gates were, and would have stopped the next run on a
 
 ## Every shore hop limited: not run on a device yet (P1.3, 2026-12-24)
 
-`transport_3d::shore_hop_value` limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. Its gate, `transport3d`, holds on the CPU ("Every gate without a card").
+`transport_3d::shore_hop_value` (`hop_value` since 2026-12-25) limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. Its gate, `transport3d`, holds on the CPU ("Every gate without a card").
+
+## The pairs' hops limited too (P1.3, 2026-12-25)
+
+`route_correction` takes `transport_3d::hop_value` for the hops between the pairs of a whole element as well, with the references it had for the shore's (`notes/geometry-mesh.md`, "The pairs' hops too, and a day on the measured bed"). One function, two reaches: `PAIR_REACH` and `SHORE_REACH`. Bit for bit against the CPU on `gpu/host`; with the kernel's pair hops put back to the mean, nine fixtures of `transport3d` fail. Not run on a card.
 
 ## The tracer limiter at heights is the default (P4.5, 2026-12-25)
 
