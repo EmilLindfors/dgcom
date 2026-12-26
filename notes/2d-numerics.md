@@ -261,6 +261,8 @@ Bodø's scored day with its bed on the tide's datum (`bathymetry.water_levels_m 
 | that corner of the coast on 3 × 3 elements in a closed basin, from the eddy it had (`a_pit_on_an_element_face_holds_no_eddy`) | 1.79 m/s after 10 min, 1.76 after 40 | 0.018, 0.009 |
 | a 2 km patch of the run about it, 12–13 h: the largest speed | 1.70–1.33 | 0.26–0.29, the sound's own |
 | a 4 km patch without such a jet, an hour: the largest change of a current | | 0.7 cm/s, 90 % of the nodes under 0.8 mm/s |
+| the whole day, 11,156 elements: the largest speed in water over 0.1 m deep, hourly frames | 1.3–1.7 at hours 2–5, 12 and 13 (stopped at 14) | 0.21–0.55 over the 24 h |
+| ... at every node over 5 m deep, hours 1–14: the current's change, median and 99th percentile, the largest of the hours | | 3e-6 m/s, 4.7 mm/s |
 
 Thacker (P2 at 32² and 64²: 5.88 and 2.14 % with the shore elements all on the subcells, 5.13 and 1.94 with the shallow lines) and Ritter (1.527 %) keep their digits, and so does the 2D stream over the shoals of `tests/shoal_stream_test.rs`. The 3D one's transport goes from 0.0972 to 0.0968 m/s with the default flux and from 0.1092 to 0.1086 with the first-order shore flux; with the wall of 25 December its speed over the shoals is 4–5 % under what it was before both.
 
