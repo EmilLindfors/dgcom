@@ -116,12 +116,14 @@ The cages themselves do not need to be meshed. A cage is usually smaller than
 an element, and `CageDrag2D` weights its drag onto the nodes it covers:
 
 ```rust
-use dgcom::source::{CageDrag2D, NetCage};
+use dgcom::source::{CageDrag2D, NetBuild, NetCage};
 
-// Two 50 m ring cages with 20 m nets, solidity 0.25 (clean netting)
+// Two 50 m ring cages with 20 m nets and a 10 m cone, solidity 0.25 (clean
+// netting), held down against the current by 60 kg/m in water
+let net = NetBuild { depth: 20.0, cone: 10.0, solidity: 0.25, sinker: 60.0 };
 let cages = [
-    NetCage::circular([506000.0, 7053000.0], 25.0, 20.0, 0.25),
-    NetCage::circular([506070.0, 7053000.0], 25.0, 20.0, 0.25),
+    NetCage::circular([506000.0, 7053000.0], 25.0, net),
+    NetCage::circular([506070.0, 7053000.0], 25.0, net),
 ];
 let drag = CageDrag2D::new(&mesh, &ops, &cages);
 let physics = builder.with_cage_drag(drag).build();

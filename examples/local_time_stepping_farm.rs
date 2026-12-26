@@ -48,7 +48,7 @@ use dgcom::physics::PhysicsBuilder;
 use dgcom::simulation::{Simulation, SimulationResult};
 use dgcom::solver::{SWESolution2D, SWEState2D, StandardLimiter2D, WetDryConfig};
 use dgcom::source::{
-    CageDrag2D, CoriolisSource2D, HorizontalViscosity2D, ManningFriction2D, NetCage,
+    CageDrag2D, CoriolisSource2D, HorizontalViscosity2D, ManningFriction2D, NetBuild, NetCage,
 };
 use dgcom::time::{MultirateSSPRK3, SSPRK3};
 use dgcom::types::ElementIndex;
@@ -97,8 +97,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tide
     });
     let cages = [
-        NetCage::circular([FARM[0] - 40.0, FARM[1]], 25.0, 20.0, 0.25),
-        NetCage::circular([FARM[0] + 40.0, FARM[1]], 25.0, 20.0, 0.25),
+        NetCage::circular([FARM[0] - 40.0, FARM[1]], 25.0, NetBuild::stiff(20.0, 0.25)),
+        NetCage::circular([FARM[0] + 40.0, FARM[1]], 25.0, NetBuild::stiff(20.0, 0.25)),
     ];
     let physics = || {
         let builder = PhysicsBuilder::swe_2d(

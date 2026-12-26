@@ -167,6 +167,10 @@ All notable changes to this project should be documented in this file.
 
 ### Changed
 
+- **A current lifts a cage's net, and with it lessens its drag (`source::NetBuild`, `net_reach`, F.1, 2026-12-26; `notes/farm.md` "The nets' drag in a current").** Every run with cages changes, in 2D, in 3D and on the GPU. The drag per metre of depth stays the still net's (Løland's), and the net reaches less deep the faster the water: at 0.5 m/s 0.75 of its still depth. The formula is within 4 % RMS of a relaxed cable net's drag over eleven builds up to 1 m/s; the drag before was 30 % too small below 0.2 m/s, for it left out the net's cone, and 37 % too large at 1 m/s.
+  - `[farm] cone_depth_m` (default 12) and `sinker_kg_per_m`, what holds the net down (default 60, `inf` for a net that keeps its shape): typical figures, to be replaced by the site's.
+  - `dgcom farm` says how much of its depth each net reaches (`farm_cages.csv` too). It refuses a run with cages made before, and such a run's restart needs `restart.changes = ["farm"]`; runs without cages stay good.
+  - Library: `NetCage::circular` and `circular_wall` take a `NetBuild`; `CageNode` has the net's tangential drag and give; `CageGrid` holds a `NetBuild` in place of its builders; `physics::cage_drag::for_each_layer_rate` replaces `layer_rate`.
 - **A `"topobathy"` bed raster must say what level its depths are below: `[bathymetry.raster] sea_datum` (P1.6, 2026-12-25; `notes/inputs-forcing.md` "The key must be stated").** It replaces `sea_datum_m`, which was 0 where a case left it out: every Bodø case, and Kattholmen's 2D farm case, ran in a sea 1.4–1.7 m too shallow without a word.
   - `"mean_sea_level"` (GEBCO), `"lowest_water"` (a chart datum at the lowest tide: the case's `water_levels_m`, else the tide's at its boundaries) or `{ below_mean_m = 1.434 }` (a gauge's benchmark).
   - Kattholmen's 2D farm case (`cases/froya/kattholmen_farm.toml`) takes the mesh, the measured depths and the lidar coast of the pen box's parent. The island 100 m west of the farm was missing from its mesh.

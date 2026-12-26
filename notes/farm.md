@@ -166,18 +166,19 @@ Not needed for this goal: P0.11/P2.7 (GPU, MPI), P3.2, P5.2–P5.4, most of P6 a
   - The speed within the nets' depth and below it is weighted by the layers' thickness there. The old report took the plain mean of the layers whose centre was above the nets' bottom, so the thin surface layers of a stretched grid counted most: 0.854 of the open run's speed became 0.86 in the 3D channel.
   - The departure is over the open run's RMS current of the window, not of the frame, for at slack water it jumped with nothing happening (0.35 at slack between 0.08 and 0.09 before and after it in the channel). So the departures here are not those of the tables above.
 - **Gates:** `tests/case_farm_test.rs`: three cages across a tidal channel. The force is ½ρC_d a V|u|u by hand to 1.7 % at a tenth of the drag, where the farm barely changes its own current; the deficit 200 m behind the farm is 10.2 % against 1.1 % for the control and 1.9 % ahead of it; the region's file gives the same record as the whole state's; a branch from the open run's restart at 1 h; the 3D layers; the refusals. The unit tests (`analysis::farm_wake`) find a known wake in both directions of a rotating tide and leave no tide in a mean over whole periods.
-- **To run:** Kattholmen's three runs of today's numerics (the numbers above are from October's, before the shoreline and face-flux fixes of December 2026), `cases/froya/kattholmen_farm.toml`, which has the commands.
+- **To run:** Kattholmen's three runs of today's numerics (the numbers above are from October's, before the shoreline and face-flux fixes of December 2026 and with the nets in their still shape), `cases/froya/kattholmen_farm.toml`, which has the commands.
 
 ### The farm's structure: the nets' shape and the moorings (F.1, 2026-12-03)
 
 Asked 2026-12-03: "the point is to create real simulations that can be used in production", so the nets' deformation goes on the list (it was parked as "net deformation in strong currents"), and the farm needs its moorings, which Fiskeridirektoratet has for every site.
 
-**The nets' shape.** The run's drag keeps each net's still shape (`source/swe_2d/cage.rs`).
+**The nets' shape.** The run's drag kept each net's still shape until 2026-12-26 ("The nets' drag in a current" below).
 - **Measured on Kattholmen:** the nets were hung in the run's own currents (`scripts/blender/net_motion.py`; method, check and figures in `notes/viz.md`, "The nets in the run's currents"). That model is a cable net under Løland's panels, with a 60 kg/m sinker tube and a 300 kg weight, which are typical figures.
   - Pens 1 and 3 keep 0.65 and 0.69 of their volume on the ebb's peak (0.64 and 0.58 m/s mean over the net).
   - There they take 0.68 and 0.70 of the still shape's drag (135 kN against 198, 126 against 181).
   - The farm's impulse over the 12.5 h is 0.82 of the still shape's.
-- **Consequences:** the run slows the shore branch past the north-west pen with drag the nets do not take, and its pen figures (inflow, flushing in `NetExchange`) count a volume that is not there.
+- **Corrected 2026-12-26:** this still shape has the cone and the sinker tube, which the run's drag left out (854–875 m² of drag area against 1,244). Against what the run took, pens 1 and 3 are at about 0.97 and 0.99 at the ebb's peak and the farm's impulse over the window at about 1.17: the run dragged about right at the peak and too little the rest of the time. The first reading here, that it slowed the shore branch with drag the nets do not take, was wrong.
+- The pen figures (inflow, flushing in `NetExchange`) count a volume that is not there on the ebb.
 - **Uniform current, one pen:** volume kept 0.98, 0.95, 0.89, 0.80, 0.70 and 0.52 at 0.1–0.5 and 0.7 m/s.
 - **Caveat:** the currents were made with the still shape's drag, so a coupled run would push more water through the western pens and deform them a little more.
 
@@ -197,14 +198,48 @@ Asked 2026-12-03: "the point is to create real simulations that can be used in p
 - `scripts/blender/site_terrain.py` passes them into `site.json`.
 
 **The plan (TODO F.1, the two lines):**
-1. **The net in the run.** Port the relaxation to Rust beside `cage.rs`: per cage, a cable net of the case's build (net depth, cone, sinker kg/m, weight, from `[farm]` or the site file's `cage` line), solved quasi-statically from the run's currents at the net every N steps or output frames. Its drag then goes into the run per layer in place of the still shape's `net_fraction`, and its volume into `NetExchange`.
-   - First check whether a drag factor by speed (the uniform table above) gives the coupled drag within a few per cent: it is far cheaper.
-   - Gates: the uniform-current table against Løland's undeformed drag at low speed, volume loss against Lader et al. (2008) and Moe-Føre et al., momentum conserved (the drag is a sink), and the GPU path.
+1. **The net in the run.** Done 2026-12-26 with a closed form instead of a cable net per cage (next section).
 2. **The moorings.** Hold each collar on bridles to the frame's grid of ropes. The grid's coupling plates hang on buoys, and the anchor lines run from the certificate's tops to its bottoms at its depths.
    - NYTEK has no line make-up (chain, rope, length on the bed, pretension), so a case file gives it per site or a typical one.
    - What the run gives: each line's tension and the frame's offset beside the currents, which are the figures an operator checks against the certificate's capacity (NS 9415).
    - Quasi-static in current. Waves on the structure come later, from the spectral wave model.
    - The first case is Grøttingsøy, which has every line.
+
+### The nets' drag in a current (F.1, done 2026-12-26)
+
+The run's cage drag (`source/swe_2d/cage.rs`, 2D, 3D and GPU) now has the net's cone and lets the current lift the net. The question was whether a drag factor by speed is enough, for a cable net solved in every cage is far dearer. It is.
+
+**What the cable net says** (`scripts/blender/net_motion.py`'s relaxed net in a uniform current; R 25.5 m, wall 20 m, cone 12 m, solidity 0.25, tube 60 kg/m and 300 kg under the cone). Drag over ½ρU², in m²:
+
+| current (m/s) | still | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 1.0 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| wall | 854 | 846 | 831 | 796 | 734 | 657 | 582 | 518 | 465 | 383 |
+| cone | 357 | 357 | 328 | 303 | 281 | 267 | 254 | 241 | 227 | 205 |
+| tube | 32 | 33 | 33 | 33 | 33 | 32 | 32 | 32 | 31 | 31 |
+| all | 1,244 | 1,235 | 1,192 | 1,131 | 1,048 | 957 | 868 | 790 | 723 | 620 |
+| volume kept | 1 | 0.98 | 0.95 | 0.89 | 0.80 | 0.70 | 0.60 | 0.52 | 0.46 | 0.35 |
+| the run until now, over the net's | | 0.69 | 0.71 | 0.75 | 0.81 | 0.88 | 0.98 | 1.07 | 1.17 | 1.37 |
+| the run now, over the net's | | 0.98 | 1.00 | 1.01 | 1.01 | 1.00 | 1.01 | 1.02 | 1.03 | 1.05 |
+
+- **The drag per metre of depth does not change.** It is 86 m² per 2 m at every speed, down to where the net hangs: what changes is how deep it reaches (33 m still, 16 m at 0.7 m/s, 12 m at 1.0). Løland's force per area falls with the cosine of the net's tilt just as the area per metre of depth grows with it.
+- **The formula.** A panel hinged at the collar with the sinker at its foot: `cos θ = √(2/(1 + √(1 + Λ²)))`, `Λ = 1.5 F₀/W`, `F₀` the still net's drag with its cone and `W` what holds it down (the derivation is in `cage.rs`). At high speed the drag grows with U and not U². The 1.5 is the one fitted number (a stiff panel would have 1): from eleven builds of the cable net (sinkers of 20, 40, 60 and 100 kg/m; solidity 0.15 and 0.4; walls of 10 and 35 m; cones of 2 and 20 m; a 90 m pen), where the formula is within 3.9 % RMS and 10 % at most to 1 m/s, the mean 0.8 % low.
+- **In other currents** (the formula column by column, as the solver takes it, over the cable net's drag, at 0.1–0.6 and at 1.0 m/s; the shear is linear, over the still net's 26 m):
+
+  | current | 0.1–0.6 m/s | 1.0 m/s |
+  |---|---|---|
+  | uniform | 0.99–1.01 | 1.05 |
+  | turning by 60° with depth | 1.00–1.02 | 1.05 |
+  | a fifth slower behind the front | 0.99–1.03 | 1.08 |
+  | from 1.4 of the mean at the surface to 0.6 | 1.05–1.07 | 1.15 |
+  | the same, a fifth slower behind the front | 1.06–1.08 | 1.18 |
+  | from 1.8 of the mean to 0.2 | 1.10–1.11 | 1.20 |
+  | from 0.6 of the mean at the surface to 1.4 | 0.91–0.99 | 0.85 |
+
+  The 5–7 % at low speed with shear is the cone, a funnel in the net and a wall half as deep in the formula.
+- **What it rests on.** The cable net has Løland's drag and no measured force to compare with: SINTEF's papers on full-scale nets were not to be had from here. Of the volume kept, the abstract of Gansel et al. (2018, [Aquacult. Eng.](https://doi.org/10.1016/j.aquaeng.2018.02.001)) gives 0.86 at 0.2 m/s and 0.33 at 1.0 for a towed 12 m × 6 m cage of its own weighting. A builder's or an operator's figure for the weight matters most: 20 kg/m for 100 changes the drag at 0.5 m/s by 30 %.
+- **In a case:** `[farm] cone_depth_m` (default 12) and `sinker_kg_per_m` (default 60, with the weight under the cone in it; `inf` for a net that keeps its shape). Both are typical figures, not Kattholmen's. `dgcom farm` prints how much of its still depth each net reaches, on average and at the least, and `farm_cages.csv` has it. The volume kept is that share or up to 0.09 less.
+- **What changes in runs:** every run with cages. Below 0.2 m/s their drag is 40 % larger than before, at 0.6 m/s as before, at 1 m/s a quarter smaller. The report refuses a run with cages made before (its farm lacks the two keys); a run without them stays good as `farm.report.open`.
+- **Gates:** `cage.rs` (the formula against the table within 6 %, the moments, the cone), `tests/cage_drag_test.rs` (the ring and the footprint take the same total, still and lifted), `simulation_3d.rs` (2D's rate is 3D's column by column), `cage_drag.rs` (the layers under a lifted net are free), `tests/case_farm_test.rs`, and on the device `forcing3d`, `vertical3d` (with a mutant whose nets keep their shape) and `step3d`.
 
 ## Pen scale: the water in and around one pen (F.5)
 
@@ -445,7 +480,8 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.1** Net-made wake TKE (`P = Σ λ_l |u_l|²`) as a source in GLS's `k` and `ψ` per caged layer (Beudin et al. 2017, `c_ψ4`).
 - **F.1** Compare the cage wake with a farm survey or flume data before trusting the default a = 4/(πR) (Løland's r = 1 − 0.46 C_d is left to the resolved flow).
 - **F.1** Angle dependence C_d(θ) and the lift term, for square cages in oblique flow.
-- **F.1** (folded into `TODO.md` 2026-12-03: the cages' drag from their nets' deformed shape; "The farm's structure" above) Net deformation in strong currents (the net lifts, d_net shrinks). Measured 2026-12-03 (`notes/viz.md`, "The nets in the run's currents"): with a 60 kg/m sinker tube, Kattholmen's deformed nets take 0.68–0.70 of the still shape's drag at pens 1 and 3 on the ebb's peak (0.64 and 0.58 m/s), and 0.82 of the farm's impulse over 12.5 h; a pen keeps 0.89 of its volume at 0.3 m/s and 0.70 at 0.5. A first fix is a drag factor by speed from `net_motion.py check` (or a coupled pass: the run's drag from the solved shapes), so the shore branch past the north-west pen is not slowed by drag the nets do not take. The factor depends on the tube's weight in water, which is typical here, not the site's.
+- **F.1** The sinker tube's drag (32 m² of a pen's 1,244) and the cone's own funnel are not in the cage drag; with them the formula would be 3–5 % larger at low speed and right in sheared currents (`cage.rs`, `NetBuild`).
+- **F.5** `NetExchange` counts the still cylinder's inflow and volume; at 0.5 m/s a pen keeps 0.70 of it. `net_reach_in` at the pen's centre gives the share it reaches.
 
 ### Dropped
 

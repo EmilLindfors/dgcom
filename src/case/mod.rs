@@ -1269,13 +1269,24 @@ file = \"parent.nc\"
             (
                 ring.spacing,
                 ring.radius,
-                ring.net_depth,
-                ring.solidity,
+                ring.net.depth,
+                ring.net.solidity,
                 1.0
             )
         );
+        assert_eq!(f.grid(), ring);
+        let stiff = parse(&format!("{placed}{}", farm("sinker_kg_per_m = inf"))).unwrap();
+        stiff.validate().unwrap();
         for (text, says) in [
             (format!("{MINIMAL}{}", farm("")), "placed"),
+            (
+                format!("{placed}{}", farm("sinker_kg_per_m = 0.0")),
+                "sinker_kg_per_m",
+            ),
+            (
+                format!("{placed}{}", farm("cone_depth_m = -1.0")),
+                "cone_depth_m",
+            ),
             (format!("{placed}{}", farm("solidity = 1.0")), "solidity"),
             (
                 format!("{placed}{}", farm("drag_share = -0.1")),

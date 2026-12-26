@@ -1641,6 +1641,10 @@ impl RiversSection {
 /// in 2D, on the layers the nets reach in 3D. The defaults are a 160 m ring
 /// frame's (`CageGrid::RING_160M`).
 ///
+/// A current lifts a net and so lessens its drag: `sinker_kg_per_m` says what
+/// holds it down. The default is a typical figure, and it sets how a farm
+/// drags above about 0.3 m/s; give the site's own where it is known.
+///
 /// `drag_share` scales the drag: 0 runs the same case without the cages,
 /// a small share (0.1) a control run, so a farm's effect is the
 /// difference between runs of one case (`--set farm.drag_share=0`).
@@ -1655,9 +1659,20 @@ pub struct FarmSection {
     /// Cage radius unless the file gives one (m, default 25.5)
     #[serde(default = "default_cage_radius")]
     pub cage_radius_m: f64,
-    /// Net depth unless the file gives one (m, default 20)
+    /// Depth of the nets' walls unless the file gives one (m, default 20)
     #[serde(default = "default_net_depth")]
     pub net_depth_m: f64,
+    /// How far the tip of a net's cone hangs below its wall (m, default 12;
+    /// 0: a flat bottom)
+    #[serde(default = "default_cone_depth")]
+    pub cone_depth_m: f64,
+    /// What holds a net down against the current, which lifts it and with it
+    /// lessens its drag (`NetBuild`): the weight in water of the sinker tube,
+    /// with the weight under the cone, per metre of the net's circumference
+    /// (kg/m, default 60; `inf`: a net that keeps its still shape). A
+    /// builder's or the farm's own figure: tubes of 40 to 100 are usual.
+    #[serde(default = "default_sinker")]
+    pub sinker_kg_per_m: f64,
     /// Net solidity, the share of the net's area that is twine (default
     /// 0.25)
     #[serde(default = "default_solidity")]
@@ -1705,7 +1720,8 @@ pub struct FarmSection {
 ///   (`scripts/farm_wake_map.py` draws it);
 /// - `farm_series.csv`: per frame the current at the farm's centre, the force
 ///   on the farm and the runs' departure from the open one;
-/// - `farm_cages.csv`: the cages.
+/// - `farm_cages.csv`: the cages, and how far down the current lets their nets
+///   hang.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FarmReportSection {
@@ -1773,12 +1789,16 @@ impl FarmReportSection {
 impl FarmSection {
     /// The site's frame and cages.
     pub fn grid(&self) -> crate::io::CageGrid {
-        let grid =
-            crate::io::CageGrid::new(self.cage_spacing_m, self.cage_radius_m, self.net_depth_m)
-                .with_solidity(self.solidity);
-        match self.net_band_m {
-            Some(width) => grid.with_net_band(width),
-            None => grid,
+        crate::io::CageGrid {
+            spacing: self.cage_spacing_m,
+            radius: self.cage_radius_m,
+            net: crate::source::NetBuild {
+                depth: self.net_depth_m,
+                cone: self.cone_depth_m,
+                solidity: self.solidity,
+                sinker: self.sinker_kg_per_m,
+            },
+            net_band: self.net_band_m,
         }
     }
 
@@ -1802,6 +1822,18 @@ impl FarmSection {
             if !(positive(value) && value.is_finite()) {
                 return invalid(format!("{key} must be positive, not {value}"));
             }
+        }
+        if !(non_negative(self.cone_depth_m) && self.cone_depth_m.is_finite()) {
+            return invalid(format!(
+                "cone_depth_m must be ≥ 0, not {}",
+                self.cone_depth_m
+            ));
+        }
+        if !positive(self.sinker_kg_per_m) {
+            return invalid(format!(
+                "sinker_kg_per_m must be positive (inf: a net that keeps its shape), not {}",
+                self.sinker_kg_per_m
+            ));
         }
         if !(self.solidity > 0.0 && self.solidity < 1.0) {
             return invalid(format!(
@@ -2847,10 +2879,16 @@ fn default_cage_radius() -> f64 {
     crate::io::CageGrid::RING_160M.radius
 }
 fn default_net_depth() -> f64 {
-    crate::io::CageGrid::RING_160M.net_depth
+    crate::io::CageGrid::RING_160M.net.depth
+}
+fn default_cone_depth() -> f64 {
+    crate::io::CageGrid::RING_160M.net.cone
+}
+fn default_sinker() -> f64 {
+    crate::io::CageGrid::RING_160M.net.sinker
 }
 fn default_solidity() -> f64 {
-    crate::io::CageGrid::RING_160M.solidity
+    crate::io::CageGrid::RING_160M.net.solidity
 }
 fn default_drag_share() -> f64 {
     1.0

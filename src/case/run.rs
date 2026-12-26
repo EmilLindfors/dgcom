@@ -1042,7 +1042,7 @@ pub(super) type OpenBoundaries = Vec<(SideTag, Box<dyn SWEBoundaryCondition2D>)>
 /// The farm's cages' drag on `domain`'s mesh, if any drag: none without a
 /// farm or with `drag_share = 0`.
 pub(super) fn cage_drag(domain: &Domain) -> Option<CageDrag2D> {
-    if !domain.cages.iter().any(|c| c.drag_per_length > 0.0) {
+    if !domain.cages.iter().any(|c| c.still_drag_per_length() > 0.0) {
         return None;
     }
     let drag = CageDrag2D::new(&domain.mesh, &domain.ops, &domain.cages);
@@ -1159,7 +1159,8 @@ fn snapshot_metadata(name: &str, domain: &Domain) -> Vec<(&'static str, String)>
                 "cage",
                 format!(
                     "{x},{y},{radius},{},{}",
-                    cage.net_depth, cage.drag_per_length
+                    cage.net_depth,
+                    cage.still_drag_per_length()
                 ),
             ));
         }

@@ -33,7 +33,7 @@
 
 use crate::mesh::{Mesh2D, PointLocator2D};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
-use crate::physics::cage_drag::{force_on_cages, net_fraction};
+use crate::physics::cage_drag::{force_on_cages, net_fraction, net_reach_in};
 use crate::solver::{Probe2D, WetDryConfig};
 use crate::source::{CageDrag2D, NetCage};
 use crate::vertical::SigmaGrid;
@@ -289,6 +289,9 @@ pub struct FarmRecord {
     /// There, the water within the net's depth and below it: its height (m)
     /// and the integral of the speed over it, `[time × cage]`
     nets: Vec<[[f64; 2]; 2]>,
+    /// The share of its still depth each net reaches in the current there
+    /// ([`net_reach_in`]), `[time × cage]`; 1 where dry
+    reach: Vec<f64>,
 }
 
 impl FarmRecord {
@@ -344,6 +347,17 @@ impl FarmRecord {
                 }
             }
             self.nets.push(nets);
+            self.reach.push(if depth > 0.0 {
+                net_reach_in(
+                    cage.give,
+                    cage.drag_depth,
+                    [sigma.sigma_w(), sigma.d_sigma()],
+                    depth,
+                    |l| column.layer_velocity(frame.layers, l),
+                )
+            } else {
+                1.0
+            });
         }
 
         let force = drag.map_or([0.0; 2], |(cages, geom)| {
@@ -401,6 +415,10 @@ pub struct FarmCurrent {
     /// The mean speed of the water at the cages' centres within their nets'
     /// depth and below it (m/s; NaN where the nets reach the bed)
     pub net_speeds: [f64; 2],
+    /// The share of its still depth each net reaches in the current at its
+    /// cage's centre, on average and at the least; the volume it keeps is
+    /// that or up to a tenth less (`crate::source::NetBuild`)
+    pub net_reach: Vec<[f64; 2]>,
     /// Mean size of the force on the farm (N)
     pub mean_drag: f64,
     /// Its largest size (N), and when (s)
@@ -473,6 +491,13 @@ impl FarmCurrent {
                     f64::NAN
                 }
             }),
+            net_reach: (0..n_cages)
+                .map(|c| {
+                    let reach = |k: usize| record.reach[k * n_cages + c];
+                    let frames = weighted(weights).map(|(k, _)| reach(k));
+                    [mean(&reach), frames.fold(1.0, f64::min)]
+                })
+                .collect(),
             mean_drag: mean(&|k| speed(record.force[k])),
             max_drag: largest(&|k| speed(record.force[k])),
             grid_residual,

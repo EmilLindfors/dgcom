@@ -391,7 +391,7 @@ impl SnapshotSink {
                     "cage",
                     format!(
                         "{},{},{radius},{},{}",
-                        center[0], center[1], cage.net_depth, cage.drag_per_length
+                        center[0], center[1], cage.net_depth, cage.still_drag_per_length()
                     ),
                 ));
             }

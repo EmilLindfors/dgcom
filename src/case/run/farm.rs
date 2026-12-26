@@ -161,12 +161,15 @@ impl FarmReport {
         text
     }
 
-    /// `farm_cages.csv`: each cage's centre (m from the farm's) and radius.
+    /// `farm_cages.csv`: each cage's centre (m from the farm's) and radius,
+    /// and the share of its still depth its net reaches in the run's current,
+    /// on average and at the least.
     fn cages_csv(&self) -> String {
-        let mut text = String::from("x_m,y_m,radius_m\n");
-        for &(c, r) in self.grid.circles() {
+        let mut text = String::from("x_m,y_m,radius_m,net_reach_mean,net_reach_least\n");
+        let nets = &self.cages.current.net_reach;
+        for (&(c, r), [mean, least]) in self.grid.circles().iter().zip(nets) {
             let [x, y] = self.grid.from_centre(c);
-            let _ = writeln!(text, "{x:.1},{y:.1},{r:.1}");
+            let _ = writeln!(text, "{x:.1},{y:.1},{r:.1},{mean:.3},{least:.3}");
         }
         text
     }
@@ -440,7 +443,7 @@ impl CaseFile {
             (p[0] - q[0]).hypot(p[1] - q[1]) < 0.1
                 && close(r, s)
                 && close(a.net_depth, b.net_depth)
-                && close(a.drag_per_length, b.drag_per_length)
+                && close(a.still_drag_per_length(), b.still_drag_per_length())
         };
         if cages.len() == written.len() && cages.iter().zip(&written).all(|(a, b)| same(a, b)) {
             return Ok(cages);

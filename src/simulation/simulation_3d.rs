@@ -621,8 +621,8 @@ mod tests {
     use crate::solver::{DGSolution2D, SWEFormulation2D, SWESolution2D, SWEState2D};
     use crate::solver::{TracerLimiter3DConfig, TracerLimiterType3D, TracerReferenceProfile};
     use crate::source::{
-        CageDrag2D, CoriolisSource2D, NetCage, River, RiverProfile, RiverSeries, RiverSources,
-        SourceContext2D, SourceTerm2D,
+        CageDrag2D, CageNode, CoriolisSource2D, NetBuild, NetCage, River, RiverProfile,
+        RiverSeries, RiverSources, SourceContext2D, SourceTerm2D, net_reach,
     };
     use crate::time::{ModeSplitIntegrator, SSPRK3, SspScheme};
     use crate::types::ElementIndex;
@@ -10354,12 +10354,23 @@ mod tests {
             &physics.mesh,
             &physics.ops,
             &[
-                NetCage::circular([15e3, 15e3], 6e3, 4.0, 0.25),
-                NetCage::circular([20e3, 18e3], 5e3, 7.0, 0.35),
-                NetCage::circular_wall([12e3, 21e3], 5e3, 6.0, 0.25, 2e3),
+                NetCage::circular([15e3, 15e3], 6e3, NetBuild::stiff(4.0, 0.25)),
+                NetCage::circular(
+                    [20e3, 18e3],
+                    5e3,
+                    NetBuild {
+                        cone: 2.0,
+                        sinker: 5.0,
+                        ..NetBuild::stiff(7.0, 0.35)
+                    },
+                ),
+                NetCage::circular_wall([12e3, 21e3], 5e3, NetBuild::stiff(6.0, 0.25), 2e3),
             ],
         );
         assert!(cages.nodes().iter().any(|e| e.normal != [0.0; 2]));
+        // The second net is lifted off the lowest layers it reaches at rest
+        let reach = |e: &CageNode| net_reach(e.give, speed * speed);
+        assert!(cages.nodes().iter().any(|e| reach(e) < 0.8));
         let reference = cages.clone();
         let physics = physics.with_cage_drag(cages);
         let (ux, uy) = (0.6 * speed, -0.8 * speed);
@@ -10391,7 +10402,7 @@ mod tests {
         let largest = reference
             .nodes()
             .iter()
-            .map(|e| e.coefficient + e.normal[0].hypot(e.normal[1]))
+            .map(|e| e.coefficient + e.tangential + e.normal[0].hypot(e.normal[1]))
             .fold(0.0, f64::max)
             * speed;
         assert!(

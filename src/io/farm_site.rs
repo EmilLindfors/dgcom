@@ -38,7 +38,7 @@
 //! coordinates. These are the `cage` lines if the file has any. Otherwise it
 //! lays out a frame mooring: the boundary is the frame (`n_s × n_t` cells of
 //! about `spacing` m, with one cage per cell at the cell's centre), and
-//! [`CageGrid`] sets the spacing, radius, net depth and solidity. A
+//! [`CageGrid`] sets the spacing, the radius and the nets' build. A
 //! four-sided boundary is mapped bilinearly, so a skewed frame keeps its
 //! cells. Any other polygon gets the rectangle along its longest edge that
 //! holds it. Count the cells against the site's real frame before trusting
@@ -49,7 +49,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use super::projection::CoordinateProjection;
-use crate::source::NetCage;
+use crate::source::{NetBuild, NetCage};
 
 /// Errors reading a farm site file.
 #[derive(Debug, Error)]
@@ -164,10 +164,8 @@ pub struct CageGrid {
     pub spacing: f64,
     /// Cage radius (m), unless the file gives one
     pub radius: f64,
-    /// Net depth (m), unless the file gives one
-    pub net_depth: f64,
-    /// Net solidity, for the drag ([`NetCage::circular`])
-    pub solidity: f64,
+    /// The nets' build; the wall's depth unless the file gives one
+    pub net: NetBuild,
     /// The width (m) of the band astride the net that carries the drag
     /// ([`NetCage::circular_wall`], pen scale), or `None` for the drag over
     /// the footprint ([`NetCage::circular`])
@@ -176,41 +174,20 @@ pub struct CageGrid {
 
 impl CageGrid {
     /// The common ring of 160 m circumference (radius 25.5 m) in frame cells
-    /// of 90 m, nets 20 m deep of solidity 0.25: Kattholmen's 180 × 365 m
-    /// frame holds 2 × 4 of them.
+    /// of 90 m, its net 20 m deep with a cone of 12 m, solidity 0.25, held
+    /// down by 60 kg/m in water (typical figures; builders give sinker tubes
+    /// of 40 to 100): Kattholmen's 180 × 365 m frame holds 2 × 4 of them.
     pub const RING_160M: Self = Self {
         spacing: 90.0,
         radius: 25.5,
-        net_depth: 20.0,
-        solidity: 0.25,
+        net: NetBuild {
+            depth: 20.0,
+            cone: 12.0,
+            solidity: 0.25,
+            sinker: 60.0,
+        },
         net_band: None,
     };
-
-    /// Cages of `radius` and `net_depth` (m) in frame cells of `spacing` m,
-    /// nets of solidity 0.25.
-    pub fn new(spacing: f64, radius: f64, net_depth: f64) -> Self {
-        assert!(spacing > 0.0 && radius > 0.0 && net_depth > 0.0);
-        Self {
-            spacing,
-            radius,
-            net_depth,
-            solidity: 0.25,
-            net_band: None,
-        }
-    }
-
-    /// The same with net solidity `solidity`.
-    pub fn with_solidity(mut self, solidity: f64) -> Self {
-        self.solidity = solidity;
-        self
-    }
-
-    /// The same with each net's drag on a band `width` m wide astride it
-    /// (pen scale).
-    pub fn with_net_band(mut self, width: f64) -> Self {
-        self.net_band = Some(width);
-        self
-    }
 }
 
 /// The frame of a site in mesh coordinates, divided into cells of about a
@@ -519,12 +496,13 @@ impl FarmSite {
             .map(|(i, centre)| {
                 let given = self.cages.get(i);
                 let radius = given.and_then(|c| c.radius).unwrap_or(grid.radius);
-                let net_depth = given.and_then(|c| c.net_depth).unwrap_or(grid.net_depth);
+                let net = NetBuild {
+                    depth: given.and_then(|c| c.net_depth).unwrap_or(grid.net.depth),
+                    ..grid.net
+                };
                 match grid.net_band {
-                    Some(width) => {
-                        NetCage::circular_wall(centre, radius, net_depth, grid.solidity, width)
-                    }
-                    None => NetCage::circular(centre, radius, net_depth, grid.solidity),
+                    Some(width) => NetCage::circular_wall(centre, radius, net, width),
+                    None => NetCage::circular(centre, radius, net),
                 }
             })
             .collect()
@@ -536,6 +514,11 @@ mod tests {
     use super::*;
     use crate::io::LocalProjection;
     use crate::mesh::Footprint;
+
+    const GRID: CageGrid = CageGrid {
+        radius: 25.0,
+        ..CageGrid::RING_160M
+    };
 
     const KATTHOLMEN: &str = "\
 # Fiskeridirektoratet site 14042
@@ -602,7 +585,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
     fn lays_out_cages_on_the_frame() {
         let site = parse_farm_site_str(KATTHOLMEN).unwrap();
         let projection = LocalProjection::new(63.871, 8.679);
-        let cages = site.cage_layout(&projection, &CageGrid::new(90.0, 25.0, 20.0));
+        let cages = site.cage_layout(&projection, &GRID);
         assert_eq!(cages.len(), 8);
         let xy: Vec<[f64; 2]> = cages.iter().map(centre).collect();
         let frame = site.boundary_xy(&projection);
@@ -645,7 +628,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         // Each centre is the mean of its cell's corners on a parallelogram,
         // and the layout's cages are the centres
         let centres = frame.centres();
-        let cages = site.cage_layout(&projection, &CageGrid::new(90.0, 25.0, 20.0));
+        let cages = site.cage_layout(&projection, &GRID);
         assert!(
             centres
                 .iter()
@@ -661,7 +644,7 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
         let text = format!("{KATTHOLMEN}cage 8.678 63.872 30 15\ncage 8.679 63.871\n");
         let site = parse_farm_site_str(&text).unwrap();
         let projection = LocalProjection::new(63.871, 8.679);
-        let cages = site.cage_layout(&projection, &CageGrid::new(90.0, 25.0, 20.0));
+        let cages = site.cage_layout(&projection, &GRID);
         assert_eq!(cages.len(), 2);
         assert_eq!(cages[0].net_depth, 15.0);
         assert_eq!(cages[1].net_depth, 20.0);

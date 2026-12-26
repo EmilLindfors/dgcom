@@ -40,7 +40,7 @@ use dgcom::physics::vertical_diffusion::{
 use dgcom::physics::vertical_mixing::Forcing;
 use dgcom::physics::{BottomDrag3D, GlsMixing, ImplicitVerticalAdvection, JerlovWater};
 use dgcom::solver::rhs::transport_3d::DRY_DEPTH;
-use dgcom::source::CageDrag2D;
+use dgcom::source::{CageDrag2D, CageNode};
 use dgcom::vertical::SigmaGrid;
 
 use crate::hooks::State3D;
@@ -56,6 +56,15 @@ pub struct GlsDevice(pub GlsMixing);
 // SAFETY: `GlsMixing` is `Copy`, of f64s, their arrays and options; the
 // device reads it as the same Rust type.
 unsafe impl DeviceCopy for GlsDevice {}
+
+/// A cage's entry at a node on the device: dgcom's own, copied as it is.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct CageNodeDevice(pub CageNode);
+
+// SAFETY: `CageNode` is `Copy`, of f64s, an array of them and a usize; the
+// device reads it as the same Rust type.
+unsafe impl DeviceCopy for CageNodeDevice {}
 
 /// The GLS closure's work space for [`MAX_LEVELS`].
 const WORK: usize = GlsMixing::work_len(MAX_LEVELS);
@@ -296,18 +305,15 @@ pub mod kernels_vertical {
 
     /// `Hydrostatic3D::layer_drag_into` at the caged nodes, a thread per
     /// caged node (`nodes`, its entries `offsets[j]..offsets[j + 1]` of
-    /// `coefficients`, `net_depths` and `normals`, two per entry): every
-    /// layer's `λ_l` by dgcom's `cage_rates`. The other columns' rates stay
-    /// zero.
+    /// `entries`): every layer's `λ_l` by dgcom's `cage_rates`. The other
+    /// columns' rates stay zero.
     #[kernel]
     pub fn layer_rates(
         nl: u32,
         n: u32,
         nodes: &[u32],
         offsets: &[u32],
-        coefficients: &[f64],
-        net_depths: &[f64],
-        normals: &[f64],
+        entries: &[CageNodeDevice],
         thin_depth: f64,
         sigma_w: &[f64],
         d_sigma: &[f64],
@@ -334,14 +340,7 @@ pub mod kernels_vertical {
             let rate = core::slice::from_raw_parts_mut(rate.as_mut_ptr().add(col * nl), nl);
             cage_rates(
                 n_entries,
-                |e| {
-                    let i = first + e;
-                    (
-                        coefficients[i],
-                        net_depths[i],
-                        [normals[2 * i], normals[2 * i + 1]],
-                    )
-                },
+                |e| entries[first + e].0,
                 [&sigma_w[..nl + 1], &d_sigma[..nl]],
                 eta[col] - bed[col],
                 thin_depth,
@@ -518,10 +517,7 @@ struct CagesDevice {
     n_nodes: usize,
     nodes: DeviceBuffer<u32>,
     offsets: DeviceBuffer<u32>,
-    coefficients: DeviceBuffer<f64>,
-    net_depths: DeviceBuffer<f64>,
-    /// Two per entry: a net band's `φ·½c·a·n̂` (`CageNode::normal`)
-    normals: DeviceBuffer<f64>,
+    entries: DeviceBuffer<CageNodeDevice>,
 }
 
 /// Whether each of `n_columns` columns has a cage entry (`for_each_caged_node`'s
@@ -939,8 +935,6 @@ impl Vertical3D {
         let cages = match setup.cages {
             Some(cages) if !cages.is_empty() => {
                 let (mut nodes, mut offsets) = (Vec::new(), vec![0u32]);
-                let (mut coefficients, mut net_depths) = (Vec::new(), Vec::new());
-                let mut normals = Vec::new();
                 for (e, entry) in cages.nodes().iter().enumerate() {
                     if nodes.last() != Some(&(entry.node as u32)) {
                         if e > 0 {
@@ -948,18 +942,14 @@ impl Vertical3D {
                         }
                         nodes.push(entry.node as u32);
                     }
-                    coefficients.push(entry.coefficient);
-                    net_depths.push(entry.net_depth);
-                    normals.extend_from_slice(&entry.normal);
                 }
                 offsets.push(cages.nodes().len() as u32);
+                let entries: Vec<_> = cages.nodes().iter().map(|&e| CageNodeDevice(e)).collect();
                 Some(CagesDevice {
                     n_nodes: nodes.len(),
                     nodes: DeviceBuffer::from_host(st, &nodes)?,
                     offsets: DeviceBuffer::from_host(st, &offsets)?,
-                    coefficients: DeviceBuffer::from_host(st, &coefficients)?,
-                    net_depths: DeviceBuffer::from_host(st, &net_depths)?,
-                    normals: DeviceBuffer::from_host(st, &normals)?,
+                    entries: DeviceBuffer::from_host(st, &entries)?,
                 })
             }
             _ => None,
@@ -1038,9 +1028,7 @@ impl Vertical3D {
                     cages.n_nodes as u32,
                     &cages.nodes,
                     &cages.offsets,
-                    &cages.coefficients,
-                    &cages.net_depths,
-                    &cages.normals,
+                    &cages.entries,
                     self.min_column_depth,
                     &s.sigma_w,
                     &s.d_sigma,

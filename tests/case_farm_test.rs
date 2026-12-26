@@ -15,7 +15,7 @@ use std::path::Path;
 
 use dgcom::case::{CaseFile, FarmReport};
 use dgcom::io::{CoordinateProjection, LocalProjection};
-use dgcom::source::RHO_WATER;
+use dgcom::source::{RHO_WATER, net_reach};
 
 const ORIGIN: (f64, f64) = (63.7, 8.5);
 const NET_DEPTH: f64 = 15.0;
@@ -64,6 +64,8 @@ fn write_case(dir: &Path, hours: f64, [nx, ny]: [usize; 2], rest: &str) {
         still = {{}}
         [farm]
         site = "site.txt"
+        cone_depth_m = 6.0
+        sinker_kg_per_m = 20.0
         [farm.report]
         open = "open"
         control = "control"
@@ -127,14 +129,16 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
     assert_eq!(cages.record.times().len(), 19);
 
     // The drag, by hand: ½ ρ C_d a V |u| u of three cages of 25 m radius in
-    // the current at the centre
+    // the current at the centre, V down to where it lifts the nets
     let farm = case(dir, &[]).build_domain().unwrap().cages;
-    for (run, share, within) in [(cages, 1.0, 0.25), (control, 0.1, 0.03)] {
+    for (run, share, within) in [(cages, 1.0, 0.3), (control, 0.1, 0.03)] {
         let mut largest = 0.0_f64;
         for (u, f) in run.record.centre().iter().zip(run.record.force()) {
             let per_speed = farm.iter().map(|c| {
                 let area = std::f64::consts::PI * 25.0_f64.powi(2);
-                0.5 * share * RHO_WATER * c.drag_per_length * NET_DEPTH * area
+                let reach = net_reach(c.give, u[0] * u[0] + u[1] * u[1]);
+                let netting = c.drag_per_length * reach + c.tangential_drag_per_length;
+                0.5 * share * RHO_WATER * netting * (NET_DEPTH + 3.0) * area
             });
             let by_hand = per_speed.sum::<f64>() * u[0].hypot(u[1]) * u[0];
             if u[0].abs() > 0.02 {
@@ -148,6 +152,19 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
         assert!(run.current.mean_drag > 0.0 && run.current.max_drag.0 > run.current.mean_drag);
     }
     assert!(open.record.force().iter().all(|&f| f == [0.0, 0.0]));
+    // How far down the nets hang, on average and in the strongest current at
+    // the cage
+    for (&[mean, least], &speed) in cages
+        .current
+        .net_reach
+        .iter()
+        .zip(&cages.current.cage_speeds)
+    {
+        let at = |u: f64| net_reach(farm[0].give, u * u);
+        println!("nets at {mean:.3} of their depth, at the least {least:.3}");
+        assert!(least < mean && mean < 1.0 && least < at(speed));
+        assert!(least > at(1.1 * cages.current.max_speed), "{least}");
+    }
 
     // The current runs along the channel, and is slower behind the farm
     let along = r.tide.axis[0].abs();
@@ -194,7 +211,9 @@ fn a_farms_report_finds_its_drag_and_its_wake() {
     assert_eq!(series.lines().count(), 1 + 19);
     let columns = series.lines().next().unwrap().split(',').count();
     assert!(series.lines().all(|l| l.split(',').count() == columns));
-    assert_eq!(read("farm_cages.csv").lines().count(), 1 + 3);
+    let nets = read("farm_cages.csv");
+    assert_eq!(nets.lines().count(), 1 + 3);
+    assert!(nets.lines().all(|l| l.split(',').count() == 5), "{nets}");
 
     // The region's file has the same elements at the farm, twice as often
     let region = report(

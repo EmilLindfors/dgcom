@@ -25,7 +25,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::FontSize;
 use dgcom::analysis::{LayeredVelocity, NetExchange, PenWater};
 use dgcom::io::{SnapshotFrame, SnapshotReader};
-use dgcom::source::NetCage;
+use dgcom::source::{NetBuild, NetCage};
 
 use crate::actions::{Act, Action};
 use crate::playback::Playback;
@@ -758,8 +758,8 @@ mod tests {
     #[test]
     fn the_pen_is_the_circular_cage_nearest_the_point() {
         let cages = [
-            NetCage::circular([0.0, 0.0], 25.0, 20.0, 0.25),
-            NetCage::circular_wall([100.0, 0.0], 25.5, 15.0, 0.25, 3.0),
+            NetCage::circular([0.0, 0.0], 25.0, NetBuild::stiff(20.0, 0.25)),
+            NetCage::circular_wall([100.0, 0.0], 25.5, NetBuild::stiff(15.0, 0.25), 3.0),
             NetCage::new(
                 dgcom::mesh::Footprint::Polygon(vec![
                     [90.0, 90.0],

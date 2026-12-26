@@ -120,7 +120,7 @@ use dgcom::particles::{
     ParticleStatus, ParticleTracker3D, ParticleVelocity3D, SalmonLice, Solution3DVelocity,
     StokesDrift, WithHorizontalDiffusivity3D, WithStokesDrift3D,
 };
-use dgcom::physics::cage_drag::{for_each_caged_node, layer_rate};
+use dgcom::physics::cage_drag::{for_each_caged_node, for_each_layer_rate};
 use dgcom::physics::{
     BottomDrag3D, ConstantMixing, EquationOfState, Forcing, GlsMixing, Hydrostatic3D, LinearEOS,
     PhysicsBuilder, SWEPhysics2D, VerticalMixing,
@@ -132,8 +132,8 @@ use dgcom::solver::{
     PotentialEnergy3D, Probe2D, SWESolution2D, SWEState2D, TracerBounds, TracerLimiter3DConfig,
 };
 use dgcom::source::{
-    CageDrag2D, ChezyFriction2D, CoriolisSource2D, HorizontalViscosity2D, NetCage, SourceContext2D,
-    SourceTerm2D,
+    CageDrag2D, ChezyFriction2D, CoriolisSource2D, HorizontalViscosity2D, NetBuild, NetCage,
+    SourceContext2D, SourceTerm2D,
 };
 use dgcom::time::{ModeSplitIntegrator, ModelClock, SSPRK3};
 use dgcom::types::ElementIndex;
@@ -319,7 +319,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let cages: Vec<NetCage> = centres
         .iter()
-        .map(|&c| NetCage::circular(c, RADIUS, NET_DEPTH, 0.25))
+        .map(|&c| NetCage::circular(c, RADIUS, NetBuild::stiff(NET_DEPTH, 0.25)))
         .collect();
     println!(
         "Channel {:.0} × {:.0} m, {} quads of {dx:.0} m (P{order}), {n_levels} σ-levels, {DEPTH} m deep",
@@ -337,7 +337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "Cages: {} × R {RADIUS} m, nets {NET_DEPTH} m deep, C_d·a = {:.4} /m",
         cages.len(),
-        cages[0].drag_per_length
+        cages[0].still_drag_per_length()
     );
 
     // The 2D module: in 3D it owns the depth mean (tidal force, Coriolis,
@@ -458,7 +458,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .iter()
                     .zip(&centres)
                     .map(|(c, [x, y])| {
-                        format!("{x},{y},{RADIUS},{NET_DEPTH},{}", c.drag_per_length)
+                        format!("{x},{y},{RADIUS},{NET_DEPTH},{}", c.still_drag_per_length())
                     })
                     .collect();
                 let poi = format!("{},{}", farm[0], farm[1]);
@@ -719,14 +719,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let idx = k * nn + i;
             let depth = caged_3d.eta.data[idx] + DEPTH;
             let mut drag = 0.0;
-            for l in 0..n_levels {
-                let (u, v) = (
-                    caged_3d.u[idx * n_levels + l],
-                    caged_3d.v[idx * n_levels + l],
-                );
-                let rate = layer_rate(entries, &sigma, l, depth, [u, v]);
-                drag += sigma.d_sigma()[l] * depth * rate * u;
-            }
+            let column = idx * n_levels;
+            for_each_layer_rate(
+                entries.len(),
+                |e| entries[e],
+                [sigma.sigma_w(), sigma.d_sigma()],
+                depth,
+                |l| [caged_3d.u[column + l], caged_3d.v[column + l]],
+                |l, rate| drag += sigma.d_sigma()[l] * depth * rate * caged_3d.u[column + l],
+            );
             force_3d += RHO0 * geom.mass[idx] * drag;
         });
     }

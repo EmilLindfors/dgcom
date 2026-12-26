@@ -249,7 +249,7 @@ Asked for the same day: the pens animated, to show how the currents move them. T
   | drag, most (kN) | 135 | 36 | 126 | 19 | 31 | 16 | 12 | 31 |
   | tube moved, most (m) | 12.8 | 4.5 | 10.8 | 2.6 | 3.4 | 1.9 | 1.6 | 4.0 |
 
-  The drag on the deformed nets against the nets in their still shape in the same currents, which is the run's assumption:
+  The drag on the deformed nets against the nets in their still shape in the same currents (corrected 2026-12-26: that shape has the cone and the tube, 1.4 times the drag the run took, so against the run's these are 0.97, 0.99 and 1.17; `notes/farm.md`, "The nets' drag in a current"):
   - pens 1 and 3 at the ebb's peak: 0.68 and 0.70 (135 kN against 198, 126 against 181);
   - pens 1 and 3, mean while the still shape takes over 20 kN: 0.76 and 0.82;
   - the farm's impulse over the window: 0.82.

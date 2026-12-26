@@ -415,6 +415,16 @@ fn print_farm(r: &FarmReport) {
             hours(c.max_drag.1)
         );
     }
+    let nets = &r.cages.current.net_reach;
+    let row = |i: usize| {
+        let shares: Vec<String> = nets.iter().map(|n| format!("{:.2}", n[i])).collect();
+        shares.join(", ")
+    };
+    println!(
+        "  the nets reach, of their still depth: mean {}; least {}",
+        row(0),
+        row(1)
+    );
     let Some(open) = &r.open else {
         if r.cages.current.layers.len() > 1 {
             print_farm_layers(r);

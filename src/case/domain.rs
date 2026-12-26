@@ -40,7 +40,7 @@ use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
 use crate::source::{GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress};
-use crate::source::{NetCage, RiverSources, SpongeProfile};
+use crate::source::{NetCage, RiverSources, SpongeProfile, net_reach};
 use crate::tides::canonical_name;
 use crate::types::ElementIndex;
 use crate::waves::{PointSpectra, WindSeries};
@@ -757,20 +757,34 @@ impl CaseFile {
         let (lat, lon) = projection.xy_to_geo(centre[0], centre[1]);
         let drag = match cages[0].footprint {
             Footprint::Ring { width, .. } => format!(
-                "the drag on a {width} m band astride each net, a·(0.04 + c |cos θ|) = \
-                 {:.4} + {:.4} |cos θ| 1/m",
-                cages[0].drag_per_length, cages[0].normal_drag_per_length
+                "on a {width} m band astride each net {:.4} + {:.4} |cos α| 1/m",
+                cages[0].tangential_drag_per_length, cages[0].normal_drag_per_length
             ),
-            _ => format!("C_d·a {:.4} 1/m", cages[0].drag_per_length),
+            _ => format!("C_d·a {:.4} 1/m", cages[0].still_drag_per_length()),
+        };
+        let hangs = if farm.sinker_kg_per_m.is_finite() {
+            let reach = |speed: f64| 100.0 * net_reach(cages[0].give, speed * speed);
+            format!(
+                "held down by {} kg/m, reaching {:.0}, {:.0} and {:.0} % of their depth at 0.25, \
+                 0.5 and 1 m/s",
+                farm.sinker_kg_per_m,
+                reach(0.25),
+                reach(0.5),
+                reach(1.0)
+            )
+        } else {
+            "keeping their still shape".into()
         };
         notes.push(format!(
-            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {}, drag \
-             share {} ({drag}), centred at {lat:.5}°N {lon:.5}°E",
+            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep with a cone of \
+             {:.0} m, solidity {}, {hangs}, drag share {} ({drag}), centred at {lat:.5}°N \
+             {lon:.5}°E",
             site.number,
             site.name,
             cages.len(),
             circles[0].1,
             cages[0].net_depth,
+            farm.cone_depth_m,
             farm.solidity,
             farm.drag_share
         ));
