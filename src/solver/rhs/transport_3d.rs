@@ -1534,8 +1534,9 @@ impl LayerTransport {
     /// (the flat node index). Zero for an element whose climbs the
     /// vertical scheme does not take: none routed, or one on the subcells
     /// without [`Self::shore_routes`]. The stages put an element on the
-    /// subcells where a column is under `subcell_depth` (the 2D kernel's,
-    /// twice the thin depth), and these transports, taken at a state
+    /// subcells where its depth-mean flow, `flow_depth(node)` deep (`depth`'s
+    /// unless that has a bed of its own), is under `subcell_depth` (the 2D
+    /// kernel's, twice the thin depth), and these transports, taken at a state
     /// outside the stages, know only its thin columns: an element with a
     /// column between the two had its pairs' climbs counted here until
     /// 2026-12-10, though no scheme carries them (the 2 m seiche over the
@@ -1551,6 +1552,7 @@ impl LayerTransport {
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         depth: impl Fn(usize) -> f64 + Sync,
+        flow_depth: impl Fn(usize) -> f64 + Sync,
         subcell_depth: f64,
         out: &mut [f64],
     ) {
@@ -1567,7 +1569,7 @@ impl LayerTransport {
                 }
                 // On the subcells in the stages, a pairs' element here
                 let between = !element.subcell_element
-                    && on_subcells((0..nn).map(|i| depth(k * nn + i)), subcell_depth);
+                    && on_subcells((0..nn).map(|i| flow_depth(k * nn + i)), subcell_depth);
                 if between && !element.shore_routes {
                     return;
                 }
@@ -4901,7 +4903,7 @@ mod tests {
         let ne = case.mesh.n_elements;
         let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
         let mut rates = vec![f64::NAN; ne];
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, depth, 0.0, &mut rates);
         let d_sigma = filled.d_sigma().to_vec();
         for (k, &rate) in rates.iter().enumerate() {
             let expected = (k * nn..(k + 1) * nn)
@@ -4919,7 +4921,14 @@ mod tests {
                 "element {k}: the bound's rate {rate:.6e} for the volume's {expected:.6e}"
             );
         }
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        filled.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         assert!(
             rates.iter().all(|&rate| rate == 0.0),
             "elements on the subcells are in the vertical bound: {rates:?}"
@@ -5370,7 +5379,7 @@ mod tests {
             .to_vec();
         let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
         let mut rates = vec![f64::NAN; ne];
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, depth, 0.0, &mut rates);
         let d_sigma = filled.d_sigma().to_vec();
         for k in shore {
             let climbs = max_abs(
@@ -5399,7 +5408,14 @@ mod tests {
         // interfaces (none without the shore routes: the pairs' climbs are
         // no scheme's there)
         let pairs = rates.clone();
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        filled.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         for k in 0..ne {
             if shore.contains(&k) {
                 assert_eq!(rates[k], pairs[k], "element {k} is on the subcells already");
@@ -5414,7 +5430,14 @@ mod tests {
         }
         let mut without = set(false, true);
         without.fill_tracers_omega(&case.ops, &case.geom, ne.into());
-        without.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        without.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         assert!(rates.iter().all(|&rate| rate == 0.0), "{rates:?}");
     }
 
@@ -5606,7 +5629,7 @@ mod tests {
             .to_vec();
         let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
         let mut rates = vec![f64::NAN; ne];
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, depth, 0.0, &mut rates);
         let d_sigma = filled.d_sigma().to_vec();
         if nl < 2 {
             assert!(rates.iter().all(|&r| r == 0.0), "{label}: {rates:?}");
@@ -5631,7 +5654,14 @@ mod tests {
             }
         }
         // Every other element as one between the two depths
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        filled.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         assert!(rates.iter().all(|r| r.is_finite()), "{label}: {rates:?}");
     }
 

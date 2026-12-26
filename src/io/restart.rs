@@ -739,14 +739,24 @@ pub fn domain_fingerprint_2d(mesh: &Mesh2D, bed: &[f64]) -> u64 {
     hash.0
 }
 
-/// A fingerprint of a 3D domain: [`domain_fingerprint_2d`]'s words and the
-/// σ-grid's surfaces. Two runs with the same fingerprint step the same
-/// columns.
-pub fn domain_fingerprint_3d(mesh: &Mesh2D, bed: &[f64], sigma: &SigmaGrid) -> u64 {
+/// A fingerprint of a 3D domain: [`domain_fingerprint_2d`]'s words, the
+/// σ-grid's surfaces and, where the depth-mean flow has a bed of its own
+/// ([`crate::physics::Hydrostatic3D::barotropic_bathymetry`]), that bed
+/// `flow_bed`. Two runs with the same fingerprint step the same columns.
+pub fn domain_fingerprint_3d(
+    mesh: &Mesh2D,
+    bed: &[f64],
+    flow_bed: Option<&[f64]>,
+    sigma: &SigmaGrid,
+) -> u64 {
     let mut hash = Fingerprint(FNV_OFFSET);
     hash.add_mesh_and_bed(mesh, bed);
     hash.add(sigma.sigma_w().len() as u64);
     sigma.sigma_w().iter().for_each(|s| hash.add(s.to_bits()));
+    if let Some(own) = flow_bed {
+        hash.add(own.len() as u64);
+        own.iter().for_each(|b| hash.add(b.to_bits()));
+    }
     hash.0
 }
 
@@ -1075,14 +1085,21 @@ mod tests {
         let mesh = Mesh2D::uniform_rectangle(0.0, 1.0, 0.0, 1.0, 2, 2);
         let bed = vec![-10.0; 4 * 9];
         let sigma = SigmaGrid::new(4, UniformStretching);
-        let base = domain_fingerprint_3d(&mesh, &bed, &sigma);
-        assert_eq!(base, domain_fingerprint_3d(&mesh, &bed, &sigma));
+        let base = domain_fingerprint_3d(&mesh, &bed, None, &sigma);
+        assert_eq!(base, domain_fingerprint_3d(&mesh, &bed, None, &sigma));
         let mut deeper = bed.clone();
         deeper[17] = -10.000000001;
-        assert_ne!(base, domain_fingerprint_3d(&mesh, &deeper, &sigma));
+        assert_ne!(base, domain_fingerprint_3d(&mesh, &deeper, None, &sigma));
         assert_ne!(
             base,
-            domain_fingerprint_3d(&mesh, &bed, &SigmaGrid::new(5, UniformStretching))
+            domain_fingerprint_3d(&mesh, &bed, None, &SigmaGrid::new(5, UniformStretching))
+        );
+        // The depth-mean flow's own bed
+        let two = domain_fingerprint_3d(&mesh, &bed, Some(&bed), &sigma);
+        assert_ne!(base, two);
+        assert_ne!(
+            two,
+            domain_fingerprint_3d(&mesh, &bed, Some(&deeper), &sigma)
         );
         let flat = domain_fingerprint_2d(&mesh, &bed);
         assert_ne!(flat, base);

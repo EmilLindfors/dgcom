@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::CaseError;
 use crate::io::LocalProjection;
-use crate::mesh::BoundaryTag;
+use crate::mesh::{BedKeeps, BoundaryTag};
 use crate::solver::{LINEAR_CFL_SAFETY, linear_cfl_swe_2d};
 use crate::source::{CoriolisSource2D, coriolis_parameter};
 use crate::tides::{canonical_name, constituent_period};
@@ -462,9 +462,22 @@ pub struct BathymetrySection {
     /// mesh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raster: Option<Raster>,
+    /// What the bed keeps where the elements cannot hold the raster
+    /// (`sampling = "projected"`) and where `smooth_rx0` and `slopes_3d`
+    /// bound its slopes: `"volume"` (default), the water's, or
+    /// `"conveyance"`, what it carries under a given slope of the surface: as
+    /// projected its data's (`Bathymetry2D::restore_conveyance`), and within a
+    /// slope bound the bed on which a tide changes least
+    /// (`docs/conveyance.md`). A bed that keeps the volume carries too much
+    /// over skerries: at 500–750 m, 7–24 % as projected and 34–94 % after
+    /// `slopes_3d`. Where that bound is the layers' only
+    /// ([`Slopes3D::layers_only`]) it keeps the volume all the same: the tide
+    /// is on the bed as projected.
+    #[serde(default, skip_serializing_if = "is_volume")]
+    pub keeps: BedKeeps,
     /// Smooth the bed to a slope factor r_x0 = |ΔH|/(H₁ + H₂) of at most
     /// this between neighbouring nodes at least `rx0_min_depth_m` deep,
-    /// keeping the volume (default: no smoothing).
+    /// keeping what `keeps` says (default: no smoothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smooth_rx0: Option<f64>,
     /// The shallowest depth `smooth_rx0` acts at (m, default 3).
@@ -492,14 +505,18 @@ pub struct BathymetrySection {
     /// at the boundary: a basin that amplifies it, a storm surge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_levels_m: Option<[f64; 2]>,
-    /// The bed for a 3D model ([`Slopes3D`]). Smooths the bed, keeping its
-    /// volume, until no element's depth range lets a σ-level cross the
+    /// The bed for a 3D model ([`Slopes3D`]). Smooths the bed, keeping what
+    /// `keeps` says, until no element's depth range lets a σ-level cross the
     /// pycnocline between two of its nodes, then raises cliff shores to land
     /// and fills tidal ponds. A 3D run on a raster bed takes it by default
     /// ([`BedFor3D`]); a 2D run on this bed shows what the 3D bed does to
     /// the tide.
     #[serde(default, skip_serializing_if = "BedFor3D::is_default")]
     pub slopes_3d: BedFor3D,
+}
+
+fn is_volume(keeps: &BedKeeps) -> bool {
+    *keeps == BedKeeps::Volume
 }
 
 impl BathymetrySection {
@@ -525,6 +542,7 @@ impl BathymetrySection {
             (self.lower_wall_land, "lower_wall_land"),
             (on(|s| s.raise_cliffs), "slopes_3d.raise_cliffs"),
             (on(|s| s.fill_ponds), "slopes_3d.fill_ponds"),
+            (on(|s| s.layers_only), "slopes_3d.layers_only"),
         ]
         .into_iter()
         .filter_map(|(used, key)| used.then_some(key))
@@ -641,6 +659,15 @@ pub struct Slopes3D {
     /// Fill the tidal ponds (default true).
     #[serde(default = "default_true")]
     pub fill_ponds: bool,
+    /// This bed is the layers' only, and the depth-mean flow of a 3D run
+    /// keeps the bed as it was (default false): no bed within the bound
+    /// carries a skerry coast's tide, and the split does not ask for one
+    /// (`docs/conveyance.md`, "Two beds"). The two share their shores, and
+    /// where the layers are resolved the flow's bed is at least
+    /// [`Self::flow_depth`] deep. A 2D run takes the flow's bed. Not on the
+    /// GPU yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layers_only: bool,
 }
 
 /// `[bathymetry.slopes_3d]` with every key left out.
@@ -653,6 +680,7 @@ impl Default for Slopes3D {
             raise_cliffs: true,
             cliff_depth_m: default_cliff_depth(),
             fill_ponds: true,
+            layers_only: false,
         }
     }
 }
@@ -671,6 +699,19 @@ impl Slopes3D {
         self.thin_depth_m
             .or(three_d.map(|d| d.thin_depth_m))
             .unwrap_or_else(default_thin_depth)
+    }
+
+    /// The least depth (m under mean sea level) of the depth-mean flow's own
+    /// bed over resolved layers ([`Self::layers_only`]): at the lowest water
+    /// `low` (m above mean sea level, `[bathymetry] water_levels_m`) it is
+    /// still off the 2D kernel's subcells, which take an element with a node
+    /// shallower than two of the run's thin depths (`three_d.thin_depth_m`;
+    /// this table's own, where that is the larger). At a level two thin
+    /// depths lower still its shoals are dry under the layers.
+    pub fn flow_depth(&self, three_d: Option<&ThreeDSection>, low: f64) -> f64 {
+        let thin = three_d.map_or(0.0, |d| d.thin_depth_m);
+        let thin = self.thin_depth(three_d).max(thin);
+        crate::physics::hydrostatic_3d::SUBCELL_DEPTH_RATIO * thin + (-low).max(0.0)
     }
 
     fn validate(&self, thin_depth: f64) -> Result<(), CaseError> {
@@ -831,7 +872,8 @@ pub enum SeaDatum {
 #[serde(rename_all = "snake_case")]
 pub enum Sampling {
     /// The L2 projection onto each element's polynomials, at the raster's
-    /// resolution: an element's mean bed is the raster's.
+    /// resolution: an element's mean bed is the raster's
+    /// (`[bathymetry] keeps` puts its conveyance in place of its volume).
     #[default]
     Projected,
     /// The raster's value at each node.

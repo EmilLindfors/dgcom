@@ -5,7 +5,8 @@
 //! 1. The 3D model stepped by a tool ends where the case's run does, bit for
 //!    bit.
 //! 2. The same case at rest inside walls stays at rest, whatever its open
-//!    boundary would have brought in.
+//!    boundary would have brought in, and with its depth-mean flow on a bed of
+//!    its own.
 //! 3. The wave model starts from the case's sea, and a case without the
 //!    section asked for is refused.
 
@@ -21,17 +22,23 @@ use dgcom::solver::state::Solution3D;
 /// `dir`: a tide through the channel's mouth over a stratified, sloping bed
 /// with flats at the head.
 fn channel(dir: &Path, hours: f64) -> CaseFile {
+    channel_with(dir, hours, &[])
+}
+
+/// [`channel`] with `more` overrides.
+fn channel_with(dir: &Path, hours: f64, more: &[&str]) -> CaseFile {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/cases/tidal_channel/three_d.toml"
     );
-    let overrides = [
+    let mut overrides = vec![
         format!("run.duration_hours={hours}"),
         format!("output.directory={:?}", dir.display().to_string()),
         "three_d.levels=8".to_string(),
         // (at its strongest from the start)
         "boundary.0.tide.ramp_hours=0.1".to_string(),
     ];
+    overrides.extend(more.iter().map(|o| o.to_string()));
     CaseFile::read(Path::new(path), &overrides).unwrap()
 }
 
@@ -83,9 +90,30 @@ fn a_tool_steps_the_model_the_case_runs() {
 #[test]
 fn a_case_at_rest_inside_walls_stays_at_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let case = channel(dir.path(), 1.0);
+    stays_at_rest(&channel(dir.path(), 1.0), false);
+}
+
+/// ... and over two beds: the layers' bed takes a slope bound that the
+/// channel's shallower half is beyond, the depth-mean flow's does not.
+#[test]
+fn a_case_at_rest_over_two_beds_stays_at_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let bound = "bathymetry.slopes_3d={ r_max = 0.02, free_depth_m = 5.0, layers_only = true }";
+    stays_at_rest(&channel_with(dir.path(), 1.0, &[bound]), true);
+}
+
+fn stays_at_rest(case: &CaseFile, two_beds: bool) {
     let section = case.case.three_d.clone().unwrap();
     let domain = case.build_domain().unwrap();
+    let apart = domain.flow_bed.as_ref().map(|own| {
+        (own.data.iter().zip(&domain.bathymetry.data))
+            .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()))
+    });
+    assert_eq!(
+        apart.is_some_and(|m| m > 0.1),
+        two_beds,
+        "{apart:?} m apart"
+    );
     // (no diffusion of T and S, which would move the state off the reference)
     let model = case
         .rest_model_3d(&domain, ConstantMixing::new(1e-3, 0.0))
@@ -106,7 +134,8 @@ fn a_case_at_rest_inside_walls_stays_at_rest() {
     let eta = (state.eta.data.iter().zip(&model.start.eta.data))
         .fold(0.0_f64, |m, (now, start)| m.max((now - start).abs()));
     println!(
-        "at rest inside walls, {} steps: |u| ≤ {speed:.1e} m/s, |Δη| ≤ {eta:.1e} m",
+        "at rest inside walls, beds {apart:?} m apart, {} steps: |u| ≤ {speed:.1e} m/s, \
+         |Δη| ≤ {eta:.1e} m",
         result.n_steps
     );
     assert!(speed < 1e-10 && eta < 1e-10, "|u| {speed}, |Δη| {eta}");

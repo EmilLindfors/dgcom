@@ -123,6 +123,9 @@ struct WaterReached {
     levels: Option<[f64; 2]>,
     /// Depth of a thin column on the treated bed (m)
     thin: f64,
+    /// The depth-mean flow of a 3D run has a bed of its own, whose shoals
+    /// keep two thin depths at the lowest water (`Slopes3D::flow_depth`)
+    two_beds: bool,
     lowest: f64,
     highest: f64,
 }
@@ -137,6 +140,7 @@ impl WaterReached {
                 .slopes_3d_for(three_d.is_some())
                 .unwrap_or_default()
                 .thin_depth(three_d),
+            two_beds: domain.flow_bed.is_some(),
             lowest: f64::INFINITY,
             highest: f64::NEG_INFINITY,
         }
@@ -152,7 +156,8 @@ impl WaterReached {
     /// The warning of a run whose water went beyond the levels by more than
     /// a thin column: a shore raised to the highest water is then a resolved
     /// column beside its cliff, which `raise_cliff_shores` is there to
-    /// prevent, and ponds form below the lowest.
+    /// prevent, and ponds form below the lowest, where a depth-mean flow on
+    /// a bed of its own has thin columns under resolved layers.
     fn warning(&self) -> Option<String> {
         let [low, high] = self.levels?;
         let beyond = self.highest > high + self.thin || self.lowest < low - self.thin;
@@ -161,12 +166,17 @@ impl WaterReached {
                 "warning: the water ranged from {:+.2} to {:+.2} m at the outputs (where it is \
                  at least {} m deep), beyond the {low:+} to {high:+} m the bed is made for by \
                  more than a thin column ({} m): shores raised to its highest water flood, or \
-                 ponds form below its lowest; set bathymetry.water_levels_m to the levels the \
+                 ponds form below its lowest{}; set bathymetry.water_levels_m to the levels the \
                  sea inside reaches",
                 self.lowest,
                 self.highest,
                 Progress::DEPTH,
-                self.thin
+                self.thin,
+                if self.two_beds {
+                    " and the shoals of the depth-mean flow's own bed fall dry beneath the layers"
+                } else {
+                    ""
+                }
             )
         })
     }
@@ -901,7 +911,7 @@ impl CaseFile {
             ShallowWater2D::new(p.gravity),
             bc,
         )
-        .with_bathymetry(domain.bathymetry.clone());
+        .with_bathymetry(domain.depth_mean_bed().clone());
         if p.wetting_drying {
             builder = builder
                 .with_limiter(StandardLimiter2D::Positivity(WetDryConfig::DEFAULT_H_DRY))
@@ -1185,7 +1195,7 @@ fn write_station_points(path: &std::path::Path, domain: &Domain) -> Result<(), C
                 .projection
                 .as_ref()
                 .map_or((f64::NAN, f64::NAN), |p| p.xy_to_geo(x, y));
-            let depth = -probe.evaluate(domain.bathymetry.element(probe.element()));
+            let depth = -probe.evaluate(domain.depth_mean_bed().element(probe.element()));
             text += &format!(
                 "{},{sample},{x:.2},{y:.2},{lon:.6},{lat:.6},{offset:.2},{depth:.3}\n",
                 s.name
@@ -1888,10 +1898,11 @@ mod tests {
             eta_range: (lowest, highest),
             ..Progress::of(std::iter::empty(), 0.0, 1.0)
         };
-        let warned = |levels, ranges: &[(f64, f64)]| {
+        let warned_over = |two_beds, levels, ranges: &[(f64, f64)]| {
             let mut reached = WaterReached {
                 levels,
                 thin: 1.0,
+                two_beds,
                 lowest: f64::INFINITY,
                 highest: f64::NEG_INFINITY,
             };
@@ -1900,6 +1911,7 @@ mod tests {
             }
             reached.warning()
         };
+        let warned = |levels, ranges: &[(f64, f64)]| warned_over(false, levels, ranges);
         let levels = Some([-1.5, 2.0]);
         assert_eq!(warned(levels, &[]), None);
         assert_eq!(warned(levels, &[(-2.4, 0.0), (0.0, 2.9)]), None);
@@ -1909,7 +1921,11 @@ mod tests {
             high.contains("the -1.5 to +2 m the bed is made for"),
             "{high}"
         );
-        assert!(warned(levels, &[(-2.6, 0.0)]).is_some());
+        // (over two beds the low water is the depth-mean flow's too)
+        let dry = "of the depth-mean flow's own bed fall dry beneath the layers";
+        assert!(!warned(levels, &[(-2.6, 0.0)]).unwrap().contains(dry));
+        let low = warned_over(true, levels, &[(-2.6, 0.0)]).unwrap();
+        assert!(low.contains(dry), "{low}");
         assert_eq!(warned(None, &[(-9.0, 9.0)]), None);
     }
 }

@@ -11,7 +11,8 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use dgcom::case::{Case, CaseError, CaseFile, StationSeries};
+use dgcom::case::{Case, CaseError, CaseFile, Domain, StationSeries};
+use dgcom::mesh::BedKeeps;
 use dgcom::tides::constituent_period;
 
 const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/cases/tidal_channel/case.toml");
@@ -223,10 +224,14 @@ fn a_resumed_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
 /// uninterrupted run does, bit for bit: its stations (interpolated between
 /// steps across the restart) and its snapshot file. The restarts fall on the
 /// first field output at or after each quarter hour (20, 30, 50 and 60
-/// minutes), where the steps land.
+/// minutes), where the steps land. So does a run whose depth-mean flow is on
+/// a bed of its own (`[bathymetry.slopes_3d] layers_only`), and one that
+/// asks for that over a bed within the slope bound, where the two are one:
+/// it is then the run without (regression 2026-12-25: its restart was
+/// refused, as another domain's).
 #[test]
 fn a_resumed_3d_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
-    let case = |dir: &Path, minutes: f64, extra: &[&str]| {
+    let case = |dir: &Path, bathymetry: &str, minutes: f64, extra: &[&str]| {
         let path = dir.join("case.toml");
         std::fs::write(
             &path,
@@ -244,7 +249,7 @@ fn a_resumed_3d_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
                 west = "open"
 
                 [bathymetry]
-                depth_m = 20.0
+                {bathymetry}
 
                 [[boundary]]
                 tag = "open"
@@ -280,30 +285,49 @@ fn a_resumed_3d_case_run_ends_bit_for_bit_where_the_uninterrupted_one_does() {
         )
         .unwrap()
     };
-    let whole = tempfile::tempdir().unwrap();
-    let uninterrupted = case(whole.path(), 60.0, &[]).run(&mut |_| {}).unwrap();
-    assert!(
+    // 120 m at the mouth to 20 m at the head, more than the bound's 5 %
+    // within an element
+    let sloping = "ramp = { from_m = [0.0, 0.0], to_m = [10000.0, 0.0], depth_m = [120.0, 20.0] }\n\
+                   slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
+    let runs = [
+        ("depth_m = 20.0", false),
+        ("depth_m = 20.0\nslopes_3d = { layers_only = true }", false),
+        (sloping, true),
+    ]
+    .map(|(bed, two_beds)| {
+        let whole = tempfile::tempdir().unwrap();
+        let file = case(whole.path(), bed, 60.0, &[]);
+        let domain = file.build_domain().unwrap();
+        let apart = |own: &dgcom::mesh::Bathymetry2D| own.data != domain.bathymetry.data;
+        assert_eq!(domain.flow_bed.as_ref().is_some_and(|b| apart(b)), two_beds);
+        let uninterrupted = file.run_on(&domain, &mut |_| {}).unwrap();
+        assert!(
+            uninterrupted
+                .notes
+                .iter()
+                .any(|n| n.starts_with("restarts every 0.25 h: 4 written, the last at 1.00 h")),
+            "{:?}",
+            uninterrupted.notes
+        );
+        let stopped = tempfile::tempdir().unwrap();
+        case(stopped.path(), bed, 36.0, &[])
+            .run(&mut |_| {})
+            .unwrap();
+        let restart = stopped.path().join("out").join("channel.restart");
+        assert_eq!(dgcom::io::Restart3D::read(&restart).unwrap().time, 1800.0);
+        let from = format!("restart.from={:?}", restart.display().to_string());
+        let resumed = case(stopped.path(), bed, 60.0, &[&from])
+            .run(&mut |_| {})
+            .unwrap();
+        assert_eq!(uninterrupted.stations[0].time_s.len(), 13);
+        assert_same_records(&uninterrupted.stations, &resumed.stations);
+        for name in ["channel.dgsnap", "stations.csv"] {
+            let read = |dir: &Path| std::fs::read(dir.join("out").join(name)).unwrap();
+            assert!(read(whole.path()) == read(stopped.path()), "{name} differs");
+        }
         uninterrupted
-            .notes
-            .iter()
-            .any(|n| n.starts_with("restarts every 0.25 h: 4 written, the last at 1.00 h")),
-        "{:?}",
-        uninterrupted.notes
-    );
-    let stopped = tempfile::tempdir().unwrap();
-    case(stopped.path(), 36.0, &[]).run(&mut |_| {}).unwrap();
-    let restart = stopped.path().join("out").join("channel.restart");
-    assert_eq!(dgcom::io::Restart3D::read(&restart).unwrap().time, 1800.0);
-    let from = format!("restart.from={:?}", restart.display().to_string());
-    let resumed = case(stopped.path(), 60.0, &[&from])
-        .run(&mut |_| {})
-        .unwrap();
-    assert_eq!(uninterrupted.stations[0].time_s.len(), 13);
-    assert_same_records(&uninterrupted.stations, &resumed.stations);
-    for name in ["channel.dgsnap", "stations.csv"] {
-        let read = |dir: &Path| std::fs::read(dir.join("out").join(name)).unwrap();
-        assert!(read(whole.path()) == read(stopped.path()), "{name} differs");
-    }
+    });
+    assert_same_records(&runs[0].stations, &runs[1].stations);
 }
 
 /// `dgcom mesh`: the example's mesh goes to Gmsh with its boundary tags
@@ -977,19 +1001,16 @@ fn a_3d_runs_stations_are_recorded_at_their_times() {
     assert!(tide < 5e-6, "|Δη| {tide} after the ramp");
 }
 
-/// A 3D run scores a current at its record's depth from its own snapshots at
-/// its end, and `dgcom score` finds the same files byte for byte: against a
-/// record of still water the difference is the run's own current there, the
-/// flood that fills the channel from rest, which the bed's friction slows
-/// from below: faster than its depth mean 2 m down and slower 19 m down. The
-/// record may be given after the run.
-#[test]
-fn a_3d_run_scores_its_current_at_the_records_depth() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("case.toml");
+/// A 3D channel over `bed` (keys of `[bathymetry]`), filling with the flood
+/// from its open end, in `dir`: its case file, with a current meter's record of
+/// still water 2 m down at the station `rig` (`still.txt`), and one 19 m down
+/// (`deep.txt`).
+fn channel_with_a_current_meter(dir: &Path, bed: &str) -> std::path::PathBuf {
+    let path = dir.join("case.toml");
     std::fs::write(
         &path,
-        r#"
+        format!(
+            r#"
         [run]
         start = "2025-06-15T00:00:00Z"
         duration_hours = 1.0
@@ -1004,13 +1025,13 @@ fn a_3d_run_scores_its_current_at_the_records_depth() {
         west = "open"
 
         [bathymetry]
-        depth_m = 20.0
+        {bed}
 
         [[boundary]]
         tag = "open"
         [boundary.tide]
         ramp_hours = 0.5
-        constituents = [{ name = "M2", amplitude_m = 1.0, phase_deg = 270.0 }]
+        constituents = [{{ name = "M2", amplitude_m = 1.0, phase_deg = 270.0 }}]
 
         [three_d]
         levels = 6
@@ -1026,7 +1047,8 @@ fn a_3d_run_scores_its_current_at_the_records_depth() {
         x_m = 2100.0
         y_m = 900.0
         current = "still.txt"
-        "#,
+        "#
+        ),
     )
     .unwrap();
     for depth in [2, 19] {
@@ -1035,8 +1057,21 @@ fn a_3d_run_scores_its_current_at_the_records_depth() {
             record += &format!("{} 0 0\n", 1_749_945_600 + 600 * i);
         }
         let name = if depth == 2 { "still.txt" } else { "deep.txt" };
-        std::fs::write(dir.path().join(name), record).unwrap();
+        std::fs::write(dir.join(name), record).unwrap();
     }
+    path
+}
+
+/// A 3D run scores a current at its record's depth from its own snapshots at
+/// its end, and `dgcom score` finds the same files byte for byte: against a
+/// record of still water the difference is the run's own current there, the
+/// flood that fills the channel from rest, which the bed's friction slows
+/// from below: faster than its depth mean 2 m down and slower 19 m down. The
+/// record may be given after the run.
+#[test]
+fn a_3d_run_scores_its_current_at_the_records_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = channel_with_a_current_meter(dir.path(), "depth_m = 20.0");
     let read = |overrides: &[String]| CaseFile::read(&path, overrides).unwrap();
     let report = read(&[]).run(&mut |_| {}).unwrap();
     let current = |s: &dgcom::case::StationSeries| {
@@ -1070,6 +1105,39 @@ fn a_3d_run_scores_its_current_at_the_records_depth() {
     let mean = s.u_m_s.iter().sum::<f64>() / 7.0;
     println!("east: {upper:.4} m/s at 2 m, {lower:.4} at 19 m, depth mean {mean:.4}");
     assert!(mean > 0.05 && upper > 1.02 * mean && lower < 0.98 * mean);
+}
+
+/// Over two beds (`[bathymetry.slopes_3d] layers_only`) the current at a
+/// record's depth is the layers', whose speed is the flow's times the ratio of
+/// the two depths. The run says so, with the ratio, and `dgcom score` again.
+#[test]
+fn a_current_scored_over_two_beds_is_said_to_be_the_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    // 60 m at the mouth to 10 m at the head, more than the bound's 5 % within
+    // an element: the layers' bed is not the flow's
+    let bed = "ramp = { from_m = [0.0, 0.0], to_m = [10000.0, 0.0], depth_m = [60.0, 10.0] }\n\
+               slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
+    let path = channel_with_a_current_meter(dir.path(), bed);
+    let read = || CaseFile::read(&path, &[]).unwrap();
+    let said = |notes: &[String]| -> f64 {
+        let says = "(bathymetry.slopes_3d.layers_only): the current scored is the layers', about ";
+        let note = notes.iter().find(|n| n.contains(says));
+        let note = note.unwrap_or_else(|| panic!("{notes:?}"));
+        let (_, ratio) = note.split_once(says).unwrap();
+        ratio.split(' ').next().unwrap().parse().unwrap()
+    };
+    let report = read().run(&mut |_| {}).unwrap();
+    let ratio = said(&report.notes);
+    let s = &report.stations[0];
+    let scored = s.current.as_ref().unwrap().run.comparison.clone();
+    let layer = scored.vs_observations.unwrap().bias[0];
+    let mean = s.u_m_s.iter().sum::<f64>() / s.u_m_s.len() as f64;
+    println!("east: {layer:.4} m/s 2 m down, {mean:.4} the flow's depth mean, ratio {ratio}");
+    assert!((ratio - 1.0).abs() > 0.05, "the beds are apart: {ratio}");
+    // (2 m down the bed's friction leaves it up to a few % faster)
+    let of_the_ratio = layer / (ratio * mean);
+    assert!((1.0..1.1).contains(&of_the_ratio), "{of_the_ratio}");
+    assert_eq!(said(&read().score().unwrap().notes), ratio);
 }
 
 /// A parent wave model's H_s at its points is linear in time between its
@@ -2434,6 +2502,87 @@ fn a_3d_run_on_a_raster_bed_takes_the_3d_bed_by_default() {
     assert!(!has(&flat, "smoothed for 3D"), "{flat:?}");
 }
 
+/// `[bathymetry] keeps = "conveyance"` acts where the elements cannot hold
+/// the raster and where `slopes_3d` bounds its slopes, and says what it cost.
+#[test]
+fn a_case_can_keep_its_beds_conveyance() {
+    // Shoals and holes a third of an element wide, evenly about 20 m in the
+    // logarithm of the depth (6–66 m): 20 m is what they carry as, 24 m
+    // their mean depth. A 200 m deep south gives the slope bound work
+    fn shoals(lon: f64, lat: f64) -> f64 {
+        let [west, south, east, north] = BAY;
+        let waves = |x: f64, n: f64| (std::f64::consts::TAU * n * x).sin();
+        let (x, y) = (
+            (lon - west) / (east - west),
+            (lat - south) / (north - south),
+        );
+        let relief = (1.2 * waves(x, 36.0) * waves(y, 24.0)).exp();
+        -relief * if y < 0.5 { 200.0 } else { 20.0 }
+    }
+    let domain = |bathymetry: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        raster_case(dir.path(), shoals, bathymetry, "");
+        let projected = ["bathymetry.raster.sampling=\"projected\"".to_string()];
+        CaseFile::read(&dir.path().join("case.toml"), &projected)
+            .unwrap()
+            .build_domain()
+            .unwrap()
+    };
+    // The mean depth, and that of ln h, over the elements within the shoals
+    let shoal_water = |d: &Domain| {
+        let n = d.ops.n_nodes;
+        let depths: Vec<f64> = (0..d.mesh.n_elements)
+            .filter(|k| k / 12 >= 6 && k / 12 < 8)
+            .flat_map(|k| d.bathymetry.data[k * n..][..n].iter().map(|b| -b))
+            .collect();
+        depths.iter().sum::<f64>() / depths.len() as f64
+    };
+    let has = |d: &Domain, text: &str| d.notes.iter().any(|n| n.contains(text));
+
+    let volume = domain("");
+    let conveyance = domain("keeps = \"conveyance\"");
+    let (v, c) = (shoal_water(&volume), shoal_water(&conveyance));
+    println!("the shoals' depth: volume kept {v:.2} m, conveyance kept {c:.2} m");
+    assert!((23.0..25.0).contains(&v), "{v}");
+    assert!((19.0..22.0).contains(&c), "{c}");
+    assert!(!has(&volume, "conveyance"), "{:?}", volume.notes);
+    let says = "the raster's conveyance kept";
+    assert!(has(&conveyance, says), "{:?}", conveyance.notes);
+
+    // The slope bound by itself, without the cliffs and the ponds
+    let slopes = "[bathymetry.slopes_3d]\nraise_cliffs = false\nfill_ponds = false";
+    let volume_3d = domain(slopes);
+    let conveyance_3d = domain(&format!("keeps = \"conveyance\"\n{slopes}"));
+    let change = |before: &Domain, after: &Domain, f: fn(f64) -> f64| -> f64 {
+        let total = |d: &Domain| -> f64 {
+            let bed = d.bathymetry.data.iter().zip(&d.geom.mass);
+            bed.map(|(b, m)| m * f(-b)).sum()
+        };
+        total(after) / total(before) - 1.0
+    };
+    let says = "their volume ×1.00, geometric mean depth ×1.";
+    assert!(has(&volume_3d, says), "{:?}", volume_3d.notes);
+    assert!(change(&volume, &volume_3d, |h| h).abs() < 1e-12);
+    assert!(change(&volume, &volume_3d, f64::ln) > 0.05);
+    let says = "the least within the bound";
+    assert!(!has(&volume_3d, says), "{:?}", volume_3d.notes);
+    assert!(has(&conveyance_3d, says), "{:?}", conveyance_3d.notes);
+    println!(
+        "conveyance kept, slopes bounded: volume {:+.3}, ln h {:+.3}",
+        change(&conveyance, &conveyance_3d, |h| h),
+        change(&conveyance, &conveyance_3d, f64::ln)
+    );
+
+    // On two beds the flow's (this 2D run's) keeps the raster's conveyance,
+    // and the layers' the volume of that bed
+    let two = domain(&format!(
+        "keeps = \"conveyance\"\n{slopes}\nlayers_only = true"
+    ));
+    assert_eq!(two.bathymetry.data, conveyance.bathymetry.data);
+    assert!(has(&two, "their volume ×1.00"), "{:?}", two.notes);
+    assert!(!has(&two, "the least within the bound"), "{:?}", two.notes);
+}
+
 /// `[bathymetry.slopes_3d]` is the library's
 /// element slopes, cliff shores and tidal ponds, in its order, each
 /// followed by the isolated wet nodes raised, on the raster's bed.
@@ -2449,6 +2598,7 @@ fn the_3d_bed_is_the_librarys_in_the_examples_order() {
         geom,
         dgcom::mesh::ElementSlopeBound::for_pycnocline(19.0),
         0.1,
+        BedKeeps::Volume,
     );
     let c = bed.raise_cliff_shores(mesh, ops, geom, 20.0, 0.1, 2.0, 2.0);
     bed.raise_isolated_wet_nodes(mesh, ops, geom, 0.0);
@@ -2492,8 +2642,91 @@ fn the_3d_bed_is_the_librarys_in_the_examples_order() {
         geom,
         dgcom::mesh::ElementSlopeBound::for_pycnocline(19.0),
         0.1,
+        BedKeeps::Volume,
     );
     assert_eq!(smoothed.bathymetry.data, only.data);
+}
+
+/// `[bathymetry.slopes_3d] layers_only`: a 3D run's layers lie on the bed
+/// they lie on without it, and their depth-mean flow on the raster's, with
+/// the layers' shores and at least `flow_depth` of water elsewhere. A 2D run
+/// of the case takes the flow's bed, and land is dropped from both alike.
+#[test]
+fn the_slope_bound_can_be_the_layers_only() {
+    // The fjord with a rock 1 m under water on the shelf, at one node: a
+    // resolved column, so the slope bound sinks it
+    fn elevation(lon: f64, lat: f64) -> f64 {
+        let rock = ((lon - 8.05) / 0.008).hypot((lat - 63.515) / 0.004) < 1.0;
+        if rock {
+            -1.0
+        } else {
+            fjord_elevation(lon, lat)
+        }
+    }
+    let three_d = "[three_d]\nlevels = 4\nthin_depth_m = 0.5\n\
+                   profile = [[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]";
+    let domain = |bathymetry: &str, sections: &str, overrides: &[String]| {
+        let dir = tempfile::tempdir().unwrap();
+        raster_case(dir.path(), elevation, bathymetry, sections);
+        CaseFile::read(&dir.path().join("case.toml"), overrides)
+            .unwrap()
+            .build_domain()
+            .unwrap()
+    };
+    let bounded = "[bathymetry.slopes_3d]\nthin_depth_m = 0.5";
+    let two_beds = format!("{bounded}\nlayers_only = true");
+    let untreated = domain("slopes_3d = false", three_d, &[]);
+    let one = domain(bounded, three_d, &[]);
+    let two = domain(&two_beds, three_d, &[]);
+    assert!(one.flow_bed.is_none() && untreated.flow_bed.is_none());
+    assert_eq!(two.bathymetry.data, one.bathymetry.data, "the layers' bed");
+    let own = two.flow_bed.as_ref().expect("a bed of the flow's own");
+    // Two thin depths under the tide's lowest water
+    let depth = 1.0 + 1.4;
+    let (mut kept, mut lowered, mut shores) = (0, 0, 0);
+    for ((&b, &layers), &raster) in own
+        .data
+        .iter()
+        .zip(&one.bathymetry.data)
+        .zip(&untreated.bathymetry.data)
+    {
+        if layers > -depth {
+            assert_eq!(b, layers, "a shore of the layers");
+            shores += 1;
+        } else {
+            assert_eq!(b, raster.min(-depth), "the raster's {raster} m");
+            lowered += usize::from(raster > -depth);
+            kept += usize::from(raster <= -depth && b != layers);
+        }
+    }
+    println!("fjord: {kept} nodes keep the raster's bed, {lowered} lowered, {shores} shores");
+    assert!(kept > 0 && lowered > 0 && shores > 0, "every rule acts");
+    assert!(std::ptr::eq(two.depth_mean_bed().as_ref(), own.as_ref()));
+    let says = "their depth-mean flow keeps the bed as it was before";
+    assert!(
+        two.notes.iter().any(|n| n.contains(says)),
+        "{:?}",
+        two.notes
+    );
+
+    // The 2D twin
+    let twin = domain(&two_beds, "", &[]);
+    assert!(twin.flow_bed.is_none());
+    assert_eq!(twin.bathymetry.data, own.data, "the 2D run's bed");
+
+    // Both beds on the elements that are left
+    let dropped = domain(&two_beds, three_d, &["mesh.drop_land=true".to_string()]);
+    let (n, nn) = (dropped.mesh.n_elements, dropped.ops.n_nodes);
+    assert!(n < two.mesh.n_elements, "land is dropped");
+    let wet = |bed: &dgcom::mesh::Bathymetry2D| -> Vec<f64> {
+        let elements = bed.data.chunks(nn).zip(one.bathymetry.data.chunks(nn));
+        elements
+            .filter(|(_, layers)| layers.iter().any(|&b| b < 0.0))
+            .flat_map(|(own, _)| own.to_vec())
+            .collect()
+    };
+    assert_eq!(dropped.bathymetry.data, wet(&two.bathymetry));
+    assert_eq!(dropped.flow_bed.unwrap().data, wet(own));
 }
 
 /// `lower_wall_land`: a channel whose
@@ -3008,6 +3241,28 @@ fn the_bed_is_blended_to_the_parents_across_the_band() {
         .build_domain()
         .unwrap();
     assert!(kept.bathymetry.data.iter().all(|&b| b == -10.0));
+
+    // With a bed of the depth-mean flow's own, that one too (the flat channel
+    // is within the slope bound: the two beds are equal; the parent brings the
+    // tide, so the case states the water its beds are made for)
+    let two_beds = [
+        "bathymetry.water_levels_m=[-0.5, 0.5]",
+        "bathymetry.slopes_3d.layers_only=true",
+        "three_d.levels=4",
+        "three_d.profile=[[-6.0, 14.0, 32.0], [-14.0, 10.0, 34.0]]",
+    ]
+    .map(String::from);
+    let path = dir.path().join("case.toml");
+    nested_channel(dir.path(), nesting, 1.0);
+    // (a 3D run's friction is its bottom drag)
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("friction = { manning = 0.025 }", "")).unwrap();
+    let two = CaseFile::read(&path, &two_beds)
+        .unwrap()
+        .build_domain()
+        .unwrap();
+    assert_eq!(two.bathymetry.data, domain.bathymetry.data);
+    assert_eq!(two.flow_bed.unwrap().data, domain.bathymetry.data);
 }
 
 // ---------------------------------------------------------------------------

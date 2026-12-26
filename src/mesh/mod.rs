@@ -35,8 +35,9 @@ pub use core::{
 
 // Re-export data types
 pub use data::{
-    Bathymetry1D, Bathymetry2D, BoundaryTag, CliffShores, ElementSlopeBound, ElementSlopeSmoothing,
-    Rx0, Rx0Smoothing, TidalPonds, WallLandLowering, bathymetry_profiles, bathymetry_profiles_2d,
+    Bathymetry1D, Bathymetry2D, BedKeeps, BoundaryTag, CliffShores, ConveyanceRestored,
+    ElementSlopeBound, ElementSlopeSmoothing, LOG_DEPTH_FLOOR, Rx0, Rx0Smoothing, SharedShores,
+    TidalPonds, WallLandLowering, bathymetry_profiles, bathymetry_profiles_2d, conveyance_depth,
 };
 
 pub use footprint::Footprint;

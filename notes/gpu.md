@@ -1400,6 +1400,19 @@ T, S and the turbulence cross a subcell element's interfaces between two columns
 
 The tracers' advective tendencies at the cells below the beds of at least half their element's other nodes ("A pit that cooled" in `notes/3d-numerics.md`). `limiter::hold_lone_extrema`, a thread per element and level, runs dgcom's `stands_alone` and `lone_exchange` over the nodes in the CPU's order; `model3d` launches it after the reference's advection and before the rivers' water, with the rate `∂η/∂t` and the elements' forward-Euler steps of the pass and the implicit part of the tracers' volume through the σ-surfaces, and only with the limiter at heights. It reads the element's bed, T and S and at most two nodes beside each, and most threads return at the bed. Its gate is in `limiter3d` (`hold_gate`: holes at an element's centre, on a face and over both, with and without an implicit part; four mutants: without the implicit part, without the free surface's rate, a tenth of the step, nothing held); `step3d` has it with rivers. All hold ("Every gate without a card").
 
+## Two beds: refused on a device (P1.3, 2026-12-25)
+
+`[bathymetry.slopes_3d] layers_only` gives a 3D run's depth-mean flow a bed of its own (`docs/conveyance.md`, "Two beds"). `Model3D::new` refuses such a physics by name. Tried on `gpu/host` (2026-12-26): `dgcom-gpu case cases/tidal_channel/three_d.toml` with `layers_only`, `r_max = 0.01` and `free_depth_m = 2` is refused; with the bound's defaults the channel's two beds are one, so there is nothing to refuse, and the run is the CPU's bit for bit. To port it, all from `dgcom::time::TwoBeds` per column (three factors of `D/D′`; plain arithmetic, no state of its own):
+
+- `Vertical3D::drag_rates`: the layers' rates times `layer_drag`, and the pass's own bottom rate (`pass_drag · exchange · r′`) beside them; `BarotropicPass3D::column_drag` times `pass_drag`.
+- `forcing.rs`'s slow forcing: everything but the stresses times `exchange`, and no `G` where either depth is thin.
+- The pass's start (`to_transport` over the 2D module's bed) and its end (the filtered depth back over the layers' bed where the two differ). The 2D kernels have the 2D module's own bed already.
+- The pressure force's shores: which elements are on the subcells, their lines on the pairs, `h*` and the shares `h*/D` over the 2D module's bed (`Rhs3DConfig::flow_bed`), the elements' `net_vertical` rates by the same test, and the step's bound with `SlopingElement::mean_gain` = √(D/D′). The layers' shear crosses the interfaces over their own depths (`shear_shares`), as over one bed.
+
+The CPU's gates to mirror: `a_flow_over_its_own_bed_is_the_model_on_that_bed`, `beach_tracers_are_constant_and_conserved_over_two_beds`, `a_pycnocline_at_rest_settles_over_two_beds`, `a_steep_shore_settles_with_its_flow_on_the_bed_that_is_not_smoothed`, and the identity's gate in `solver::rhs::baroclinic` over two beds.
+
+The CPU functions that `gpu/` calls got an argument with that (2026-12-25): `BalancedReference::new` and `Rhs3DConfig` the flow's bed (`None`: a device has one), `net_vertical_rates_into` the flow's depths (the columns' own). `gpu/src/momentum3d.rs` and `transport3d.rs` pass them, and hold: CI's twelve gates on `gpu/host` (2026-12-26), 95 fixtures bit for bit. Not yet run on a card.
+
 ## On the RTX PRO 6000: what to run and what to record
 
 The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (their specifications; not measured here). The three bars' runs, as this session ran them, so that the numbers compare:

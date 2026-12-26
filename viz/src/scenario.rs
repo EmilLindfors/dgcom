@@ -32,7 +32,7 @@ use dgcom::io::{
     BedRaster, CoordinateProjection, GeoBoundingBox, GeoTiffBathymetry, LocalProjection,
     SnapshotHeader,
 };
-use dgcom::mesh::{Bathymetry2D, BoundaryTag, ElementSlopeBound, Mesh2D, read_gmsh_mesh};
+use dgcom::mesh::{Bathymetry2D, BedKeeps, BoundaryTag, ElementSlopeBound, Mesh2D, read_gmsh_mesh};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::particles::ClearSkyLight;
 use dgcom::solver::{SWESolution2D, SWEState2D};
@@ -220,6 +220,7 @@ impl Scenario {
             &scenario.geom,
             ElementSlopeBound::for_pycnocline(PYCNOCLINE_BOTTOM),
             THIN_COLUMN,
+            BedKeeps::Volume,
         );
         if smoothed.changed > 0 {
             println!(

@@ -42,7 +42,9 @@ src/
 │                     # isoparametric), MeshTransfer2D between meshes
 ├── mesh/
 │   ├── core/         # Mesh1D, Mesh2D (quads), Mesh2DBuilder, PointLocator2D
-│   ├── data/         # Bathymetry, land mask, boundary tags
+│   ├── data/         # Bathymetry and what it keeps of its data (volume or
+│   │                 # conveyance; the bed on which a tide changes least),
+│   │                 # land mask, boundary tags
 │   ├── io/           # Gmsh MSH 4.1 (ASCII/binary) + 2.2 reader, 2.2 writer
 │   └── traits/       # Mesh traits, Point
 ├── flux/             # Upwind, Lax-Friedrichs, 1D Roe/HLL; 2D SWE HLL and HLLC;
@@ -91,7 +93,8 @@ src/
 │   └── water_column.rs # WaterColumn: a 3D run at a point, from its water alone
 ├── time/             # Integrable + TimeIntegrator traits, generic SSPRK3, SSPRK43,
 │                     # multirate (local time stepping, Multirate<B>),
-│                     # mode_split (barotropic subcycling)
+│                     # mode_split (barotropic subcycling, on the layers' bed
+│                     # or on one of its own)
 │
 │  # ---- 3D vertical layer ----
 ├── vertical/         # SigmaGrid, ROMS Vstretching=4 (the cases' grid) / Song-Haidvogel

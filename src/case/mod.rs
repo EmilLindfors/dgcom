@@ -253,6 +253,7 @@ fn apply_override(table: &mut toml::Table, assignment: &str) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::BedKeeps;
 
     const MINIMAL: &str = r#"
         [run]
@@ -767,7 +768,7 @@ file = \"parent.nc\"
             s.bound(),
             crate::mesh::ElementSlopeBound::for_pycnocline(19.0)
         );
-        assert!(s.raise_cliffs && s.fill_ponds);
+        assert!(s.raise_cliffs && s.fill_ponds && !s.layers_only);
         assert_eq!(s.cliff_depth_m, 20.0);
         for (extra, needs) in [
             ("r_max = 1.0", "r_max"),
@@ -783,6 +784,36 @@ file = \"parent.nc\"
                 .to_string();
             assert!(err.contains(needs), "{needs}: {err}");
         }
+        // The depth-mean flow's own bed: two thin depths under the lowest
+        // water
+        let two = parse(&with("layers_only = true")).unwrap();
+        two.validate().unwrap();
+        let BedFor3D::On(s) = &two.bathymetry.slopes_3d else {
+            panic!("{:?}", two.bathymetry.slopes_3d)
+        };
+        assert!(s.layers_only);
+        // ... of the columns the run resolves, or of the table's own where
+        // those are the deeper (regression 2026-12-25: a table's shallower
+        // thin depth put the flow's shoals on the 2D kernel's subcells)
+        let flow_depth = |table: &str, thin: f64, low: f64| {
+            let case = parse(&format!(
+                "{}\n[three_d]\nlevels = 4\nthin_depth_m = {thin}\n",
+                with(&format!("layers_only = true\n{table}"))
+            ))
+            .unwrap();
+            let s = case.bathymetry.slopes_3d_for(true).unwrap();
+            s.flow_depth(case.three_d.as_ref(), low)
+        };
+        for (table, thin, low, depth) in [
+            ("", 1.0, -1.43, 3.43),
+            ("thin_depth_m = 0.1", 1.0, -1.43, 3.43),
+            ("thin_depth_m = 2.0", 1.0, -1.43, 5.43),
+            ("", 1.0, 0.5, 2.0),
+        ] {
+            let got = flow_depth(table, thin, low);
+            assert!((got - depth).abs() < 1e-12, "{table}, {low} m: {got} m");
+        }
+        assert!((s.flow_depth(None, -1.43) - 1.63).abs() < 1e-12);
         // A switched-off step is not checked
         parse(&with("raise_cliffs = false\ncliff_depth_m = 0.05"))
             .unwrap()
@@ -822,6 +853,10 @@ file = \"parent.nc\"
                 "slopes_3d = { raise_cliffs = false }",
                 "needed: bathymetry.slopes_3d.fill_ponds makes",
             ),
+            (
+                "slopes_3d = { raise_cliffs = false, fill_ponds = false, layers_only = true }",
+                "needed: bathymetry.slopes_3d.layers_only makes",
+            ),
         ] {
             for boundary in [still, &tide(0.0)] {
                 let err = with(treatment, boundary).unwrap_err();
@@ -839,6 +874,22 @@ file = \"parent.nc\"
             let err = with(&format!("water_levels_m = {levels}"), still).unwrap_err();
             assert!(err.contains("bathymetry.water_levels_m must be"), "{err}");
         }
+    }
+
+    /// `[bathymetry] keeps`: the volume unless the case says otherwise, and
+    /// written back only then
+    #[test]
+    fn a_bed_keeps_its_volume_unless_the_case_asks_for_its_conveyance() {
+        let with = |line: &str| MINIMAL.replace("depth_m = 10.0", &format!("depth_m = 10.0{line}"));
+        let bed = |line: &str| parse(&with(line)).unwrap().bathymetry;
+        assert_eq!(bed("").keeps, BedKeeps::Volume);
+        assert_eq!(bed("\nkeeps = \"volume\"").keeps, BedKeeps::Volume);
+        let conveyance = bed("\nkeeps = \"conveyance\"");
+        assert_eq!(conveyance.keeps, BedKeeps::Conveyance);
+        assert!(!toml::to_string(&bed("")).unwrap().contains("keeps"));
+        let written = toml::to_string(&conveyance).unwrap();
+        assert!(written.contains("keeps = \"conveyance\""), "{written}");
+        assert!(parse(&with("\nkeeps = \"transport\"")).is_err());
     }
 
     /// `slopes_3d` left out, `false`, `true` or a table, and what a run
@@ -873,7 +924,11 @@ file = \"parent.nc\"
         let err = parse(&with("slopes_3d = 1")).unwrap_err().to_string();
         assert!(err.contains("`false`, `true` or a"), "{err}");
         // The resolved case writes what was set and leaves the default out
-        for b in [left_out, off, table] {
+        let two_beds = bed(&with("slopes_3d = { layers_only = true }"));
+        for (b, says) in [(&table, false), (&two_beds, true)] {
+            assert_eq!(toml::to_string(b).unwrap().contains("layers_only"), says);
+        }
+        for b in [left_out, off, table, two_beds] {
             let text = toml::to_string(&b).unwrap();
             let back: BathymetrySection = toml::from_str(&text).unwrap();
             assert_eq!(back, b, "{text}");

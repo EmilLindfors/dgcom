@@ -539,19 +539,11 @@ fn at_depth(centres: &[f64], values: &[f64], d: f64) -> f64 {
     values[j] + w * (values[j + 1] - values[j])
 }
 
-/// A 3D box nested in a 3D run on another mesh, σ-grid (10 levels against
-/// 6, another stretching) and bed (30 m against 20) takes, across its band,
-/// the run's u, v, T and S at its own layer depths: the run's polynomial at
-/// the node on each of the run's levels, linear in time between its frames,
-/// then linear in depth between the run's layer centres, the bottom layer's
-/// value below them (and below the run's bed). And it follows the run's
-/// tide inside.
-#[test]
-fn a_3d_box_takes_its_parent_runs_columns_at_its_own_layer_depths() {
-    let dir = tempfile::tempdir().unwrap();
+/// The run of a stratified channel's tide (as `case_patch_test`'s) in `dir`,
+/// 20 m deep, and the snapshots of its inner half, a frame every minute.
+fn stratified_channel(dir: &Path) -> (RunReport, PathBuf) {
     let channel = LocalProjection::new(CHANNEL_ORIGIN.0, CHANNEL_ORIGIN.1);
-    // The parent: a stratified channel's tide (as `case_patch_test`'s)
-    let parent_case = dir.path().join("parent.toml");
+    let parent_case = dir.join("parent.toml");
     std::fs::write(
         &parent_case,
         format!(
@@ -610,27 +602,27 @@ y_m = 1000.0
         ),
     )
     .unwrap();
-    let parent = CaseFile::read(&parent_case, &[])
+    let report = CaseFile::read(&parent_case, &[])
         .unwrap()
         .run(&mut |_| {})
         .unwrap();
-    // The region's file: 5 of the channel's 10 columns of elements, a frame
-    // every minute
-    let snapshot = dir.path().join("parent").join("parent_box.dgsnap");
-    {
-        let mut region = SnapshotReader::open(&snapshot).unwrap();
-        assert_eq!(region.header().mesh.n_elements, 10);
-        assert_eq!(region.header().n_levels(), 6);
-        let times = region.times().unwrap();
-        assert_eq!(times.len(), 61);
-        assert!(times.windows(2).all(|w| (w[1] - w[0] - 60.0).abs() < 1e-6));
-    }
+    (report, dir.join("parent").join("parent_box.dgsnap"))
+}
 
-    // The box: the channel's 6.2 to 9.3 km on 7 × 3 elements about its own
-    // origin, 10 levels over a bed 10 m deeper, from 30 minutes on
+/// The channel of [`stratified_channel`] from 6.2 to 9.3 km, on 7 × 3
+/// elements about its own origin and 10 levels, over the bed `bathymetry`
+/// (the section's lines): a case in `dir` that nests in the run of
+/// `snapshot` and starts from it at 30 minutes, for `minutes`.
+fn box_in_stratified_channel(
+    dir: &Path,
+    snapshot: &Path,
+    bathymetry: &str,
+    minutes: f64,
+) -> CaseFile {
+    let channel = LocalProjection::new(CHANNEL_ORIGIN.0, CHANNEL_ORIGIN.1);
     let (lat, lon) = channel.xy_to_geo(7750.0, 1000.0);
     let (head_lat, head_lon) = channel.xy_to_geo(8500.0, 1000.0);
-    let box_case = dir.path().join("box.toml");
+    let box_case = dir.join("box.toml");
     std::fs::write(
         &box_case,
         format!(
@@ -638,7 +630,7 @@ y_m = 1000.0
 [run]
 name = "box"
 start = "{start}"
-duration_hours = 0.5
+duration_hours = {hours:?}
 
 [mesh]
 origin = {{ lat = {lat:?}, lon = {lon:?} }}
@@ -651,7 +643,7 @@ west = "open"
 east = "open"
 
 [bathymetry]
-depth_m = 30.0
+{bathymetry}
 
 [[boundary]]
 tag = "open"
@@ -677,11 +669,39 @@ lat = {head_lat:?}
 lon = {head_lon:?}
 "#,
             start = utc(30.0),
+            hours = minutes / 60.0,
             snapshot = snapshot.display().to_string(),
         ),
     )
     .unwrap();
-    let file = CaseFile::read(&box_case, &[]).unwrap();
+    CaseFile::read(&box_case, &[]).unwrap()
+}
+
+/// A 3D box nested in a 3D run on another mesh, σ-grid (10 levels against
+/// 6, another stretching) and bed (30 m against 20) takes, across its band,
+/// the run's u, v, T and S at its own layer depths: the run's polynomial at
+/// the node on each of the run's levels, linear in time between its frames,
+/// then linear in depth between the run's layer centres, the bottom layer's
+/// value below them (and below the run's bed). And it follows the run's
+/// tide inside.
+#[test]
+fn a_3d_box_takes_its_parent_runs_columns_at_its_own_layer_depths() {
+    let dir = tempfile::tempdir().unwrap();
+    let channel = LocalProjection::new(CHANNEL_ORIGIN.0, CHANNEL_ORIGIN.1);
+    let (parent, snapshot) = stratified_channel(dir.path());
+    // The region's file: 5 of the channel's 10 columns of elements, a frame
+    // every minute
+    {
+        let mut region = SnapshotReader::open(&snapshot).unwrap();
+        assert_eq!(region.header().mesh.n_elements, 10);
+        assert_eq!(region.header().n_levels(), 6);
+        let times = region.times().unwrap();
+        assert_eq!(times.len(), 61);
+        assert!(times.windows(2).all(|w| (w[1] - w[0] - 60.0).abs() < 1e-6));
+    }
+
+    // The box: over a bed 10 m deeper than the channel's
+    let file = box_in_stratified_channel(dir.path(), &snapshot, "depth_m = 30.0", 30.0);
     let domain = file.build_domain().unwrap();
     let nested = domain.run_parent.as_ref().expect("nested in the run");
     assert_eq!(nested.summary().levels, 6);
@@ -895,6 +915,67 @@ lon = {head_lon:?}
     assert!(eta_gap < 5e-3 && speed_gap < 5e-3, "{eta_gap}, {speed_gap}");
 }
 
+/// A box whose depth-mean flow has a bed of its own (`[bathymetry.slopes_3d]
+/// layers_only`) starts with its parent run's current as the flow's: the
+/// layers, on another bed, carry the same transport `u (η − B)`, at another
+/// speed (regression 2026-12-25: they took the speed, so the flow started
+/// at `D′/D` of the parent's).
+#[test]
+fn a_3d_box_over_two_beds_starts_with_its_parent_runs_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, snapshot) = stratified_channel(dir.path());
+    // 120 m at the west side to 20 m at the east, 7 m up and down within an
+    // element: the layers' bed keeps 5 % of its depth. (The run brings the
+    // tide, so the case has none of its own to take the bed's levels from)
+    let bed = "ramp = { from_m = [-1550.0, 0.0], to_m = [1550.0, 0.0], depth_m = [120.0, 20.0] }\n\
+               water_levels_m = [-0.5, 0.5]\n\
+               slopes_3d = { r_max = 0.05, free_depth_m = 5.0, layers_only = true }";
+    let file = box_in_stratified_channel(dir.path(), &snapshot, bed, 2.0);
+    let domain = file.build_domain().unwrap();
+    let own = &domain.flow_bed.as_ref().expect("two beds").data;
+    file.run_on(&domain, &mut |_| {}).unwrap();
+
+    let mut run = SnapshotReader::open(&snapshot).unwrap();
+    let mut boxed = SnapshotReader::open(dir.path().join("box").join("box.dgsnap")).unwrap();
+    let (run_header, header) = (run.header().clone(), boxed.header().clone());
+    assert_eq!(header.bathymetry, domain.bathymetry.data, "the layers' bed");
+    let at_box = MeshTransfer2D::new(
+        &run_header.mesh,
+        &DGOperators2D::new(run_header.order),
+        &box_in_channel(&header),
+        &domain.ops,
+    );
+    let i = run.times().unwrap().iter().position(|&t| t == 1800.0);
+    let start = run.read_frame(i.expect("a frame at 30 minutes")).unwrap();
+    let wide = |f: &[f32]| f.iter().map(|&x| f64::from(x)).collect::<Vec<f64>>();
+    let (eta, u) = (
+        at_box.apply(&wide(&start.eta)),
+        at_box.apply(&wide(&start.u)),
+    );
+    let first = boxed.read_frame(0).unwrap();
+    let levels = header.levels.as_ref().unwrap();
+    let layers = &first.layers[levels.field("u").unwrap()];
+    let nl = header.n_levels();
+    // The flow's current against the run's, the layers' against it, and the
+    // layers' own mean against their depth mean (m/s)
+    let (mut flow, mut layers_off, mut mean_off) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (node, (&b, &b_own)) in header.bathymetry.iter().zip(own).enumerate() {
+        let ubar = f64::from(first.u[node]);
+        let transport = ubar * (eta[node] - b);
+        flow = flow.max((transport / (eta[node] - b_own) - u[node]).abs());
+        layers_off = layers_off.max((ubar - u[node]).abs());
+        let column: Vec<f64> = (0..nl).map(|l| f64::from(layers[node * nl + l])).collect();
+        mean_off = mean_off.max((levels.sigma.depth_average(&column) - ubar).abs());
+    }
+    println!(
+        "the box's first frame over two beds: its flow's current {flow:.1e} m/s off the run's, \
+         its layers' {layers_off:.1e}, their profile's depth mean {mean_off:.1e} off theirs"
+    );
+    // 1.5e-10, 1.5e-10 and 9.2e-4 m/s (2026-12-25)
+    assert!(flow < 1e-8 && mean_off < 1e-8, "{flow}, {mean_off}");
+    assert!(layers_off > 3e-4, "the beds differ: {layers_off}");
+}
+
 /// Where the two runs do not overlap. A parent with a shore (its bed rising
 /// out of the water to the east, a frame of a field that is linear in x, y
 /// and t) and a box that reaches over that shore and 57 m beyond the
@@ -974,6 +1055,7 @@ fn a_node_outside_its_parents_water_takes_the_nearest_water() {
         mesh: &mesh,
         ops: &ops,
         bed: &bed,
+        flow_bed: None,
         whole_elements: None,
         projection: Some(projection),
         clock: Some(clock),
@@ -1137,6 +1219,53 @@ fn a_node_outside_its_parents_water_takes_the_nearest_water() {
         "{u_3} against {ratio} × {u_p}"
     );
     assert!((u_1 - u_p / 1.25).abs() < 1e-12 && (v_1 - v_p / 1.25).abs() < 1e-12);
+
+    // On the parent's own mesh (a cut-out: here all of it) the velocity is
+    // the parent's as it is, over any bed; scaled by the factor asked for
+    // (regression 2026-12-25: that was dropped there); and the transport
+    // whatever the factor for a child whose depth-mean flow has a bed of
+    // its own, 2D or 3D
+    let own_mesh =
+        Mesh2D::uniform_rectangle_with_bc(0.0, 500.0, 0.0, 200.0, 5, 2, BoundaryTag::Open);
+    let whole: Vec<usize> = (0..p_mesh.n_elements).collect();
+    let deep = vec![-50.0; p_bed.len()];
+    let cut_out = |scaling: Option<f64>, flow_bed: Option<&[f64]>| {
+        let child = RunChild {
+            mesh: &own_mesh,
+            ops: &p_ops,
+            bed: &deep,
+            flow_bed,
+            whole_elements: Some(&whole),
+            projection: Some(p_projection),
+            clock: Some(p_clock),
+        };
+        let options = RunNestOptions {
+            transport_scaling: scaling,
+            ..options(0.0)
+        };
+        let nested =
+            RunParent::new(&path, &child, &[BoundaryTag::Open], &options, (0.0, 90.0)).unwrap();
+        assert!(nested.summary().same_mesh);
+        // (the corner at the origin, over the parent's 10 m)
+        let (eta, velocity) = nested.state_at(0, 0.0, -50.0).unwrap();
+        (eta, velocity.0, nested.summary().depth_ratios)
+    };
+    let (eta_0, u_0, ratios) = cut_out(None, None);
+    assert!(
+        (u_0 - u(0.0, 0.0)).abs() < 1e-7 && ratios.is_none(),
+        "{u_0}"
+    );
+    let ratio = (eta_0 + 10.0) / (eta_0 + 50.0);
+    let (_, u_scaled, ratios) = cut_out(Some(3.0), None);
+    assert!((u_scaled - u_0 / 3.0).abs() < 1e-12, "{u_scaled}");
+    assert_eq!(ratios, Some((0.2, 0.2, 0.2)));
+    for scaling in [None, Some(3.0)] {
+        let (_, u_two, _) = cut_out(scaling, Some(&deep));
+        assert!(
+            (u_two - ratio * u_0).abs() < 1e-12,
+            "{u_two} against {ratio} × {u_0}"
+        );
+    }
 
     // The parent's frames end at 60 s of the box's time
     let late = RunParent::new(
