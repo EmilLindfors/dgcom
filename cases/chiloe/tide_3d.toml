@@ -36,6 +36,7 @@ water_levels_m = [-4.0, 4.0]
 [bathymetry.raster]
 file = "../../data/chiloe_gebco.tif"
 kind = "topobathy"
+sea_datum = "mean_sea_level"   # GEBCO
 land_elevation_m = 10.0
 
 [physics]

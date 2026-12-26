@@ -1,0 +1,13 @@
+[package]
+name = "cuda-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Stand-in for cuda-oxide's cuda-host, on the CPU"
+
+[dependencies]
+cuda-macros = { path = "../cuda-macros" }
+
+[dev-dependencies]
+cuda-core = { path = "../cuda-core" }
+cuda-device = { path = "../cuda-device" }

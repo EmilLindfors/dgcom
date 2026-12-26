@@ -96,6 +96,7 @@ origin = { lat = -43.95, lon = -74.1 }   # the box's centre, where the mesh's (0
 [bathymetry.raster]
 file = "../../data/chiloe_gebco.tif"
 kind = "topobathy"              # GEBCO: land heights and depths in one grid
+sea_datum = "mean_sea_level"
 land_elevation_m = 10.0         # above the highest water (Puerto Montt's spring range > 7 m)
 
 [physics]

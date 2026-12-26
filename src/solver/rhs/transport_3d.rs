@@ -85,7 +85,7 @@
 //! that are not thin the donor's with half the jump that the reference
 //! stratification supports, [`supported_interface_value`]; along its routes
 //! the central one, with the hops into another level limited by
-//! [`shore_hop_value`]), upwind in `C` on the face fluxes, and on `Ω`
+//! [`hop_value`]), upwind in `C` on the face fluxes, and on `Ω`
 //! by one of the [`VerticalAdvection`] schemes (by default fourth-order
 //! Akima under a TVD limiter, [`VerticalAdvection::LimitedAkima`]).
 //!
@@ -649,8 +649,11 @@ pub fn advective_divergence_levels<const N: usize>(
 /// (pairs at equal heights, [`crate::solver::rhs::routes`]): on every level
 /// the direct edge of each pair, which moves the pair's volume flux
 /// `Φ_ij = w_i f_ij` (the split form's) from `(i, l)` to `(j, l)` with the
-/// central value of its ends, is replaced by its route, each hop and each
-/// climb with the central value of its own ends. Every node keeps the
+/// central value of its ends, is replaced by its route: each climb with the
+/// central value of its own ends, each hop too, but for the hops across more
+/// than [`PAIR_REACH`] levels, which keep of the jump between their ends what
+/// the field's reference supports ([`hop_value`]; `fields` are each a field
+/// and its reference, empty without one). Every node keeps the
 /// direct edge's volume, so a constant field gets no correction. `heights`
 /// (`[node][level]`) and `water` (`[node]`) are the element's
 /// ([`LayerTransport::heights`]); `up` holds `n_nodes · (n_levels − 1)`
@@ -671,7 +674,7 @@ pub fn route_correction_levels<const N: usize>(
     hv: &[f64],
     heights: &[f64],
     water: &[Water],
-    phi: [&[f64]; N],
+    fields: [(&[f64], &[f64]); N],
     mut div: [&mut [f64]; N],
     up: &mut [f64],
     central_climbs: bool,
@@ -711,14 +714,15 @@ pub fn route_correction_levels<const N: usize>(
                     continue;
                 }
                 let r = route_from(l, z_i, water_i, z_j, water_j, &mut cursors);
-                for (phi, div) in phi.iter().zip(div.iter_mut()) {
+                for (&(phi, reference), div) in fields.iter().zip(div.iter_mut()) {
                     // The direct edge out
                     let c = 0.5 * (phi[i * nl + l] + phi[j * nl + l]);
                     div[i * nl + l] -= phi_flux * c / mass[i];
                     div[j * nl + l] += phi_flux * c / mass[j];
                     // The route's hops in
                     r.for_each_hop(l, |ta, tb, share| {
-                        let c = 0.5 * (phi[i * nl + ta] + phi[j * nl + tb]);
+                        let c =
+                            hop_value(phi_flux, nl, [i, j], [ta, tb], PAIR_REACH, phi, reference);
                         div[i * nl + ta] += share * phi_flux * c / mass[i];
                         div[j * nl + tb] -= share * phi_flux * c / mass[j];
                     });
@@ -744,7 +748,7 @@ pub fn route_correction_levels<const N: usize>(
     // The climbs, up every σ-surface of each column
     for node in 0..nn {
         let up = &up[node * surfaces..][..surfaces];
-        for (phi, div) in phi.iter().zip(div.iter_mut()) {
+        for (&(phi, _), div) in fields.iter().zip(div.iter_mut()) {
             for (s, &v) in up.iter().enumerate() {
                 if v == 0.0 {
                     continue;
@@ -2394,8 +2398,8 @@ fn advect_fields<const N: usize>(
                     transport,
                     k,
                     fields.map(|(tracer, ..)| tracer),
+                    Some(fields.map(|(_, reference, ..)| reference.unwrap_or_default())),
                     inflow,
-                    true,
                     scratch,
                 );
                 for (rhs_k, div) in rhs_k.iter_mut().zip(div.chunks_exact(nn * nl)) {
@@ -3137,7 +3141,7 @@ pub fn apply_momentum_transport_3d(
             if levels_at_once(transport, split) {
                 // The momentum along the pairs: the routes are the tracers'
                 let div =
-                    context.flux_divergence_levels(transport, k, [u, v], inflow, false, scratch);
+                    context.flux_divergence_levels(transport, k, [u, v], None, inflow, scratch);
                 for (rhs_k, div) in rhs_k.iter_mut().zip(div.chunks_exact(nn * nl)) {
                     for (r, &d) in rhs_k.iter_mut().zip(div) {
                         *r -= d;
@@ -3404,7 +3408,7 @@ pub fn supported_jump(jump: f64, chord: f64) -> f64 {
 ///   its water at its own value, so that what leaves it changes none and
 ///   every other flux draws it towards the others' values. Keeping the
 ///   reference's jump there (the minmod of the two, as on
-///   [`shore_hop_value`]'s short hops) still cooled the hole above to
+///   [`hop_value`]'s short hops) still cooled the hole above to
 ///   6.3 °C.
 /// - The departure from the central value is a product of the flux and the
 ///   tracer's departure from the reference: second order about a fluid at
@@ -3530,9 +3534,29 @@ fn shore_routed(transport: &ElementTransport) -> bool {
         && transport.n_levels >= 2
 }
 
-/// The tracer carried by a shore route's hop from column `a` to `b` for
-/// positive `flux`, the reverse for negative. Both fields are column major
-/// with `nl` layers per column. An empty `reference` means no stratification.
+/// The levels a route's hop may cross between two nodes of a whole element
+/// ([`route_correction_levels`]) and still carry the mean of its two cells
+/// ([`hop_value`]).
+///
+/// Where a level rises by less than a layer between the nodes, its route hops
+/// into the same level and the next: that pair is resolved, and the split
+/// form keeps its order. On a mesh refined at a fixed σ-grid every pair
+/// becomes one. A hop further than that joins columns the σ-levels do not
+/// resolve (the levels the limiter calls steep,
+/// [`crate::solver::limiters::tracer_3d::STEEP_LEVEL`]). The share of a route
+/// that hops further grows from zero as the rise passes a layer, so the
+/// scheme is continuous in the depths.
+pub const PAIR_REACH: usize = 1;
+
+/// The levels a hop through a shore element's own interface may cross and
+/// still carry the mean of its two cells: none ([`shore_routes_of`]).
+pub const SHORE_REACH: usize = 0;
+
+/// The tracer carried by a route's hop from the cell `levels[0]` of column
+/// `nodes[0]` to `levels[1]` of `nodes[1]` for positive `flux`, the reverse
+/// for negative. Both fields are column major with `nl` layers per column. An
+/// empty `reference` means no stratification. A hop across at most `reach`
+/// levels ([`PAIR_REACH`], [`SHORE_REACH`]) carries the mean of the two.
 ///
 /// A hop into another level can export a tracer anomaly from the whole
 /// layer. The layer limiter conserves that inventory, and cannot take the
@@ -3542,7 +3566,9 @@ fn shore_routed(transport: &ElementTransport) -> bool {
 /// has no cell beyond it to support a centred reconstruction either, but an
 /// interior one runs away as well where most of its water crosses to a much
 /// shallower column (0.77 °C past the start's range beside a shoal of the
-/// stratified channel, `notes/geometry-mesh.md`, "Every hop limited").
+/// stratified channel, `notes/geometry-mesh.md`, "Every hop limited"), and so
+/// does the bed cell of an element that is wet everywhere and 28 to 120 m
+/// deep (7.06 °C in water of 7.9 and up, "The pairs' hops too" there).
 ///
 /// On these hops retain only the part of the jump supported by the
 /// reference at the two actual heights, as on the vertical edges:
@@ -3552,17 +3578,18 @@ fn shore_routed(transport: &ElementTransport) -> bool {
 /// required by the pressure work identity. Both cells use one flux.
 /// This bounds the outgoing increment, not the sum of a cell's fluxes.
 #[inline]
-pub fn shore_hop_value(
+pub fn hop_value(
     flux: f64,
     nl: usize,
-    [a, b]: [usize; 2],
-    [ta, tb]: [usize; 2],
+    nodes: [usize; 2],
+    levels: [usize; 2],
+    reach: usize,
     tracer: &[f64],
     reference: &[f64],
 ) -> f64 {
-    let (p, q) = (a * nl + ta, b * nl + tb);
+    let (p, q) = (nodes[0] * nl + levels[0], nodes[1] * nl + levels[1]);
     let centred = 0.5 * (tracer[p] + tracer[q]);
-    if ta == tb {
+    if levels[0].abs_diff(levels[1]) <= reach {
         return centred;
     }
     let (donor, receiver) = if flux >= 0.0 { (p, q) } else { (q, p) };
@@ -3591,7 +3618,7 @@ pub fn shore_hop_value(
 /// along the
 /// σ-level, which between a column of 8.6 m and one of 63 m joins two
 /// cells 52 m apart. Here that edge is replaced by its route, each hop
-/// with [`shore_hop_value`] of its own two cells, which lie at most a layer
+/// with [`hop_value`] of its own two cells, which lie at most a layer
 /// apart in height: [`route_correction_levels`], for the interfaces'
 /// fluxes. Every cell keeps the direct edge's volume, so the layers, `Ω`
 /// and the 2D update are untouched and a constant field gets no
@@ -3686,11 +3713,12 @@ fn shore_routes_of<const N: usize>(
                         rhs[ib * nl + l] -= in_b * flux * c;
                         // The route's hops in
                         r.for_each_hop(l, |ta, tb, share| {
-                            let c = shore_hop_value(
+                            let c = hop_value(
                                 flux,
                                 nl,
                                 [k * nn + ia, k * nn + ib],
                                 [ta, tb],
+                                SHORE_REACH,
                                 field,
                                 reference,
                             );
@@ -4020,16 +4048,17 @@ impl LayerContext<'_> {
     /// ([`advective_divergence_levels`], the same to the bit), into (and
     /// returned from) `scratch.div_levels`: field `t`'s `[node][level]` block
     /// at `t · n_nodes · n_levels`. `inflow` takes the field's index first and
-    /// the level last. Only where [`levels_at_once`]. `routed`: the pairs'
-    /// routes in place of their direct edges where the transport has them
+    /// the level last. Only where [`levels_at_once`]. With `references` (each
+    /// field's, empty for one without) the pairs' routes in place of their
+    /// direct edges where the transport has them
     /// ([`route_correction_levels`]; the tracers, not the momentum).
     fn flux_divergence_levels<'s, const N: usize>(
         &self,
         transport: &ElementTransport,
         k: usize,
         fields: [&[f64]; N],
+        references: Option<[&[f64]; N]>,
         inflow: impl Fn(usize, usize, usize, usize, BoundaryTag, f64, f64, usize) -> f64,
-        routed: bool,
         scratch: &'s mut TransportScratch,
     ) -> &'s [f64] {
         const { assert!(N <= MAX_FIELDS, "the scratch holds MAX_FIELDS fields") };
@@ -4100,7 +4129,9 @@ impl LayerContext<'_> {
             levels,
         );
         // Pairs at equal heights: the routes in place of the direct edges
-        if routed && !transport.heights.is_empty() {
+        if let Some(references) = references
+            && !transport.heights.is_empty()
+        {
             let mut divs = div_levels.chunks_exact_mut(div_len);
             route_correction_levels(
                 ops,
@@ -4111,7 +4142,16 @@ impl LayerContext<'_> {
                 transport.hv,
                 transport.heights,
                 transport.water,
-                fields.map(|field| &field[block.clone()]),
+                std::array::from_fn(|t| {
+                    let reference = references[t];
+                    // (empty: no stratification taken out)
+                    let of_element = if reference.is_empty() {
+                        0..0
+                    } else {
+                        block.clone()
+                    };
+                    (&fields[t][block.clone()], &reference[of_element])
+                }),
                 [(); N].map(|()| divs.next().expect("a divergence block per field")),
                 climbs,
                 !transport.net_vertical_flux,
@@ -4905,7 +4945,7 @@ mod tests {
                 let mut tracer = [8.0; 8];
                 tracer[4 + into] += fraction * chord;
                 let hop = |flux, columns, levels| {
-                    shore_hop_value(flux, 4, columns, levels, &tracer, &reference)
+                    hop_value(flux, 4, columns, levels, SHORE_REACH, &tracer, &reference)
                 };
                 let kept = 0.5 * fraction.clamp(0.0, 1.0) * chord;
                 assert_eq!(hop(1.0, [0, 1], [level, into]), 8.0 + kept);
@@ -4916,6 +4956,26 @@ mod tests {
                 // A transfer within a layer
                 let centred = 0.5 * (8.0 + tracer[4 + into]);
                 assert_eq!(hop(1.0, [0, 1], [into, into]), centred);
+            }
+        }
+    }
+
+    /// Between the nodes of a whole element a hop into the next level is
+    /// the mean whatever the reference (the split form's own value, and its
+    /// order), a hop further is a shore's.
+    #[test]
+    fn a_pairs_hop_into_the_next_level_is_central() {
+        let reference = [7.0, 8.0, 9.5, 10.0, 5.0, 9.0, 8.5, 11.0];
+        let tracer = [8.3, 7.1, 9.9, 8.8, 9.4, 6.2, 8.1, 10.7];
+        for flux in [1.0, -1.0] {
+            for (a, b) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
+                let hop = |reach| hop_value(flux, 4, [0, 1], [a, b], reach, &tracer, &reference);
+                let expected = if a.abs_diff(b) <= 1 {
+                    0.5 * (tracer[a] + tracer[4 + b])
+                } else {
+                    hop(SHORE_REACH)
+                };
+                assert_eq!(hop(PAIR_REACH), expected, "{a} to {b}");
             }
         }
     }
@@ -4940,7 +5000,7 @@ mod tests {
             let tracer = [0.0, 0.0, 0.0, 0.0, dx, dx, dx, dx];
             let mut flux = 0.0;
             route(0, &za, a, &zb, b).for_each_hop(0, |ta, tb, share| {
-                flux += share * shore_hop_value(1.0, 4, [0, 1], [ta, tb], &tracer, &[]);
+                flux += share * hop_value(1.0, 4, [0, 1], [ta, tb], SHORE_REACH, &tracer, &[]);
             });
             (flux - 0.5 * dx).abs()
         };
@@ -4993,6 +5053,46 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Regression (Frøya's unsmoothed bed, TODO P1.3, 2026-12-25): the 29 m
+    /// corner of an element down to 120 m, all of it wet, gave its bed
+    /// cell's water to the deep columns at the mean of the two and fell to
+    /// 7.06 °C among cells of 7.9 and up. Here a shoal's water flows out along
+    /// the pairs of a whole element into columns more than four times as
+    /// deep: the bed cell's hops land levels away, and what the receivers
+    /// hold beyond the reference (none here) must not reach it.
+    #[test]
+    fn a_whole_elements_pairs_cannot_export_the_receivers_anomaly() {
+        let mut case = Case::closed();
+        let nl = case.sigma.n_levels();
+        let shoal = 4;
+        case.state.eta.data.fill(0.0);
+        case.bathymetry.data.fill(-90.0);
+        case.bathymetry.data[shoal] = -20.0;
+        // Out of the middle of element 0 along x, the same on every level
+        case.state.u.fill(0.0);
+        case.state.v.fill(0.0);
+        case.du_hu.fill(0.0);
+        case.du_hv.fill(0.0);
+        case.du_face.fill(0.0);
+        (case.du_hu[shoal - 1], case.du_hu[shoal + 1]) = (-3.0, 3.0);
+        let transport = case.transport_set(&Exterior3D::default(), |t| {
+            t.equal_heights = true;
+            t.net_vertical_flux = true;
+        });
+        assert!(!transport.subcell_elements[0], "a whole element");
+        let bed_cell =
+            |c: &[f64]| case.tracer_rhs(&transport, c, &ExtrapolationTracerBC3D)[shoal * nl];
+        let uniform = vec![8.0; case.state.temp.len()];
+        let expected = bed_cell(&uniform);
+        assert!(expected < -1e-3, "water leaves the shoal: {expected}");
+        for receiving in [7.0, 9.0] {
+            let mut tracer = vec![receiving; uniform.len()];
+            tracer[shoal * nl..][..nl].fill(8.0);
+            let change = bed_cell(&tracer) - expected;
+            assert!(change.abs() < 1e-13, "receivers {receiving}: {change}");
         }
     }
 

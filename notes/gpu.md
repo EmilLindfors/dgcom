@@ -1338,9 +1338,31 @@ The same 12.42 h run with contraction passed the 3D channel gate from `gpu/time.
 
 The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratification-and-beside-dry-nodes) remains open. The limit on every cross-level hop is still a CPU test option. The long rest runs with all switches, the Frøya day and the 72 h run remain separate checks before a change of default.
 
-## HLLC at the element faces: not run on a device yet (P1.2, 2026-12-23)
+## Every gate without a card (2026-12-25)
 
-`gpu/src/swe2d.rs`'s `surface_flux` takes the CPU's `hydrostatic_hllc` (`notes/2d-numerics.md`, "The shear at the element faces"). It was changed where cuda-oxide's toolchain is not installed, so it has not been compiled, and the gates are open. Expected of them:
+`gpu/host` compiles `gpu/src` for the CPU (`gpu/host/README.md`): stand-ins for the parts of cuda-oxide the kernels and the host code use, 900 lines. A launch runs its warps on rayon's threads, a warp its 32 lanes in turns on stacks of their own (`corosensei`), so that they meet at a ballot or a shuffle; 45 ns a thread, 40 more per exchange. Device memory is the host's. So the gates judge the kernels' sources bit for bit against the CPU, as the `--no-fmad` build does on a card, and stop where a card goes on in silence: an index past a slice, an integer overflow, two threads at one value of a `DisjointSlice`, lanes at different exchanges.
+
+**All of `gpu/`'s changes since 2026-12-19 were written without a device; their first run was this one** (`--features simd`: 138 fixtures of 15 gates bit for bit, 613 planted errors caught, the judges' 41 checks held; the longest, the judges, took two hours on a busy 4-core machine). The changes and what holds them now:
+
+| Change | Gates | Held |
+|---|---|---|
+| HLLC at the element faces; a 2D run's shallow lines; a dry node's flat subcell; covered sills and films | `phase0`, `phase1`, `pass3d` | bit for bit. The mutant asked for, `closed` at zero, planted in the kernel: `phase0`'s drying beaches and `phase1`'s all fail, so a covered pit is in them |
+| Every shore hop limited; the jump a shore interface carries | `transport3d` | bit for bit. Its new mutant had no effect with the shore routes, where those edges are central on both backends (`Interface::DonorBesideThin`): asked only without them now, and caught (T up to 1.8e-2) |
+| The limiter at heights by default; the lone cells' extrema | `limiter3d`, `step3d` | bit for bit, `hold_gate`'s four mutants caught |
+| The pairs' hops limited (the same day, below) | `transport3d`, `stage3d`, `step3d` | bit for bit; put back to the mean in the kernel, nine fixtures of `transport3d` fail |
+| A shore element's own shear | `transport3d`, `momentum3d`, `step3d`, `pass3d` | bit for bit. `shear_shares` at `[0, 0]`, planted: `transport3d`'s beaches fail. `momentum3d`'s mutant of the interfaces' force had gone blind: it cleared the column sums, and the force reads the levels' differences since. It clears both now, and a second one puts the depth mean in place of each level's, both caught |
+
+So no kernel was wrong; two gates were, and would have stopped the next run on a card. A third finding is the host's own: `merged_pass_through` read its neighbours' values through `get_unchecked_mut`, several threads at one value. They only read, so a card gives the same numbers, but the accessor promises a value to one thread: it reads by the pointer now.
+
+**cuda-oxide builds here too**: with CUDA 13.0's headers (18 MB: the `cudart`, `crt` and `curand` archives of NVIDIA's redist) and libclang, `cargo oxide setup` and `cargo oxide build` need neither the toolkit nor a driver, and compile all 112 kernels to device code (LLVM IR; the last step, to PTX, needs libNVVM). `gpu/README.md`, "Without a card".
+
+`.github/workflows/gpu.yml` runs the stand-in's tests and the gates but the long ones (`step3d`, the whole runs `nest` and `weather`, the judges), on a change of `src/` or `gpu/`.
+
+**Left for a card**: the same gates once (that the compiled kernels compute what the sources say), the FMA build's tolerances, `heights` and `shore`, and the time.
+
+## HLLC at the element faces: held on the CPU, not run on a device yet (P1.2, 2026-12-23)
+
+`gpu/src/swe2d.rs`'s `surface_flux` takes the CPU's `hydrostatic_hllc` (`notes/2d-numerics.md`, "The shear at the element faces"). It was changed without a device (its gates hold since 2026-12-25, "Every gate without a card" above). Expected of a card's:
 
 - `dgcom-gpu all`: the kernels still mirror the CPU's bits (the function is shared). The wet/dry fixtures' own numbers change with the CPU's.
 - `dgcom-gpu shore`: the first mutant ("the subcells' reconstruction of the state ...") should no longer be caught. The default's subcells hold at rest on the 2926 patch now, on the CPU for 36 h. Make it a judge that they do.
@@ -1348,31 +1370,35 @@ The [stratified shoal's temperature excursion](geometry-mesh.md#under-stratifica
 
 ## A 2D run's shallow lines: not run on a device yet (P1.2, 2026-12-23)
 
-2D runs keep the flux differencing on the lines without a shallow node (`SubcellReconstruction::StateOnShallowLines`, `notes/2d-numerics.md` "Flux differencing beside dry nodes"). The kernels have had the rule since "Shallow lines on the device": `GpuSWE2D` now passes `line_depth` for any reconstruction that is `on_shallow_lines()`, with the state's slopes when it is not `bed_alone()`. Written without a device or the toolchain: **not compiled**. New in `dgcom-gpu phase0`: "films, jittered, a 2D run's shallow lines" bit for bit against the CPU, and a mutant with the subcells on every line. The CPU's side of the shallow-line gates is the SIMD batch now, no longer the scalar kernel.
+2D runs keep the flux differencing on the lines without a shallow node (`SubcellReconstruction::StateOnShallowLines`, `notes/2d-numerics.md` "Flux differencing beside dry nodes"). The kernels have had the rule since "Shallow lines on the device": `GpuSWE2D` now passes `line_depth` for any reconstruction that is `on_shallow_lines()`, with the state's slopes when it is not `bed_alone()`. Written without a device (held since, "Every gate without a card"). New in `dgcom-gpu phase0`: "films, jittered, a 2D run's shallow lines" bit for bit against the CPU, and a mutant with the subcells on every line. The CPU's side of the shallow-line gates is the SIMD batch now, no longer the scalar kernel.
 
 ## A dry node's subcell flat at its bed: not run on a device yet (P1.2, 2026-12-24)
 
-`reconstruct_subcell` no longer tilts a dry node's bed (`notes/2d-numerics.md`, "Films above the tide"). `gpu/src/swe2d.rs` calls the function with the same arguments, so nothing in `gpu/` changed. To rerun: `dgcom-gpu phase0` (the drying fixtures, bit for bit without contraction) and the judges.
+`reconstruct_subcell` no longer tilts a dry node's bed (`notes/2d-numerics.md`, "Films above the tide"). `gpu/src/swe2d.rs` calls the function with the same arguments, so nothing in `gpu/` changed. Its gate, `phase0`'s drying fixtures, holds on the CPU ("Every gate without a card").
 
 ## Every shore hop limited: not run on a device yet (P1.3, 2026-12-24)
 
-`transport_3d::shore_hop_value` limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. To rerun: `dgcom-gpu transport3d` (the fixtures against the CPU, bit for bit without contraction) and the judges.
+`transport_3d::shore_hop_value` (`hop_value` since 2026-12-25) limits a hop into another level out of every cell now, not out of the bed and surface cells alone (`notes/geometry-mesh.md`, "Every hop limited"). `gpu/` is unchanged: its shore-route kernel calls the function with the same arguments. Its gate, `transport3d`, holds on the CPU ("Every gate without a card").
 
-## The tracer limiter at heights is the default: not compiled or run yet (P4.5, 2026-12-25)
+## The pairs' hops limited too (P1.3, 2026-12-25)
 
-`TracerLimiter3DConfig::with_columns_at_heights` is on unless a run says otherwise, and holds only with a reference (`at_heights()`; `notes/3d-numerics.md`, "The limiter that cooled the bed"). In `gpu/`: `limiter.rs` asks `config.at_heights()`; `step3d.rs`'s case runner has `limiter_at_heights: true` and a gate with it off; `limiter3d.rs`'s fourth configuration and its mutants are now the layers' means; `judges.rs`, `shore.rs` and `model3d.rs` follow. None of it was compiled. To rerun: `cargo oxide run` to build, then `dgcom-gpu limiter3d`, `step3d` and the judges.
+`route_correction` takes `transport_3d::hop_value` for the hops between the pairs of a whole element as well, with the references it had for the shore's (`notes/geometry-mesh.md`, "The pairs' hops too, and a day on the measured bed"). One function, two reaches: `PAIR_REACH` and `SHORE_REACH`. Bit for bit against the CPU on `gpu/host`; with the kernel's pair hops put back to the mean, nine fixtures of `transport3d` fail. Not run on a card.
+
+## The tracer limiter at heights is the default (P4.5, 2026-12-25)
+
+`TracerLimiter3DConfig::with_columns_at_heights` is on unless a run says otherwise, and holds only with a reference (`at_heights()`; `notes/3d-numerics.md`, "The limiter that cooled the bed"). In `gpu/`: `limiter.rs` asks `config.at_heights()`; `step3d.rs`'s case runner has `limiter_at_heights: true` and a gate with it off; `limiter3d.rs`'s fourth configuration and its mutants are now the layers' means; `judges.rs`, `shore.rs` and `model3d.rs` follow. Written without a device (held since, "Every gate without a card").
 
 ## Covered sills and films: not run on a device yet (P1.2, 2026-12-25)
 
-Two changes of the shared 2D kernel (`notes/2d-numerics.md`, "A covered sill is a wall too" and "Films that do not run off, and nodes that do not flood"). `reconstruct_subcell` holds the bed at a face to the ground: shared code, nothing to port. `hydrostatic_hll_with` takes a new argument, the share of each side's subcell that higher bed closes at both ends; `line_terms` (`gpu/src/swe2d.rs`) forms it with the shared `closed_share` at the interior nodes of a line, as the CPU's kernels do. Written without a device or the toolchain: **not compiled**. To run: `dgcom-gpu phase0` (the 2D kernel against the CPU's), `pass3d` and the judges; a mutant that leaves `closed` at zero should be caught by a gate whose shore has a covered pit, and if none has one, add it.
+Two changes of the shared 2D kernel (`notes/2d-numerics.md`, "A covered sill is a wall too" and "Films that do not run off, and nodes that do not flood"). `reconstruct_subcell` holds the bed at a face to the ground: shared code, nothing to port. `hydrostatic_hll_with` takes a new argument, the share of each side's subcell that higher bed closes at both ends; `line_terms` (`gpu/src/swe2d.rs`) forms it with the shared `closed_share` at the interior nodes of a line, as the CPU's kernels do. Written without a device (held since, "Every gate without a card": a mutant that leaves `closed` at zero fails `phase0` and `phase1`).
 
 ## The jump a shore interface carries: not run on a device yet (P4.3 / P4.5, 2026-12-25)
 
-T, S and the turbulence cross a subcell element's interfaces between two columns that are not thin at `transport_3d::supported_interface_value` (`notes/3d-numerics.md`, "A hole that cooled"), no longer at the mean of the two. `advect_horizontal` has the rule behind a new bit of `donor` (`SUPPORTED`) and takes the two fields' reference profiles (empty: none), as `route_correction` does; `Interface::Supported` is what the callers pass, and with shore routes `advect_tracers_horizontal` takes `DonorBesideThin`, whose central edges the routes replace. The function is shared with the CPU, so the kernel should mirror its bits. Written without a device or the toolchain: **not compiled**. To run: `dgcom-gpu transport3d` (its new mutant leaves the mean of the two in place on the beach) and the judges; every fixture with a shore changes its numbers with the CPU's.
+T, S and the turbulence cross a subcell element's interfaces between two columns that are not thin at `transport_3d::supported_interface_value` (`notes/3d-numerics.md`, "A hole that cooled"), no longer at the mean of the two. `advect_horizontal` has the rule behind a new bit of `donor` (`SUPPORTED`) and takes the two fields' reference profiles (empty: none), as `route_correction` does; `Interface::Supported` is what the callers pass, and with shore routes `advect_tracers_horizontal` takes `DonorBesideThin`, whose central edges the routes replace. The function is shared with the CPU, so the kernel should mirror its bits. Written without a device (held since, "Every gate without a card"); `transport3d`'s new mutant leaves the mean of the two in place on the beach.
 
-## The lone cells' extrema: not compiled or run yet (P4.5, 2026-12-25)
+## The lone cells' extrema (P4.5, 2026-12-25)
 
-The tracers' advective tendencies at the cells below the beds of at least half their element's other nodes ("A pit that cooled" in `notes/3d-numerics.md`). `limiter::hold_lone_extrema`, a thread per element and level, runs dgcom's `stands_alone` and `lone_exchange` over the nodes in the CPU's order; `model3d` launches it after the reference's advection and before the rivers' water, with the rate `∂η/∂t` and the elements' forward-Euler steps of the pass and the implicit part of the tracers' volume through the σ-surfaces, and only with the limiter at heights. It reads the element's bed, T and S and at most two nodes beside each, and most threads return at the bed. Its gate is in `limiter3d` (`hold_gate`: holes at an element's centre, on a face and over both, with and without an implicit part; four mutants: without the implicit part, without the free surface's rate, a tenth of the step, nothing held); `step3d` has it with rivers. To do on a machine with the toolchain: compile, `limiter3d`, `step3d`, the judges.
+The tracers' advective tendencies at the cells below the beds of at least half their element's other nodes ("A pit that cooled" in `notes/3d-numerics.md`). `limiter::hold_lone_extrema`, a thread per element and level, runs dgcom's `stands_alone` and `lone_exchange` over the nodes in the CPU's order; `model3d` launches it after the reference's advection and before the rivers' water, with the rate `∂η/∂t` and the elements' forward-Euler steps of the pass and the implicit part of the tracers' volume through the σ-surfaces, and only with the limiter at heights. It reads the element's bed, T and S and at most two nodes beside each, and most threads return at the bed. Its gate is in `limiter3d` (`hold_gate`: holes at an element's centre, on a face and over both, with and without an implicit part; four mutants: without the implicit part, without the free surface's rate, a tenth of the step, nothing held); `step3d` has it with rivers. All hold ("Every gate without a card").
 
 ## Two beds: refused on a device (P1.3, 2026-12-25)
 
@@ -1471,7 +1497,7 @@ The card has ≈ 3.4× the RTX 3090's FP64 rate and ≈ 8× the RTX 4060's (thei
 - **P2.7** (3D) Kernel launches: 48,500 in half a model hour of Frøya on local 3D steps (Nsight Systems, 2026-11-24), ≈ 28 µs of host time each on WDDM, and the queue fills between the waits; a CUDA graph per pass kind (the passes of a coarse step repeat while the levels hold), or fewer, fused launches.
 - **P2.7** (2D pass) (Done 2026-11-28 as R7's band, above: a thread per node of the band's elements, the volume source in the same launch, −5.6 %.) `nesting_relaxation` is 8.6 % of a Frøya 3D run's GPU time on local 3D steps (71 µs a call, 8,192 calls in half a model hour, Nsight Systems 2026-11-24): the barotropic pass's relaxation band at every one of its stages. Measure what it launches over (the band's nodes or every node) first.
 
-## A shore element's own shear: not compiled or run yet (P1.3, 2026-12-25)
+## A shore element's own shear (P1.3, 2026-12-25)
 
 Between two columns that are not thin a subcell interface carries the layers' own transports, corrected to the pass's flux, and the force along it is level by level (`notes/3d-numerics.md`, "The wall inside a shore element"). On the device:
 
@@ -1480,4 +1506,4 @@ Between two columns that are not thin a subcell interface carries the layers' ow
 - `pressure_gradient`'s interface term is `shear Δp_l + (flow − shear) ⟨Δp⟩` at each end, on a line of pairs too (there with no `flow`; the pairs' adjoint follows).
 - `sloping_level_rate_of` is shared; it no longer takes `d_sigma`.
 
-To run: the build, then `transport3d`, `momentum3d`, `step3d`, `pass3d`, `phase0` and the judges, `--no-fmad` bit for bit. A mutant to try: `shear_shares` as `[0, 0]`, the scheme before, which `transport3d`'s and `momentum3d`'s beaches should both see.
+All of its gates hold, bit for bit ("Every gate without a card").

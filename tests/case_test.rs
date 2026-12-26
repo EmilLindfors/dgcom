@@ -1652,6 +1652,7 @@ fn bay_case(dir: &Path, extra: &str) -> Result<CaseFile, CaseError> {
         [bathymetry.raster]
         file = "bay.tif"
         kind = "topobathy"
+        sea_datum = "mean_sea_level"
 
         [physics]
         coriolis = "beta_plane"
@@ -1721,53 +1722,70 @@ fn a_placed_raster_bay_at_rest_stays_at_rest() {
     assert!(speed < 1e-9 && eta < 1e-9, "|u| {speed}, |η| {eta}");
 }
 
-/// `sea_datum_m` lowers a topobathy raster's sea to mean sea level: the deep
-/// bed by exactly the offset, and the bay still holds still water. The
-/// raster's coast stays, but a shore element's projected bed mixes its sea
-/// and land pixels, so more of them have a node below mean sea level and
-/// are kept. A `"bathymetry"` raster's depths are below mean sea level
-/// already and refuse the key.
+/// `sea_datum` lowers a topobathy raster's sea to mean sea level: the deep
+/// bed by exactly the offset, given or the case's lowest water, and the bay
+/// still holds still water. The raster's coast stays, but a shore element's
+/// projected bed mixes its sea and land pixels, so more of them have a node
+/// below mean sea level and are kept.
+///
+/// Regression (P1.6): a case that left the datum out ran in a sea 1.4–1.7 m
+/// too shallow without a word. A topobathy raster must state it; a
+/// `"bathymetry"` raster's depths are below mean sea level already and
+/// refuse the key.
 #[test]
 fn a_topobathy_sea_in_chart_datum_is_lowered_to_mean_sea_level() {
     let dir = tempfile::tempdir().unwrap();
     let plain = bay_case(dir.path(), "").unwrap().build_domain().unwrap();
     let path = dir.path().join("case.toml");
-    let file = CaseFile::read(&path, &["bathymetry.raster.sea_datum_m=1.5".into()]).unwrap();
-    let lowered = file.build_domain().unwrap();
-    println!(
-        "elements kept: {} plain, {} lowered",
-        plain.mesh.n_elements, lowered.mesh.n_elements
-    );
-    assert!(lowered.mesh.n_elements >= plain.mesh.n_elements);
-    assert!(
-        (lowered.bathymetry.min() - (plain.bathymetry.min() - 1.5)).abs() < 1e-9,
-        "{} against {}",
-        lowered.bathymetry.min(),
-        plain.bathymetry.min()
-    );
-    assert!(
-        lowered
-            .notes
-            .iter()
-            .any(|n| n.starts_with("sea part lowered")),
-        "{:?}",
-        lowered.notes
-    );
-    let (speed, eta, _) = rest_departure(&file);
-    assert!(speed < 1e-9 && eta < 1e-9, "|u| {speed}, |η| {eta}");
+    let read = |sets: &[&str]| {
+        let sets: Vec<String> = sets.iter().map(|s| s.to_string()).collect();
+        CaseFile::read(&path, &sets)
+    };
+    let below = "bathymetry.raster.sea_datum={ below_mean_m = 1.5 }";
+    let lowest = "bathymetry.raster.sea_datum=lowest_water";
+    let levels = "bathymetry.water_levels_m=[-1.5, 2.0]";
+    for sets in [&[below][..], &[lowest, levels]] {
+        let file = read(sets).unwrap();
+        let lowered = file.build_domain().unwrap();
+        println!(
+            "elements kept: {} plain, {} lowered",
+            plain.mesh.n_elements, lowered.mesh.n_elements
+        );
+        assert!(lowered.mesh.n_elements >= plain.mesh.n_elements);
+        assert!(
+            (lowered.bathymetry.min() - (plain.bathymetry.min() - 1.5)).abs() < 1e-9,
+            "{} against {}",
+            lowered.bathymetry.min(),
+            plain.bathymetry.min()
+        );
+        assert!(
+            lowered
+                .notes
+                .iter()
+                .any(|n| n.starts_with("sea part lowered by 1.5 m")),
+            "{:?}",
+            lowered.notes
+        );
+        let (speed, eta, _) = rest_departure(&file);
+        assert!(speed < 1e-9 && eta < 1e-9, "|u| {speed}, |η| {eta}");
+    }
 
-    let err = CaseFile::read(
-        &path,
-        &[
-            "bathymetry.raster.kind=bathymetry".into(),
-            "bathymetry.raster.sea_datum_m=1.5".into(),
-        ],
-    )
-    .err()
-    .unwrap()
-    .to_string();
+    let refused = |sets: &[&str]| read(sets).err().unwrap().to_string();
+    // No level and no tide to take the lowest water from
+    let err = refused(&[lowest]);
+    assert!(err.contains("bathymetry.raster.sea_datum makes"), "{err}");
+    let err = refused(&["bathymetry.raster.sea_datum={ below_mean_m = -1.5 }"]);
+    assert!(err.contains("below mean sea level (m, ≥ 0)"), "{err}");
+    let err = refused(&["bathymetry.raster.kind=bathymetry"]);
     assert!(
-        err.contains("sea_datum_m is for a \"topobathy\" raster"),
+        err.contains("sea_datum is for a \"topobathy\" raster"),
+        "{err}"
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("sea_datum = \"mean_sea_level\"\n", "")).unwrap();
+    let err = refused(&[]);
+    assert!(
+        err.contains("bathymetry.raster.sea_datum is needed"),
         "{err}"
     );
 }
@@ -1809,7 +1827,8 @@ fn a_fine_land_model_moves_the_coast_and_the_bay_stays_at_rest() {
         &path,
         std::fs::read_to_string(&path)
             .unwrap()
-            .replace("kind = \"topobathy\"", "kind = \"bathymetry\""),
+            .replace("kind = \"topobathy\"", "kind = \"bathymetry\"")
+            .replace("sea_datum = \"mean_sea_level\"\n", ""),
     )
     .unwrap();
     let err = CaseFile::read(&path, &[]).err().unwrap().to_string();
@@ -2384,6 +2403,7 @@ fn raster_case(
         [bathymetry.raster]
         file = "fjord.tif"
         kind = "topobathy"
+        sea_datum = "mean_sea_level"
         sampling = "point"
 
         [[boundary]]

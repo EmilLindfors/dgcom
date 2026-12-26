@@ -2497,6 +2497,7 @@ pub struct Gpu {
     pub(crate) module_parent: crate::parent::kernels_parent::LoadedModule,
     /// The device's name and compute capability
     pub name: String,
+    card: bool,
     /// Its streaming multiprocessors
     pub(crate) sms: u32,
 }
@@ -2536,8 +2537,15 @@ impl Gpu {
             module_bound,
             module_parent,
             name,
+            card: major > 0,
             sms,
         }))
+    }
+
+    /// Whether a card runs the kernels, not `gpu/host`'s stand-in for one:
+    /// whether timings say anything.
+    pub(crate) fn is_a_card(&self) -> bool {
+        self.card
     }
 
     /// A launch over `n` threads in blocks of `max_block`, halved (down to

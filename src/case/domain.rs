@@ -21,7 +21,7 @@ use super::patch::{DomainPatch, MeshAndBed};
 use super::schema::{
     AtlasCorrection, AtmosphereSection, BathymetrySection, BedFor3D, BoundarySection, Case,
     FarmSection, GaugeCorrection, MeshSection, Nesting, RasterKind, RiversSection, RunNesting,
-    Sampling, SideTag, Slopes3D, Station,
+    Sampling, SeaDatum, SideTag, Slopes3D, Station,
 };
 use super::station_records::{ParentFiles, StationRecords};
 use super::{CaseError, CaseFile, mesh_position};
@@ -1505,7 +1505,7 @@ impl CaseFile {
             Bathymetry2D::from_function(&grid, &ops, &grid_geom, |x, y| -ramp.depth(x, y))
         } else {
             let projection = projection.expect("validated: a raster needs a placement");
-            let raster = self.raster(m, &grid, projection, notes)?;
+            let raster = self.raster(m, &grid, projection, water_levels, notes)?;
             let sampler = raster.sampler(projection);
             match b.raster.as_ref().expect("validated").sampling {
                 Sampling::Projected => {
@@ -1692,6 +1692,7 @@ impl CaseFile {
         m: &MeshSection,
         grid: &Mesh2D,
         projection: &LocalProjection,
+        water_levels: Option<[f64; 2]>,
         notes: &mut Vec<String>,
     ) -> Result<BedRaster, CaseError> {
         let spec = self.case.bathymetry.raster.as_ref().expect("validated");
@@ -1728,11 +1729,19 @@ impl CaseFile {
                         "{filled} zero pixels filled from their surroundings"
                     ));
                 }
-                if spec.sea_datum_m > 0.0 {
-                    let moved = raster.lower_sea_to_mean_sea_level(spec.sea_datum_m);
+                let below_mean = match spec.sea_datum.expect("validated: a datum") {
+                    SeaDatum::MeanSeaLevel => 0.0,
+                    SeaDatum::LowestWater => {
+                        let [low, _] = water_levels.expect("validated: levels, or a tide");
+                        (-low).max(0.0)
+                    }
+                    SeaDatum::BelowMeanM(d) => d,
+                };
+                if below_mean > 0.0 {
+                    let moved = raster.lower_sea_to_mean_sea_level(below_mean);
                     notes.push(format!(
-                        "sea part lowered to mean sea level, {} m below its datum: {moved} pixels",
-                        spec.sea_datum_m
+                        "sea part lowered by {below_mean} m, from its datum to mean sea level: \
+                         {moved} pixels"
                     ));
                 }
                 raster.clamp_land(spec.land_elevation_m)
@@ -2211,7 +2220,8 @@ mod tests {
             &format!(
                 "[run]\nduration_hours = 1.0\n[mesh.rectangle]\nx_m = [0.0, 1000.0]\n\
                  y_m = [0.0, 100.0]\nnx = 4\nny = 1\n[bathymetry]\n{bathymetry}\n\
-                 [bathymetry.raster]\nfile = \"bed.tif\"\nkind = \"topobathy\"\n{sections}\n"
+                 [bathymetry.raster]\nfile = \"bed.tif\"\nkind = \"topobathy\"\n\
+                 sea_datum = \"mean_sea_level\"\n{sections}\n"
             ),
             false,
             &[],

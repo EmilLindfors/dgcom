@@ -337,9 +337,11 @@ pub mod kernels_hooks {
         } else {
             let mut sum = -0.0;
             for e in inflows {
-                // SAFETY: no thread of this wave writes a node it reads
-                // (none of the wave's elements reads another's).
-                let value = unsafe { *out.get_unchecked_mut(inflow_from[e] as usize * nc + c) };
+                let at = inflow_from[e] as usize * nc + c;
+                // SAFETY: a value of a node, which several threads may read
+                // (so by the pointer, not as this thread's own) and none of
+                // this wave writes: none of its elements reads another's.
+                let value = unsafe { *out.as_mut_ptr().add(at) };
                 sum += inflow_rate[e] * value;
             }
             let entering = sum / from_elements;

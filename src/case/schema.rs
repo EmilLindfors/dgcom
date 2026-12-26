@@ -531,12 +531,14 @@ impl BathymetrySection {
         }
     }
 
-    /// The keys that treat the bed between the lowest and the highest water
+    /// The keys that make the bed for the lowest and the highest water
     /// (`water_levels_m`) in a run, 3D (`three_d`) or not.
     pub fn uses_water_levels(&self, three_d: bool) -> Vec<&'static str> {
         let slopes = self.slopes_3d_for(three_d);
         let on = |set: fn(&Slopes3D) -> bool| slopes.as_ref().is_some_and(set);
+        let datum = self.raster.as_ref().and_then(|r| r.sea_datum);
         [
+            (datum == Some(SeaDatum::LowestWater), "raster.sea_datum"),
             (self.lower_wall_land, "lower_wall_land"),
             (on(|s| s.raise_cliffs), "slopes_3d.raise_cliffs"),
             (on(|s| s.fill_ponds), "slopes_3d.fill_ponds"),
@@ -763,14 +765,12 @@ pub struct Raster {
     /// surface (Kartverket's topobathy model does; default false).
     #[serde(default)]
     pub fill_zero_holes: bool,
-    /// For `"topobathy"`: how far mean sea level lies above the datum of the
-    /// raster's sea part (m, default 0). The sea is lowered by it
+    /// For `"topobathy"`, which must say: the level its sea part's depths
+    /// are below. The sea is lowered to mean sea level from there
     /// (`BedRaster::lower_sea_to_mean_sea_level`, by half of it in the
-    /// shallowest band, so the coast stays). Kartverket's topobathy model
-    /// holds its depths in chart datum (LAT): 1.434 m at Mausund and 1.688 m
-    /// at Bodø (Kartverket's tide levels; `notes/inputs-forcing.md` P1.6).
-    #[serde(default)]
-    pub sea_datum_m: f64,
+    /// shallowest band, so the coast stays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sea_datum: Option<SeaDatum>,
     /// How the raster reaches the nodes (default `"projected"`).
     #[serde(default)]
     pub sampling: Sampling,
@@ -839,6 +839,32 @@ pub enum RasterKind {
     /// A complete elevation model, land heights included (no pixel may
     /// lack data).
     Topobathy,
+}
+
+/// `sea_datum = "mean_sea_level"`, `sea_datum = "lowest_water"` or
+/// `sea_datum = { below_mean_m = 1.434 }`: the level a `"topobathy"`
+/// raster's depths are below.
+///
+/// An elevation model may be made of land heights and a chart's depths, and
+/// need not say so. Kartverket's holds its depths in chart datum, the lowest
+/// astronomical tide, 1.4–1.7 m below mean sea level at Frøya and Bodø; the
+/// key used to be mean sea level where a case left it out, and every case
+/// of both ran in a sea that much too shallow (`notes/inputs-forcing.md`
+/// P1.6; `scripts/topobathy_datum_check.py` compares a raster with a
+/// chart's soundings).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeaDatum {
+    /// Mean sea level (GEBCO's grid).
+    MeanSeaLevel,
+    /// The lowest water of the case (`bathymetry.water_levels_m`, else the
+    /// tide's at its boundaries, the amplitudes summed): a chart datum at
+    /// the lowest astronomical tide, on a coast without a benchmark. The sum
+    /// is 1.41 m at Frøya and 1.81 m at Bodø, where the benchmarks have 1.43
+    /// and 1.69 m.
+    LowestWater,
+    /// This far below mean sea level (m), from a tide gauge's benchmarks.
+    BelowMeanM(f64),
 }
 
 /// How a raster reaches the nodes.
@@ -1162,8 +1188,7 @@ pub struct ThreeDSection {
     /// the thin depth keep the barotropic pass's second-order volume term
     /// (beside a dry node too), and the stratification's force along them
     /// is the adjoint of the water they pass. Turns
-    /// `first_order_shore_flux` on. Runs on the GPU and on the CPU, where
-    /// the 2D elements leave the SIMD batch.
+    /// `first_order_shore_flux` on. The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shallow_lines: bool,
     /// The scheme at equal heights, for a bed that is not smoothed
@@ -3105,19 +3130,29 @@ impl Case {
                         "bathymetry.raster.fill_zero_holes is for a \"topobathy\" raster".into(),
                     );
                 }
-                if r.kind == RasterKind::Bathymetry && r.sea_datum_m != 0.0 {
-                    return invalid(
-                        "bathymetry.raster.sea_datum_m is for a \"topobathy\" raster; a \
-                         \"bathymetry\" raster's depths are below mean sea level"
-                            .into(),
-                    );
-                }
-                if !(r.sea_datum_m.is_finite() && r.sea_datum_m >= 0.0) {
-                    return invalid(format!(
-                        "bathymetry.raster.sea_datum_m is how far mean sea level lies above \
-                         the raster's sea datum (m, ≥ 0), not {}",
-                        r.sea_datum_m
-                    ));
+                match (r.kind, r.sea_datum) {
+                    (RasterKind::Bathymetry, Some(_)) => {
+                        return invalid(
+                            "bathymetry.raster.sea_datum is for a \"topobathy\" raster; a \
+                             \"bathymetry\" raster's depths are below mean sea level"
+                                .into(),
+                        );
+                    }
+                    (RasterKind::Topobathy, None) => {
+                        return invalid(
+                            "bathymetry.raster.sea_datum is needed: the level a \"topobathy\" \
+                             raster's depths are below, \"mean_sea_level\", \"lowest_water\" (a \
+                             chart datum at the lowest tide) or { below_mean_m = … }"
+                                .into(),
+                        );
+                    }
+                    (_, Some(SeaDatum::BelowMeanM(d))) if !(d.is_finite() && d >= 0.0) => {
+                        return invalid(format!(
+                            "bathymetry.raster.sea_datum.below_mean_m is how far the datum lies \
+                             below mean sea level (m, ≥ 0), not {d}"
+                        ));
+                    }
+                    _ => {}
                 }
                 if r.kind == RasterKind::Bathymetry && r.fine_land.is_some() {
                     return invalid(
@@ -3173,7 +3208,7 @@ impl Case {
                 if !uses.is_empty() && !self.boundaries.iter().any(BoundarySection::has_tide) {
                     return invalid(format!(
                         "bathymetry.water_levels_m = [lowest, highest] (m above mean sea level) \
-                         is needed: bathymetry.{} treat{} the bed between the lowest and the \
+                         is needed: bathymetry.{} make{} the bed for the lowest and the \
                          highest water, and no [[boundary]] has a tide to take them from \
                          (`tide`, `atlas` or `nesting.atlas`)",
                         uses.join(" and bathymetry."),

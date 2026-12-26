@@ -5660,7 +5660,7 @@ mod tests {
                         &transport.hv[element.clone()],
                         &transport.heights[element.clone()],
                         &transport.water[k * nn..(k + 1) * nn],
-                        [&reference_t[element]],
+                        [(&reference_t[element.clone()], &reference_t[element])],
                         [&mut correction[..]],
                         &mut up,
                         true,

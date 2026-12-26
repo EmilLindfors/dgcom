@@ -2464,7 +2464,7 @@ term. If the hop crosses levels it also changes the inventory of the
 donor's entire σ-layer, which its horizontal limiter must keep.
 
 On a subcell interface, for a **hop into a different level**,
-`transport_3d::shore_hop_value` on both backends uses
+`transport_3d::hop_value` on both backends uses
 
 ```text
 δ = C_R − C_D                       r = Cref_R − Cref_D
@@ -2480,6 +2480,11 @@ cell runs away too where most of its water crosses to a much shallower
 column: 0.10 °C under its start's range in the stratified channel on the
 shallow lines, 0.77 °C over it on the mesh refined twice
 ([measurements](../notes/geometry-mesh.md#every-hop-limited-done-2026-12-24-p13)).
+Since 2026-12-25 the pairs of a whole element take it as well, on the hops
+across more than one level (`transport_3d::PAIR_REACH`): on the measured bed
+of Frøya the bed cells of elements that are wet everywhere ran away the same
+way, to 6.48 °C in water of 7.4 and up. A pair whose level rises by less than
+a layer keeps the central value and the split form's order.
 The same flux leaves D and enters R. At fixed water flux the change from
 centred contributes `−Q δ (δ − m)/2 ≤ 0` to the rate of the sum of
 `V C²/2`. It vanishes for `C = a + b Cref`, `0 ≤ b ≤ 1`, preserving both

@@ -497,7 +497,8 @@ mod tests {
     fn rasters_beta_planes_and_lon_lat_stations_need_a_placed_mesh() {
         let raster = MINIMAL.replace(
             "depth_m = 10.0",
-            "raster = { file = \"bed.tif\", kind = \"topobathy\" }",
+            "raster = { file = \"bed.tif\", kind = \"topobathy\", \
+             sea_datum = \"mean_sea_level\" }",
         );
         let beta = format!(
             "{MINIMAL}
@@ -843,21 +844,18 @@ file = \"parent.nc\"
             format!("tide = {{ constituents = [{{ name = \"M2\", amplitude_m = {a:?} }}] }}")
         };
         for (treatment, named) in [
-            (
-                "lower_wall_land = true",
-                "bathymetry.lower_wall_land treats",
-            ),
+            ("lower_wall_land = true", "bathymetry.lower_wall_land makes"),
             (
                 "slopes_3d = true",
-                "bathymetry.slopes_3d.raise_cliffs and bathymetry.slopes_3d.fill_ponds treat ",
+                "bathymetry.slopes_3d.raise_cliffs and bathymetry.slopes_3d.fill_ponds make ",
             ),
             (
                 "slopes_3d = { raise_cliffs = false }",
-                "needed: bathymetry.slopes_3d.fill_ponds treats",
+                "needed: bathymetry.slopes_3d.fill_ponds makes",
             ),
             (
                 "slopes_3d = { raise_cliffs = false, fill_ponds = false, layers_only = true }",
-                "needed: bathymetry.slopes_3d.layers_only treats",
+                "needed: bathymetry.slopes_3d.layers_only makes",
             ),
         ] {
             for boundary in [still, &tide(0.0)] {

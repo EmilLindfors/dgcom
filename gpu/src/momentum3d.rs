@@ -579,25 +579,39 @@ fn gate(
         }
     }
     if fx.profile.is_some() && thin > 0 {
-        // No depth-mean force along the subcell interfaces
+        // No force along the subcell interfaces, and their depth means' alone
         baroclinic.pressures(&statics, &device.eta, &device.rho, On::ALL)?;
-        baroclinic.sub_mean = DeviceBuffer::zeroed(&gpu.stream, ne * crate::three_d::NSUB)?;
-        baroclinic.gradient(
-            &statics,
-            &device.eta,
-            &device.rho,
-            &device.u,
-            &device.v,
-            &mut device.rhs_u,
-            &mut device.rhs_v,
-            On::ALL,
-        )?;
-        same &= report_mutant(
-            gpu,
-            "no subcell interfaces' depth-mean force",
-            &rhs.u,
-            &device,
-        )?;
+        let st = &gpu.stream;
+        let nl = statics.n_levels;
+        let means = baroclinic.sub_mean.to_host_vec(st)?;
+        let by_level: Vec<f64> = means.iter().flat_map(|&m| vec![m; nl]).collect();
+        let none = vec![0.0; means.len()];
+        for (what, means, by_level) in [
+            (
+                "no force along the subcell interfaces",
+                &none,
+                &vec![0.0; by_level.len()],
+            ),
+            (
+                "the subcell interfaces' depth-mean force, not each level's",
+                &means,
+                &by_level,
+            ),
+        ] {
+            baroclinic.sub_mean.copy_from_host(st, means)?;
+            baroclinic.sub_dp.copy_from_host(st, by_level)?;
+            baroclinic.gradient(
+                &statics,
+                &device.eta,
+                &device.rho,
+                &device.u,
+                &device.v,
+                &mut device.rhs_u,
+                &mut device.rhs_v,
+                On::ALL,
+            )?;
+            same &= report_mutant(gpu, what, &rhs.u, &device)?;
+        }
     }
     if case.beta != 0.0 {
         let mut f_plane = module(
@@ -758,6 +772,9 @@ fn time(
     form: PressureGradientForm,
     iterations: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !gpu.is_a_card() {
+        return Ok(());
+    }
     let fx = Fixture::new(shape);
     let ne = fx.n_elements();
     let points = (ne * LEVELS) as f64;

@@ -1,15 +1,19 @@
 # The Kattholmen salmon farm (Fiskeridirektoratet site 14042) at Mausund.
 #
 # The Mausund box (22 × 19 km around the gauge) on a coastline mesh refined
-# at the farm (275 elements of 11–29 m edges within 170 m of its centre),
-# nested in NorKyst-800 with its tide corrected at Mausund (as
-# `nested.toml`), the bed a 3D model's, and the farm's cages (`[farm]`): a
-# 160 m ring frame divided into cells with a cage in each, their nets
-# dragging on the depth mean. The inputs, besides `nested.toml`'s and the
-# Mausund box's atlas (`docs/gmsh-meshes.md`, "Mausund sub-domain"), fetched
-# once:
-#
-#   ./scripts/fiskeridir_site.sh 14042                  # → data/sites/14042.txt
+# at the farm (20 m quads) that keeps the island 100 m west of it, nested in
+# NorKyst-800 with its tide corrected at Mausund (as `nested.toml`), the bed
+# a 3D model's, and the farm's cages (`[farm]`): a 160 m ring frame divided
+# into cells with a cage in each, their nets dragging on the depth mean.
+# The bed is moved from chart datum to mean sea level and kriged to the
+# farms' measured depths (24–65 m under the frame, where the raster has
+# 11–46 m), with the coast of Kartverket's lidar. The inputs, besides
+# `nested.toml`'s and the Mausund box's atlas (`docs/gmsh-meshes.md`,
+# "Mausund sub-domain"), are the mesh, the soundings, the lidar land and the
+# site of `kattholmen_parent.toml` and `kattholmen_pen_3d.toml`, whose
+# headers have the commands. Until 2026-12-25 this case had a mesh with open
+# water in place of the island and the raster's bed in chart datum: the wakes
+# and currents in `notes/farm.md` from before are of that site.
 #
 # The farm's wake and its effect on the residual current are the difference
 # between this run and the same case without the cages, and a control at a
@@ -34,10 +38,6 @@
 #   dgcom track cases/froya/kattholmen_farm.toml \
 #       --set "particles={ diffusivity_m2_s = 1.0, start_hours = 6.0 }"
 #
-# The mesh is `scripts/gmsh_coastline_mesh.py bbox=8.45,63.78,8.90,63.95`
-# refined round the site (`farm=lon,lat farm_size= farm_radius=`,
-# `docs/gmsh-meshes.md`).
-#
 # A viscosity of 0.1 m²/s beside Smagorinsky's: without one nothing but the
 # bed friction removes a 50–100 m eddy, and 1 m²/s halves the farm's current.
 
@@ -48,7 +48,7 @@ duration_hours = 31.0
 
 [mesh]
 order = 2
-gmsh = "../../data/mausund_kattholmen.msh"
+gmsh = "../../data/mausund_kattholmen_fine.msh"
 origin = { lat = 63.865, lon = 8.675 }   # the Mausund box's centre
 
 [bathymetry]
@@ -61,7 +61,14 @@ file = "../../data/froya_topobathy.tif"
 kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
+sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 crop = [8.45, 63.78, 8.90, 63.95]     # the Mausund box: the filled holes depend on the cut
+[bathymetry.raster.soundings]
+file = "../../data/kattholmen_soundings.csv"   # the farms' MOM-B stations
+range_m = 800.0
+noise_m = 3.0
+[bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar
+file = "../../data/kattholmen_topobathy_2m.tif"
 
 [bathymetry.slopes_3d]
 thin_depth_m = 1.0

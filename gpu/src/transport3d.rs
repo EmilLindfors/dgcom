@@ -1594,7 +1594,8 @@ fn gate(
             "T at the central value beside thin columns",
         ),
         (
-            shape.beach,
+            // Where the shore routes take these edges' place they are central
+            shape.beach && !(fx.shore_routes && routes.is_some()),
             Mutant::UnsupportedJumps,
             "T at the central value between a shore element's deeper columns",
         ),
@@ -1766,6 +1767,9 @@ fn time(
     routes: Option<Routes>,
     iterations: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !gpu.is_a_card() {
+        return Ok(());
+    }
     let fx = Fixture::new(shape);
     let ne = fx.n_elements();
     let points = (ne * LEVELS) as f64;

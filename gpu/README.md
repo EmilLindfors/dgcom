@@ -31,7 +31,7 @@ dgcom's GPU kernels, in Rust on NVIDIA's [cuda-oxide](https://github.com/NVIDIA/
 - `src/vertical3d.rs`: `dgcom::math` on the device against the CPU, then `Vertical3D` against `apply_vertical_diffusion` and the drag rates in three configurations (k-ε with every forcing the case runner takes; the generic model with breaking waves; k-ω alone) on the beach and the channel, with mutants, and timed at 96,000 elements (`vertical3d`, also in `all`).
 - `time.sh`: the gates and the timing of a card in one go ([Timing a card](#timing-a-card)).
 
-It is a workspace of its own, as `viz/`: it builds with cuda-oxide's pinned toolchain (`rust-toolchain.toml`, Rust 1.99.1), dgcom included (without its NetCDF feature unless built with `--features netcdf`, so no HDF5 or netCDF-C by default). CI does not build it (no GPU or CUDA toolkit on the runners).
+It is a workspace of its own, as `viz/`: it builds with cuda-oxide's pinned toolchain (`rust-toolchain.toml`, Rust 1.99.1), dgcom included (without its NetCDF feature unless built with `--features netcdf`, so no HDF5 or netCDF-C by default). [`host/`](host/README.md) compiles the same sources for the CPU, with neither a card nor CUDA: there every gate runs, bit for bit, on any machine.
 
 ## Setting up a machine
 
@@ -100,7 +100,7 @@ In `gpu/` (on Windows the binary is `target\release\dgcom-gpu.exe`):
 cargo oxide run --no-fmad                   # the gates against the scalar CPU kernel
 cargo oxide run --no-fmad --features simd   # ... and against the 8-wide SIMD batch
 cargo oxide run --features simd             # multiply–adds fused: within ~1e-11; the timing
-target/release/dgcom-gpu phase1             # one gate (phase0, phase1, nest, weather, beach,
+target/release/dgcom-gpu phase1             # some gates (phase0, phase1, nest, weather, beach,
                                             # transport3d, momentum3d, stage3d, limiter3d,
                                             # vertical3d, implicit3d, forcing3d, pass3d, step3d,
                                             # parent3d, patch, judges; all by default)
@@ -117,6 +117,27 @@ target/release/dgcom-gpu run ../cases/tidal_channel/case.toml --set compute.devi
 The CPU has two copies of the physics: the scalar kernel, whose pointwise functions the GPU kernels call, and the SIMD batch that real runs use (`simd`), held to the scalar one bit for bit by its own gates. The gate runs against either.
 
 `--no-fmad` keeps each multiply and add separate, as the CPU code does: in that build a gate whose kernels mirror the CPU's loops must agree with it bit for bit. The default build (the one that runs) is faster and agrees within rounding: its gates judge within their tolerances (`src/gate.rs`; `DGCOM_GATE=tolerance` asks the same of a `--no-fmad` build). Either way the command fails unless every fixture holds, every mutant is caught and the device's own judges hold; its last line counts them. A mutant whose effect is round-off's size is caught bit for bit only, and the default build says so.
+
+## Without a card
+
+Three checks, from the quickest to the closest to a card (2026-12-25; `../notes/gpu.md`, "Every gate without a card"):
+
+```bash
+# 1. The kernels' arithmetic: every gate and judge on the CPU. No CUDA, no cuda-oxide.
+cd gpu/host && cargo run --release --features simd
+
+# 2. Names and types against cuda-oxide's own crates. bindgen wants CUDA's headers
+#    (cuda.h, curand*.h: the `cudart`, `crt` and `curand` archives of NVIDIA's redist)
+#    under $CUDA_TOOLKIT_PATH/include, and libclang.
+cd gpu && cargo check --features simd
+
+# 3. The kernels through cuda-oxide's compiler, to device code (LLVM IR). Step 4 of the
+#    set-up above, with the headers and libclang of check 2; `cargo oxide doctor` may miss
+#    nvcc, libNVVM and the driver.
+cd gpu && cargo oxide build --features simd
+```
+
+What is left for a card: that the compiled kernels compute what the sources say, the build with multiply–adds fused, and the time.
 
 ## Timing a card
 

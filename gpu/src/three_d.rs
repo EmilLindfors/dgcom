@@ -39,7 +39,7 @@
 //!   end). With [`Transport3D::shore_routes`] a subcell element's own
 //!   interfaces between two columns that are not thin take the routes too
 //!   (`shore_route_correction`): each level's flux through the interface
-//!   along its route with the CPU's `shore_hop_value` for the tracers,
+//!   along its route with the CPU's `hop_value` for the tracers,
 //!   the climbs in the same volume, and the step's bound
 //!   counts those elements (`net_vertical_rates`; one with a column between
 //!   the thin depth and the subcell depth with the central fluxes of its
@@ -81,7 +81,8 @@ use dgcom::solver::rhs::subcells::{
     telescoped_interfaces,
 };
 use dgcom::solver::rhs::transport_3d::{
-    open_height_share, pair_flux, shear_shares, shore_hop_value, supported_interface_value,
+    PAIR_REACH, SHORE_REACH, hop_value, open_height_share, pair_flux, shear_shares,
+    supported_interface_value,
 };
 use dgcom::solver::rhs::{
     Boundaries3D, ColumnCells, ColumnScratch, DeviceTracerBC3D, EndLayerShed, ExteriorField,
@@ -1648,10 +1649,11 @@ pub mod kernels3d {
     /// an element whose pairs are routed (one not on the subcells) the
     /// direct edge of every pair of the column's node is taken out and its
     /// route's hops put in, each with the central value of its own two
-    /// cells. The same hops give the climbs through the σ-surfaces. With
-    /// `omega` present, write Ω plus the climbs to `net` for the vertical
-    /// scheme, before either volume is split. Otherwise apply the climbs
-    /// here with central values.
+    /// cells, or across more than a level with what the fields' references
+    /// support of their jump (`hop_value`). The same hops give the climbs
+    /// through the σ-surfaces. With `omega` present, write Ω plus the climbs
+    /// to `net` for the vertical scheme, before either volume is split.
+    /// Otherwise apply the climbs here with central values.
     /// The node's pairs in the CPU's order, their levels in order, of each
     /// route what lands in this column: every cell's sum is the CPU's.
     ///
@@ -1762,10 +1764,24 @@ pub mod kernels3d {
                             if share == 0.0 {
                                 continue;
                             }
-                            let va =
-                                shore_hop_value(flux, nl, [ca, cb], [ta, tb], phi_a, reference_a);
-                            let vb =
-                                shore_hop_value(flux, nl, [ca, cb], [ta, tb], phi_b, reference_b);
+                            let va = hop_value(
+                                flux,
+                                nl,
+                                [ca, cb],
+                                [ta, tb],
+                                SHORE_REACH,
+                                phi_a,
+                                reference_a,
+                            );
+                            let vb = hop_value(
+                                flux,
+                                nl,
+                                [ca, cb],
+                                [ta, tb],
+                                SHORE_REACH,
+                                phi_b,
+                                reference_b,
+                            );
                             if first {
                                 ra[ta] -= out_a * share * flux * va;
                                 rb[ta] -= out_a * share * flux * vb;
@@ -1815,8 +1831,24 @@ pub mod kernels3d {
                     if share == 0.0 {
                         continue;
                     }
-                    let ca = 0.5 * (phi_a[ci * nl + ta] + phi_a[cj * nl + tb]);
-                    let cb = 0.5 * (phi_b[ci * nl + ta] + phi_b[cj * nl + tb]);
+                    let ca = hop_value(
+                        volume,
+                        nl,
+                        [ci, cj],
+                        [ta, tb],
+                        PAIR_REACH,
+                        phi_a,
+                        reference_a,
+                    );
+                    let cb = hop_value(
+                        volume,
+                        nl,
+                        [ci, cj],
+                        [ta, tb],
+                        PAIR_REACH,
+                        phi_b,
+                        reference_b,
+                    );
                     let level = if first { ta } else { tb };
                     ra[level] -= share * outward * ca / m;
                     rb[level] -= share * outward * cb / m;

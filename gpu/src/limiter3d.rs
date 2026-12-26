@@ -460,6 +460,9 @@ fn time(
     shape: Shape,
     iterations: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !gpu.is_a_card() {
+        return Ok(());
+    }
     let fx = Fixture::new(shape);
     let stage = stage_state(&fx);
     for (which, state) in [("as a stage leaves them", &stage), ("its own", &fx.state)] {
