@@ -157,6 +157,8 @@
           | ... 30–60 m | 8.51 cm/s, 0.95 | 8.36 cm/s, 0.95 | 3.62 cm/s, 0.70 | 3.61 cm/s, 0.70 |
 
           The currents' scores move by less than their chance (paired at the 2,443 common points, resampled in 5 km blocks: Frøya's mean square −0.74 cm²/s², 95 % −4.3 to +3.0). Only the transport in under 30 m is nearer NorKyst's beyond it (mean |ln ratio| −0.19, −0.35 to −0.08), and that is mostly the depth.
+        - **A farm's current is another one on it, and that is the bed (2026-12-26).** The day's mean speed (hours 4–24) at Frøya's 43 farms, the farms' depths alone → the chart too: 20 % apart in the median, over 10 % at 27 and over 25 % at 19; the vectors 0.72 of the mean speed apart (RMS). The mean over the farms does not move (ln ratio 0.01 ± 0.09), and a farm's change does not follow its own depth's (r = −0.1): eddies and jets lie elsewhere. Bodø's 15: 5 % in the median.
+          It is not chance. The same day at another Courant number (`numerics.cfl = 1.25`, so other elements on other time levels) stays 0.1–2 µm/s away in the median and 0.05 mm/s in the RMS for all 24 h and never grows, so at 380 m the flow does not forget its start; and the change is the same in the day's two halves (r = 0.85 between the farms' log ratios of hours 4–14 and 14–24). On Kattholmen's 18 m elements runs do part (`notes/farm.md`). So one day compares two beds at 380 m, and what limits a farm's current there is the bed, until a measured one says more (P3.1).
         - **The mesh's bed at the farms is not the raster's (2026-12-26).** Measured less the bed the run steps on (the element's polynomial at the point; median, median size, RMS clipped at 60 m), both beds from the same corrected raster:
 
           | | surveys | anchors | bolts |
