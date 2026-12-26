@@ -21,7 +21,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## Inputs and forcing (P1.6) — [notes/inputs-forcing.md](notes/inputs-forcing.md)
 
-- [ ] **P1.6** Rerun Kattholmen on its measured bed, and score the days on it: `[bathymetry.raster.soundings]` takes the sea chart's contours and the farms' surveys and mooring lines (2026-12-26, `notes/inputs-forcing.md` "The sea chart's contours"), which halve Frøya's error at depths it was not given. Next on it: the farm's wake, mean current and drag (`notes/farm.md`), the scored 2D and 3D days of Frøya and Bodø, and the fifteen days.
+- [ ] **P1.6** The 2D runs' bed without the 3D model's slope bound: on the measured bed (the sea chart's contours and the farms' surveys, since 2026-12-26) the bound makes the farms' currents 1.42× those of a run on a mesh twice as fine, 0.95× without it, and neither the gauges nor NorKyst's currents see it (`notes/inputs-forcing.md`, "The slope bound costs the farms' currents"). One key for the scored cases and Kattholmen's once `slopes_3d.layers_only` is in (PR #335). Then on that bed: Kattholmen's current, wake and drag over several tides (one shows no wake, `notes/farm.md`), the 3D days of Frøya and Bodø, and the fifteen days.
 
 ## Validation (P3) — [notes/validation.md](notes/validation.md)
 
