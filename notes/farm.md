@@ -190,7 +190,7 @@ Asked 2026-12-03: "the point is to create real simulations that can be used in p
 - **Areas:** an older certificate has one area, the frame. A current one has an area per unit.
   - 626 sites have one production unit and 8 have two (Grøttingsøy, 12435).
   - 285 rafts have their own area, and NYTEK may list a raft's area first. The script took the first area, so for such a site its `boundary` was the raft's 50 m pad. Fixed 2026-12-03 (below).
-- **Near Kattholmen:** 32 of the 57 sites with lines in the Frøya box have every line. The nearest is Grøttingsøy (12435, 5 km west, certificate 2026-11-16): 40 farm lines on a 7 × 2-cell frame, about 1 km × 200 m, and 8 raft lines. Two sites 2 km west of Kattholmen have 10 each (25315, 26835).
+- **Near Kattholmen:** 32 of the 57 sites with lines in the Frøya box have every line. The nearest is Grøttingsøy (12435, 5 km west, certificate 2026-11-16): 40 farm lines on a frame of 609 × 202 m, 6 × 2 cells of 101 m by where the lines leave it (read as 7 × 2 of about 90 m until 2026-12-26), and 8 raft lines. Two sites 2 km west of Kattholmen have 10 each (25315, 26835).
 
 **Read since 2026-12-03:**
 - `io::Mooring` carries `depth`, `end` (`MooringEnd::{Anchor, Bolt}`), `id` and `system` (`MooringSystem`), as `key=value` after the kind in the site file's `mooring` line.
@@ -199,11 +199,7 @@ Asked 2026-12-03: "the point is to create real simulations that can be used in p
 
 **The plan (TODO F.1, the two lines):**
 1. **The net in the run.** Done 2026-12-26 with a closed form instead of a cable net per cage (next section).
-2. **The moorings.** Hold each collar on bridles to the frame's grid of ropes. The grid's coupling plates hang on buoys, and the anchor lines run from the certificate's tops to its bottoms at its depths.
-   - NYTEK has no line make-up (chain, rope, length on the bed, pretension), so a case file gives it per site or a typical one.
-   - What the run gives: each line's tension and the frame's offset beside the currents, which are the figures an operator checks against the certificate's capacity (NS 9415).
-   - Quasi-static in current. Waves on the structure come later, from the spectral wave model.
-   - The first case is Grøttingsøy, which has every line.
+2. **The moorings.** Done 2026-12-26 for current ("The farm on its moorings" below), offline in `dgcom farm`. Waves on the structure would come from the spectral wave model (parked).
 
 ### The nets' drag in a current (F.1, done 2026-12-26)
 
@@ -240,6 +236,72 @@ The run's cage drag (`source/swe_2d/cage.rs`, 2D, 3D and GPU) now has the net's 
 - **In a case:** `[farm] cone_depth_m` (default 12) and `sinker_kg_per_m` (default 60, with the weight under the cone in it; `inf` for a net that keeps its shape). Both are typical figures, not Kattholmen's. `dgcom farm` prints how much of its still depth each net reaches, on average and at the least, and `farm_cages.csv` has it. The volume kept is that share or up to 0.09 less.
 - **What changes in runs:** every run with cages. Below 0.2 m/s their drag is 40 % larger than before, at 0.6 m/s as before, at 1 m/s a quarter smaller. The report refuses a run with cages made before (its farm lacks the two keys); a run without them stays good as `farm.report.open`.
 - **Gates:** `cage.rs` (the formula against the table within 6 %, the moments, the cone), `tests/cage_drag_test.rs` (the ring and the footprint take the same total, still and lifted), `simulation_3d.rs` (2D's rate is 3D's column by column), `cage_drag.rs` (the layers under a lifted net are free), `tests/case_farm_test.rs`, and on the device `forcing3d`, `vertical3d` (with a mutant whose nets keep their shape) and `step3d`.
+
+### The farm on its moorings (F.1, done 2026-12-26)
+
+`[farm.moorings]` in a case makes `dgcom farm` hold the farm on its anchor lines in the finished run's current: for every frame, the tension of each line, of the frame's ropes and of the bridles, and how far each cage gives. `analysis::FarmMoorings` builds the network, `analysis::CableNet` finds its equilibrium.
+
+**Offline and one way.** The farm gives by metres in the tides of the sites here, less than the model's elements at a farm (20 m), so the current does not feel it, and a run need not be made again to try another rope.
+
+**The network** (typical practice for a frame-moored farm):
+- a plate at each knot of the frame, 8 m down, under a buoy of 15 kN;
+- frame ropes between the plates;
+- each cage's collar on bridles from its cell's four plates, two from each; the collar is a rigid ring that moves and does not turn;
+- the anchor lines from the certificate's tops to its bottoms at its depths: 27.5 m of chain at the bottom, rope above, on the run's own bed (shifted to the certificate's depth at the anchor, and never above the straight line to the frame);
+- on each collar the net's drag, from the run's own current and the lifted nets (`FarmRecord::cage_force`).
+
+**What the certificate does not say** is the case's: strengths, stiffnesses, weights, and the pretension (20 kN at the top in still water). Each line is made as long as gives it the pretension between the certificate's two points, and the frame's ropes are tensioned so that the still farm lies where the certificate has it (least squares over the frame's ropes).
+
+**The solver.** The network's potential energy is convex (tension-only elements, linear floats, a stiff bed), so its equilibrium is one, whatever the start. Newton's method with each line's inner points eliminated (a block tridiagonal solve per line) onto the joints. Grøttingsøy: 40 lines, 33 joints, about 0.2 ms a step and 20–100 steps a frame.
+
+**Checks.**
+- A hanging line against Irvine's elastic catenary, at second order in the element's length; a chain partly on the bed against Jonkman's (2007).
+- One moored cage (4 plates, 8 anchor lines, 4 frame ropes, 8 bridles) against MoorPy at three loads (`scripts/moorpy_farm.py`): every tension within 8 N + 0.02 %, the collar within 1 mm.
+- A farm of 6 cages in currents from four directions: the anchors' pull is the water's within 5 N of 195 kN, and the farm comes back.
+- `tests/case_farm_test.rs`: three cages in a tidal channel through `dgcom farm`; the lines' difference up- and down-current is the run's drag, the farm gives more the harder it is pulled.
+
+**How much the guesses matter** (Grøttingsøy, a uniform current with every net in it, eight directions; most loaded line and farthest cage):
+
+| | 0.2 m/s: kN | m | 0.4 m/s: kN | m |
+|---|---|---|---|---|
+| default | 60 | 4.1 | 220 | 20 |
+| pretension 5 kN | 59 | 6.8 | 246 | 25 |
+| pretension 40 kN | 84 | 3.4 | 200 | 15 |
+| every rope half as stiff | 60 | 6.9 | 213 | 35 |
+| every rope twice as stiff | 61 | 2.6 | 220 | 11 |
+| no chain | 57 | 4.3 | 204 | 21 |
+| chain twice as heavy | 61 | 4.1 | 221 | 20 |
+| frame 5 m deep | 58 | 3.4 | 221 | 19 |
+| frame 12 m deep | 64 | 5.5 | 214 | 23 |
+| one bridle a corner | 59 | 5.2 | 209 | 23 |
+
+The buoys' lift (7.5 to 30 kN) changes nothing. So in a strong current the tensions follow from the drag and the certificate's geometry, within about 12 %; how far the farm gives follows from the ropes' stiffness, and in a weak current the tension from the pretension. The drag itself (the nets' solidity and weights, no shielding in this table) matters more.
+
+**The first real current** (2026-12-26): Grøttingsøy (12435, 12 cages, 40 farm lines) in the 5 km patch of the scored Frøya day around it, 12 June 2026, 2D on the CPU with the farm soundings, 11 minutes for 24 h beside other work. `cases/froya/scored_2026-06-12.toml` with `mesh.patch.center={lat=63.8795,lon=8.5425}`, `mesh.patch.radius_km=5`, `boundary.0.nesting.atlas_coverage_m=30000`, `bathymetry.raster.soundings`, viscosity 0.1 and Smagorinsky 0.1, frames every 10 minutes, `farm.site` from `scripts/fiskeridir_site.sh 12435`. The mesh is the coastline mesh's, 256–427 m elements at the farm, so this shows the tool at work and is no figure for the site.
+- Over the last M2 period (11.6–24 h): 0.11 m/s mean at the farm's centre, 0.21 at most; 117 kN mean on the farm, 314 at most.
+- The lines have 16–26 kN in still water. The most loaded, 7b toward the north-east, takes 44 kN at the peak (0.09 of the assumed 500 kN) and 28 on average, the next four 38–41 kN, toward the south-east.
+- The frame's ropes have up to 62 kN in still water, for each end's lines pull along the frame, and up to 104 kN in the current (0.15 of their strength); the bridles up to 34 kN.
+- A cage moves by at most 6.0 m, the farm by 3.2 m on average then.
+- The report reads the run and solves its 145 frames in a second.
+
+**An older certificate will not do.** It has the main lines alone (Kattholmen's four): held by those the farm would drift 160 m in 0.2 m/s. `dgcom farm` refuses lines without a depth; a site's own drawing, written into the site file with `depth=`, does.
+
+**Not in it:**
+- waves, which set the largest load at an exposed site; the design currents (10- and 50-year) of NS 9415; it is no mooring analysis;
+- the raft and its lines, and the drag on the ropes (1–2 % of the nets');
+- a collar's turning and bending; friction on the bed (the anchors take all of a line's pull).
+
+### The frame's cells (F.1, 2026-12-26)
+
+The number of cells was the frame's length over 90 m, rounded. The anchor lines leave the frame at the corners of its cells, so a certificate that has them all shows the cells. `FarmSite::frame_cells` now takes, for each side, the division into cells of 0.6 to 1.6 × `cage_spacing_m` with every line's top within 0.15 of a cell of a corner, the one nearest `cage_spacing_m` if several fit; without inner tops, or if none fits, it is as before.
+
+All of NYTEK (1,387 areas, 28,133 lines, 2026-12-26), the 527 sites with a single frame of four corners:
+- 219 get another count than by 90 m. Of the 459 with inner tops the cells are square within a quarter at 381 by the lines, at 334 by 90 m.
+- A cell's side is 65, 80, 90, 100 and 110 m at the 5th, 25th, 50th, 75th and 95th percentile.
+- 179 sides fit no count (lines from the middle of a cell, or uneven cells) and keep the 90 m guess.
+- Below 0.6 of the spacing a count fits by chance: a frame of 7 cells with a line also from the middle of a cell became 12.
+
+Kattholmen's certificate has the corners' lines only, and keeps its 2 × 4 cells (checked against the aerial photo).
 
 ## Pen scale: the water in and around one pen (F.5)
 
@@ -481,6 +543,10 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **F.1** Compare the cage wake with a farm survey or flume data before trusting the default a = 4/(πR) (Løland's r = 1 − 0.46 C_d is left to the resolved flow).
 - **F.1** Angle dependence C_d(θ) and the lift term, for square cages in oblique flow.
 - **F.1** The sinker tube's drag (32 m² of a pen's 1,244) and the cone's own funnel are not in the cage drag; with them the formula would be 3–5 % larger at low speed and right in sheared currents (`cage.rs`, `NetBuild`).
+- **F.1** Waves on the moorings: the largest load of an exposed site is the waves', and `FarmMoorings` has the current alone. The spectral wave model gives H_s and T_p at the farm; the simplest addition is a quasi-static amplitude per line from the collars' motion, the honest one a time-domain model of the network.
+- **F.1** The feed raft on its own lines (`mooring … raft` in the site file) and the drag on the ropes: 1–2 % of the nets' for the ropes; the raft hangs beside the frame and does not load it.
+- **F.1** `dgcom farm` for a design current: the run's pattern of current scaled to the site survey's 10- or 50-year speed (NS 9415), which is what a certificate is made for. The nets' lift is in the drag already, so it needs only the scaled force per cage.
+- **F.1** The viewer and Blender could move the frame and cages by `farm_mooring_series.csv` and colour the lines by their tension.
 - **F.5** `NetExchange` counts the still cylinder's inflow and volume; at 0.5 m/s a pen keeps 0.70 of it. `net_reach_in` at the pen's centre gives the share it reaches.
 
 ### Dropped

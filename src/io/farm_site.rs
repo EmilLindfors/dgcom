@@ -36,9 +36,12 @@
 //!
 //! [`FarmSite::cage_layout`] gives the site's cages as [`NetCage`]s in mesh
 //! coordinates. These are the `cage` lines if the file has any. Otherwise it
-//! lays out a frame mooring: the boundary is the frame (`n_s × n_t` cells of
-//! about `spacing` m, with one cage per cell at the cell's centre), and
-//! [`CageGrid`] sets the spacing, the radius and the nets' build. A
+//! lays out a frame mooring: the boundary is the frame, `n_s × n_t` cells
+//! with one cage each at the cell's centre, and [`CageGrid`] sets the radius
+//! and the nets' build. The certificate's lines leave the frame at the corners
+//! of its cells, so where they are all there they say how many there are
+//! ([`FarmSite::frame_cells`]); [`CageGrid`]'s spacing decides where they do
+//! not. A
 //! four-sided boundary is mapped bilinearly, so a skewed frame keeps its
 //! cells. Any other polygon gets the rectangle along its longest edge that
 //! holds it. Count the cells against the site's real frame before trusting
@@ -160,7 +163,7 @@ pub struct FarmSite {
 /// own dimensions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CageGrid {
-    /// Frame cell size (m)
+    /// Frame cell size (m), about, where the anchor lines do not show it
     pub spacing: f64,
     /// Cage radius (m), unless the file gives one
     pub radius: f64,
@@ -382,6 +385,25 @@ fn centroid(points: &[[f64; 2]]) -> [f64; 2] {
     [0, 1].map(|d| points.iter().map(|p| p[d]).sum::<f64>() / n)
 }
 
+/// The number of cells along a frame's side of `length` m whose lines leave it
+/// at the shares `tops` of it ([`FarmSite::frame_cells`]).
+fn cells_between(tops: &[f64], length: f64, spacing: f64) -> usize {
+    let about = ((length / spacing).round() as usize).max(1);
+    let inner = |s: &&f64| (0.05..0.95).contains(*s);
+    if tops.iter().filter(inner).count() == 0 {
+        return about;
+    }
+    let cell = |n: usize| length / n as f64 / spacing;
+    let at_corners = |n: usize| {
+        let mut cells = tops.iter().filter(inner).map(|s| s * n as f64);
+        cells.all(|s| (s - s.round()).abs() <= 0.15)
+    };
+    (1..=(length / (0.6 * spacing)).ceil() as usize)
+        .filter(|&n| (0.6..=1.6).contains(&cell(n)) && at_corners(n))
+        .min_by(|&n, &m| cell(n).ln().abs().total_cmp(&cell(m).ln().abs()))
+        .unwrap_or(about)
+}
+
 /// `p` projected to mesh coordinates.
 fn project(projection: &impl CoordinateProjection, [lon, lat]: [f64; 2]) -> [f64; 2] {
     let (x, y) = projection.geo_to_xy(lat, lon);
@@ -397,10 +419,20 @@ impl FarmSite {
             .collect()
     }
 
-    /// The frame in mesh coordinates, in cells of about `spacing` m: the
-    /// boundary if it has four vertices, else the rectangle along its
-    /// longest edge that holds it (see the [module docs](self)). `None`
-    /// without a boundary polygon.
+    /// The frame in mesh coordinates: the boundary if it has four vertices,
+    /// else the rectangle along its longest edge that holds it (see the
+    /// [module docs](self)). `None` without a boundary polygon.
+    ///
+    /// A side is divided as the anchor lines leave it, each at a corner of a
+    /// cell: into cells of 0.6 to 1.6 × `spacing` (m), all the lines' tops
+    /// within 0.15 of a cell of a corner, and of such divisions the one
+    /// nearest `spacing`. Into cells of about `spacing` if there is none, or
+    /// the lines hold only the frame's own corners (an older certificate).
+    ///
+    /// Of the 527 sites with lines and a single frame of four corners in
+    /// December 2026, 219 are divided otherwise than into cells of about
+    /// 90 m (the median), and more of them into cells that are square within
+    /// a quarter.
     pub fn frame_cells(
         &self,
         projection: &impl CoordinateProjection,
@@ -408,12 +440,33 @@ impl FarmSite {
     ) -> Option<FrameCells> {
         let corners = self.frame(projection)?;
         let [p0, p1, p2, p3] = corners;
-        let length = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
-        let cells = |l: f64| ((l / spacing).round() as usize).max(1);
+        // The frame's middle, and its axes from side to side
+        let middle = [0, 1].map(|d| 0.25 * (p0[d] + p1[d] + p2[d] + p3[d]));
+        let a = [0, 1].map(|d| 0.5 * (p1[d] + p2[d] - p0[d] - p3[d]));
+        let b = [0, 1].map(|d| 0.5 * (p2[d] + p3[d] - p0[d] - p1[d]));
+        let area = a[0] * b[1] - a[1] * b[0];
+        let tops: Vec<[f64; 2]> = self
+            .moorings
+            .iter()
+            .filter(|m| m.kind == MooringKind::Farm)
+            .map(|m| {
+                let p = project(projection, m.from);
+                let [x, y] = [p[0] - middle[0], p[1] - middle[1]];
+                [
+                    0.5 + (x * b[1] - y * b[0]) / area,
+                    0.5 + (a[0] * y - a[1] * x) / area,
+                ]
+            })
+            .filter(|st| st.iter().all(|s| (-0.1..1.1).contains(s)))
+            .collect();
+        let cells = |axis: usize, side: [f64; 2]| {
+            let tops: Vec<f64> = tops.iter().map(|st| st[axis]).collect();
+            cells_between(&tops, side[0].hypot(side[1]), spacing)
+        };
         Some(FrameCells {
             corners,
-            n_s: cells(0.5 * (length(p0, p1) + length(p3, p2))),
-            n_t: cells(0.5 * (length(p1, p2) + length(p0, p3))),
+            n_s: cells(0, a),
+            n_t: cells(1, b),
         })
     }
 
@@ -635,6 +688,50 @@ mooring 8.6808167 63.8726000 8.6856500 63.8724667 farm
                 .zip(&cages)
                 .all(|(&p, c)| close(p, centre(c)))
         );
+    }
+
+    /// A 609 × 202 m frame whose lines leave it every 101 m (Grøttingsøy's)
+    /// has 6 × 2 cells, where cells of about 90 m would be 7 × 2; lines at
+    /// the corners alone, or at no even division, leave it to the spacing.
+    #[test]
+    fn the_anchor_lines_show_the_frames_cells() {
+        let projection = LocalProjection::new(63.88, 8.54);
+        let site = |tops: &[[f64; 2]]| {
+            let (e, n) = ([0.93, -0.37], [0.37, 0.93]);
+            let l = f64::hypot(0.93, 0.37);
+            let line = |key: &str, [s, t]: [f64; 2]| {
+                let (s, t) = (609.0 * s / l, 202.0 * t / l);
+                let (x, y) = (s * e[0] + t * n[0], s * e[1] + t * n[1]);
+                let (lat, lon) = projection.xy_to_geo(x, y);
+                match key {
+                    "boundary" => format!("boundary {lon} {lat}\n"),
+                    _ => format!("mooring {lon} {lat} 8.55 63.89 {key}\n"),
+                }
+            };
+            let mut text = String::from("site 12435 TEST\n");
+            for corner in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                text += &line("boundary", corner);
+            }
+            for &top in tops {
+                text += &line("farm", top);
+            }
+            // The raft's lines are its own
+            text += &line("raft", [0.41, 0.0]);
+            parse_farm_site_str(&text).unwrap()
+        };
+        let cells = |tops: &[[f64; 2]]| {
+            let frame = site(tops).frame_cells(&projection, 90.0).unwrap();
+            (frame.n_s, frame.n_t)
+        };
+        let along = [0.0, 0.168, 0.333, 0.5, 0.665, 0.834, 1.0].map(|s| [s, 0.0]);
+        let mut tops = along.to_vec();
+        assert_eq!(cells(&tops), (6, 2));
+        // A few of them are enough
+        assert_eq!(cells(&[[0.168, 0.0], [0.834, 1.0], [0.0, 0.5]]), (6, 2));
+        assert_eq!(cells(&[[0.0, 0.0], [1.0, 1.0]]), (7, 2));
+        // One line out of step with the others fits no division
+        tops.push([0.42, 1.0]);
+        assert_eq!(cells(&tops), (7, 2));
     }
 
     /// `cage` lines win over the frame, with their own dimensions; a

@@ -1653,7 +1653,9 @@ impl RiversSection {
 pub struct FarmSection {
     /// The site file
     pub site: PathBuf,
-    /// Cell size of the frame (m, default 90)
+    /// Cell size of the frame (m, default 90), about: the site's anchor
+    /// lines say how many cells it has where they are all in the file
+    /// (`FarmSite::frame_cells`)
     #[serde(default = "default_cage_spacing")]
     pub cage_spacing_m: f64,
     /// Cage radius unless the file gives one (m, default 25.5)
@@ -1690,6 +1692,162 @@ pub struct FarmSection {
     /// and where.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<FarmReportSection>,
+    /// `[farm.moorings]`: with it `dgcom farm` holds the farm on its anchor
+    /// lines in the run's current, and reports their tension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moorings: Option<MooringsSection>,
+}
+
+/// `[farm.moorings]`: what the farm hangs in, for the tension of its anchor
+/// lines in the run's current (`dgcom farm`, `analysis::FarmMoorings`; TODO
+/// F.1). The run itself does not read it: the farm moves by metres, which the
+/// current does not see.
+///
+/// Where the lines run is in the site file, from the installation's
+/// certificate if that is in NYTEK's current format; an older one reports the
+/// main lines alone, without depths, and is refused. What the lines are made
+/// of no public source has. The defaults are typical figures
+/// for 160 m rings in cells of 90 to 100 m (chain of 30 mm, ropes of 56 mm to
+/// the anchors, 64 mm in the frame and 44 mm in the bridles, of a
+/// polypropylene and polyethylene mix); give the site's own where they are
+/// known. The equilibrium is static, without waves: it is no mooring analysis
+/// under NS 9415.
+///
+/// The outputs, in the run's directory:
+/// - `farm_moorings.csv`: per anchor line its ends, its length and its
+///   tension in still water, on average and at the most;
+/// - `farm_mooring_series.csv`: per frame how far the cages have moved, and
+///   the tension at the top of every line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MooringsSection {
+    /// Tension at the top of each anchor line in still water (kN, default 20):
+    /// the lines are as long as it takes
+    pub pretension_kn: f64,
+    /// Depth of the frame's ropes and plates (m, default 8)
+    pub frame_depth_m: f64,
+    /// Lift of the buoy over each plate, drawn under (kN, default 15)
+    pub buoy_lift_kn: f64,
+    /// Length of the chain at the bottom end of each anchor line (m, default
+    /// 27.5; 0: none)
+    pub chain_m: f64,
+    /// Bridles from each corner of a cell to its cage (default 2)
+    pub bridles: usize,
+    /// The chain
+    pub chain: RopeSection,
+    /// The anchor lines' rope
+    pub anchor_rope: RopeSection,
+    /// The frame's ropes
+    pub frame_rope: RopeSection,
+    /// The bridles
+    pub bridle: RopeSection,
+}
+
+/// A rope or chain of `[farm.moorings]`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RopeSection {
+    /// Its breaking load (kN)
+    pub breaking_kn: f64,
+    /// Its stiffness: the tension over the share it stretches (kN)
+    pub stiffness_kn: f64,
+    /// Its weight in water (kg/m, default 0; negative if it floats)
+    #[serde(default)]
+    pub kg_per_m: f64,
+}
+
+impl RopeSection {
+    const fn new(breaking_kn: f64, stiffness_kn: f64, kg_per_m: f64) -> Self {
+        Self {
+            breaking_kn,
+            stiffness_kn,
+            kg_per_m,
+        }
+    }
+
+    fn rope(&self) -> crate::analysis::Rope {
+        crate::analysis::Rope {
+            breaking: 1e3 * self.breaking_kn,
+            stiffness: 1e3 * self.stiffness_kn,
+            weight: 9.81 * self.kg_per_m,
+        }
+    }
+}
+
+impl Default for MooringsSection {
+    fn default() -> Self {
+        Self {
+            pretension_kn: 20.0,
+            frame_depth_m: 8.0,
+            buoy_lift_kn: 15.0,
+            chain_m: 27.5,
+            bridles: 2,
+            chain: RopeSection::new(700.0, 77e3, 15.6),
+            anchor_rope: RopeSection::new(500.0, 3e3, 0.0),
+            frame_rope: RopeSection::new(700.0, 4e3, 0.0),
+            bridle: RopeSection::new(300.0, 2e3, 0.0),
+        }
+    }
+}
+
+impl MooringsSection {
+    /// What the lines are made of.
+    pub fn build(&self) -> crate::analysis::MooringBuild {
+        crate::analysis::MooringBuild {
+            anchor_rope: self.anchor_rope.rope(),
+            chain: self.chain.rope(),
+            chain_length: self.chain_m,
+            frame_rope: self.frame_rope.rope(),
+            bridle: self.bridle.rope(),
+            bridles: self.bridles,
+            pretension: 1e3 * self.pretension_kn,
+            frame_depth: self.frame_depth_m,
+            buoy_lift: 1e3 * self.buoy_lift_kn,
+        }
+    }
+
+    fn validate(&self) -> Result<(), CaseError> {
+        let invalid = |m: String| Err(CaseError::Invalid(format!("farm.moorings.{m}")));
+        let ropes = [
+            ("chain", &self.chain),
+            ("anchor_rope", &self.anchor_rope),
+            ("frame_rope", &self.frame_rope),
+            ("bridle", &self.bridle),
+        ];
+        let of_ropes = ropes.iter().flat_map(|(name, r)| {
+            [
+                (format!("{name}.breaking_kn"), r.breaking_kn),
+                (format!("{name}.stiffness_kn"), r.stiffness_kn),
+            ]
+        });
+        let own = [
+            ("pretension_kn", self.pretension_kn),
+            ("frame_depth_m", self.frame_depth_m),
+            ("buoy_lift_kn", self.buoy_lift_kn),
+        ];
+        for (key, value) in own
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .chain(of_ropes)
+        {
+            if !(positive(value) && value.is_finite()) {
+                return invalid(format!("{key} must be positive, not {value}"));
+            }
+        }
+        if !(non_negative(self.chain_m) && self.chain_m.is_finite()) {
+            return invalid(format!("chain_m must be ≥ 0, not {}", self.chain_m));
+        }
+        if let Some((name, r)) = ropes.iter().find(|(_, r)| !r.kg_per_m.is_finite()) {
+            return invalid(format!(
+                "{name}.kg_per_m must be finite, not {}",
+                r.kg_per_m
+            ));
+        }
+        if !(1..=6).contains(&self.bridles) {
+            return invalid(format!("bridles must be 1 to 6, not {}", self.bridles));
+        }
+        Ok(())
+    }
 }
 
 /// `[farm.report]`: the farm's report (`dgcom farm`, `CaseFile::farm_report`),
@@ -1806,6 +1964,9 @@ impl FarmSection {
         let invalid = |m: String| Err(CaseError::Invalid(format!("farm.{m}")));
         if let Some(report) = &self.report {
             report.validate(regions)?;
+        }
+        if let Some(moorings) = &self.moorings {
+            moorings.validate()?;
         }
         if !placed {
             return invalid(

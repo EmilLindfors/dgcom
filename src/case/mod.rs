@@ -1310,6 +1310,58 @@ file = \"parent.nc\"
         }
     }
 
+    /// `[farm.moorings]`: its table alone takes the defaults, and what no farm
+    /// hangs in is refused by name.
+    #[test]
+    fn a_farms_moorings_take_typical_ropes() {
+        let with = |moorings: &str| {
+            let placed = MINIMAL.replace(
+                "[bathymetry]",
+                "[mesh.origin]\nlat = 63.7\nlon = 8.5\n\n[bathymetry]",
+            );
+            format!("{placed}\n[farm]\nsite = \"site.txt\"\n[farm.moorings]\n{moorings}\n")
+        };
+        let build = |text: &str| {
+            let case = parse(&with(text)).unwrap();
+            case.validate().unwrap();
+            case.farm.unwrap().moorings.unwrap().build()
+        };
+        let typical = build("");
+        assert_eq!((typical.pretension, typical.bridles), (20e3, 2));
+        let own = build(
+            "pretension_kn = 30.0\nchain_m = 0.0\n\
+             anchor_rope = { breaking_kn = 800.0, stiffness_kn = 6e3, kg_per_m = -0.1 }",
+        );
+        assert_eq!((own.pretension, own.chain_length), (30e3, 0.0));
+        assert_eq!(
+            (own.anchor_rope.breaking, own.anchor_rope.stiffness),
+            (800e3, 6e6)
+        );
+        assert!((own.anchor_rope.weight + 0.981).abs() < 1e-12);
+        assert_eq!(own.frame_rope.stiffness, typical.frame_rope.stiffness);
+        for (text, says) in [
+            ("pretension_kn = 0.0", "farm.moorings.pretension_kn"),
+            ("frame_depth_m = -1.0", "frame_depth_m"),
+            ("chain_m = -1.0", "chain_m"),
+            ("bridles = 0", "bridles"),
+            (
+                "bridle = { breaking_kn = 300.0, stiffness_kn = 0.0 }",
+                "bridle.stiffness_kn",
+            ),
+            (
+                "chain = { breaking_kn = 7e2, stiffness_kn = 7e4, kg_per_m = inf }",
+                "chain.kg_per_m",
+            ),
+        ] {
+            let err = parse(&with(text))
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(says), "{says}: {err}");
+        }
+    }
+
     /// `[farm] net_band_m`: pen scale puts each net's drag on a band astride
     /// it, `NetCage::circular_wall`.
     #[test]

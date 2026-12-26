@@ -276,7 +276,9 @@ pub struct FarmRecord {
     grid: Vec<[f32; 2]>,
     /// The depth-mean current at the farm's centre (0 if dry)
     centre: Vec<[f64; 2]>,
-    /// The force on the farm (N)
+    /// The water's surface there (m; 0 if dry)
+    surface: Vec<f64>,
+    /// The force on each cage (N), `[time × cage]`
     force: Vec<[f64; 2]>,
     /// σ at the layers' centres
     sigma: Vec<f64>,
@@ -295,13 +297,14 @@ pub struct FarmRecord {
 }
 
 impl FarmRecord {
-    /// Record `frame` on `grid`, with the force on the cages of `drag` (their
-    /// drag on the run's mesh; `None` for a run without any).
+    /// Record `frame` on `grid`, with the force on each cage by its own
+    /// `drag` on the run's mesh, in the grid's order (`None` for a run without
+    /// any).
     pub fn sample(
         &mut self,
         grid: &FarmGrid,
         frame: &FarmFrame,
-        drag: Option<(&CageDrag2D, &GeometricFactors2D)>,
+        drag: Option<(&[CageDrag2D], &GeometricFactors2D)>,
     ) {
         let h_dry = WetDryConfig::DEFAULT_H_DRY;
         let FarmFrame {
@@ -319,8 +322,12 @@ impl FarmRecord {
                 .and_then(mean)
                 .map_or([f32::NAN; 2], |u| u.map(|u| u as f32))
         }));
-        self.centre
-            .push(mean(&grid.centre_probe).unwrap_or([0.0; 2]));
+        let centre = mean(&grid.centre_probe);
+        self.centre.push(centre.unwrap_or([0.0; 2]));
+        let probe = &grid.centre_probe;
+        self.surface.push(centre.map_or(0.0, |_| {
+            probe.column(eta, bed, sigma).depth() + probe.evaluate_field(bed)
+        }));
 
         self.sigma = sigma.sigma_rho().to_vec();
         for (probe, cage) in grid.cage_probes.iter().zip(&grid.cages) {
@@ -360,13 +367,17 @@ impl FarmRecord {
             });
         }
 
-        let force = drag.map_or([0.0; 2], |(cages, geom)| {
-            let depth = |i: usize| f64::from(eta[i]) - bed[i];
-            let nl = sigma.n_levels();
-            let velocity = |i: usize, l: usize| frame.layers.map(|u| f64::from(u[i * nl + l]));
-            force_on_cages(cages, geom, sigma, h_dry, depth, velocity)
-        });
-        self.force.push(force);
+        let depth = |i: usize| f64::from(eta[i]) - bed[i];
+        let nl = sigma.n_levels();
+        let velocity = |i: usize, l: usize| frame.layers.map(|u| f64::from(u[i * nl + l]));
+        match drag {
+            None => self.force.extend(grid.cages.iter().map(|_| [0.0; 2])),
+            Some((cages, geom)) => self.force.extend(
+                cages
+                    .iter()
+                    .map(|cage| force_on_cages(cage, geom, sigma, h_dry, depth, velocity)),
+            ),
+        }
     }
 
     /// The frames' times (s).
@@ -379,9 +390,21 @@ impl FarmRecord {
         &self.centre
     }
 
-    /// The force on the farm in each frame (N).
-    pub fn force(&self) -> &[[f64; 2]] {
-        &self.force
+    /// The water's surface there in frame `k` (m).
+    pub fn surface(&self, k: usize) -> f64 {
+        self.surface[k]
+    }
+
+    /// The force on each cage in frame `k` (N).
+    pub fn cage_force(&self, k: usize) -> &[[f64; 2]] {
+        let n = self.force.len() / self.times.len();
+        &self.force[k * n..(k + 1) * n]
+    }
+
+    /// The force on the farm in frame `k` (N).
+    pub fn force(&self, k: usize) -> [f64; 2] {
+        let cages = self.cage_force(k).iter();
+        cages.fold([0.0; 2], |sum, f| [sum[0] + f[0], sum[1] + f[1]])
     }
 
     /// Frame `k` on the grid.
@@ -498,8 +521,8 @@ impl FarmCurrent {
                     [mean(&reach), frames.fold(1.0, f64::min)]
                 })
                 .collect(),
-            mean_drag: mean(&|k| speed(record.force[k])),
-            max_drag: largest(&|k| speed(record.force[k])),
+            mean_drag: mean(&|k| speed(record.force(k))),
+            max_drag: largest(&|k| speed(record.force(k))),
             grid_residual,
             grid_speed,
         }
@@ -836,7 +859,11 @@ mod tests {
             u: impl Fn([f64; 2], f64, f64) -> [f64; 2],
         ) -> FarmRecord {
             let sigma = SigmaGrid::uniform(levels);
-            let drag = CageDrag2D::new(&self.mesh, &self.ops, &self.cages);
+            let drag: Vec<CageDrag2D> = self
+                .cages
+                .iter()
+                .map(|c| CageDrag2D::new(&self.mesh, &self.ops, std::slice::from_ref(c)))
+                .collect();
             let nodes: Vec<[f64; 2]> = crate::types::ElementIndex::iter(self.mesh.n_elements)
                 .flat_map(|k| {
                     let ops = &self.ops;

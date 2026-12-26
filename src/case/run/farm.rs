@@ -22,11 +22,16 @@ use std::time::Instant;
 use super::finished::Finished;
 use super::restart;
 use crate::analysis::{
-    FarmCurrent, FarmFrame, FarmGrid, FarmRecord, FarmTide, FarmWake, mean_weights,
+    AnchorLine, FarmCurrent, FarmFrame, FarmGrid, FarmMoorings, FarmRecord, FarmTide, FarmWake,
+    MooringLoads, mean_weights,
 };
-use crate::case::{CaseError, CaseFile, FarmReportSection};
-use crate::io::{SnapshotFrame, SnapshotHeader};
+use crate::case::{CaseError, CaseFile, FarmReportSection, MooringsSection};
+use crate::io::{
+    CoordinateProjection, FarmSite, LocalProjection, MooringKind, SnapshotFrame, SnapshotHeader,
+};
+use crate::mesh::PointLocator2D;
 use crate::operators::{DGOperators2D, GeometricFactors2D};
+use crate::solver::Probe2D;
 use crate::source::{CageDrag2D, NetCage};
 use crate::tides::constituent_period;
 use crate::types::ElementIndex;
@@ -75,6 +80,10 @@ pub struct FarmReport {
     pub open: Option<FarmRun>,
     /// The run with a share of their drag
     pub control: Option<FarmRun>,
+    /// The farm on its moorings in the run's current (`[farm.moorings]`)
+    pub moorings: Option<MooringLoads>,
+    /// The weights of the frames in the means over the window
+    pub weights: Vec<f64>,
     /// Wall-clock time (s)
     pub wall_time_s: f64,
     /// What was read and done, line by line
@@ -148,7 +157,7 @@ impl FarmReport {
                 let [u, v] = run.record.centre()[k];
                 let _ = write!(text, ",{u:.5},{v:.5}");
                 if run.drag_share > 0.0 {
-                    let [x, y] = run.record.force()[k];
+                    let [x, y] = run.record.force(k);
                     let _ = write!(text, ",{x:.1},{y:.1}");
                 }
                 if let Some(wake) = &run.wake {
@@ -170,6 +179,62 @@ impl FarmReport {
         for (&(c, r), [mean, least]) in self.grid.circles().iter().zip(nets) {
             let [x, y] = self.grid.from_centre(c);
             let _ = writeln!(text, "{x:.1},{y:.1},{r:.1},{mean:.3},{least:.3}");
+        }
+        text
+    }
+
+    /// `farm_moorings.csv`: per anchor line its ends (m from the farm's
+    /// centre), the depth of its bottom, its length without tension, and its
+    /// tension at the top (kN) in still water, on average and at the most,
+    /// with the largest share of its breaking load.
+    fn moorings_csv(&self, loads: &MooringLoads) -> String {
+        let mut text = String::from(
+            "line,top_x_m,top_y_m,bottom_x_m,bottom_y_m,depth_m,length_m,still_kn,mean_kn,\
+             largest_kn,largest_at_h,share_of_breaking\n",
+        );
+        let times = self.cages.record.times();
+        let lines = loads.moorings.lines().iter().zip(loads.moorings.lengths());
+        for (i, (line, length)) in lines.enumerate() {
+            let load = loads.line(i, &self.weights);
+            let [x, y] = self.grid.from_centre(line.top);
+            let [p, q] = self.grid.from_centre(line.bottom);
+            let _ = writeln!(
+                text,
+                "{},{x:.1},{y:.1},{p:.1},{q:.1},{:.1},{length:.2},{:.2},{:.2},{:.2},{:.3},{:.3}",
+                line.id,
+                line.depth,
+                load.rest / 1e3,
+                load.mean / 1e3,
+                load.largest.0 / 1e3,
+                times[load.largest.1] / 3600.0,
+                load.utilization
+            );
+        }
+        text
+    }
+
+    /// `farm_mooring_series.csv`: per frame the cages' mean offset from still
+    /// water and the farthest one's, the largest tension of a frame rope and
+    /// of a bridle, and the tension at the top of each anchor line (kN).
+    fn mooring_series_csv(&self, loads: &MooringLoads) -> String {
+        let mut text = String::from("time_h,offset_x_m,offset_y_m,farthest_m,frame_kn,bridle_kn");
+        for line in loads.moorings.lines() {
+            let _ = write!(text, ",{}", line.id);
+        }
+        text.push('\n');
+        for (t, state) in self.cages.record.times().iter().zip(&loads.states) {
+            let ([x, y], far) = state.farm_offset();
+            let _ = write!(
+                text,
+                "{:.6},{x:.3},{y:.3},{far:.3},{:.2},{:.2}",
+                t / 3600.0,
+                state.frame / 1e3,
+                state.bridle / 1e3
+            );
+            for [_, top] in &state.anchor {
+                let _ = write!(text, ",{:.2}", top / 1e3);
+            }
+            text.push('\n');
         }
         text
     }
@@ -213,7 +278,7 @@ impl Finished {
         &mut self,
         grid: &FarmGrid,
         times: &[f64],
-        cages: Option<(&CageDrag2D, &GeometricFactors2D)>,
+        cages: Option<(&[CageDrag2D], &GeometricFactors2D)>,
     ) -> Result<FarmRecord, CaseError> {
         let one_layer = SigmaGrid::uniform(1);
         let layers = match &self.header.levels {
@@ -258,8 +323,11 @@ impl CaseFile {
     /// The report on the case's farm (`[farm]`, `[farm.report]`) from the
     /// snapshots of its finished run in [`Self::output_dir`] and, for the
     /// wake, of the open run: the current at the farm, the drag on it, and
-    /// what the cages change of the current. It writes `farm_wake.csv`,
-    /// `farm_series.csv` and `farm_cages.csv` beside the run's files.
+    /// what the cages change of the current; with `[farm.moorings]` also the
+    /// tension of its anchor lines in it. It writes `farm_wake.csv`,
+    /// `farm_series.csv`, `farm_cages.csv` and with moorings
+    /// `farm_moorings.csv` and `farm_mooring_series.csv` beside the run's
+    /// files.
     ///
     /// The run's farm (its `case.resolved.toml`) must be this case's; the
     /// window starts at this case's spin-up (`output.spinup_hours`).
@@ -279,8 +347,11 @@ impl CaseFile {
         let mut run = Finished::open(&dir, region)?;
         notes.push(opened("the run", &run));
         let ours = restart::flatten_resolved(&self.case);
-        let of_the_farm =
-            |key: &str| restart::covers("farm", key) && !restart::covers("farm.report", key);
+        // What the run's cages are, not what is made of them afterwards
+        let of_the_farm = |key: &str| {
+            let after = ["farm.report", "farm.moorings"];
+            restart::covers("farm", key) && !after.iter().any(|p| restart::covers(p, key))
+        };
         let differ = run.case.differences(&ours, of_the_farm, "that run's");
         if !differ.is_empty() {
             return invalid(format!(
@@ -296,7 +367,7 @@ impl CaseFile {
                 dir.display()
             ));
         }
-        let cages = self.run_cages(&run)?;
+        let (site, projection, cages) = self.run_cages(&run)?;
         let mut other = |path: &Option<PathBuf>, what: &str| -> Result<_, CaseError> {
             let Some(path) = path else { return Ok(None) };
             let other = Finished::open(&self.resolve(path), region)?;
@@ -362,20 +433,45 @@ impl CaseFile {
             })?;
         notes.push(describe(&grid, &run.header, &spec));
         let weights = mean_weights(&times, window);
-        let drag = CageDrag2D::new(mesh, &ops, &cages);
-        let control_drag = share.map(|share| {
-            let cages: Vec<NetCage> = cages
-                .into_iter()
-                .map(|c| c.with_drag_share(share))
-                .collect();
-            CageDrag2D::new(mesh, &ops, &cages)
-        });
+        // Each cage by itself, for the force on it
+        let drag = |share: f64| -> Vec<CageDrag2D> {
+            let each = cages.iter().map(|c| c.clone().with_drag_share(share));
+            each.map(|cage| CageDrag2D::new(mesh, &ops, &[cage]))
+                .collect()
+        };
+        let (drag, control_drag) = (drag(1.0), share.map(drag));
+        let moorings = farm
+            .moorings
+            .as_ref()
+            .map(|spec| {
+                let locator = PointLocator2D::new(mesh);
+                let bed = |p: [f64; 2]| {
+                    let probe = Probe2D::at(&locator, &ops, p)?;
+                    Some(probe.evaluate_field(&run.header.bathymetry))
+                };
+                let spacing = farm.cage_spacing_m;
+                moored(&site, &projection, spacing, grid.circles(), spec, bed)
+            })
+            .transpose()?;
         let record = run.record(&grid, &times, Some((&drag, &geom)))?;
+        let moorings = moorings
+            .map(|m| {
+                let frames = record.times().iter().enumerate();
+                let frames = frames.map(|(k, &t)| (t, record.cage_force(k), record.surface(k)));
+                MooringLoads::over(m, frames).map_err(|e| CaseError::Invalid(e.to_string()))
+            })
+            .transpose()?;
         let open = open
             .map(|mut open| open.record(&grid, &times, None))
             .transpose()?;
         let control = control
-            .map(|mut run| run.record(&grid, &times, control_drag.as_ref().map(|d| (d, &geom))))
+            .map(|mut run| {
+                run.record(
+                    &grid,
+                    &times,
+                    control_drag.as_ref().map(|d| (&d[..], &geom)),
+                )
+            })
             .transpose()?;
 
         let tide = FarmTide::of(&grid, open.as_ref().unwrap_or(&record), &weights);
@@ -409,14 +505,21 @@ impl CaseFile {
             cages,
             open,
             control,
+            moorings,
+            weights,
             wall_time_s: 0.0,
             notes,
         };
-        for (name, text) in [
+        let mut files = vec![
             ("farm_wake.csv", report.wake_csv()),
             ("farm_series.csv", report.series_csv()),
             ("farm_cages.csv", report.cages_csv()),
-        ] {
+        ];
+        if let Some(loads) = &report.moorings {
+            files.push(("farm_moorings.csv", report.moorings_csv(loads)));
+            files.push(("farm_mooring_series.csv", report.mooring_series_csv(loads)));
+        }
+        for (name, text) in files {
             let path = dir.join(name);
             fs::write(&path, text)
                 .map_err(|e| CaseError::Io(format!("{}: {e}", path.display())))?;
@@ -425,16 +528,20 @@ impl CaseFile {
         Ok(report)
     }
 
-    /// The cages of `run`, whose farm is this case's: laid out as the run did
-    /// it, for its file has their place and not the band their drag sits on;
-    /// refused if the file's are elsewhere (another site file since).
-    fn run_cages(&self, run: &Finished) -> Result<Vec<NetCage>, CaseError> {
+    /// The site of `run`'s farm, which is this case's, the run's projection
+    /// and its cages: laid out as the run did it, for its file has their
+    /// place and not the band their drag sits on; refused if the file's are
+    /// elsewhere (another site file since).
+    fn run_cages(
+        &self,
+        run: &Finished,
+    ) -> Result<(FarmSite, LocalProjection, Vec<NetCage>), CaseError> {
         let farm = self.case.farm.as_ref().expect("a farm case");
         let projection = run
             .header
             .projection()
             .ok_or_else(|| CaseError::Io(format!("{}: no projection in it", run.path.display())))?;
-        let cages = self.farm_cages(farm, &projection)?.1;
+        let (site, cages) = self.farm_cages(farm, &projection)?;
         let written = run.header.cages();
         let same = |a: &NetCage, b: &NetCage| {
             let place = |c: &NetCage| c.footprint.circle().expect("round cages");
@@ -446,7 +553,7 @@ impl CaseFile {
                 && close(a.still_drag_per_length(), b.still_drag_per_length())
         };
         if cages.len() == written.len() && cages.iter().zip(&written).all(|(a, b)| same(a, b)) {
-            return Ok(cages);
+            return Ok((site, projection, cages));
         }
         Err(CaseError::Invalid(format!(
             "the {} cages of {} are not the {} of {}: the site file has changed since the run",
@@ -456,6 +563,48 @@ impl CaseFile {
             self.resolve(&farm.site).display()
         )))
     }
+}
+
+/// The cages (`circles`) of `site` on the anchor lines of its certificate,
+/// made as `spec`, over the run's `bed` (its height at a point on the mesh).
+fn moored(
+    site: &FarmSite,
+    projection: &LocalProjection,
+    spacing: f64,
+    circles: &[([f64; 2], f64)],
+    spec: &MooringsSection,
+    bed: impl Fn([f64; 2]) -> Option<f64>,
+) -> Result<FarmMoorings, CaseError> {
+    let invalid = |m: String| CaseError::Invalid(format!("farm.moorings: {m}"));
+    let frame = site
+        .frame_cells(projection, spacing)
+        .ok_or_else(|| invalid("the site file has no frame (`boundary` lines)".into()))?;
+    let xy = |[lon, lat]: [f64; 2]| {
+        let (x, y) = projection.geo_to_xy(lat, lon);
+        [x, y]
+    };
+    let farm = site.moorings.iter().filter(|m| m.kind == MooringKind::Farm);
+    let lines = farm
+        .enumerate()
+        .map(|(i, m)| {
+            let id = m.id.clone().unwrap_or_else(|| (i + 1).to_string());
+            // Four of Kattholmen's lines let it drift 160 m in 0.2 m/s
+            let depth = m.depth.ok_or_else(|| {
+                invalid(format!(
+                    "anchor line {id} has no depth in the site file: a certificate of the older \
+                     format, which reports the main lines alone, and they do not hold the farm; \
+                     write the site's lines into the file, each with its `depth=`"
+                ))
+            })?;
+            Ok(AnchorLine {
+                id,
+                top: xy(m.from),
+                bottom: xy(m.to),
+                depth,
+            })
+        })
+        .collect::<Result<Vec<_>, CaseError>>()?;
+    FarmMoorings::new(&frame, circles, lines, spec.build(), bed).map_err(|e| invalid(e.to_string()))
 }
 
 /// The times of `times` that every one of `others` has too.

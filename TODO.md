@@ -32,10 +32,6 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 - [ ] **P8.6** Chiloé over a spring–neap cycle with a harmonic score per constituent at SHOA's gauges (is Puerto Montt's excess, 22 % over the gauge at neaps and 7–9 % three days later, in M2 or in N2 and the minors?), before any drag tuning or finer mesh. Its inner sea is where η tests dgcom rather than a parent: it is forced by an atlas (TPXO10). The four-day scores and the rest of the list (100–200 m in the channels, a measured bed for Guafo and Moraleda, the shelf, the minor diurnals) are in `notes/case-files.md`.
 
-## Salmon farm and cage drag (F.1) — [notes/farm.md](notes/farm.md)
-
-- [ ] **F.1** The farm on its moorings, from Fiskeridirektoratet's certificates. NYTEK has every line for 637 of the 1,090 sites with lines (a median of 33, each with its bottom's depth, anchor or bolt, id and mooring system; `io::Mooring` reads them since 2026-12-03), and only the main lines for the other 453, Kattholmen among them. Hold the frame and its collars on them (each collar is fixed in plan today, and its net's drag is known since 2026-12-26), so a run gives each line's tension and the frame's offset beside its currents. The line make-up and pretension come from the case file. First case: Grøttingsøy (12435, 5 km west of Kattholmen, every line) (`notes/farm.md`, "The farm's structure").
-
 ## 3D: numerics (P4.2, P4.3, P4.5) — [notes/3d-numerics.md](notes/3d-numerics.md)
 
 - [ ] **P4.5** Decide the thin columns' own heat and freshwater fluxes (`Hydrostatic3D::with_thin_column_fluxes`, off; `notes/3d-mixing.md`) on a run with flats. Their tracers are in range since 2026-11-22 (PR #260; the 72 h nested Frøya run's thin and dry columns 7.1–15.2 °C beside 5.7–15.3, where `3d_rk43` had 3.6–29.0; `notes/3d-numerics.md`, "3D tracers out of range in dry and thin columns"), at the runs' 1 m thin depth, and within 0.01 °C at the library's 0.1 m since 2026-12-25 ("A hole that cooled" there).
