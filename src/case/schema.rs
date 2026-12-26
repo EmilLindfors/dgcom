@@ -778,9 +778,10 @@ pub struct Soundings {
     /// The CSV file.
     pub file: PathBuf,
     /// How far a station's residual reaches (m): the range of the spherical
-    /// covariance, where the residuals stop being correlated. Frøya's 654
-    /// farm stations level off at about 800 m, Bodø's 198 at 400–800
-    /// (`notes/inputs-forcing.md` P1.6).
+    /// covariance, where the residuals stop being correlated. 250 m for the
+    /// depths of farms' surveys and mooring lines (`scripts/farm_survey_depths.py`):
+    /// farther than that a survey under the cages makes the slopes round
+    /// them worse than the raster has them (`notes/inputs-forcing.md` P1.6).
     pub range_m: f64,
     /// A station's own error (m, standard deviation): its position, the tide
     /// when it was sounded and the bed's slope inside a pixel. The farms'

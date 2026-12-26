@@ -34,9 +34,14 @@
 //! from every station: there the raster is left as it is. The zero mean is
 //! the choice: a survey's bias near its stations says nothing about the bed
 //! away from them (farms are placed in deep water). The spherical
-//! covariance is the one the farms' residuals show: their semivariance
-//! rises nearly linearly with distance and levels off at the sill by about
-//! 800 m at Frøya's 654 stations (`notes/inputs-forcing.md`).
+//! covariance is the one the farms' residuals show, their semivariance
+//! rising nearly linearly with distance. How far it reaches depends on the
+//! two beds compared: among Frøya's 682 survey stations, all under or
+//! beside the cages, it levels off by about 800 m, but between them and
+//! the ends of the farms' mooring lines, on the slopes around, by 100 m. A
+//! range fitted to one kind of place carries its residual onto the other:
+//! with 800 m the surveys made the bed at the lines worse than the raster
+//! has it, with 250 m not (`notes/inputs-forcing.md`).
 //!
 //! `σ²` is the stations' mean square residual less `τ²` (0 if that is
 //! negative: residuals no larger than the noise correct nothing). Stations
