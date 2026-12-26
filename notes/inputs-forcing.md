@@ -145,7 +145,31 @@
           | 120–400 m (1056, 1271) | 1.00 (0.94, 1.04) | 1.00 (0.94, 1.04) | 1.04 (0.96, 1.19) | 1.05 (0.97, 1.20) |
 
           Its bed is an 800 m smoothing, and what it was made from is not known here (it may hold the same chart), so this is agreement, not proof.
-        - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m. The scored days on this bed are running (2026-12-26). The baseline, Frøya's day with the farms' depths alone at 250 m: Mausund 4.15 cm centred RMSE (bias +7.4) against the observations and 4.53 against the tidal prediction, M2 currents 0.98 of NorKyst's (0.78, 1.18), 5.19 cm/s RMS from them (5.27 at 800 m, 5.20 with no soundings).
+        - **The scored 2D days on it (2026-12-26).** `scored_2026-06-12.toml`, 24 h; Frøya against the farms' depths alone (250 m), Bodø against the raster on its datum:
+
+          | | Frøya, before | Frøya, chart | Bodø, before | Bodø, chart |
+          |---|---|---|---|---|
+          | gauge, observations: centred RMSE, bias | 4.15, +7.4 cm | 4.02, +7.4 cm | 2.97, +6.1 cm | 2.89, +6.0 cm |
+          | gauge, tidal prediction: centred RMSE | 4.53 cm | 4.54 cm | 3.44 cm | 3.37 cm |
+          | M2 current over NorKyst's, median (quartiles) | 0.98 (0.78, 1.18) | 0.97 (0.77, 1.16) | 0.94 (0.79, 1.12) | 0.94 (0.79, 1.10) |
+          | ... RMS from it | 5.19 cm/s | 5.12 cm/s | 1.96 cm/s | 1.95 cm/s |
+          | ... 3–30 m deep in NorKyst: RMS, transport over NorKyst's | 7.35 cm/s, 0.78 | 7.07 cm/s, 0.90 | (5 points) | |
+          | ... 30–60 m | 8.51 cm/s, 0.95 | 8.36 cm/s, 0.95 | 3.62 cm/s, 0.70 | 3.61 cm/s, 0.70 |
+
+          The currents' scores move by less than their chance (paired at the 2,443 common points, resampled in 5 km blocks: Frøya's mean square −0.74 cm²/s², 95 % −4.3 to +3.0). Only the transport in under 30 m is nearer NorKyst's beyond it (mean |ln ratio| −0.19, −0.35 to −0.08), and that is mostly the depth.
+        - **The mesh's bed at the farms is not the raster's (2026-12-26).** Measured less the bed the run steps on (the element's polynomial at the point; median, median size, RMS clipped at 60 m), both beds from the same corrected raster:
+
+          | | surveys | anchors | bolts |
+          |---|---|---|---|
+          | Frøya (682, 433, 582), as run | +13.3, 16.4, 24.9 | −1.1, 13.9, 25.4 | −11.1, 12.2, 17.5 |
+          | ... without `slopes_3d` | +5.2, 6.8, 13.8 | −1.2, 6.0, 19.1 | −2.9, 5.1, 9.6 |
+          | Bodø (198, 223, 218), as run | +3.4, 13.7, 23.0 | −0.9, 13.1, 23.3 | −43.4, 43.4, 44.2 |
+          | ... without `slopes_3d` | −0.6, 3.4, 7.9 | +1.3, 2.7, 6.5 | −3.8, 4.8, 14.4 |
+
+          The 3D model's slope bound (r_x0 ≤ 0.15, volume kept) does most of it: farms stand on slopes, in 57 m of water in the mean over Frøya's 43, where the smoothed bed has 45 (53 without it). The rest is the mesh (elements of 380 m there, 250 at Bodø). The scored 2D cases, and Kattholmen's, carry that bed to share it with their 3D runs. Under Kattholmen, on 18 m elements, the smoothed bed is 1.9 m off (14 stations), so its own runs stand; over all 19 farms of its box (290 stations) it is 13.7.
+          A run logs both since (`io::BedAtSoundings`): `the raster on the mesh at <file>` and `the run's bed at <file>`, so a bed that has left its soundings says so at the start. At the chart's points (median size): Frøya 5.1 m as the raster lies on the mesh and 17.3 as run (the bed 11.1 too deep in the median), Bodø 5.6 and 34.4 (21.2 too deep).
+          Days on the bed without the bound are running (2D, `r_max = 0.99`, cliffs and ponds treated, and without `slopes_3d`). In September the unsmoothed bed had the worse currents (`notes/validation.md`, P3.1: 0.02 for 0.19 m/s at the NorKyst point), but on the raster in chart datum, without the chart and with untreated cliffs and ponds. For 3D, `layers_only` (PR #335, open) keeps the flow's bed as projected.
+        - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m.
       - **Stated in Frøya's cases (2026-12-26).** `cases/froya/scored_2026-06-12.toml` on 12 June 2026 (2D, 24 h, the kernel of 2026-12-25) with the 682 stations and without, both on the datum:
 
         | | datum | datum and soundings |

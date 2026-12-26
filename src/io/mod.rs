@@ -164,8 +164,8 @@ pub use snapshot::{
     SnapshotLayout, SnapshotLevels, SnapshotReader, SnapshotWriter,
 };
 pub use soundings::{
-    SimpleKriging, Sounding, SoundingCorrection, SoundingsError, parse_soundings_str,
-    read_soundings_file, spherical_correlation,
+    BedAtSoundings, SimpleKriging, Sounding, SoundingCorrection, SoundingsError,
+    parse_soundings_str, read_soundings_file, spherical_correlation,
 };
 pub use tide_gauge_reader::{
     TideGaugeFile, TideGaugeFileError, files_to_observation_map, read_tide_gauge_directory,

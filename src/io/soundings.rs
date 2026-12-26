@@ -73,6 +73,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::io::{CoordinateProjection, LocalProjection};
+use crate::mesh::{Bathymetry2D, Mesh2D, PointLocator2D};
+use crate::operators::DGOperators2D;
+
 /// A measured depth at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sounding {
@@ -199,6 +203,66 @@ impl SoundingCorrection {
             v[i] + t * (v[(i + 1).min(v.len() - 1)] - v[i])
         };
         [at(0.25), at(0.5), at(0.75)]
+    }
+}
+
+/// A bed on a mesh against measured depths.
+///
+/// A corrected raster fits its soundings to the metre; the bed a run steps on
+/// is that raster on the mesh's nodes, then smoothed, blended or raised where
+/// the case asks for it, and each of these can move it by more than the
+/// correction did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BedAtSoundings {
+    /// The stations given
+    pub stations: usize,
+    /// Those outside the mesh, left out
+    pub off_mesh: usize,
+    /// Those where the bed is land (at or above mean sea level), left out
+    pub on_land: usize,
+    /// At each other station, its depth less the bed's there, by the
+    /// element's polynomial (m; positive where the bed is too shallow)
+    pub deeper_than_bed: Vec<f64>,
+}
+
+impl BedAtSoundings {
+    /// `bed` on `mesh`, which `projection` places, at the `stations`.
+    pub fn new(
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        bed: &Bathymetry2D,
+        projection: &LocalProjection,
+        stations: &[Sounding],
+    ) -> Self {
+        let locator = PointLocator2D::new(mesh);
+        let mut weights = vec![0.0; ops.n_nodes];
+        let mut out = Self {
+            stations: stations.len(),
+            ..Self::default()
+        };
+        for station in stations {
+            let (x, y) = projection.geo_to_xy(station.lat, station.lon);
+            let Some(at) = locator.locate([x, y]) else {
+                out.off_mesh += 1;
+                continue;
+            };
+            ops.interpolation_weights_into(at.r, at.s, &mut weights);
+            let nodes = bed.element(at.element);
+            let z: f64 = nodes.iter().zip(&weights).map(|(z, w)| z * w).sum();
+            if z >= 0.0 {
+                out.on_land += 1;
+            } else {
+                out.deeper_than_bed.push(station.depth + z);
+            }
+        }
+        out
+    }
+
+    /// The median distance between the measured depth and the bed's (m; NaN
+    /// if no station is on the mesh's water).
+    pub fn median_misfit(&self) -> f64 {
+        let sizes: Vec<f64> = self.deeper_than_bed.iter().map(|d| d.abs()).collect();
+        SoundingCorrection::quartiles(&sizes)[1]
     }
 }
 
@@ -395,6 +459,43 @@ impl Correlations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operators::GeometricFactors2D;
+
+    /// A sloping bed on the mesh is met by its own depths, a station outside
+    /// the mesh or on its land is left out, and a bed raised by 5 m is 5 m
+    /// off everywhere.
+    #[test]
+    fn a_bed_on_a_mesh_is_measured_against_its_soundings() {
+        let mesh = Mesh2D::uniform_rectangle(0.0, 2000.0, 0.0, 1000.0, 4, 2);
+        let ops = DGOperators2D::new(2);
+        let geom = GeometricFactors2D::compute(&mesh, &ops);
+        let projection = LocalProjection::new(63.8, 8.6);
+        let slope = |x: f64, y: f64| 0.03 * x + 0.01 * y - 50.0;
+        let at = |x: f64, y: f64, depth: f64| {
+            let (lat, lon) = projection.xy_to_geo(x, y);
+            Sounding { lon, lat, depth }
+        };
+        let stations = [
+            at(130.0, 77.0, -slope(130.0, 77.0)),
+            at(901.0, 640.0, 3.0 - slope(901.0, 640.0)),
+            at(1100.0, 10.0, -1.0 - slope(1100.0, 10.0)),
+            at(1950.0, 900.0, 10.0),
+            at(-300.0, 10.0, 60.0),
+        ];
+        let bed = Bathymetry2D::from_function(&mesh, &ops, &geom, slope);
+        let r = BedAtSoundings::new(&mesh, &ops, &bed, &projection, &stations);
+        assert_eq!((r.stations, r.off_mesh, r.on_land), (5, 1, 1));
+        let expected = [0.0, 3.0, -1.0];
+        assert_eq!(r.deeper_than_bed.len(), 3);
+        for (d, e) in r.deeper_than_bed.iter().zip(expected) {
+            assert!((d - e).abs() < 1e-3, "{d} for {e}");
+        }
+        assert!((r.median_misfit() - 1.0).abs() < 1e-3);
+        let raised = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, y| slope(x, y) + 5.0);
+        let r = BedAtSoundings::new(&mesh, &ops, &raised, &projection, &stations[..1]);
+        assert!((r.median_misfit() - 5.0).abs() < 1e-3);
+        assert!(BedAtSoundings::default().median_misfit().is_nan());
+    }
 
     #[test]
     fn a_file_reads_by_its_header() {

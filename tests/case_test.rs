@@ -1817,6 +1817,22 @@ fn soundings_correct_a_raster_bed_and_it_stays_at_rest() {
             && note.contains("depth +14.5 m"),
         "{note}"
     );
+    // The bed says how far it is from each file's stations, as the raster
+    // lies on the mesh and as the run steps on it: the station's 30 m is
+    // finer than the 1.2 km elements, and nothing treats this bed
+    let at = |what: &str, file: &str| {
+        let line = sounded
+            .notes
+            .iter()
+            .find(|n| n.starts_with(what) && n.contains(file))
+            .unwrap_or_else(|| panic!("{:?}", sounded.notes));
+        println!("{line}");
+        line.split_once("stations").unwrap().1.to_string()
+    };
+    let survey = at("the raster on the mesh", "survey.csv");
+    assert!(survey.contains("(0 off it, 1 on its land)"), "{survey}");
+    assert_eq!(survey, at("the run's bed", "survey.csv"));
+    assert!(at("the run's bed", "chart.csv").contains("(1 off it, 0 on its land)"));
     let (speed, eta, _) = rest_departure(&file);
     assert!(speed < 1e-9 && eta < 1e-9, "|u| {speed}, |η| {eta}");
 
