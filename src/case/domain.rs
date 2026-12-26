@@ -2092,9 +2092,10 @@ fn mesh_window(mesh: &Mesh2D, projection: &LocalProjection) -> GeoBoundingBox {
 /// depth of the nodes it changed, as factors, and to a tide, for the notes.
 fn kept(keeps: BedKeeps, [volume, conveyance]: [f64; 2], tide_error: f64) -> String {
     let factors = format!("volume ×{volume:.2}, geometric mean depth ×{conveyance:.2}");
+    // (over a bed that nothing changed the sum is empty, and −0)
     let off = format!(
         "a tide's flow {:.0} % off (rms, energy-weighted)",
-        100.0 * tide_error
+        100.0 * tide_error.abs()
     );
     match keeps {
         BedKeeps::Volume => format!("their {factors}, {off}"),
@@ -2244,6 +2245,12 @@ mod tests {
             inferred: Vec::new(),
             changes: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_bed_that_nothing_changed_has_its_tide_zero_per_cent_off() {
+        let says = kept(BedKeeps::Volume, [1.0, 1.0], -0.0);
+        assert!(says.contains("a tide's flow 0 % off"), "{says}");
     }
 
     /// Regression (#219, P8.12): the bed's lowest and highest water were one
