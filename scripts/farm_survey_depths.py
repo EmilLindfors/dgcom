@@ -16,9 +16,9 @@ of its registers have depths there:
   (the tide not taken off);
 - the installation certificates (NYTEK), the depth at the bottom end of each
   mooring line, an anchor or a bolt in the rock: 10-60 a site, on the slopes
-  round the farm. Not quality controlled by Fiskeridirektoratet; within 50 m
-  of a survey's station the two agree to some 3 m (notes/inputs-forcing.md
-  P1.6, 2026-12-26). An older certificate has no depths.
+  round the farm. Not quality controlled by Fiskeridirektoratet; within 25 m
+  of a survey's station the two agree to some 3 m, within 50 m to some 6
+  (notes/inputs-forcing.md P1.6, 2026-12-26). An older certificate has no depths.
 
 Each is compared with the raster sampled at it, the raster's sea part lowered
 by `offset` m (mean sea level above chart datum: the topobathy's sea part is
