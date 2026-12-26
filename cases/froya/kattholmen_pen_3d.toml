@@ -100,7 +100,7 @@ sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
 crop = [8.45, 63.78, 8.90, 63.95]        # the Mausund box, as the parent's
 [bathymetry.raster.soundings]
 file = "../../data/kattholmen_soundings.csv"
-range_m = 800.0
+range_m = 250.0
 noise_m = 3.0
 [bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar
 file = "../../data/kattholmen_topobathy_2m.tif"

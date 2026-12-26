@@ -48,6 +48,10 @@ kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.688 }   # chart datum at Bodø
+[bathymetry.raster.soundings]
+file = "../../data/bodo_farm_soundings.csv"   # depths at the farms: surveys and mooring lines
+range_m = 250.0
+noise_m = 3.0
 
 [bathymetry.slopes_3d]
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
