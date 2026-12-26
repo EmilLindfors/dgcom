@@ -35,6 +35,10 @@ kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
+[bathymetry.raster.soundings]
+file = "../../data/froya_farm_soundings.csv"   # the farms' MOM-B stations
+range_m = 800.0
+noise_m = 3.0
 
 # A 3D run on a raster bed takes the bed σ-levels need by default
 # ([bathymetry.slopes_3d]'s defaults: within an element r_x0 ≤ 0.15 below the

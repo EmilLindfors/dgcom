@@ -8,7 +8,7 @@
 # tide their force and bed stress. MET Norway's MyWave WAM 800 m forecast
 # of 2025-10-08 00 UTC is the sea on the open boundary (H_s at the western
 # point 3.5 → 7.2 m across the peak). The inputs, besides `case.toml`'s
-# raster and atlas, fetched once (free, no account needed):
+# raster, soundings and atlas, fetched once (free, no account needed):
 #
 #   uv run scripts/gmsh_coastline_mesh.py dem=data/froya_topobathy.tif \
 #       bbox=8.0,63.6,9.2,64.0 out=data/froya_coast.msh
@@ -39,6 +39,10 @@ kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
+[bathymetry.raster.soundings]
+file = "../../data/froya_farm_soundings.csv"   # the farms' MOM-B stations
+range_m = 800.0
+noise_m = 3.0
 
 [physics]
 coriolis = { f_plane = 1.31e-4 }

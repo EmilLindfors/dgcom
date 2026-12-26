@@ -8,7 +8,7 @@
 # cover hours 3–363 at Kartverket's Mausund gauge. The raw run, NorKyst's
 # tide as it is, is the same case with
 # `--set boundary.0.nesting.correction=none --set run.name=froya_15d_2026-06_raw`.
-# The inputs, besides `scored_2026-06-12.toml`'s mesh, raster and atlas:
+# The inputs, besides `scored_2026-06-12.toml`'s mesh, bed and atlas:
 #
 #   cargo run --release --example norkyst_nesting_subset -- \
 #       bbox=8.0,63.6,9.2,64.0 start=2026-06-01 hours=364 \
@@ -37,6 +37,10 @@ kind = "topobathy"
 fill_zero_holes = true
 land_elevation_m = 5.0
 sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
+[bathymetry.raster.soundings]
+file = "../../data/froya_farm_soundings.csv"   # the farms' MOM-B stations
+range_m = 800.0
+noise_m = 3.0
 
 [bathymetry.slopes_3d]
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
