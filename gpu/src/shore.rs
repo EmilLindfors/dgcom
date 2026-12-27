@@ -1,33 +1,33 @@
-//! The first-order shore flux on a real shore, as device runs (`dgcom-gpu
+//! The shore elements' scheme on a real shore, as device runs (`dgcom-gpu
 //! shore`; not in `all`: it takes minutes).
 //!
-//! `phase0`, `momentum3d` and `step3d` hold the shore flux's kernels to the
-//! CPU's bits on the gates' beach, and `judges` holds rest and the tracers
-//! there over forty steps. What the switch was built for is a steep shore
-//! element of a bed that is not smoothed (TODO P1.3,
+//! `phase0`, `momentum3d` and `step3d` hold the shore schemes' kernels to
+//! the CPU's bits on the gates' beach, and `judges` holds rest and the
+//! tracers there over forty steps. What the bed-alone subcells
+//! (`ShoreScheme::ShallowLines`, the default, and `FirstOrder`) were built
+//! for is a steep shore element of a bed that is not smoothed (TODO P1.3,
 //! `docs/stratified-rest-over-steep-beds.md`, "The shore elements'
 //! barotropic exchange"): nodes from 71 m of water to land inside one
-//! element, where the default's subcells (the state's limited slopes) grow
-//! a mode at rest with an e-folding of 2.1 h. These are dgcom's gates of it
+//! element, where the subcells with the state's limited slopes grew a mode
+//! at rest with an e-folding of 2.1 h under HLL. These are dgcom's gates of it
 //! on their fixtures, cut-outs of the Frøya coastline mesh on its bed
 //! (`tests/data/`, `dgcom::mesh::parse_patch_fixture`), as device runs with
 //! the CPU's kernels beside them:
 //!
 //! - **a steep shore element at rest**
-//!   (`a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux`:
+//!   (`a_steep_shore_element_holds_at_rest_with_every_shore_scheme`:
 //!   the 52 elements around the mesh's element 2926, 30 s steps): with the
-//!   shore flux the pseudo-energy of a random departure falls from 2 h to
-//!   8 h and on to 16 h and rises over no step; with the default's
-//!   subcells (the mutant) it rises over single steps and grows;
+//!   default scheme the pseudo-energy of a random departure falls from 2 h to
+//!   8 h and on to 16 h and rises over no step; with the
+//!   stratification's depth-mean force over the columns' own depths, not
+//!   the flux's adjoint (the mutant), it does not;
 //! - **two shore elements side by side at rest**
 //!   (`two_shore_elements_side_by_side_hold_at_rest_at_equal_heights`: the
 //!   12 elements around 9092, 18 s steps): the scheme at equal heights
-//!   with the shore flux, what a bed that is not smoothed takes
-//!   (`debug_3d=shore1,heights`), falls from 24 h to 48 h and rises over
+//!   with the default scheme, what a bed that is not smoothed takes, falls from 24 h to 48 h and rises over
 //!   no step;
 //! - **a 2 m seiche** (`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`:
-//!   the 2926 patch, 5 s steps for 5 min, the scheme at equal heights with
-//!   the shore flux, the runs' limiter and implicit vertical split): T and
+//!   the 2926 patch, 5 s steps for 5 min, the scheme at equal heights, the runs' limiter and implicit vertical split): T and
 //!   S stay near the range of their start in the patch and in the elements
 //!   whose pairs the routes take, the volume, the heat and the salt are
 //!   kept; without the routes on the shore elements' own interfaces (the
@@ -42,8 +42,8 @@
 //! are not thin (`heights::seeded`), where dgcom's gates take it through
 //! the pseudo-energy's coordinates.
 //!
-//! Measured 2026-12-11 (RTX 4060, `--no-fmad`): see `notes/gpu.md`, "The
-//! first-order shore flux on the device".
+//! Measured 2026-12-11 with `FirstOrder` (RTX 4060, `--no-fmad`):
+//! `notes/gpu.md`, "The first-order shore flux on the device".
 
 use std::error::Error;
 use std::sync::Arc;
@@ -53,8 +53,9 @@ use dgcom::equations::ShallowWater2D;
 use dgcom::mesh::parse_patch_fixture;
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{
-    BottomDrag3D, Hydrostatic3D, ImplicitVerticalAdvection, LinearEOS, PhysicsBuilder,
+    BottomDrag3D, Hydrostatic3D, ImplicitVerticalAdvection, LinearEOS, PhysicsBuilder, ShoreScheme,
 };
+use dgcom::solver::rhs::ShorePairing;
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{
     StandardLimiter2D, TracerLimiter3DConfig, TracerLimiterType3D, TracerReferenceProfile,
@@ -81,8 +82,8 @@ const PATCH_2926: &str = include_str!("../../tests/data/froya_shore_patch_2926.t
 const PATCH_9092: &str = include_str!("../../tests/data/froya_shore_patch_9092.txt");
 
 /// dgcom's gates' steps and samples (the steep shore element's with a
-/// third at 16 h: a departure random in every unknown holds less of the
-/// default's growing mode than the gate's, and shows it later).
+/// third at 16 h: a departure random in every unknown holds less of a
+/// growing mode than the gate's, and shows it later).
 const STEEP: Schedule = Schedule {
     dt: 30.0,
     hours: &[2.0, 8.0, 16.0],
@@ -92,8 +93,7 @@ const SIDE_BY_SIDE: Schedule = Schedule {
     hours: &[24.0, 48.0],
 };
 /// The largest rise of the pseudo-energy over a step, of itself (dgcom's
-/// gates ask 1e-9), and the least the run with the default's subcells
-/// must reach if its samples still fall.
+/// gates ask 1e-9), and the least the mutant must reach if its samples still fall.
 const RISE_BAR: f64 = 1e-9;
 const CONTROL_RISE: f64 = 1e-4;
 /// The seiche: its tilt from end to end (m), its step (s) and its steps
@@ -118,8 +118,11 @@ const SEICHE_AGREEMENT: f64 = 1e-8;
 /// What a patch's model takes (dgcom's `PatchOptions`).
 #[derive(Clone, Copy)]
 struct Scheme {
-    /// `Hydrostatic3D::with_first_order_shore_flux`
-    shore_flux: bool,
+    /// The stratification's depth-mean force in a shore element is the
+    /// adjoint of the default scheme's flux (`Hydrostatic3D::shore_pairing`
+    /// as `ShoreScheme::ShallowLines` sets it), not over the columns' own
+    /// depths
+    adjoint_force: bool,
     /// `Hydrostatic3D::with_equal_heights` ...
     equal_heights: bool,
     /// ... with the routes on the shore elements' own interfaces
@@ -156,7 +159,7 @@ fn patch(text: &str, scheme: Scheme) -> (Physics, Solution3D) {
     .build();
     let sigma = SigmaGrid::new(LEVELS, SongHaidvogelStretching::new(5.0, 0.4, 10.0));
     let eos = LinearEOS::default();
-    let physics = Hydrostatic3D::new(
+    let mut physics = Hydrostatic3D::new(
         mesh.clone(),
         ops.clone(),
         geom,
@@ -172,7 +175,10 @@ fn patch(text: &str, scheme: Scheme) -> (Physics, Solution3D) {
     )
     .with_bottom_drag(BottomDrag3D::log_layer(0.003))
     .with_smagorinsky_viscosity(0.1)
-    .with_first_order_shore_flux(scheme.shore_flux);
+    .with_shore_scheme(ShoreScheme::ShallowLines);
+    if !scheme.adjoint_force {
+        physics.shore_pairing = ShorePairing::ColumnTransports;
+    }
     // The pycnocline, sampled every 5 cm over the bed's heights
     let pycnocline = move |z: f64| {
         let step = 0.5 * (1.0 + ((z + 15.0) / 4.0).tanh());
@@ -495,7 +501,7 @@ fn seiche(gpu: &Arc<Gpu>, scheme: Scheme) -> Result<(Seiche, Seiche), Box<dyn Er
 /// The shore patches at rest and under a seiche, on the device and on the
 /// CPU's kernels.
 pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
-    println!("== The first-order shore flux on a real shore, as device runs (TODO P1.3) ==");
+    println!("== The shore elements' scheme on a real shore, as device runs (TODO P1.3) ==");
     let mut tally = Tally::default();
     let agree = |tally: &mut Tally, device: &History, cpu: &History| {
         let apart = device.apart(cpu);
@@ -508,8 +514,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     };
 
     // A steep shore element at rest
-    let shore_flux = Scheme {
-        shore_flux: true,
+    let default = Scheme {
+        adjoint_force: true,
         equal_heights: false,
         shore_routes: false,
         as_a_run: false,
@@ -517,12 +523,12 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     let (cpu, device) = at_rest(
         gpu,
         PATCH_2926,
-        shore_flux,
+        default,
         STEEP,
-        "a steep shore element at rest, the first-order shore flux",
+        "a steep shore element at rest",
     )?;
     tally.judge(
-        "with the first-order shore flux the pseudo-energy falls on the device",
+        "beside a steep shore element at rest the pseudo-energy falls on the device",
         &format!(
             "{} ({:.1} ms a step); it must fall from sample to sample and rise over no step \
              by more than {RISE_BAR:.0e}",
@@ -532,27 +538,26 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         device.falls() && device.rise <= RISE_BAR,
     );
     agree(&mut tally, &device, &cpu);
-    let (cpu, device) = at_rest(
+    let (_, device) = at_rest(
         gpu,
         PATCH_2926,
         Scheme {
-            shore_flux: false,
-            ..shore_flux
+            adjoint_force: false,
+            ..default
         },
         STEEP,
-        "... with the default's subcells",
+        "... with the force over the columns' own depths",
     )?;
-    let _ = cpu;
     tally.mutant(
-        "the subcells' reconstruction of the state and the columns' own depths, not the \
-         first-order shore flux",
+        "the stratification's depth-mean force over the columns' own depths, not the adjoint of \
+         the shore elements' flux",
         &device.line(),
         !device.falls() || device.rise.is_nan() || device.rise > CONTROL_RISE,
     );
 
     // Two shore elements side by side at rest, at equal heights
     let scheme = Scheme {
-        shore_flux: true,
+        adjoint_force: true,
         equal_heights: true,
         shore_routes: true,
         as_a_run: false,
@@ -562,11 +567,10 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         PATCH_9092,
         scheme,
         SIDE_BY_SIDE,
-        "two shore elements side by side at rest, the scheme at equal heights with the \
-         first-order shore flux",
+        "two shore elements side by side at rest, the scheme at equal heights",
     )?;
     tally.judge(
-        "at equal heights with the first-order shore flux the pseudo-energy falls on the device",
+        "at equal heights the pseudo-energy falls on the device",
         &format!(
             "{} ({:.1} ms a step); it must fall from sample to sample and rise over no step \
              by more than {RISE_BAR:.0e}",
@@ -579,9 +583,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
 
     // The seiche
     println!(
-        "a {TILT} m seiche over the steep shore element's patch, the scheme at equal heights \
-         with the first-order shore flux, the runs' limiter and implicit vertical split: \
-         {SEICHE_STEPS} steps of {SEICHE_DT} s"
+        "a {TILT} m seiche over the steep shore element's patch, the scheme at equal heights, \
+         the runs' limiter and implicit vertical split: {SEICHE_STEPS} steps of {SEICHE_DT} s"
     );
     let as_a_run = Scheme {
         as_a_run: true,

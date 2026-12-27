@@ -300,7 +300,7 @@ fn thacker_planar_oscillation_converges() {
 
 /// The subcells that reconstruct the bed alone (`SubcellReconstruction::Bed`,
 /// which the barotropic pass of a 3D model takes with
-/// `Hydrostatic3D::with_first_order_shore_flux`) on the same case: every
+/// `ShoreScheme::FirstOrder`) on the same case: every
 /// element the moving shoreline crosses is first order in the free surface
 /// and the velocity there. No depth is negative or clipped and the mass
 /// holds (asserted in `thacker_one_period_with`); the error is what the

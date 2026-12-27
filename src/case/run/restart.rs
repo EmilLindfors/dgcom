@@ -53,6 +53,11 @@ pub(super) const RESUME_MAY_CHANGE: &[&str] = &[
     "restart",
 ];
 
+/// What a run did whose resolved case lacks a key that this build writes
+/// always, where that is not the key's default now: `(key, value)`. Taken as
+/// the default, a default changed between the two builds would go unseen.
+const BEFORE_THE_KEY: &[(&str, &str)] = &[("three_d.shore_scheme", "state")];
+
 /// The keys of a 3D run's σ-levels, which no restart may change: its columns
 /// are read level by level. (A resumed run's are held by its domain's
 /// fingerprint; a patch has another domain than the whole run.) `theta_s` and
@@ -289,14 +294,26 @@ impl RunCase {
     }
 
     /// The case `text` a run wrote: `case.resolved.toml`, or a restart's.
+    /// It holds every key its build knew, but for those left out at their
+    /// default ([`BEFORE_THE_KEY`]).
     fn parse(text: &str) -> Result<Self, CaseError> {
         let build = text.lines().next().and_then(|l| l.strip_prefix("# "));
         let build = build.unwrap_or("an unknown build").to_string();
         let (keys, unread) = match Case::parse(text, false, &[]) {
-            Ok(case) => (flatten_resolved(&case), None),
+            Ok(case) => {
+                let mut keys = flatten_resolved(&case);
+                let written = flatten(&as_written(text)?);
+                for &(key, value) in BEFORE_THE_KEY {
+                    if !written.contains_key(key)
+                        && let Some(now) = keys.get_mut(key)
+                    {
+                        *now = value.into();
+                    }
+                }
+                (keys, None)
+            }
             Err(e) => {
-                let value: toml::Value =
-                    toml::from_str(text).map_err(|e| CaseError::Parse(e.to_string()))?;
+                let value = as_written(text)?;
                 // What is wrong is the last line, after where: "unknown field
                 // `x`", without the list of those it could be
                 let why = e.lines().rfind(|l| !l.trim().is_empty());
@@ -329,6 +346,11 @@ impl RunCase {
         let considered = |key: &str| considered(key) && known(key);
         differences(ours, &self.keys, considered, label)
     }
+}
+
+/// A run's case file as the TOML it is.
+fn as_written(text: &str) -> Result<toml::Value, CaseError> {
+    toml::from_str(text).map_err(|e| CaseError::Parse(e.to_string()))
 }
 
 /// The driver's data of a case run's restart (see the module docs).
@@ -537,5 +559,50 @@ mod tests {
         let deeper = old.replace("depth_m = 10.0", "depth_m = 12.0");
         let err = resume(&on_purpose, &deeper).unwrap_err();
         assert!(err.contains("bathymetry.depth_m = 10.0"), "{err}");
+    }
+
+    /// The shore's scheme of a 3D run changed its default on 2026-12-27, and
+    /// a run before that wrote no key for it: its restart is refused, naming
+    /// the scheme it had, unless the case gives that one or says the change
+    /// is meant.
+    #[test]
+    fn a_restart_from_before_the_shore_scheme_had_a_key_is_the_old_schemes() {
+        let ours = |shore: &str, changes: &str| CaseFile {
+            case: Case::parse(
+                &format!(
+                    "[run]\nduration_hours = 1.0\n[mesh.rectangle]\n\
+                     x_m = [0.0, 1000.0]\ny_m = [0.0, 100.0]\nnx = 4\nny = 1\n\
+                     [bathymetry]\ndepth_m = 10.0\n[three_d]\nlevels = 10\n{shore}\n\
+                     profile = [[0.0, 10.0, 34.0]]\n[restart]\n{changes}\n"
+                ),
+                false,
+                &[],
+            )
+            .unwrap(),
+            base_dir: PathBuf::new(),
+        };
+        let resume = |file: &CaseFile, text: &str| {
+            let mut driver = DriverData::default();
+            driver.set_text("case", format!("# a build\n{text}"));
+            file.check_resumed(Path::new("a.restart"), &driver)
+                .map_err(|e| e.to_string())
+        };
+        let written = ours("", "").case.resolved().to_toml();
+        resume(&ours("", ""), &written).unwrap();
+        let old = written.replace("shore_scheme = \"shallow_lines\"\n", "");
+        assert_ne!(old, written);
+        let err = resume(&ours("", ""), &old).unwrap_err();
+        assert!(
+            err.contains("three_d.shore_scheme = \"shallow_lines\" (the restart's run: \"state\")"),
+            "{err}"
+        );
+        resume(&ours("shore_scheme = \"state\"", ""), &old).unwrap();
+        resume(&ours("", "changes = [\"three_d.shore_scheme\"]"), &old).unwrap();
+        // A 2D run has no such key
+        let mut flat = ours("", "");
+        flat.case.three_d = None;
+        let written = flat.case.resolved().to_toml();
+        assert!(!written.contains("shore_scheme"));
+        resume(&flat, &written).unwrap();
     }
 }

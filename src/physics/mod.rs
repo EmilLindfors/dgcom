@@ -46,7 +46,7 @@ pub use device::SWEDeviceForm2D;
 pub use eos::{EquationOfState, LinearEOS, UnescoEOS};
 pub use gls::{GlsMixing, GlsParameters, StabilityFunctions, WaveBreaking};
 pub use hydrostatic_3d::{
-    ColumnState, ElementRates, ElementStep, Hydrostatic3D, ImplicitAdvectionStats,
+    ColumnState, ElementRates, ElementStep, Hydrostatic3D, ImplicitAdvectionStats, ShoreScheme,
     SlopingFrequencies, TimeStepLimit, TimeStepLimits, TracerRanges, element_column_rates,
     first_mode_speed_bound, inverse_length, sloping_level_limit, sloping_level_step_unmeasured,
     slow_forcing_limit, thin_columns_to_depth_mean, zero_thin_momentum,

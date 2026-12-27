@@ -428,8 +428,7 @@ pub fn reconstruct_subcell<T: Lane>(
 pub enum SubcellReconstruction {
     /// The depth, the free surface and the velocity, each with its limited
     /// slope ([`reconstruct_subcell`]): second order on smooth flow. Every
-    /// line of the element is on the subcells. The barotropic pass of a 3D
-    /// model takes it by default.
+    /// line of the element is on the subcells.
     State,
     /// [`Self::State`] on the lines with a shallow node alone: the default
     /// of a 2D run. A line whose nodes all reach the subcell depth keeps the
@@ -449,10 +448,11 @@ pub enum SubcellReconstruction {
     /// pressure force about rest. In fully wet elements the flux scales
     /// velocity damping by the local Froude number. The 3D pass takes it
     /// where the stratification's exchange with the depth-mean flow must
-    /// not grow ([`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
+    /// not grow ([`crate::physics::ShoreScheme::FirstOrder`]).
     Bed,
-    /// [`Self::Bed`] on the lines with a shallow node alone (P1.3, an
-    /// experiment). A line whose nodes all reach the subcell depth keeps the
+    /// [`Self::Bed`] on the lines with a shallow node alone: the barotropic
+    /// pass of a 3D model takes it by default. A line whose nodes all reach
+    /// the subcell depth keeps the
     /// flux differencing ([`crate::solver::rhs::subcells::deep_lines`]),
     /// beside a dry node too: one shallow corner of a P2 element then costs
     /// two of its six lines their order, not all six. Use it with a subcell
@@ -460,8 +460,8 @@ pub enum SubcellReconstruction {
     /// depth): that depth keeps the flux differencing off the films.
     /// The pairs' water is passed on as fluxes through the cuts between
     /// adjacent nodes, so a 3D model's layers move as on any subcell element
-    /// ([`crate::physics::Hydrostatic3D::with_shallow_lines`], which gives
-    /// the stratification's force the adjoint of those fluxes).
+    /// ([`crate::physics::ShoreScheme::ShallowLines`], which gives the
+    /// stratification's force the adjoint of those fluxes).
     BedOnShallowLines,
 }
 

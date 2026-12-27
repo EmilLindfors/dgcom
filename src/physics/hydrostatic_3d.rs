@@ -109,6 +109,67 @@ use crate::time::{ModeSplitPhysics, SspScheme, StageElements, StageStash, StepDr
 use crate::types::ElementIndex;
 use crate::vertical::{MeanProfile, SigmaGrid};
 
+/// How the barotropic pass of a 3D model moves the water of a shore element
+/// (one with a column shallower than [`Hydrostatic3D::subcell_depth`],
+/// [`Hydrostatic3D::SUBCELL_DEPTH_RATIO`] thin depths), with the depth-mean
+/// force of the stratification to match
+/// ([`Hydrostatic3D::with_shore_scheme`]).
+///
+/// A stratification at rest in its reference
+/// ([`Hydrostatic3D::with_reference_profile`]) holds there over a steep bed
+/// if the pass's mass flux is the adjoint of its pressure force and the
+/// stratification's force the adjoint of that flux
+/// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
+/// barotropic exchange"). The first two have that, less the Riemann flux's
+/// dissipation; the third holds by measurement alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShoreScheme {
+    /// [`Self::FirstOrder`] on the lines with a shallow node alone. The
+    /// lines whose nodes all reach the subcell depth keep the flux
+    /// differencing, beside a dry node too: one shallow corner of a P2
+    /// element then costs two of its six lines their order, not all six. The
+    /// pairs' water is passed on through the cuts between adjacent nodes,
+    /// so the layers move as in any shore element, and the stratification's
+    /// depth-mean force along such a line is the adjoint of those cut
+    /// fluxes, each pair working against the sum of its cuts' mean pressure
+    /// differences with the columns' own depths (`baroclinic`'s
+    /// `subcell_interface_term`). The step's bound on the reference's waves
+    /// counts every node of the line in a cut's flux
+    /// ([`ReferenceFields::sloping_level_rate`]).
+    ///
+    /// The default since 2026-12-27. The tide's transport across a shoal
+    /// with a 1.5 m crest came out 84 % short of the refined 2D answer with
+    /// whole elements at first order and 10 % with this; over a day of the
+    /// Frøya coast the current beside dry nodes is 0.5 to 0.76 of the 2D
+    /// model's with it and 0.26 to 0.39 with [`Self::State`]
+    /// (`notes/geometry-mesh.md`, "Subcells on shallow lines" and "The shore
+    /// scheme over a whole day").
+    #[default]
+    ShallowLines,
+    /// Every line of the element on subcells that are first order in the
+    /// departure from rest: the node's free surface and velocity over a bed
+    /// with the limited slope of the nodes' beds
+    /// ([`SubcellReconstruction::Bed`]). The stratification's depth-mean
+    /// force along a subcell interface takes each column's velocity with the
+    /// depth the 2D kernel's hydrostatic reconstruction leaves at the
+    /// interface ([`ShorePairing::InterfaceDepths`]), not with its own. The
+    /// HLL mass flux damps the nodes' surface differences; in fully wet
+    /// elements the velocity jump over the common water depth is damped at
+    /// the current speed up to the gravity wave speed
+    /// ([`crate::solver::rhs::hydrostatic_hll_with`]). Element faces and
+    /// elements with dry nodes keep full HLL.
+    FirstOrder,
+    /// Every line of the element on subcells with the limited slopes of the
+    /// free surface and the velocity ([`SubcellReconstruction::State`],
+    /// second order on smooth flow), the scheme until 2026-12-27. The mass
+    /// flux is not the adjoint of the pressure force: the free surface that
+    /// answers the stratification's depth-mean force does work on the flow.
+    /// A shore element of the unsmoothed Frøya coastline grew at rest,
+    /// e-folding 2.1 h, with HLL at the element faces; with
+    /// [`crate::solver::rhs::hydrostatic_hllc`] there (2026-12-23) it holds.
+    State,
+}
+
 /// Hydrostatic 3D Physics Module.
 ///
 /// Bundles all configuration and static data for the 3D solver.
@@ -258,7 +319,7 @@ where
     reference_fields: Mutex<(ReferenceFields, Neighbourhood)>,
     /// The flux through a shore element's subcell interfaces that the
     /// anomaly's depth-mean force is the adjoint of (see
-    /// [`Self::with_first_order_shore_flux`]).
+    /// [`Self::with_shore_scheme`]).
     pub shore_pairing: ShorePairing,
 }
 
@@ -683,14 +744,9 @@ where
         g: f64,
         rho0: f64,
     ) -> Self {
-        // The 2D wet/dry kernel's subcells where the layers take them, and on
-        // every line of a shore element: the stratification's force has the
-        // lines without a shallow node only in `with_shallow_lines`' form
+        // The 2D wet/dry kernel's subcells where the layers take them
         swe_physics.subcell_depth =
             Some(Self::SUBCELL_DEPTH_RATIO * Self::DEFAULT_MIN_COLUMN_DEPTH);
-        if swe_physics.subcell_reconstruction == SubcellReconstruction::StateOnShallowLines {
-            swe_physics.subcell_reconstruction = SubcellReconstruction::State;
-        }
         let transport_scratch =
             Mutex::new(LayerTransport::new(mesh.n_elements, &ops, sigma.n_levels()));
         // The 3D walls are the 2D boundary condition's
@@ -751,116 +807,37 @@ where
             reference_fields: Mutex::new((ReferenceFields::default(), Neighbourhood::default())),
             shore_pairing: ShorePairing::default(),
         }
+        .with_shore_scheme(ShoreScheme::default())
     }
 
-    /// The barotropic exchange of the shore elements (those on the 2D
-    /// kernel's subcells: a column shallower than
-    /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths) made skew about rest, so
-    /// that a stratification at rest in its reference
-    /// ([`Self::with_reference_profile`]) holds there over a steep bed
-    /// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
-    /// barotropic exchange"). Off by default. Two things change:
+    /// How the barotropic pass moves the water of the shore elements (those
+    /// on the 2D kernel's subcells: a column shallower than
+    /// [`Self::subcell_depth`]), and with it the depth-mean force of the
+    /// stratification there ([`ShoreScheme`]; the lines with a shallow node
+    /// alone at first order by default). It sets the 2D module's
+    /// reconstruction and [`Self::shore_pairing`]; a 2D model run on its own
+    /// is not touched.
     ///
-    /// - the barotropic pass moves the water of the subcell elements with
-    ///   subcells that are first order in the departure from rest: the
-    ///   node's free surface and velocity over a bed with the limited slope
-    ///   of the nodes' beds
-    ///   ([`crate::solver::SubcellReconstruction::Bed`], set on the 2D
-    ///   module: its mass flux through a subcell interface is then the
-    ///   adjoint of its pressure force, less the Riemann flux's
-    ///   dissipation). With the limited slopes of the free surface and the
-    ///   velocity (the default, second order on smooth flow) it is not, and
-    ///   the free surface that answers the stratification's depth-mean force
-    ///   does work on the flow: a shore element of the unsmoothed Frøya
-    ///   coastline grew at rest, e-folding 2.1 h (with HLL at the element
-    ///   faces; since they take [`crate::solver::rhs::hydrostatic_hllc`],
-    ///   2026-12-23, it holds with the default as well, by measurement);
-    /// - the stratification's depth-mean force along a subcell interface is
-    ///   the adjoint of that flux, each column's velocity with the depth the
-    ///   2D kernel's hydrostatic reconstruction leaves at the interface
-    ///   ([`ShorePairing::InterfaceDepths`]), not with its own depth.
-    ///
-    /// The shore elements are those on the 2D kernel's subcells, with this
-    /// switch or without ([`Self::subcell_depth`]).
-    ///
-    /// A 2D model run on its own is not touched (its subcells reconstruct
-    /// the state unless it is told otherwise). The price is the accuracy of
-    /// the depth-mean flow in the subcell elements of a 3D run: first order
-    /// there. The HLL mass flux damps the nodes' surface differences.
-    /// In fully wet elements the velocity jump over the common water
-    /// depth is damped at the current speed up to the gravity wave speed
-    /// ([`crate::solver::rhs::hydrostatic_hll_with`]). Element faces and
-    /// elements with dry nodes keep full HLL.
-    ///
-    /// Not covered by this switch alone: an interface to a thin column that
-    /// holds water beside deep ones, which the scheme leaves without
-    /// tangent or force. The rest state grows slowly there (measured from a
-    /// thin depth of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m
-    /// columns beside 150 m at 1 m; the doc's section has the numbers).
-    /// [`Self::with_thin_interfaces_at_heights`] closes it.
-    ///
-    /// `false` takes back what `true` set ([`Self::with_shallow_lines`]
-    /// too) and leaves a model it was never on in as it is (its 2D module's
-    /// reconstruction included).
-    pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
-        if on {
-            let h_min = self.swe_physics.equation.h_min.meters();
-            if !self.shallow_lines() {
-                self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
-            }
-            self.shore_pairing = ShorePairing::InterfaceDepths { h_min };
-        } else if self.first_order_shore_flux() {
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::State;
-            self.shore_pairing = ShorePairing::ColumnTransports;
-        }
+    /// Not covered by any of them: an interface to a thin column that holds
+    /// water beside deep ones, which the scheme leaves without tangent or
+    /// force. The rest state grows slowly there (measured from a thin depth
+    /// of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m columns
+    /// beside 150 m at 1 m; `docs/stratified-rest-over-steep-beds.md` has
+    /// the numbers). [`Self::with_thin_interfaces_at_heights`] closes it.
+    pub fn with_shore_scheme(mut self, scheme: ShoreScheme) -> Self {
+        let interfaces = ShorePairing::InterfaceDepths {
+            h_min: self.swe_physics.equation.h_min.meters(),
+        };
+        (self.swe_physics.subcell_reconstruction, self.shore_pairing) = match scheme {
+            ShoreScheme::ShallowLines => (SubcellReconstruction::BedOnShallowLines, interfaces),
+            ShoreScheme::FirstOrder => (SubcellReconstruction::Bed, interfaces),
+            ShoreScheme::State => (SubcellReconstruction::State, ShorePairing::ColumnTransports),
+        };
         self
     }
 
-    /// Whether [`Self::with_first_order_shore_flux`] is on.
-    pub fn first_order_shore_flux(&self) -> bool {
-        self.shore_pairing != ShorePairing::ColumnTransports
-    }
-
-    /// The first-order shore flux ([`Self::with_first_order_shore_flux`],
-    /// which `true` turns on) on the lines with a shallow node alone (P1.3,
-    /// an experiment; off by default). A shore element is on the subcells
-    /// for one column shallower than [`Self::subcell_depth`], and loses its
-    /// order on every line: the tide's transport across a shoal with a
-    /// 1.5 m crest came out 84 % short of the refined 2D answer
-    /// (`notes/geometry-mesh.md`, "Subcells on shallow lines"). With this
-    /// switch, in a shore element (with a dry node or without):
-    ///
-    /// - the barotropic pass keeps the flux differencing on the lines whose
-    ///   nodes all reach the subcell depth
-    ///   ([`crate::solver::SubcellReconstruction::BedOnShallowLines`], set on
-    ///   the 2D module), and passes the pairs' water on through the cuts
-    ///   between adjacent nodes, so the layers move as in any shore element;
-    /// - the stratification's depth-mean force along such a line is the
-    ///   adjoint of those cut fluxes, each pair working against the sum of
-    ///   its cuts' mean pressure differences, with the columns' own depths
-    ///   (`baroclinic`'s `subcell_interface_term`): the exchange of pseudo-energy
-    ///   with the reference's advection stays exact;
-    /// - the step's bound on the reference's waves counts every node of the
-    ///   line in a cut's flux ([`ReferenceFields::sloping_level_rate`]).
-    ///
-    /// The lines through a shallow node are as with the first-order shore
-    /// flux alone.
-    ///
-    /// Runs on the GPU and on the CPU.
-    ///
-    /// `false` takes back what `true` set and keeps the first-order shore
-    /// flux.
-    pub fn with_shallow_lines(mut self, on: bool) -> Self {
-        if on {
-            self = self.with_first_order_shore_flux(true);
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::BedOnShallowLines;
-        } else if self.shallow_lines() {
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
-        }
-        self
-    }
-
-    /// Whether [`Self::with_shallow_lines`] is on.
+    /// Whether the shore elements' lines without a shallow node keep the
+    /// flux differencing ([`ShoreScheme::ShallowLines`]).
     pub fn shallow_lines(&self) -> bool {
         self.swe_physics.subcell_reconstruction == SubcellReconstruction::BedOnShallowLines
     }
@@ -998,7 +975,7 @@ where
     /// ([`Self::with_limiter_at_heights`], its default). They run on the
     /// GPU too
     /// (`gpu/`, since 2026-12-10); the shore elements' exchange
-    /// ([`Self::with_first_order_shore_flux`], also needed on an unsmoothed
+    /// ([`Self::with_shore_scheme`]'s first two, also needed on an unsmoothed
     /// bed with shores) runs on both backends.
     ///
     /// `false` takes them back from a model whose pairs are routed and

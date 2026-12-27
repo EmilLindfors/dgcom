@@ -38,7 +38,7 @@ use crate::boundary::{
     OceanColumnsOptions, OceanModelColumns, ParentColumn, ParentColumns3D, ReferenceColumns,
     Reflective2D, RunParent, SWEBoundaryCondition2D, sample_columns,
 };
-use crate::case::schema::{Integrator, Mixing3D, ThreeDSection};
+use crate::case::schema::{Integrator, Mixing3D, Shore3D, ThreeDSection};
 use crate::case::{CaseError, CaseFile, Domain};
 use crate::io::Restart3D;
 use crate::physics::{
@@ -434,21 +434,19 @@ impl CaseFile {
         // implicitly: the columns just deeper than the thin depth set the
         // step otherwise
         physics = physics.with_implicit_vertical_advection(ImplicitVerticalAdvection::default());
-        physics = physics
-            .with_first_order_shore_flux(d.first_order_shore_flux)
-            .with_shallow_lines(d.shallow_lines);
-        if d.shallow_lines {
-            notes.push(
-                "3D shore elements use the first-order shore flux only on lines with a \
-                 shallow node ([three_d] shallow_lines, experimental)"
+        physics = physics.with_shore_scheme(d.shore_scheme.scheme());
+        match d.shore_scheme {
+            Shore3D::ShallowLines => {}
+            Shore3D::FirstOrder => notes.push(
+                "3D: the shore elements are first order on every line ([three_d] \
+                 shore_scheme = \"first_order\"), which slows the current along the shores"
                     .to_string(),
-            );
-        } else if d.first_order_shore_flux {
-            notes.push(
-                "3D shore elements use the first-order shore flux with Froude-scaled \
-                 momentum damping ([three_d] first_order_shore_flux)"
+            ),
+            Shore3D::State => notes.push(
+                "3D: the shore elements take the scheme of before 2026-12-27 ([three_d] \
+                 shore_scheme = \"state\"), which slows the current along the shores"
                     .to_string(),
-            );
+            ),
         }
         if d.equal_heights {
             // (`Case::validate` has checked [physics] wetting_drying, which

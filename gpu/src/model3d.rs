@@ -49,15 +49,15 @@
 //! `bound3d`), their climbs in the tracers' vertical volume (`three_d`,
 //! `vertical`), the mass flux's head (`baroclinic` writes it at the slow
 //! state, `swe2d` reads it), a thin column's interfaces (`three_d`) and the
-//! limiter's columns (`limiter`) at equal heights. So does the first-order
-//! shore flux (`Hydrostatic3D::with_first_order_shore_flux`): the 2D
-//! kernel's subcells reconstruct the bed alone (`swe2d`), and the
-//! depth-mean force and the step's bound of an element on the subcells take
-//! each column's velocity with the depth the kernel leaves at the interface
-//! (`baroclinic`'s `interface_shares`, `bound3d`). With
-//! `Hydrostatic3D::with_shallow_lines`, each line that reaches the subcell
-//! depth throughout keeps its pairs. Their fluxes through the cuts between
-//! nodes determine the layer transports, depth-mean force and step bound.
+//! limiter's columns (`limiter`) at equal heights. So does every
+//! `ShoreScheme`. With `FirstOrder` the 2D kernel's subcells reconstruct
+//! the bed alone (`swe2d`), and the depth-mean force and the step's bound
+//! of an element on the subcells take each column's velocity with the depth
+//! the kernel leaves at the interface (`baroclinic`'s `interface_shares`,
+//! `bound3d`). With `ShallowLines`, the default, each line that reaches the
+//! subcell depth throughout keeps its pairs. Their fluxes through the cuts
+//! between nodes determine the layer transports, depth-mean force and step
+//! bound.
 //! [`Model3D::new`] refuses the conservative momentum form and the
 //! constant-depth pressure gradient by name.
 //!

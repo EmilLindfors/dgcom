@@ -404,7 +404,7 @@ one (step 5), and the σ-surfaces of the columns that are not thin.
    reconstruction decides its flux). The flux written here is the central
    one of the two columns' transports, `½ m·(Q̄_a + Q̄_b)`; the 2D kernel's
    own is not that, and with
-   `Hydrostatic3D::with_first_order_shore_flux` the force is the adjoint of
+   `ShoreScheme::FirstOrder` the force is the adjoint of
    the flux that kernel then carries, `½ m·(h*_a ū_a + h*_b ū_b)` with its
    depths at the interface: `h*/D` times the term above at each node ("The
    shore elements' barotropic exchange" below).
@@ -771,8 +771,8 @@ cliff slice steps at advection's 111 s with them.
 - **The barotropic mode.** The exchange is exact for the central layer
   fluxes, whatever their depth mean (steps 4 and 5, with the limit above).
   The depth mean of the force reaches the 2D module as the slow forcing, and
-  the layers carry their shares of the 2D mass flux. By default
-  (`Hydrostatic3D::with_first_order_shore_flux` off) that flux is not the
+  the layers carry their shares of the 2D mass flux. With
+  `ShoreScheme::State` (the default until 2026-12-27) that flux is not the
   central one of step 5: on a shore element's subcell interfaces it is the
   2D kernel's Riemann flux of hydrostatically reconstructed, limited states,
   with a depth at the interface and not the two columns' mean transport.
@@ -1097,10 +1097,11 @@ limited slopes give a rate 0.13 to 3.0 % away from that sum
 (`test_bed_subcells_exchange_is_skew_about_rest`, P1 to P3, smooth and
 rough beds).
 
-**The cure** has three parts. The first two are behind
-`Hydrostatic3D::with_first_order_shore_flux` (off by default; the case
-file's `[three_d] first_order_shore_flux`);
-the third is the default's too.
+**The cure** has three parts. The first two are
+`ShoreScheme::FirstOrder` (`Hydrostatic3D::with_shore_scheme`; a case
+file's `[three_d] shore_scheme`), and of `ShoreScheme::ShallowLines`, the
+default since 2026-12-27 ("The lines that keep the flux differencing"
+below); the third is `ShoreScheme::State`'s too, the default before.
 
 1. **Subcells that are first order in the departure from rest.** The
    barotropic pass of the 3D model moves the water of its subcell elements
@@ -1418,7 +1419,7 @@ this work does not cure:
 
 One shallow node puts every GLL line of its element on the first-order
 subcells, though only the two lines through it need them. With
-`Hydrostatic3D::with_shallow_lines` (an experiment, off by default;
+`ShoreScheme::ShallowLines` (the default since 2026-12-27;
 `notes/geometry-mesh.md`, "Subcells on shallow lines") the 2D kernel keeps
 its flux differencing on the lines whose nodes all reach the subcell
 depth. Along such a line the pair of nodes `a < b` moves
