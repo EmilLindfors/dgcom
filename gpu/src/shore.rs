@@ -18,9 +18,11 @@
 //!   (`a_steep_shore_element_holds_at_rest_with_every_shore_scheme`:
 //!   the 52 elements around the mesh's element 2926, 30 s steps): with the
 //!   default scheme the pseudo-energy of a random departure falls from 2 h to
-//!   8 h and on to 16 h and rises over no step; with the
-//!   stratification's depth-mean force over the columns' own depths, not
-//!   the flux's adjoint (the mutant), it does not;
+//!   8 h and on to 16 h and rises over no step. With the stratification's
+//!   depth-mean force over the columns' own depths, not the flux's adjoint
+//!   (the mutant), it falls too, to 0.2990 of its start at 16 h for 0.2986:
+//!   rest does not tell the two apart here, the samples' agreement with the
+//!   CPU's kernels does (what rest does tell apart, `heights` shows);
 //! - **two shore elements side by side at rest**
 //!   (`two_shore_elements_side_by_side_hold_at_rest_at_equal_heights`: the
 //!   12 elements around 9092, 18 s steps): the scheme at equal heights
@@ -94,9 +96,8 @@ const SIDE_BY_SIDE: Schedule = Schedule {
     hours: &[24.0, 48.0],
 };
 /// The largest rise of the pseudo-energy over a step, of itself (dgcom's
-/// gates ask 1e-9), and the least the mutant must reach if its samples still fall.
+/// gates ask 1e-9).
 const RISE_BAR: f64 = 1e-9;
-const CONTROL_RISE: f64 = 1e-4;
 /// The seiche: its tilt from end to end (m), its step (s) and its steps
 /// (5 min).
 const TILT: f64 = 2.0;
@@ -539,7 +540,7 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         device.falls() && device.rise <= RISE_BAR,
     );
     agree(&mut tally, &device, &cpu);
-    let (_, device) = at_rest(
+    let (_, columns) = at_rest(
         gpu,
         PATCH_2926,
         Scheme {
@@ -552,8 +553,12 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     tally.mutant(
         "the stratification's depth-mean force over the columns' own depths, not the adjoint of \
          the shore elements' flux",
-        &device.line(),
-        !device.falls() || device.rise.is_nan() || device.rise > CONTROL_RISE,
+        &format!(
+            "{}, apart from the CPU's kernels with the adjoint by {:.1e} of a sample",
+            columns.line(),
+            columns.apart(&cpu)
+        ),
+        columns.apart(&cpu).is_nan() || columns.apart(&cpu) > 10.0 * AGREEMENT,
     );
 
     // Two shore elements side by side at rest, at equal heights
