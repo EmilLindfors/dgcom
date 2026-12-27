@@ -185,6 +185,17 @@
 
           So the farms' excess on the bound's bed is half depth and half transport. Without the bound a single farm is still off by a factor of 1.6 (RMS) at 380 m: that is the mesh's. The bound's effect is the same way at Bodø's farms, less of it: without it the 15 farms' median speed falls from 0.023 to 0.015 m/s (ratio 0.87, over 10 % at 10), Frøya's from 0.093 to 0.065 (ratio 0.63, over 10 % at 38 of 43).
           Neither judge we scored by until now sees this. The gauges do not (centred RMSE against the observations, with and without: Mausund 4.02 and 3.99 cm, Bodø 2.89 and 2.96). NorKyst's M2 current prefers the bound (RMS 5.1 cm/s with, 7.7 without; Bodø 1.95 and 3.66), but it prefers it to the finer run too (hours 4 to 17, 2,430 points: 6.7 with, 10.0 without, 10.3 the finer run): its own bed is smooth, on 800 m cells, and carries more water over 30–60 m than the raster's does (depth over NorKyst's 0.95 with, 0.76 without, 0.75 finer). **So a score against NorKyst cannot choose a bed, nor a mesh, where it is under about 100 m deep.** September's verdict on the unsmoothed bed (`notes/validation.md`, P3.1: 0.02 for 0.19 m/s at the NorKyst point) was that judge's, on the raster in chart datum.
+          **The same day in 3D (2026-12-27; `shallow_lines`, 20 levels, 17 h, the same judge over the same hours).** On the bound's bed, and with the flow on the bed as it is and the bound for the layers alone (#335's `slopes_3d.layers_only`, merged in a local copy):
+
+          | against the finer 2D run, Frøya | one bed, with the bound | two beds, the layers' speeds | two beds, the flow's transport over its own bed |
+          |---|---|---|---|
+          | currents off, 1.5 km blocks | 45 % | 36 % | 34 % |
+          | transports off; in 0–30 m | 35 %; 190 % | 30 %; 49 % | the same |
+          | 43 farms: mean speed over the finer run's, median (quartiles) | 1.19 (0.76, 1.86) | 0.92 (0.61, 1.33) | 0.74 (0.54, 1.09) |
+          | ... correlation of ln speed over the farms | 0.69 | 0.74 | 0.76 |
+          | Mausund's η against the tidal prediction, centred RMSE | 4.6 cm | 4.3 cm | |
+
+          Two beds take the bound's false transport out of the shallow water in 3D as they do in 2D. The layers still lie in the bound's column (37 m for 53 m at the median farm), so their speed is the transport over a shallower water: 0.92 is 0.74 with that error on top, not a better current.
           What a finer run cannot say is whether the raster is right; its depths at the farms are measured, and the currents need P3.1.
           What follows: a 2D run should not carry the bound. `slopes_3d.r_max = 0.99` does it today; `slopes_3d.layers_only` (PR #335, open) is the clean way, one key for a 2D run and the 3D run that shares its case (the flow on the bed as projected, the σ-layers on the bounded one). The cases are left as they are until that is merged.
         - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m.
