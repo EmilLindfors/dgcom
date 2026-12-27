@@ -507,17 +507,17 @@ impl TimeStepLimits {
 /// sees it. `4/(N + 1)²` is `√(u' |u|) Δt` against the side of a square of
 /// `2/(N + 1)²`: 0.5, 0.22 and 0.125 at P1 to P3. The amplification matrix
 /// of the split step of a flow `v(x)` carried by layers `u_l`
-/// (`scripts/split_step_stability.py`) holds to 0.68, 0.26 and 0.10 at the
+/// (`scripts/split_step_stability.py`) holds to 0.70, 0.29 and 0.10 at the
 /// least over 40 profiles of 2 to 4 layers with a mean of 0 to 2 times the
-/// shear, and to 0.83, 0.32 and 0.18 in the median (`u'` the root mean square
+/// shear, and to 0.93, 0.36 and 0.19 in the median (`u'` the root mean square
 /// of the shear over the column, `|u|` the largest layer's speed; neither
 /// alone holds its critical value over the profiles; `notes/3d-numerics.md`,
 /// "The mean flow on long outer steps"). Over a bed of its own the mean flow
 /// takes `χ` times what the layers push it with ([`TwoBeds::exchange`]).
-/// The same analysis for `χ` from 0.1 to 8 has two opposed layers hold to
-/// `χ √(u' |u|) Δt/h` of 0.27 to 0.35 where `χ ≥ 1` (P2), and all profiles
-/// to 0.28 without the factor where it is less: the step is `max(1, χ)`
-/// times shorter.
+/// The same analysis has a layer at rest under a current hold to
+/// `χ √(u' |u|) Δt/h` of 0.19 to 0.24 at `χ` from 1.3 to 8 (P2; layers
+/// without a net flow need only `√χ`), and all profiles to 0.29 without the
+/// factor at `χ = ¼`: the step is `max(1, χ)` times shorter.
 pub fn slow_forcing_limit(order: usize) -> f64 {
     4.0 / (order as f64 + 1.0).powi(2)
 }
@@ -3424,6 +3424,7 @@ where
             layer_upwinding(
                 transport,
                 [&state.u, &state.v],
+                self.barotropic_bathymetry().map(|_| self.sigma.d_sigma()),
                 &self.mesh,
                 &self.ops,
                 upwinding,
@@ -3710,6 +3711,7 @@ where
         relieve_mean_flow_damping(
             [&mut g_hu[..ne * nn], &mut g_hv[..ne * nn]],
             upwinding,
+            [&bar.u, &bar.v],
             |idx| {
                 // (as above: none in thin columns)
                 let eta = state.eta.data[idx];

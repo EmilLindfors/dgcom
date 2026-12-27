@@ -123,6 +123,11 @@
 //!   friction `C_d|U/D|U/D`; with any shear it takes
 //!   `r′(u_b² + (max(1, κ⁻³) − 1) ū²) ≥ 0` out of the two together. What else
 //!   goes by a speed goes by the pass's too: the tilt of a cage's net.
+//! - **One upwinding.** The pass upwinds its own speed, and so dissipates
+//!   `1/κ²` of what the layers' upwinding of `ū` does. `G` takes back for it
+//!   what the two together dissipate, no more: all of it without shear, less
+//!   the more the layers differ
+//!   ([`crate::solver::rhs::relieve_mean_flow_damping`], "Over two beds").
 //! - The surface stress acts on the water whatever its depth: not scaled.
 //!
 //! [`TwoBeds`] holds these factors. Without a stratification and without

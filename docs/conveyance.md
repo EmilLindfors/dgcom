@@ -185,7 +185,7 @@ flow keeps the bed `B` as it was before the bound, and only the layers lie on th
 bounded bed `B′`.
 
 The two share the level `η` and the transport `U`. With the depths `D = η − B`
-and `D′ = η − B′` and their ratio `κ = D/D′`, three rules make them one model
+and `D′ = η − B′` and their ratio `κ = D/D′`, four rules make them one model
 (`src/time/mode_split.rs`, "Two beds"; `TwoBeds`):
 
 - **One volume.** Neither bed moves, so `∂η/∂t + ∇·U = 0` is the continuity over
@@ -211,6 +211,14 @@ and `D′ = η − B′` and their ratio `κ = D/D′`, three rules make them on
   at `r′ = min(1, κ⁻³) r` and the depth mean's part of it at `max(κ, κ⁻²) r′`.
   Together they take `r′(|u_b|² + (max(1, κ⁻³) − 1)|ū|²)` out of a column: never
   less than nothing, whatever its shear.
+
+- **One upwinding.** The faces dissipate a flow's jumps by its own speed, and the
+  depth-mean flow's is `1/κ` of the layers' `ū`. The slow forcing hands it back
+  what it and the layers together dissipate: all of the layers' upwinding of `ū`
+  without shear, less the more they differ. All of it whatever the shear, as the
+  runs below had it, feeds a sheared current's grid scale where the flow's bed is
+  the deeper one, by up to 3 times over an element's crossing at `κ = 2`
+  (`solver::rhs::relieve_mean_flow_damping`, since 2026-12-27).
 
 Without a stratification and without shear the depth-mean flow is then the 2D
 model's on `B`, whatever `B′` is: to 6·10⁻¹⁴ over a seiche's period on beds up to

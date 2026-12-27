@@ -3209,15 +3209,23 @@ pub struct LayerUpwinding {
     /// `½ Σ_l |F_l| (u_l⁻ − u_l⁺)` and the same of `v` (m³/s²): what the
     /// upwind fluxes take out of this side's column beyond the central ones.
     pub flux: [f64; 2],
+    /// How alike the layers move, 0 to 1: `H/|Σ_l F_l|` with the harmonic
+    /// mean `H = 1/Σ_l (Δσ_l²/|F_l|)`, 1 where all have one velocity and 0
+    /// where one is at rest. Read over two beds alone
+    /// ([`relieve_mean_flow_damping`]).
+    pub alike: f64,
 }
 
 /// The layers' upwinding ([`LayerUpwinding`]) in the momentum advection
 /// ([`apply_momentum_transport_3d`]) of `(u, v)` by `transport`, at every
 /// face node between two elements; zero at walls and open faces, where the
-/// layers' velocity has no jump. `[element][face][face node]`.
+/// layers' velocity has no jump. `[element][face][face node]`. With the
+/// layers' shares `d_sigma` of the depth it holds [`LayerUpwinding::alike`],
+/// else 1 there.
 pub fn layer_upwinding(
     transport: &LayerTransport,
     [u, v]: [&[f64]; 2],
+    d_sigma: Option<&[f64]>,
     mesh: &Mesh2D,
     ops: &DGOperators2D,
     out: &mut [LayerUpwinding],
@@ -3249,6 +3257,12 @@ pub fn layer_upwinding(
                         out.flux[1] += 0.5 * size * (v[own + l] - v[other + l]);
                     }
                     out.net = net.abs();
+                    out.alike = 1.0;
+                    if let Some(d_sigma) = d_sigma.filter(|_| out.net > 0.0) {
+                        let layers = d_sigma.iter().zip(&transport.face[slot..slot + nl]);
+                        let inverse: f64 = layers.map(|(ds, flux)| ds * ds / flux.abs()).sum();
+                        out.alike = (1.0 / (inverse * out.net)).min(1.0);
+                    }
                 }
             }
         },
@@ -3291,10 +3305,37 @@ pub fn layer_upwinding(
 /// layers' ([`crate::time::TwoBeds::exchange`], `χ`), which is then in the
 /// damping's rate too (`D/ℓ` is `D/(χℓ)`). It is zero in a thin column:
 /// `g` stays zero there, and it does not bound its neighbour's `κ'`.
+///
+/// # Over two beds
+///
+/// `g` comes with the upwinding of one layer that carries `ū` (`mean`)
+/// taken back, `½ |Σ_l F_l| (ū⁻ − ū⁺)`, for the pass to put in its own.
+/// The pass's is of its own speed `ū/χ`. In the energy of the transport
+/// `U = D' ū` over its own bed, `U²/2D`, it dissipates
+/// `½ |Σ_l F_l| [ū]²/χ²` (`χ` the same on both sides) where `g` gave back
+/// `½ |Σ_l F_l| [ū]²`. The layers' own upwinding dissipates
+/// `½ Σ_l |F_l| [u_l]²`, at least `½ H [ū]²` whatever the shear's jumps
+/// (Cauchy–Schwarz; [`LayerUpwinding::alike`] is `a = H/|Σ_l F_l|`). So
+/// what is taken back may be at most the share `1/χ² + a` of it, or with
+/// `χ > 1` the shear feeds the mean flow on a step of any length. It is
+///
+/// ```text
+///     s = 1/χ² + (1 − 1/χ²) a⁴,   χ = max(1, χ⁻, χ⁺),
+/// ```
+///
+/// and `|Σ_l F_l|` is `s |Σ_l F_l|` in `κ` and `θ` above. Without shear
+/// that is all of it, and the mean flow is the 2D module's on its own bed;
+/// with a layer at rest it is what the pass dissipates. Any power of `a` from
+/// the first keeps the energy; the fourth leaves the room that the
+/// extrapolation takes (`scripts/split_step_stability.py`: P2 on the longest
+/// step grows by up to 1.29, 1.09 and 1.00 times over an element's transit
+/// at `χ = 4` with the first, second and fourth). With `χ ≤ 1` the pass
+/// dissipates at least what is taken back, and nothing changes.
 #[allow(clippy::too_many_arguments)]
 pub fn relieve_mean_flow_damping(
     g: [&mut [f64]; 2],
     upwinding: &[LayerUpwinding],
+    mean: [&[f64]; 2],
     share: impl Fn(usize) -> f64 + Sync,
     depth: impl Fn(usize) -> f64 + Sync,
     dt: f64,
@@ -3316,15 +3357,27 @@ pub fn relieve_mean_flow_damping(
                 };
                 for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
                     let layers = &upwinding[(k * 4 + f) * nfn + fi];
-                    let kappa = layers.both - layers.net;
                     let own = share(k * nn + node);
-                    if kappa <= 0.0 || own <= 0.0 {
+                    if own <= 0.0 {
                         continue;
                     }
                     let other_node = ops.face_nodes[nb.face][nfn - 1 - fi];
-                    let own_lift = geom.lift_scale(k, f, fi, node) * ops.lift[f][(node, fi)];
-                    let mut room = depth(k * nn + node) / (own * own_lift);
                     let other = nb.element * nn + other_node;
+                    // `1 − s`, zero over one bed and without shear
+                    let deeper = own.max(share(other)).max(1.0);
+                    let kept = (1.0 - 1.0 / (deeper * deeper)) * (1.0 - layers.alike.powi(4));
+                    let net = layers.net * (1.0 - kept);
+                    let kappa = layers.both - net;
+                    if kappa <= 0.0 {
+                        continue;
+                    }
+                    let own_lift = geom.lift_scale(k, f, fi, node) * ops.lift[f][(node, fi)];
+                    if kept > 0.0 {
+                        let left = 0.5 * own * own_lift * layers.net * kept;
+                        g_hu[node] -= left * (mean[0][k * nn + node] - mean[0][other]);
+                        g_hv[node] -= left * (mean[1][k * nn + node] - mean[1][other]);
+                    }
+                    let mut room = depth(k * nn + node) / (own * own_lift);
                     if share(other) > 0.0 {
                         // The same face from its other side: `sJ` and `w` are one
                         let other_lift = own_lift
@@ -6062,12 +6115,40 @@ mod tests {
             let relief = |share: &(dyn Fn(usize) -> f64 + Sync), shear: f64, dt: f64| {
                 let (u, v) = (columns(&rough, shear), columns(&signs, shear));
                 let mut upwinding = vec![LayerUpwinding::default(); ne * 4 * case.ops.n_face_nodes];
-                layer_upwinding(&transport, [&u, &v], &case.mesh, &case.ops, &mut upwinding);
+                let ds = [0.25; 4];
+                layer_upwinding(
+                    &transport,
+                    [&u, &v],
+                    Some(&ds),
+                    &case.mesh,
+                    &case.ops,
+                    &mut upwinding,
+                );
+                // The layers dissipate at least `H [ū]²`, whatever their jumps
+                for (s, layers) in upwinding.iter().enumerate() {
+                    let nfn = case.ops.n_face_nodes;
+                    let (k, f, fi) = (s / (4 * nfn), s / nfn % 4, s % nfn);
+                    let Some(nb) = case.mesh.neighbor(ElementIndex::new(k), f) else {
+                        continue;
+                    };
+                    let own = (k * nn + case.ops.face_nodes[f][fi]) * nl;
+                    let other = (nb.element * nn + case.ops.face_nodes[nb.face][nfn - 1 - fi]) * nl;
+                    let jumps = (0..nl).map(|l| u[own + l] - u[other + l]);
+                    let mean: f64 = jumps.clone().zip(ds).map(|(jump, ds)| ds * jump).sum();
+                    let faces = &transport.face[s * nl..(s + 1) * nl];
+                    let work: f64 = jumps.zip(faces).map(|(j, flux)| flux.abs() * j * j).sum();
+                    let least = layers.alike * layers.net * mean * mean;
+                    assert!(
+                        least <= work * (1.0 + 1e-12),
+                        "P{order}: {least} over {work}"
+                    );
+                }
                 let mut g = [vec![0.0; ne * nn], vec![0.0; ne * nn]];
                 let [gu, gv] = &mut g;
                 relieve_mean_flow_damping(
                     [gu, gv],
                     &upwinding,
+                    [&rough, &signs],
                     share,
                     depth,
                     dt,
@@ -6100,7 +6181,9 @@ mod tests {
                         );
                     }
                 }
-                let taken = max_abs(out[1].iter().copied());
+                // (over two beds what the pass does not dissipate stays)
+                let left = relief(share, 0.0, 1e-9);
+                let taken = max_abs(out[1].iter().zip(&left[1]).map(|(out, left)| out - left));
                 assert!(
                     dt > 1e-3 || taken == 0.0,
                     "P{order}: a short step carries it all"
@@ -6118,6 +6201,24 @@ mod tests {
                 most > 0.0,
                 "P{order}: test regime: a long step carries it all"
             );
+            // On a bed `χ` times as deep less of the mean flow's upwinding is
+            // taken back, by `(1 − 1/χ²)(1 − a⁴)`: that much, left in `g`,
+            // dissipates. An endless step leaves none of either, as over one
+            // bed
+            let (deep, deeper) = (|_: usize| 2.0, |_: usize| 4.0);
+            let (left, more) = (relief(&deep, 0.3, 1e-9), relief(&deeper, 0.3, 1e-9));
+            let none = relief(&|_| 0.5, 0.3, 1e-9);
+            let (whole, over_two) = (relief(&one, 0.0, endless), relief(&deep, 0.0, endless));
+            for (c, mean) in [&rough, &signs].into_iter().enumerate() {
+                let scale = max_abs(left[c].iter().copied());
+                assert!(sum(&|i| mass(i) * mean[i] * left[c][i]) < 0.0);
+                for i in 0..ne * nn {
+                    let expected = left[c][i] / 2.0 * (1.0 - 1.0 / 16.0) / (1.0 - 1.0 / 4.0);
+                    assert!((more[c][i] / 4.0 - expected).abs() < 1e-12 * scale);
+                    assert_eq!(none[c][i], 0.0);
+                    assert!((over_two[c][i] / 2.0 - whole[c][i]).abs() < 1e-12 * scale);
+                }
+            }
         }
     }
 
