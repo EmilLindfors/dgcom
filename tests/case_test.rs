@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use dgcom::case::{Case, CaseError, CaseFile, Domain, StationSeries};
-use dgcom::mesh::{Bathymetry2D, BedKeeps, ElementSlopeBound};
+use dgcom::mesh::BedKeeps;
 use dgcom::source::NetCage;
 use dgcom::tides::constituent_period;
 
@@ -3235,6 +3235,8 @@ fn a_parent_that_misses_the_boundary_or_the_run_is_refused() {
 #[cfg(feature = "netcdf")]
 #[test]
 fn the_bed_is_blended_to_the_parents_across_the_band() {
+    use dgcom::mesh::{Bathymetry2D, ElementSlopeBound};
+
     let dir = tempfile::tempdir().unwrap();
     write_parent(
         &dir.path().join("parent.nc"),
