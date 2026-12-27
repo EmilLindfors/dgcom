@@ -2237,7 +2237,9 @@ mod tests {
     /// layers over the slope from 12 to 4 m and its depth mean over one 0.5
     /// to 2 times as deep from node to node, in water off the reference
     /// density (so a pressure gradient `−g(ρ − ρ₀)/ρ₀ ∇η` that reaches the
-    /// pass through `G`): on one level with bottom drag, on three without.
+    /// pass through `G`): on one level with bottom drag, on three without, and
+    /// on one level among nets that lift in the flow's current and end above
+    /// both beds.
     /// The level and the transport are those of the model with everything on
     /// the flow's bed to round-off; with everything on the layers' bed they
     /// are not.
@@ -2245,10 +2247,12 @@ mod tests {
     /// Measured (2026-12-25): 4.1e-14 and 6.1e-14 of the largest, against
     /// 0.18 and 0.72 on the layers' bed; with the exchange or the pass's
     /// drag unscaled ([`crate::time::TwoBeds`]) 0.05–0.07 and 0.10–0.11.
+    /// Among the nets (2026-12-27) 3.4e-14 and 1.0e-13, and 0.022 and 0.036
+    /// with the nets tilted by the layers' speed.
     #[test]
     fn a_flow_over_its_own_bed_is_the_model_on_that_bed() {
         let eos = LinearEOS::default();
-        for (levels, drag) in [(1, Some(0.02)), (3, None)] {
+        for (levels, drag, nets) in [(1, Some(0.02), false), (3, None, false), (1, None, true)] {
             let model = |bed: Option<Arc<Bathymetry2D>>| {
                 let mut case = SlopingTide::new();
                 case.sigma = SigmaGrid::new(levels, UniformStretching);
@@ -2257,6 +2261,18 @@ mod tests {
                 let physics = match drag {
                     Some(cd) => physics.with_bottom_drag(BottomDrag3D::quadratic(cd)),
                     None => physics,
+                };
+                let physics = if nets {
+                    // (whichever of the two beds: a cage is of the mesh alone)
+                    let whole = [[-1.0, -1.0], [1001.0, -1.0], [1001.0, 101.0], [-1.0, 101.0]];
+                    let net = NetCage {
+                        give: 10.0,
+                        ..NetCage::new(Footprint::Polygon(whole.to_vec()), 1.0, 0.05)
+                    };
+                    let cages = CageDrag2D::new(&physics.mesh, &physics.ops, &[net]);
+                    physics.with_cage_drag(cages)
+                } else {
+                    physics
                 };
                 (case, physics)
             };
@@ -2285,12 +2301,12 @@ mod tests {
             let [d_eta, d_transport] = off(&run(&case, &two));
             let [c_eta, c_transport] = off(&run(&case, &layers));
             println!(
-                "{levels} levels: η off by {d_eta:.1e}, transport by {d_transport:.1e}; on the \
-                 layers' bed {c_eta:.2}, {c_transport:.2}"
+                "{levels} levels, nets {nets}: η off by {d_eta:.1e}, transport by {d_transport:.1e}; \
+                 on the layers' bed {c_eta:.2}, {c_transport:.2}"
             );
             assert!(
                 d_eta < 1e-10 && d_transport < 1e-10,
-                "{levels} levels: η off by {d_eta:.2e}, transport by {d_transport:.2e}"
+                "{levels} levels, nets {nets}: η off by {d_eta:.2e}, transport by {d_transport:.2e}"
             );
             assert!(c_eta > 0.05 && c_transport > 0.05, "the beds are alike");
         }

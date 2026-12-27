@@ -113,7 +113,8 @@
 //!   part `−r′(u_b − ū)` goes to the pass as every exchange does, and the
 //!   depth mean's part is `max(κ, κ⁻²) r′ū`. Without shear this is the 2D
 //!   friction `C_d|U/D|U/D`; with any shear it takes
-//!   `r′(u_b² + (max(1, κ⁻³) − 1) ū²) ≥ 0` out of the two together.
+//!   `r′(u_b² + (max(1, κ⁻³) − 1) ū²) ≥ 0` out of the two together. What else
+//!   goes by a speed goes by the pass's too: the tilt of a cage's net.
 //! - The surface stress acts on the water whatever its depth: not scaled.
 //!
 //! [`TwoBeds`] holds these factors. Without a stratification and without

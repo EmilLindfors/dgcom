@@ -1839,19 +1839,32 @@ where
     /// Cage-drag rate `λ_l = c_l·|u_l|` (1/s) of every layer of the column at
     /// node `idx` (`[element][node]`) with cage entries `entries`, into
     /// `rate`: with the depth mean's speed in thin columns, zero where dry.
+    /// A net tilts under the load of the flow's own speed: with the 2D module
+    /// on the bed `own` that is `1/κ` times the layers'
+    /// ([`TwoBeds::exchange`]).
     fn cage_rates_into(
         &self,
         entries: &[CageNode],
+        own: Option<&Bathymetry2D>,
         state: &Solution3D,
         idx: usize,
         rate: &mut [f64],
     ) {
         let column = idx * state.n_levels..(idx + 1) * state.n_levels;
+        let eta = state.eta.data[idx];
+        let depth = eta - self.bathymetry.data[idx];
+        let ratio = Self::two_beds(own, depth, eta, idx).exchange;
+        // (dry on its own bed, the flow has no speed)
+        let load = if ratio > 0.0 { ratio * ratio } else { 1.0 };
+        let entry = |e: usize| CageNode {
+            give: entries[e].give / load,
+            ..entries[e]
+        };
         cage_rates(
             entries.len(),
-            |e| entries[e],
+            entry,
             [self.sigma.sigma_w(), self.sigma.d_sigma()],
-            state.eta.data[idx] - self.bathymetry.data[idx],
+            depth,
             self.min_column_depth,
             [&state.u[column.clone()], &state.v[column]],
             [state.ubar.data[idx], state.vbar.data[idx]],
@@ -3620,7 +3633,7 @@ where
                             }
                             let (ubar, vbar) = (state.ubar.data[idx], state.vbar.data[idx]);
                             let (mut drag_x, mut drag_y) = (0.0, 0.0);
-                            self.cage_rates_into(entries, state, idx, rates);
+                            self.cage_rates_into(entries, own_bed, state, idx, rates);
                             for (l, (&ds, rate)) in
                                 self.sigma.d_sigma().iter().zip(&**rates).enumerate()
                             {
@@ -3662,7 +3675,7 @@ where
             for_each_caged_node(cages, k, nn, |i, entries| {
                 let idx = k * nn + i;
                 let rates = &mut rate[idx * nl..(idx + 1) * nl];
-                self.cage_rates_into(entries, state, idx, rates);
+                self.cage_rates_into(entries, own_bed, state, idx, rates);
                 if own_bed.is_some() {
                     let eta = state.eta.data[idx];
                     let depth = eta - self.bathymetry.data[idx];
