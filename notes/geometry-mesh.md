@@ -1857,6 +1857,7 @@ The Frøya day without the slope bound (`slopes_3d = false`, `[three_d] equal_he
 - **At equal heights the farms' speeds are right for the right reason:** the layers lie in the farms' own water (50 m for the bound's 37). Over two beds the flow's transport is 0.79, and the layers' 0.90 is that in too shallow a column.
 - Beside the 2D run on its own bed (hours 4–10) it carries 0.87, 0.93, 0.88 and 0.84 in elements with a dry node (0–10, 10–20, 20–50, 50–100 m), 0.81 to 0.91 in the others and 1.01 below 200 m. T is within 6.98 and 11.95 °C at 10 h, as over two beds; the largest depth-mean current is 1.10 m/s for 0.75.
 - Seven hours are half a tide: the choice waits for the whole day. Its cost was not timed (the runs shared four cores).
+- The commands for the whole day are in `cases/froya/scored_3d_2026-06-12.toml`. The judge is `scripts/run_against_finer.py` now, and the finer mesh `scripts/refine_mesh.py`'s.
 
 ### The blend to the parent put cliffs back into the 3D bed (P1.3, done 2026-12-27)
 

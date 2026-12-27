@@ -1,0 +1,94 @@
+# Frøya–Smøla–Hitra, 2026-06-12, in 3D: `scored_2026-06-12.toml`'s domain and
+# day under 20 σ-layers of velocity, temperature and salinity, started from
+# NorKyst-800's own columns at 00 UTC and nested in them across the 3 km
+# band, its tide corrected from theory.
+#
+# The run that chooses the 3D model's bed (`TODO.md`, F.5 / P1.3). Three of
+# them, each most of a day on 4 cores:
+#
+#   dgcom run cases/froya/scored_3d_2026-06-12.toml   # one bed, its slopes bounded
+#   dgcom run cases/froya/scored_3d_2026-06-12.toml \
+#       --set bathymetry.slopes_3d.layers_only=true \
+#       --set 'output.directory="output/froya_3d_two_beds"'
+#   dgcom run cases/froya/scored_3d_2026-06-12.toml \
+#       --set bathymetry.slopes_3d=false --set three_d.equal_heights=true \
+#       --set 'output.directory="output/froya_3d_equal_heights"'
+#
+# (two beds: not on the GPU yet), and what judges them, the 2D day on elements
+# of half the size, 1.5 h on 4 cores:
+#
+#   uv run scripts/refine_mesh.py data/froya_coast.msh data/froya_coast_half.msh
+#   dgcom run cases/froya/scored_2026-06-12.toml --set run.duration_hours=17 \
+#       --set 'mesh.gmsh="../../data/froya_coast_half.msh"' \
+#       --set 'output.directory="output/froya_2d_half"'
+#   uv run scripts/run_against_finer.py \
+#       cases/froya/output/froya_2d_half/froya_2026-06-12.dgsnap \
+#       one=<run>.dgsnap two=<run>.dgsnap heights=<run>.dgsnap \
+#       --origin 63.8,8.6 --farms data/froya_farm_soundings.csv
+#
+# Over hours 4–10 (2026-12-27) the farms' speeds were 1.18, 0.90 and 0.88 of
+# the finer run's, the currents 45, 33 and 32 % off
+# (`notes/geometry-mesh.md`, "The bed as it is at equal heights, against the
+# finer run"). The inputs are `scored_2026-06-12.toml`'s.
+
+[run]
+name = "froya_3d_2026-06-12"
+start = "2026-06-12T00:00:00Z"
+duration_hours = 24.0
+
+[mesh]
+order = 2
+gmsh = "../../data/froya_coast.msh"
+origin = { lat = 63.8, lon = 8.6 }
+
+[bathymetry]
+# The lowest and highest water the 3D bed is made for: chart datum at Mausund,
+# and a little above the highest tide. Left out, they are the boundary tide's
+water_levels_m = [-1.43, 2.0]
+
+[bathymetry.raster]
+file = "../../data/froya_topobathy.tif"
+kind = "topobathy"
+fill_zero_holes = true
+land_elevation_m = 5.0
+sea_datum = { below_mean_m = 1.434 }   # chart datum at Mausund
+[bathymetry.raster.soundings]
+files = [
+    "../../data/froya_chart_soundings.csv",   # the sea chart's contours, soundings and shoals
+    "../../data/froya_farm_soundings.csv",   # depths at the farms: surveys and mooring lines
+]
+range_m = 250.0
+noise_m = 3.0
+
+# The 3D bed, [bathymetry.slopes_3d]'s defaults, is a 3D run's by default
+# (thin_depth_m: [three_d]'s)
+
+[physics]
+coriolis = { f_plane = 1.31e-4 }         # the bed friction is [three_d]'s drag
+
+[[boundary]]
+tag = "open"
+[boundary.nesting]
+file = "../../data/froya_norkyst_3d_2026-06-12.nc"
+atlas = "../../data/froya_boundary_tides_2026-06_nkratios.txt"
+correction = "theory"
+ramp_hours = 3.0
+
+[three_d]
+levels = 20
+levels_lts = 4                           # every element at its own 3D step ...
+dt_max_s = 240.0                         # ... up to this one
+
+[restart]
+interval_hours = 2.0
+
+[output]
+interval_minutes = 60.0
+station_interval_minutes = 10.0
+
+[[output.station]]
+name = "Mausund"
+lat = 63.869331
+lon = 8.665231
+gauge = "../../data/tide_gauges/mausund_obs_202606.txt"   # scored after the ramp: gauge_skill.csv
+gauge_parent = "../../data/norkyst_gauges/2026-04_2026-10/MSU.txt"   # NorKyst's own ζ there (the atlas's `ratios=` input): its error day by day
