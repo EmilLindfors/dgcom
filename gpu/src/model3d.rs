@@ -58,8 +58,9 @@
 //! `Hydrostatic3D::with_shallow_lines`, each line that reaches the subcell
 //! depth throughout keeps its pairs. Their fluxes through the cuts between
 //! nodes determine the layer transports, depth-mean force and step bound.
-//! [`Model3D::new`] refuses the conservative momentum form and the
-//! constant-depth pressure gradient by name.
+//! [`Model3D::new`] refuses the conservative momentum form, the
+//! constant-depth pressure gradient and a bed of the depth-mean flow's own
+//! (`[bathymetry.slopes_3d] layers_only`) by name.
 //!
 //! As `Simulation3D`'s model ([`RunModel3D`], 4.5c) it runs the step's
 //! bound (4.5e), `post_process` and the blow-up check on the device. Its
@@ -1108,6 +1109,9 @@ where
         let refuse = |what: &str| Err(format!("{what} is not on the device yet"));
         if physics.momentum_advection_form != MomentumAdvectionForm::Split {
             return refuse("the momentum's conservative advection form");
+        }
+        if physics.barotropic_bathymetry().is_some() {
+            return refuse("a bed of the depth-mean flow's own (slopes_3d.layers_only)");
         }
         // (the pairs at equal heights: the routes of the force, of the
         // tracers and of the reference's advection, their climbs in the

@@ -17,7 +17,8 @@
 //! on the flow across its net (normal n̂, [`CageNode::normal`]), the first a
 //! footprint's. The tilt is the column's own ([`crate::source::net_reach`]),
 //! under the load of its current, `|u|²` meaned over the still net's depth
-//! `d`. Only the layers the net reaches feel it, each with its own velocity.
+//! `d` (with the 2D module on a bed of its own the flow's current, `1/κ` times
+//! the layers': [`crate::time::mode_split`], "Two beds"). Only the layers the net reaches feel it, each with its own velocity.
 //! Over the column, `Σ_l Δσ_l χ_l = min(d cos θ, D)/D`, so for a velocity
 //! uniform in depth the column-mean rate `Λ̄ = Σ_l Δσ_l λ_l` is the 2D cage
 //! drag's ([`CageDrag2D::damping_rate`]).

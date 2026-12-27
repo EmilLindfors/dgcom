@@ -91,6 +91,10 @@ impl<P: ModeSplitPhysics> ModeSplitPhysics for Timed<'_, P> {
         self.inner.bathymetry()
     }
 
+    fn barotropic_bathymetry(&self) -> Option<&Bathymetry2D> {
+        self.inner.barotropic_bathymetry()
+    }
+
     fn momentum_rhs_into(&self, state: &Solution3D, t: f64, out: &mut Solution3D) {
         self.time("momentum_rhs", || {
             self.inner.momentum_rhs_into(state, t, out)

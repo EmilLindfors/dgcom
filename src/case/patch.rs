@@ -106,21 +106,21 @@ impl DomainPatch {
     }
 }
 
-/// The whole mesh a patch was cut from, with its geometry and bed, kept
-/// while the stations and rivers are placed on it.
-pub(super) struct WholeMesh {
+/// A mesh with its geometry and the case's bed on it, and the bed of its
+/// depth-mean flow if that has one of its own (`Domain::flow_bed`).
+pub(super) struct MeshAndBed {
     pub mesh: Mesh2D,
     pub geom: GeometricFactors2D,
     pub bathymetry: Bathymetry2D,
+    pub flow_bed: Option<Bathymetry2D>,
 }
 
-/// A cut: the patch's mesh, geometry and bed, and what it was cut from.
+/// A cut: the patch, and what it was cut from, kept while the stations and
+/// rivers are placed on it.
 pub(super) struct Cut {
     pub patch: DomainPatch,
-    pub whole: WholeMesh,
-    pub mesh: Mesh2D,
-    pub geom: GeometricFactors2D,
-    pub bathymetry: Bathymetry2D,
+    pub whole: MeshAndBed,
+    pub part: MeshAndBed,
 }
 
 impl CaseFile {
@@ -153,7 +153,7 @@ impl CaseFile {
     pub(super) fn cut_patch(
         &self,
         spec: &Patch,
-        whole: WholeMesh,
+        whole: MeshAndBed,
         ops: &DGOperators2D,
         projection: Option<&LocalProjection>,
         notes: &mut Vec<String>,
@@ -253,8 +253,12 @@ impl CaseFile {
                 }
             }
         }
-        let geom = GeometricFactors2D::compute(&patch_mesh, ops);
-        let bathymetry = whole.bathymetry.select_elements(&kept);
+        let part = MeshAndBed {
+            geom: GeometricFactors2D::compute(&patch_mesh, ops),
+            mesh: patch_mesh,
+            bathymetry: whole.bathymetry.select_elements(&kept),
+            flow_bed: whole.flow_bed.as_ref().map(|b| b.select_elements(&kept)),
+        };
         notes.push(format!(
             "patch: {} of {n} elements ({:.1} %) {region}; its {} cut faces ({:.1} km) made {}",
             kept.len(),
@@ -291,16 +295,10 @@ impl CaseFile {
             ));
         }
         let patch = DomainPatch {
-            bed_as_cut: bathymetry.data.clone(),
+            bed_as_cut: part.bathymetry.data.clone(),
             whole_elements: kept,
             whole_n_elements: n,
         };
-        Ok(Cut {
-            patch,
-            whole,
-            mesh: patch_mesh,
-            geom,
-            bathymetry,
-        })
+        Ok(Cut { patch, whole, part })
     }
 }
