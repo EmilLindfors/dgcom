@@ -31,9 +31,9 @@ use crate::boundary::{
     ParentSeries2D, RunChild, RunNestOptions, RunParent, SameMesh, TidalAtlas,
 };
 use crate::io::{
-    AtmosphereReader, BedRaster, CoastlineData, CoordinateProjection, FarmSite, GeoBoundingBox,
-    GeoTiffBathymetry, LocalProjection, OceanModelReader, SoundingCorrection, read_farm_site_file,
-    read_soundings_file, read_tide_gauge_file,
+    AtmosphereReader, BedAtSoundings, BedRaster, CoastlineData, CoordinateProjection, FarmSite,
+    GeoBoundingBox, GeoTiffBathymetry, LocalProjection, OceanModelReader, Sounding,
+    SoundingCorrection, read_farm_site_file, read_soundings_file, read_tide_gauge_file,
 };
 use crate::mesh::{
     Bathymetry2D, BedKeeps, BoundaryTag, Footprint, Mesh2D, PointLocator2D, read_gmsh_mesh,
@@ -42,7 +42,7 @@ use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::physics::Coare35;
 use crate::solver::Probe2D;
 use crate::source::{GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress};
-use crate::source::{NetCage, RiverSources, SpongeProfile};
+use crate::source::{NetCage, RiverSources, SpongeProfile, net_reach};
 use crate::tides::canonical_name;
 use crate::types::ElementIndex;
 use crate::waves::{PointSpectra, WindSeries};
@@ -236,8 +236,14 @@ impl CaseFile {
         let mut forced = self.forced_atlases()?;
         let tide_constituents = self.constituents_of(&forced);
         let water_levels = water_levels(case, &forced, &mut notes);
-        let (full, ops) =
-            self.mesh_and_bed(&case.mesh, projection.as_ref(), water_levels, &mut notes)?;
+        let soundings = self.soundings()?;
+        let (full, ops) = self.mesh_and_bed(
+            &case.mesh,
+            projection.as_ref(),
+            water_levels,
+            &soundings,
+            &mut notes,
+        )?;
 
         // `[mesh.patch]`: cut it out of the whole mesh, which is kept to
         // place the stations and rivers on as the whole run does
@@ -551,6 +557,17 @@ impl CaseFile {
             }
             (weather, _) => (weather, None, None),
         };
+        for file in &soundings {
+            let projection = projection.as_ref().expect("validated: placed");
+            let at = |what: &str, bed| file.note(what, &mesh, &ops, bed, projection);
+            match &flow_bed {
+                None => notes.push(at("the run's bed", &bathymetry)),
+                Some(own) => notes.extend([
+                    at("the depth-mean flow's bed", own),
+                    at("the layers' bed", &bathymetry),
+                ]),
+            }
+        }
         let mut domain = Domain {
             mesh: Arc::new(mesh),
             ops: Arc::new(ops),
@@ -779,20 +796,34 @@ impl CaseFile {
         let (lat, lon) = projection.xy_to_geo(centre[0], centre[1]);
         let drag = match cages[0].footprint {
             Footprint::Ring { width, .. } => format!(
-                "the drag on a {width} m band astride each net, a·(0.04 + c |cos θ|) = \
-                 {:.4} + {:.4} |cos θ| 1/m",
-                cages[0].drag_per_length, cages[0].normal_drag_per_length
+                "on a {width} m band astride each net {:.4} + {:.4} |cos α| 1/m",
+                cages[0].tangential_drag_per_length, cages[0].normal_drag_per_length
             ),
-            _ => format!("C_d·a {:.4} 1/m", cages[0].drag_per_length),
+            _ => format!("C_d·a {:.4} 1/m", cages[0].still_drag_per_length()),
+        };
+        let hangs = if farm.sinker_kg_per_m.is_finite() {
+            let reach = |speed: f64| 100.0 * net_reach(cages[0].give, speed * speed);
+            format!(
+                "held down by {} kg/m, reaching {:.0}, {:.0} and {:.0} % of their depth at 0.25, \
+                 0.5 and 1 m/s",
+                farm.sinker_kg_per_m,
+                reach(0.25),
+                reach(0.5),
+                reach(1.0)
+            )
+        } else {
+            "keeping their still shape".into()
         };
         notes.push(format!(
-            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep, solidity {}, drag \
-             share {} ({drag}), centred at {lat:.5}°N {lon:.5}°E",
+            "farm: site {} {}, {} cages of radius {:.1} m, nets {:.0} m deep with a cone of \
+             {:.0} m, solidity {}, {hangs}, drag share {} ({drag}), centred at {lat:.5}°N \
+             {lon:.5}°E",
             site.number,
             site.name,
             cages.len(),
             circles[0].1,
             cages[0].net_depth,
+            farm.cone_depth_m,
             farm.solidity,
             farm.drag_share
         ));
@@ -811,9 +842,10 @@ impl CaseFile {
         let (mesh, ops, geom, bathymetry) = match &spec.mesh {
             Some(m) => {
                 let mut own = Vec::new();
+                let soundings = self.soundings()?;
                 // (waves have no layers: one bed)
                 let (built, ops) =
-                    self.mesh_and_bed(m, projection, domain.water_levels, &mut own)?;
+                    self.mesh_and_bed(m, projection, domain.water_levels, &soundings, &mut own)?;
                 let (mesh, geom, bed) = (built.mesh, built.geom, built.bathymetry);
                 notes.push(format!(
                     "waves' own mesh: {} elements of order {} ({} nodes)",
@@ -1489,6 +1521,7 @@ impl CaseFile {
         m: &MeshSection,
         projection: Option<&LocalProjection>,
         water_levels: Option<[f64; 2]>,
+        soundings: &[SoundingsFile],
         notes: &mut Vec<String>,
     ) -> Result<(MeshAndBed, DGOperators2D), CaseError> {
         let case = &self.case;
@@ -1505,9 +1538,9 @@ impl CaseFile {
             Bathymetry2D::from_function(&grid, &ops, &grid_geom, |x, y| -ramp.depth(x, y))
         } else {
             let projection = projection.expect("validated: a raster needs a placement");
-            let raster = self.raster(m, &grid, projection, water_levels, notes)?;
+            let raster = self.raster(m, &grid, projection, water_levels, soundings, notes)?;
             let sampler = raster.sampler(projection);
-            match b.raster.as_ref().expect("validated").sampling {
+            let bed = match b.raster.as_ref().expect("validated").sampling {
                 Sampling::Projected => {
                     let resolution = raster.resolution(projection);
                     let mut bed =
@@ -1530,7 +1563,11 @@ impl CaseFile {
                     bed
                 }
                 Sampling::Point => Bathymetry2D::from_function(&grid, &ops, &grid_geom, sampler),
+            };
+            for file in soundings {
+                notes.push(file.note("the raster on the mesh", &grid, &ops, &bed, projection));
             }
+            bed
         };
         if b.lower_wall_land {
             let w = bed.lower_wall_land(&grid, &ops, &grid_geom, levels()[0]);
@@ -1648,6 +1685,22 @@ impl CaseFile {
         Ok((built, ops))
     }
 
+    /// The files of `[bathymetry.raster.soundings]`.
+    fn soundings(&self) -> Result<Vec<SoundingsFile>, CaseError> {
+        let raster = self.case.bathymetry.raster.as_ref();
+        let files = raster.and_then(|r| r.soundings.as_ref()).map(|s| &s.files);
+        files
+            .into_iter()
+            .flatten()
+            .map(|file| {
+                let path = self.resolve(file).display().to_string();
+                let stations = read_soundings_file(&path)
+                    .map_err(|e| CaseError::Io(format!("{path}: {e}")))?;
+                Ok(SoundingsFile { path, stations })
+            })
+            .collect()
+    }
+
     fn grid(
         &self,
         m: &MeshSection,
@@ -1693,6 +1746,7 @@ impl CaseFile {
         grid: &Mesh2D,
         projection: &LocalProjection,
         water_levels: Option<[f64; 2]>,
+        soundings: &[SoundingsFile],
         notes: &mut Vec<String>,
     ) -> Result<BedRaster, CaseError> {
         let spec = self.case.bathymetry.raster.as_ref().expect("validated");
@@ -1766,13 +1820,18 @@ impl CaseFile {
             }
         };
         let mut raster = raster;
-        if let Some(soundings) = &spec.soundings {
-            let file = self.resolve(&soundings.file);
-            let stations = read_soundings_file(&file)
-                .map_err(|e| CaseError::Io(format!("{}: {e}", file.display())))?;
-            let report =
-                raster.correct_to_soundings(&stations, soundings.range_m, soundings.noise_m);
-            notes.push(sounding_note(&file, soundings, &report));
+        if let Some(s) = &spec.soundings {
+            let stations: Vec<Sounding> = soundings
+                .iter()
+                .flat_map(|f| &f.stations)
+                .copied()
+                .collect();
+            let files: Vec<String> = soundings
+                .iter()
+                .map(|f| format!("{} ({})", f.path, f.stations.len()))
+                .collect();
+            let report = raster.correct_to_soundings(&stations, s.range_m, s.noise_m);
+            notes.push(sounding_note(&files.join(", "), s, &report));
         }
         let (width, height) = raster.dimensions();
         notes.push(format!(
@@ -1813,19 +1872,48 @@ impl CaseFile {
     }
 }
 
+/// A file of `[bathymetry.raster.soundings]`, read.
+struct SoundingsFile {
+    path: String,
+    stations: Vec<Sounding>,
+}
+
+impl SoundingsFile {
+    /// The log's line for `bed`, called `what`, at the file's stations.
+    fn note(
+        &self,
+        what: &str,
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        bed: &Bathymetry2D,
+        projection: &LocalProjection,
+    ) -> String {
+        let r = BedAtSoundings::new(mesh, ops, bed, projection, &self.stations);
+        let line = format!(
+            "{what} at {}: {} of {} stations on its water ({} off it, {} on its land)",
+            self.path,
+            r.deeper_than_bed.len(),
+            r.stations,
+            r.off_mesh,
+            r.on_land
+        );
+        if r.deeper_than_bed.is_empty() {
+            return line;
+        }
+        let [q1, m, q3] = SoundingCorrection::quartiles(&r.deeper_than_bed);
+        format!(
+            "{line}, {:.1} m off in the median, measured less the bed's depth {m:+.1} m \
+             (quartiles {q1:+.1}, {q3:+.1})",
+            r.median_misfit()
+        )
+    }
+}
+
 /// The log's line for a raster corrected to soundings.
-fn sounding_note(
-    file: &std::path::Path,
-    spec: &super::schema::Soundings,
-    r: &SoundingCorrection,
-) -> String {
+fn sounding_note(files: &str, spec: &super::schema::Soundings, r: &SoundingCorrection) -> String {
     let mut line = format!(
-        "soundings {}: {} of {} stations on the raster's sea ({} off it, {} on its land)",
-        file.display(),
-        r.used,
-        r.stations,
-        r.off_raster,
-        r.on_land
+        "soundings {files}: {} of {} stations on the raster's sea ({} off it, {} on its land)",
+        r.used, r.stations, r.off_raster, r.on_land
     );
     if r.used == 0 {
         return line + ", nothing corrected";

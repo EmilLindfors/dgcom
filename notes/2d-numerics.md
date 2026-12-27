@@ -108,7 +108,7 @@ On the Frøya coastline day in 3D (`froya_real_data mesh=data/froya_coast.msh �
   - Lake at rest, the dam break and the shoreline lake are unchanged; SIMD and scalar bit for bit (`test_batched_kernels_are_bit_for_bit`, whose rough shoreline has wet nodes moving against dry ones).
   - **Frøya, 2D on the 3D bed** (`slopes3d=on cliffs3d=off debug_3d=thin=1`, as `output/froya_day/2d_thin1`; `output/froya_day/2d_thin1_wall`): P carries 0.38 m/s at 5–7 h against 1.94 m/s at 5 h; the fastest current over 3 m deep is a real one (0.66 m/s at 37 m). The coastline at rest stays at 2.3e-11 m/s.
 - **Ponds that hold a current the wall does not stop** (explained 2026-12-25: "A covered sill is a wall too" and "Films that do not run off, and nodes that do not flood" below).
-  - **P's copies stay apart.** In 7790 P stands at η = +0.16…+0.18 m (rising), in 7791 at −0.43, with the sound at −0.8. Its 0.38 m/s is almost normal to the shared face (−0.37 m/s into 7790): a steady exchange in which the copies' HLL jump term (−½λ[[h]], 0.6 m) balances the advective flux. 7790's copy lies 0.62 m above its interior sill node (bed −0.44 m, h 0.00–0.01), which should drain it within minutes and does not. Log the face and subcell mass fluxes at P from a snapshot state.
+  - **P's copies stay apart** (most likely "A pit on an element's face" below, 2026-12-26). In 7790 P stands at η = +0.16…+0.18 m (rising), in 7791 at −0.43, with the sound at −0.8. Its 0.38 m/s is almost normal to the shared face (−0.37 m/s into 7790): a steady exchange in which the copies' HLL jump term (−½λ[[h]], 0.6 m) balances the advective flux. 7790's copy lies 0.62 m above its interior sill node (bed −0.44 m, h 0.00–0.01), which should drain it within minutes and does not. Log the face and subcell mass fluxes at P from a snapshot state.
   - **A 2.2 m pond at (−2.153, 6.606) km** (elements 7586/9322, a mid-edge node, its copies within 1 cm) keeps 1.23 m/s at 5–7 h, unchanged by the wall: it flows south over a sill only 6 cm under its water (node 8 of 7586, bed −0.44 m), so it is not walled. A pond at (1.347, −0.887) km (8309–8312) went from 0.35 to 0.68 m/s. Whether these drain a perched flat for hours (physical) or circulate (not) is still to be seen.
   - The bed side (`notes/geometry-mesh.md` "Tidal ponds"): since 2026-10-15 `ponds3d` fills the ponds of up to one element's nodes over the tidal range, P and the 2.2 m pond among them. A 0.2 m film on +0.27 m land at (13.228, −4.318) km still runs at 0.8 m/s at the same η from 5 to 8 h: the kernel's part is open (TODO P1.2).
 - **Tools.** The temporary snapshot tools `examples/tmp_snap_elem.rs` (one element over time, and the fastest deep nodes) and `examples/tmp_snap_ponds.rs` (ponds at a level, with their speeds) are uncommitted in the working tree.
@@ -247,6 +247,28 @@ Away from those nodes the currents of the first patch move by less than 1.3 cm/s
 **Tried and dropped:** the wall at every covered step, one end enough (`β²`, less ten velocity heads). It stops the pits as well, but takes 24–31 % off the 3D stream over the shoals of `tests/shoal_stream_test.rs`, which is a slope and no pit. With both ends the 2D stream keeps its four digits; the 3D one its transport within 0.8 % (0.0974 → 0.0972 m/s with the default flux, 0.1101 → 0.1092 with the first-order shore flux) and its speed over the shoals within 3 %. Without the velocity head Thacker's bowl costs 6.2 % for 5.4 at 16²: the films at its edge take the bowl's own curvature for sills.
 
 **This was the 2.2 m pond too**, most likely: "over a sill only 6 cm under its water … so it is not walled", 1.23 m/s for hours (above). `ponds3d` has filled it since; not rerun.
+
+### A pit on an element's face (found and fixed 2026-12-26; P1.2)
+
+Bodø's scored day with its bed on the tide's datum (`bathymetry.water_levels_m = [-1.69, 2.0]`) had 1.6 m/s for hours at every low water where the run without had 0.45: two nodes of one shore element (141 × 91 m, P2, at 67.1019°N 13.8467°E), one 17 m deep on the face to the next element, land at +2 m beyond it there, and a sill 1.2 m under water inside its own element. The surface stood 0.4 m higher at the one node than around it. On the bed 1.7 m higher the sill stood dry, a wall since October.
+
+**The cause.** The wall of a covered sill ("A covered sill is a wall too") asks for higher bed at both ends of a subcell. At an element's end node it took the end on the face for open, for there is the node's copy in the next element. But that copy has its own wall behind it. The two are one column between two walls, neither element's line sees both, and the water runs round between the copies: in through the face at one end of it, out at the other, held by the jump of the surface there. **This was pond P in October too**, most likely ("a steady exchange in which the copies' jump term balances the advective flux", above); `ponds3d` has filled it since, and it is not rerun.
+
+**The fix.** For an end node `closed_share` takes the next element's first node past the face as the bed at that end (`ends`, which the subcells' slopes have already; scalar, SIMD, the GPU's kernel). A physical boundary's face stays open to this term. The energy budget about rest closes to seven digits with the face nodes' walls in it, and misses by 2·10⁻⁴ at P1 without (`test_bed_subcells_exchange_is_skew_about_rest`).
+
+| | before | now |
+|---|---|---|
+| that corner of the coast on 3 × 3 elements in a closed basin, from the eddy it had (`a_pit_on_an_element_face_holds_no_eddy`) | 1.79 m/s after 10 min, 1.76 after 40 | 0.018, 0.009 |
+| a 2 km patch of the run about it, 12–13 h: the largest speed | 1.70–1.33 | 0.26–0.29, the sound's own |
+| a 4 km patch without such a jet, an hour: the largest change of a current | | 0.7 cm/s, 90 % of the nodes under 0.8 mm/s |
+| the whole day, 11,156 elements: the largest speed in water over 0.1 m deep, hourly frames | 1.3–1.7 at hours 2–5, 12 and 13 (stopped at 14) | 0.21–0.55 over the 24 h |
+| ... at every node over 5 m deep, hours 1–14: the current's change, median and 99th percentile, the largest of the hours | | 3e-6 m/s, 4.7 mm/s |
+
+Thacker (P2 at 32² and 64²: 5.88 and 2.14 % with the shore elements all on the subcells, 5.13 and 1.94 with the shallow lines) and Ritter (1.527 %) keep their digits, and so does the 2D stream over the shoals of `tests/shoal_stream_test.rs`. The 3D one's transport goes from 0.0972 to 0.0968 m/s with the default flux and from 0.1092 to 0.1086 with the first-order shore flux; with the wall of 25 December its speed over the shoals is 4–5 % under what it was before both.
+
+**Order.** The bed past the face is a node's, not a reconstructed face's, so on a slope that step is `O(Δx)`, the term `O(Δx²)`, the subcells' own order (inside an element `O(Δx³)`). With the bed's own slope taken off first it is `O(Δx³)` there too: the jet goes just as well, and the second patch moves no less. The simple form stays.
+
+**HLL at the faces for HLLC** (its damping of the shear between the copies) stops this eddy too, and takes the sound's largest current from 0.29 to 0.21 m/s with it: no.
 
 ### Films that do not run off, and nodes that do not flood (found and fixed 2026-12-25; P1.2)
 

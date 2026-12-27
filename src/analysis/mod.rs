@@ -8,6 +8,8 @@
 //! - A net pen's exchange with the water around it in a 3D run ([`NetExchange`])
 //! - A fish farm's current, the drag on it and its wake against the same run
 //!   without it ([`FarmWake`])
+//! - A fish farm on its moorings: every line's tension in a run's current
+//!   ([`FarmMoorings`])
 //!
 //! # Harmonic analysis
 //!
@@ -53,8 +55,10 @@
 //! ```
 
 mod adcp;
+mod cable_net;
 mod ellipse;
 mod error;
+mod farm_moorings;
 mod farm_wake;
 mod harmonic;
 mod metrics;
@@ -67,8 +71,13 @@ pub use adcp::{
     ADCPStation, CurrentComparison, CurrentPoint, CurrentRecord, CurrentSkill, CurrentStatistics,
     CurrentTimeSeries, EllipseDifference,
 };
+pub use cable_net::{Cable, CableLine, CableNet, Float, Joint, LineEnd, NetShape, Unbalanced};
 pub use ellipse::{EllipseFit, TidalEllipse};
 pub use error::AnalysisError;
+pub use farm_moorings::{
+    AnchorLine, DesignLoad, FarmMoorings, LineLoad, MooringBuild, MooringError, MooringLoads,
+    MooringState, Rope,
+};
 pub use farm_wake::{
     FarmCurrent, FarmFrame, FarmGrid, FarmRecord, FarmTide, FarmWake, NEAR_M, RAY_M,
     RESIDUAL_RADII_M, ResidualChange, SLACK_SPEED, WAKE_LEVELS, heading, mean_weights,

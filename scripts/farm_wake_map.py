@@ -91,7 +91,7 @@ def main() -> None:
     cages = run / "farm_cages.csv"
     circles = np.loadtxt(cages, delimiter=",", skiprows=1, ndmin=2) if cages.exists() else []
     for ax in axes:
-        for cx, cy, r in circles:
+        for cx, cy, r, *_ in circles:
             ax.add_patch(plt.Circle((cx, cy), r, fill=False, color="k", linewidth=0.8))
         ax.set_aspect("equal")
         ax.set_xlabel("east of the farm's centre (m)")

@@ -19,47 +19,13 @@ e.g.   uv run scripts/topobathy_datum_check.py data/froya_topobathy.tif output/d
 (notes/inputs-forcing.md, P1.6, 2026-11-15)
 """
 import sys
-import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 import rasterio
 from pyproj import Transformer
 
-WFS = "https://wfs.geonorge.no/skwms1/wfs.dybdedata"
-NS = {
-    "gml": "http://www.opengis.net/gml/3.2",
-    "app": "http://skjema.geonorge.no/SOSI/produktspesifikasjon/Dybdedata/20201001",
-    "wfs": "http://www.opengis.net/wfs/2.0",
-}
-
-
-def fetch(box, out):
-    lo0, la0, lo1, la1 = box
-    pts = []
-    start = 0
-    while True:
-        url = (
-            f"{WFS}?service=WFS&version=2.0.0&request=GetFeature&typeNames=app:Dybdepunkt"
-            f"&count=5000&startIndex={start}&srsName=urn:ogc:def:crs:EPSG::25833"
-            f"&bbox={la0},{lo0},{la1},{lo1},urn:ogc:def:crs:EPSG::4258"
-        )
-        path = out / f"pts_{lo0}_{la0}_{start}.xml"
-        if not path.exists():
-            with urllib.request.urlopen(url, timeout=120) as r:
-                path.write_bytes(r.read())
-        root = ET.parse(path).getroot()
-        members = root.findall("wfs:member", NS)
-        for m in members:
-            p = m.find(".//gml:pos", NS)
-            d = m.find(".//app:dybde", NS)
-            if p is not None and d is not None:
-                e, n = map(float, p.text.split())
-                pts.append((e, n, float(d.text)))
-        if len(members) < 5000:
-            return pts
-        start += 5000
+from chart_soundings import features
 
 
 def main():
@@ -72,7 +38,7 @@ def main():
         nodata = src.nodata
     for spec in sys.argv[3:]:
         box = tuple(float(x) for x in spec.split(","))
-        pts = np.array(fetch(box, out))
+        pts = np.array([(*p[0], depth) for p, depth in features("Dybdepunkt", box, out)])
         if len(pts) == 0:
             print(f"{box}: no depth points")
             continue

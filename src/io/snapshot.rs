@@ -149,7 +149,8 @@ impl SnapshotHeader {
 
     /// The net cages in the run, from its
     /// `cage=<x>,<y>,<radius>,<net depth>,<drag per length>` metadata, as
-    /// circles.
+    /// circles: where the pens are and their still nets'
+    /// ([`NetCage::still_drag_per_length`]), not how the current lifts them.
     pub fn cages(&self) -> Vec<NetCage> {
         self.metadata
             .iter()

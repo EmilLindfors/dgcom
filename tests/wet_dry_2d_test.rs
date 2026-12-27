@@ -477,6 +477,53 @@ fn a_pit_behind_a_covered_sill_stops_its_current() {
     }
 }
 
+/// A pit whose two walls are in two elements: 17 m of water on an element
+/// face against the coast, land beyond it on one side and a sill 1.2 m under
+/// water on the other. Neither element's line sees both walls, and the water
+/// ran round between the node's two copies: a standing eddy as wide as they
+/// are, 1.6 m/s for hours at every low water in Bodø's scored day, with a
+/// jump of 0.5 m in the surface. Its bed, on a mesh of 100 m elements, and
+/// its state there.
+#[test]
+fn a_pit_on_an_element_face_holds_no_eddy() {
+    let setup = Setup::new(Mesh2D::uniform_rectangle(0.0, 300.0, 0.0, 300.0, 3, 3), 2);
+    // By 50 m, from the south, eastwards
+    const BED: [[f64; 7]; 7] = [
+        [-30.0; 7],
+        [-28.0; 7],
+        [-25.7; 7],
+        [-19.6, -19.9, -20.0, -19.8, -19.9, -19.2, -23.2],
+        [4.8, 2.0, -19.0, -19.0, -19.0, -19.1, -23.2],
+        [4.6, 2.9, -0.2, -12.0, -17.1, 2.0, 3.8],
+        [4.8, 3.3, 3.1, -1.7, -17.1, 2.9, 4.0],
+    ];
+    let bed = |x: f64, y: f64| BED[(y / 50.0).round() as usize][(x / 50.0).round() as usize];
+    let physics = setup
+        .wet_dry_over(WetDryConfig::DEFAULT_H_DRY, bed)
+        .with_implicit_friction(ManningFriction2D::new(G, 0.025))
+        .build();
+    let still = |x: f64, y: f64| SWEState2D::from_primitives((-0.5 - bed(x, y)).max(0.0), 0.0, 0.0);
+    let mut q = setup.fill(still);
+    let el = |i: usize| ElementIndex::new(6 + i);
+    for (k, at, u, v) in [
+        (el(1), 8, -1.0, -0.2),
+        (el(1), 7, -1.5, 0.0),
+        (el(1), 5, -0.2, -0.35),
+        (el(1), 4, -0.2, -0.1),
+        (el(2), 6, -0.6, 0.0),
+        (el(2), 3, 0.15, 0.75),
+    ] {
+        let h = q.get_state(k, at).h;
+        q.set_state(k, at, SWEState2D::from_primitives(h, u, v));
+    }
+    let sim = Simulation::new(physics, SSPRK3).with_cfl(1.0);
+    // 1.79 m/s after ten minutes and 1.76 after forty with the copies open
+    assert!(sim.run(&mut q, 0.0, 600.0).success);
+    let speed = max_speed(&q, 0.5);
+    println!("pit on an element face: |u| {speed:.3e} m/s after 600 s");
+    assert!(speed < 0.05, "|u| = {speed:.3e} m/s");
+}
+
 /// Water 0.25 m deep at the landward end of a level shelf, the shelf dry
 /// beyond it and the sea 0.5 m below: beds every 50 m of +4, +4, −0.28,
 /// −0.28 (the shelf), −1.3 and −6 m on, 100 m P2 elements, the film's node

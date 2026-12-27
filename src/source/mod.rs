@@ -37,10 +37,10 @@ pub use swe_2d::{
     AtmosphereConstants, AtmosphereSnapshot, AtmosphericPressure2D, BottomFriction2D, CageDrag2D,
     CageNode, ChezyFriction2D, CoriolisSource2D, DeviceFriction2D, DragCoefficient,
     GriddedAtmosphere2D, GriddedSurfaceFluxes, GriddedWindStress, HorizontalViscosity2D,
-    ManningFriction2D, NetCage, P_STANDARD, RHO_AIR, RHO_WATER, RHO_WATER_PRESSURE,
+    ManningFriction2D, NetBuild, NetCage, P_STANDARD, RHO_AIR, RHO_WATER, RHO_WATER_PRESSURE,
     SpatiallyVaryingManning2D, WaveCurrentFriction2D, WaveForce2D, WindStress2D, add_snapshot,
     atmosphere_source, coriolis_beta, coriolis_parameter, inverse_barometer_level,
-    loland_drag_coefficient,
+    loland_drag_coefficient, net_reach,
 };
 
 // Re-export boundary sources

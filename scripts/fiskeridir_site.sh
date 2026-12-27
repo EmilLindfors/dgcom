@@ -13,6 +13,12 @@
 #   depth, anchor or bolt, id and the unit's mooring system; an older one
 #   only the main lines' ends.
 #
+# Of the certificate's slips it puts three right, each with a comment in the
+# file: lines whose top and bottom are swapped (about 50 sites), the feed
+# barge's lines filed under the farm (they leave something beside the frame, at
+# 68 sites), and fewer lines than the certificate counts (50 sites:
+# `missing_lines`).
+#
 # Neither source gives the cages themselves: the reader lays them out on the
 # frame (`FarmSite::cage_layout`), or the file can be given `cage` lines by
 # hand.
@@ -127,17 +133,46 @@ SYSTEMS = {
     "DYNAMIC_POSITIONING": "dynamic_positioning",
     "OTHER": "other",
 }
-seen, rows = set(), []
+seen, reported = set(), []
 for feature in moorings:
     a = feature["attributes"]
+    if None in (a["top_lng"], a["top_lat"], a["bottom_lng"], a["bottom_lat"]):
+        continue
     line_id = "_".join((a.get("lineid") or "").split())
     key = (a["top_lng"], a["top_lat"], a["bottom_lng"], a["bottom_lat"], line_id)
     if key in seen:  # the older format lists every line twice
         continue
     seen.add(key)
     raft = a.get("moring_mooredunittype") == "RAFT" or "Raft" in (a.get("koord_besk") or "")
-    if unit_of((a["top_lng"], a["top_lat"]), raft) is not frame:
+    reported.append({
+        "a": a, "id": line_id, "raft": raft,
+        "top": (a["top_lng"], a["top_lat"]), "bottom": (a["bottom_lng"], a["bottom_lat"]),
+    })
+
+def off(point, areas):
+    return min(distance(point, ring_of(f)) for f in areas)
+
+# A certificate with the lines' ends swapped: their bottoms at the unit
+for raft, areas, what in ((False, frames, "farm"), (True, rafts or frames, "raft")):
+    own = [m for m in reported if m["raft"] == raft]
+    turned = sum(off(m["bottom"], areas) < off(m["top"], areas) for m in own) if areas else 0
+    if 2 * turned > len(own):
+        lines.append(f"# the certificate has the tops and bottoms of the {what}'s lines swapped: turned here")
+        for m in own:
+            m["top"], m["bottom"] = m["bottom"], m["top"]
+# The barge's lines, filed under the farm
+BESIDE_M = 30.0
+beside = [m for m in reported if not m["raft"] and frames and off(m["top"], frames) > BESIDE_M]
+for m in beside:
+    m["raft"] = True
+rows, listed = [], {}
+for m in reported:
+    a, line_id, raft = m["a"], m["id"], m["raft"]
+    if unit_of(m["top"], raft) is not frame:
         continue
+    declared = a.get("moring_numberoflines")
+    if declared and (not raft or m in beside):  # as the certificate files them
+        listed[declared] = listed.get(declared, 0) + 1
     extra = []
     if a.get("bottom_depth") is not None:
         depth = float(a["bottom_depth"])
@@ -149,8 +184,8 @@ for feature in moorings:
     if a.get("moring_type") in SYSTEMS:
         extra.append(f"system={SYSTEMS[a['moring_type']]}")
     rows.append((raft, line_id, (
-        f"mooring {a['top_lng']:.7f} {a['top_lat']:.7f} "
-        f"{a['bottom_lng']:.7f} {a['bottom_lat']:.7f} {'raft' if raft else 'farm'} " + " ".join(extra)
+        "mooring " + " ".join(f"{x:.7f}" for x in (*m["top"], *m["bottom"]))
+        + (" raft " if raft else " farm ") + " ".join(extra)
     ).rstrip()))
 if rows:
     n_raft = sum(r[0] for r in rows)
@@ -159,6 +194,17 @@ if rows:
         f"# moorings: {len(rows) - n_raft} lines on the farm, {n_raft} on the raft"
         + ("" if current else " (an older certificate: its main lines only, ends without depths)")
     )
+    if beside:
+        lines.append(
+            f"# {len(beside)} lines filed under the farm leave something more than {BESIDE_M:g} m beside "
+            "its frame: taken as the raft's"
+        )
+    # Lines share their unit's declared number, so each number is a unit's
+    missing = sum(max(0, declared - n) for declared, n in listed.items())
+    if current and missing:
+        lines.append("# the certificate declares more lines on the farm than it lists")
+        lines.append(f"missing_lines {missing}")
+        print(f"warning: site {site}'s certificate leaves out {missing} of the farm's lines", file=sys.stderr)
 lines += [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))]
 open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 print(f"{out}: {entry['name']}, {len(boundary and ring)} boundary points, {len(rows)} mooring lines")

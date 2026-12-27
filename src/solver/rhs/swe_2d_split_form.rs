@@ -209,8 +209,17 @@ fn wall_ram_pressure<T: Lane>(h: T, un: T, sill: T, dry: T::Mask, closed: T, g: 
 /// covered step, by `β²`, the 3D stream over the shoals of
 /// `tests/shoal_stream_test.rs` lost 24–31 % of its speed on them.
 ///
-/// The end nodes of a line have their neighbour element's copy behind them
-/// (open).
+/// **The end nodes of a line** have their copy in the next element behind
+/// them, and behind that the next element's bed. `after` (or `before`) is
+/// then that element's first node past the face: the two copies are one
+/// column, and a wall on each side closes both. Taking the copy for open
+/// left a pit on an element's face without a wall: its water ran round
+/// between the copies, up one element's side and down the other's, at
+/// 1.6 m/s for hours in Bodø's scored day. That bed is a node's and no
+/// face's, so on a slope its step is `O(Δx)`: `κ` is `O(Δx³)` there and its
+/// term `O(Δx²)`, the subcells' own order. (With the bed's slope taken off
+/// first the step is `O(Δx²)` as inside; it moves the currents of a patch of
+/// that coast no less, and no node by a centimetre a second either way.)
 #[inline(always)]
 pub fn closed_share<T: Lane>(
     before: &SWESide2D<T>,
@@ -1481,15 +1490,25 @@ impl<'a, 'c, BC: SWEBoundaryCondition2D> SplitFormSWE2D<'a, 'c, BC> {
             x_left = x_right;
         }
 
-        // What of each subcell's column the bed closes at both ends (the
-        // end nodes are open to the next element)
+        // What of each subcell's column the bed closes at both ends: for an
+        // end node one of them is the next element's first node, past its own
+        // copy there (none at a physical boundary)
+        let outer = ends.map(|end| end.map(|(s, _)| SWESide2D::from(&s)));
         let closed = |a: usize| {
-            if a == 0 || a + 1 == n1 {
-                return 0.0;
-            }
+            let before = if a > 0 {
+                Some(ws.faces[a - 1].1)
+            } else {
+                outer[0]
+            };
+            let after = if a + 1 < n1 {
+                Some(ws.faces[a + 1].0)
+            } else {
+                outer[1]
+            };
             let (left, right) = &ws.faces[a];
-            let (before, after) = (&ws.faces[a - 1].1, &ws.faces[a + 1].0);
-            closed_share(before, (left, right), after, g, self.h_min)
+            before.zip(after).map_or(0.0, |(before, after)| {
+                closed_share(&before, (left, right), &after, g, self.h_min)
+            })
         };
         let mut closed_a = closed(0);
         for a in 0..n1 - 1 {
@@ -2383,8 +2402,8 @@ mod tests {
     fn test_bed_subcells_exchange_is_skew_about_rest() {
         use crate::flux::node_velocity;
         use crate::solver::rhs::subcells::{
-            interface_depths, line_metric, line_node, subcell_interfaces, subcell_slot,
-            telescoped_interfaces,
+            interface_depths, line_metric, line_node, outer_neighbour, subcell_interfaces,
+            subcell_slot, telescoped_interfaces,
         };
         use crate::solver::rhs::swe_2d::{compute_rhs_swe_2d_mass_fluxes_into, face_mass_len};
         use crate::solver::rhs::{SWESide2D, SubcellReconstruction, reconstruct_subcell_bed};
@@ -2449,7 +2468,7 @@ mod tests {
                 let eta: Vec<f64> = (0..n).map(|i| q.data[0][i] + bathymetry.data[i]).collect();
                 let mut depths = vec![[0.0; 2]; n_sub];
                 let mut rates = [0.0; 2];
-                let (mut jumps, mut sills) = (0.0, 0.0);
+                let (mut jumps, mut sills, mut on_faces) = (0.0, 0.0, 0.0);
                 for (r, reconstruction) in
                     [SubcellReconstruction::Bed, SubcellReconstruction::State]
                         .into_iter()
@@ -2517,18 +2536,39 @@ mod tests {
                                 // A flow towards a sill meets the share of a
                                 // wall's ram pressure that the beds at both
                                 // ends of its subcell close, 1 − h*/h at each
-                                for a in 1..n1 - 1 {
-                                    let side = |a: usize| {
-                                        let i = k * nn + line_node(n1, dir, line, a);
-                                        let (u, v) = velocity(i);
-                                        let (h, b) = (q.data[0][i], bathymetry.data[i]);
-                                        SWESide2D { h, u, v, b }
-                                    };
+                                // (past an element's face the next element's
+                                // node is that bed; the wall is at the
+                                // interior end)
+                                let side = |i: usize| {
+                                    let (u, v) = velocity(i);
+                                    let (h, b) = (q.data[0][i], bathymetry.data[i]);
+                                    SWESide2D { h, u, v, b }
+                                };
+                                let (rev, fwd) = (n1 - 1 - line, line);
+                                let outer = if dir == 0 {
+                                    [(3, rev), (1, fwd)]
+                                } else {
+                                    [(0, fwd), (2, rev)]
+                                }
+                                .map(|(face, fi)| outer_neighbour(&mesh, &ops, &geom, k, face, fi));
+                                for a in 0..n1 {
                                     let (xi, w) = (&ops.nodes_1d, &ops.weights_1d);
+                                    let at = |a: usize| k * nn + line_node(n1, dir, line, a);
+                                    let before = match a {
+                                        0 => outer[0].map(|(i, d)| (i, -1.0 - d)),
+                                        _ => Some((at(a - 1), xi[a - 1])),
+                                    };
+                                    let after = match a + 1 {
+                                        b if b == n1 => outer[1].map(|(i, d)| (i, 1.0 + d)),
+                                        b => Some((at(b), xi[b])),
+                                    };
+                                    let (Some((i, x_i)), Some((j, x_j))) = (before, after) else {
+                                        continue;
+                                    };
                                     let left = w[..a].iter().sum::<f64>() - 1.0;
                                     let faces = reconstruct_subcell_bed(
-                                        [side(a - 1), side(a), side(a + 1)],
-                                        [xi[a - 1], xi[a], xi[a + 1]],
+                                        [side(i), side(at(a)), side(j)],
+                                        [x_i, xi[a], x_j],
                                         (left, left + w[a]),
                                     );
                                     let (h_l, h_r) = (faces.0.h, faces.1.h);
@@ -2538,15 +2578,28 @@ mod tests {
                                     let past = |at: usize, end: usize| {
                                         depths[subcell_slot(n1, dir, line, at)][end]
                                     };
-                                    let (past_l, past_r) = (past(a - 1, 1), past(a, 0));
+                                    let over = |i: usize, h: f64| {
+                                        (eta[at(a)] - bathymetry.data[i]).clamp(0.0, h)
+                                    };
+                                    let (first, last) = (a == 0, a + 1 == n1);
+                                    let past_l = if first { over(i, h_l) } else { past(a - 1, 1) };
+                                    let past_r = if last { over(j, h_r) } else { past(a, 0) };
                                     let share = (1.0 - past_l / h_l) * (1.0 - past_r / h_r);
-                                    let (u, v) = velocity(k * nn + line_node(n1, dir, line, a));
-                                    for (h, at, towards) in [(h_l, a, -1.0), (h_r, a + 1, 1.0)] {
+                                    let (u, v) = velocity(at(a));
+                                    let ends = [(first, h_l, a, -1.0), (last, h_r, a + 1, 1.0)];
+                                    for (on_face, h, at, towards) in ends {
+                                        if on_face {
+                                            continue;
+                                        }
                                         let (mx, my) = interfaces[at];
                                         let norm = mx.hypot(my);
                                         let un = (towards * (u * mx + v * my) / norm).max(0.0);
-                                        sills +=
+                                        let wall =
                                             w[line] * norm * share * (G * h).sqrt() * h * un * un;
+                                        sills += wall;
+                                        if first || last {
+                                            on_faces += wall;
+                                        }
                                     }
                                 }
                                 for a in 0..n1 - 1 {
@@ -2633,7 +2686,10 @@ mod tests {
                     }
                 }
                 let [bed_rate, state_rate] = rates;
-                println!("p={order}, rough={rough}: covered sills {sills:.3e} of {jumps:.3e}");
+                println!(
+                    "p={order}, rough={rough}: covered sills {sills:.3e} of {jumps:.3e}, \
+                     {on_faces:.3e} at nodes on a face"
+                );
                 jumps += sills;
                 println!(
                     "p={order}, rough={rough}: the energy's rate {bed_rate:.6e} (bed), \

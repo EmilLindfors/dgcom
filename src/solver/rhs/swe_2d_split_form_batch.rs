@@ -953,13 +953,28 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                 }
 
                 // Interior subcell interfaces, with what of each subcell's
-                // column the bed closes at both ends (the end nodes are open
-                // to the next element)
+                // column the bed closes at both ends (for an end node one of
+                // them is the next element's first node, if there is one)
                 let mut closed = [zero; MAX_FACE_NODES];
-                for a in 1..N1 - 1 {
+                for a in 0..N1 {
                     let (left, right) = &faces[a];
-                    let (before, after) = (&faces[a - 1].1, &faces[a + 1].0);
-                    closed[a] = closed_share(before, (left, right), after, g, h_min);
+                    let before = if a > 0 {
+                        &faces[a - 1].1
+                    } else {
+                        &ends[0].node
+                    };
+                    let after = if a + 1 < N1 {
+                        &faces[a + 1].0
+                    } else {
+                        &ends[1].node
+                    };
+                    let share = closed_share(before, (left, right), after, g, h_min);
+                    let there = match a {
+                        0 => ends[0].present,
+                        _ if a + 1 == N1 => ends[1].present,
+                        _ => zero.simd_ge(zero),
+                    };
+                    closed[a] = simd.select_f64x8(there, share, zero);
                 }
                 for a in 0..N1 - 1 {
                     let (ia, ib) = (idx(a), idx(a + 1));
