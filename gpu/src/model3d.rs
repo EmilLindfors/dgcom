@@ -49,15 +49,15 @@
 //! `bound3d`), their climbs in the tracers' vertical volume (`three_d`,
 //! `vertical`), the mass flux's head (`baroclinic` writes it at the slow
 //! state, `swe2d` reads it), a thin column's interfaces (`three_d`) and the
-//! limiter's columns (`limiter`) at equal heights. So does the first-order
-//! shore flux (`Hydrostatic3D::with_first_order_shore_flux`): the 2D
-//! kernel's subcells reconstruct the bed alone (`swe2d`), and the
-//! depth-mean force and the step's bound of an element on the subcells take
-//! each column's velocity with the depth the kernel leaves at the interface
-//! (`baroclinic`'s `interface_shares`, `bound3d`). With
-//! `Hydrostatic3D::with_shallow_lines`, each line that reaches the subcell
-//! depth throughout keeps its pairs. Their fluxes through the cuts between
-//! nodes determine the layer transports, depth-mean force and step bound.
+//! limiter's columns (`limiter`) at equal heights. So does every
+//! `ShoreScheme`. With `FirstOrder` the 2D kernel's subcells reconstruct
+//! the bed alone (`swe2d`), and the depth-mean force and the step's bound
+//! of an element on the subcells take each column's velocity with the depth
+//! the kernel leaves at the interface (`baroclinic`'s `interface_shares`,
+//! `bound3d`). With `ShallowLines`, the default, each line that reaches the
+//! subcell depth throughout keeps its pairs. Their fluxes through the cuts
+//! between nodes determine the layer transports, depth-mean force and step
+//! bound.
 //! [`Model3D::new`] refuses the conservative momentum form, the
 //! constant-depth pressure gradient and a bed of the depth-mean flow's own
 //! (`[bathymetry.slopes_3d] layers_only`) by name.
@@ -1246,7 +1246,8 @@ where
     /// `Hydrostatic3D::element_steps_into` of the device state `s` (its `w`
     /// the last step's, or the start's) into `out`, on the device
     /// (`Bound3D::element_steps`); how many elements had their sloping
-    /// levels' frequency measured.
+    /// levels' frequency measured, and the longest step between two slow
+    /// forcings.
     pub fn element_steps(
         &self,
         s: &State3D,
@@ -1254,7 +1255,7 @@ where
         cfl: f64,
         scheme: SspScheme,
         out: &mut [f64],
-    ) -> usize {
+    ) -> (usize, f64) {
         self.net_vertical_rates(s, work);
         let Work3D {
             statics,
@@ -1713,7 +1714,7 @@ where
         }
     }
 
-    fn slow_forcing(&self, state: &State3D, t: f64, work: &mut Work3D) {
+    fn slow_forcing(&self, state: &State3D, t: f64, dt: f64, work: &mut Work3D) {
         work.history.rotate_right(1);
         {
             let Work3D {
@@ -1777,7 +1778,7 @@ where
         } = work;
         let stress = stress.as_ref().map(|[x, y]| [x, y]);
         let cages = caged.as_ref().map(|caged| (&*vertical, caged));
-        cuda(forcing.compute(state, [&rhs_n[0], &rhs_n[1]], stress, cages));
+        cuda(forcing.compute(state, dt, [&rhs_n[0], &rhs_n[1]], stress, cages));
         let newest = &mut history[0];
         for (to, from) in [&mut newest.h, &mut newest.hu, &mut newest.hv]
             .into_iter()
@@ -2807,8 +2808,8 @@ where
         scheme: SspScheme,
         out: &mut [f64],
         work: &mut Work3D,
-    ) {
-        self.element_steps(state, work, cfl, scheme, out);
+    ) -> f64 {
+        self.element_steps(state, work, cfl, scheme, out).1
     }
 
     fn stencils(&self) -> Vec<RhsStencil> {

@@ -300,11 +300,11 @@ fn thacker_planar_oscillation_converges() {
 
 /// The subcells that reconstruct the bed alone (`SubcellReconstruction::Bed`,
 /// which the barotropic pass of a 3D model takes with
-/// `Hydrostatic3D::with_first_order_shore_flux`) on the same case: every
+/// `ShoreScheme::FirstOrder`) on the same case: every
 /// element the moving shoreline crosses is first order in the free surface
 /// and the velocity there. No depth is negative or clipped and the mass
 /// holds (asserted in `thacker_one_period_with`); the error is what the
-/// first order costs. Measured: 10.4 % / 2.75 % at 16² / 32² (rate 1.9)
+/// first order costs. Measured: 10.3 % / 2.77 % at 16² / 32² (rate 1.9)
 /// against the state's 5.75 % / 1.75 % (with no reconstruction at all it was
 /// 22.6 % / 7.3 %: the bed is still reconstructed here), and a largest speed
 /// of 0.83 m/s where h > 1 cm (exact 0.70; the state's 0.98).
@@ -321,9 +321,9 @@ fn thacker_planar_oscillation_with_bed_only_subcells() {
 }
 
 /// Extend the subcells to a fifth of the bowl depth. As the shore moves,
-/// fully wet elements with reduced momentum damping become partially dry
-/// and switch back to full HLL, then flood again. With full HLL throughout
-/// (fd62207) the errors were 5.87% and 2.14% at 32² and 64², rate 1.46.
+/// interfaces with reduced momentum damping get a dry node and switch back
+/// to full HLL, then flood again. Measured 5.88 % and 2.14 % at 32² and
+/// 64², rate 1.46, as with full HLL throughout (fd62207).
 #[test]
 fn thacker_planar_oscillation_with_fully_wet_shore_elements() {
     let run = |n| thacker_one_period_with(n, SubcellReconstruction::Bed, Some(0.02));

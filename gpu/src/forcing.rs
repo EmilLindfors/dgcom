@@ -21,7 +21,9 @@
 //! - the surface and bottom stresses (the uniform ones and a stress field,
 //!   uploaded), the shear parts of the bottom and the cage drags (whose
 //!   depth-mean parts the pass applies), from the step's drag rates
-//!   ([`crate::vertical::Vertical3D::drag_rates`]).
+//!   ([`crate::vertical::Vertical3D::drag_rates`]);
+//! - less the share of the layers' upwinding that the step cannot carry ([`kernels_forcing::relieve_mean_flow`], dgcom's
+//!   `relieve_mean_flow_damping`).
 //!
 //! Each kernel follows `slow_forcing_into` operation for operation, so a
 //! build without multiply–add contraction gives the CPU's bits
@@ -38,15 +40,17 @@ use cuda_host::cuda_module;
 use dgcom::mesh::Mesh2D;
 use dgcom::operators::DGOperators2D;
 use dgcom::physics::BottomDrag3D;
-use dgcom::solver::rhs::{UNBOUNDED, VerticalAdvection};
+use dgcom::solver::rhs::{MEAN_FLOW_DAMPING_LIMIT, UNBOUNDED, VerticalAdvection};
 use dgcom::source::CoriolisSource2D;
 use dgcom::types::ElementIndex;
 use dgcom::vertical::depth_average;
 
 use crate::hooks::State3D;
 use crate::listed::On;
-use crate::swe2d::{Gpu, NN};
-use crate::three_d::{Advected, COLUMN_BLOCK, Interface, Statics3D, Transport3D, launch};
+use crate::swe2d::{Gpu, N1, NN, face_node};
+use crate::three_d::{
+    Advected, COLUMN_BLOCK, Interface, LEVEL_BLOCK, OPEN, Statics3D, Transport3D, launch,
+};
 use crate::vertical::Vertical3D;
 use dgcom::solver::rhs::DeviceTracerBC3D;
 
@@ -227,6 +231,77 @@ pub mod kernels_forcing {
             *g_hv.get_unchecked_mut(idx) = gv;
         }
     }
+
+    /// `layer_upwinding` and `relieve_mean_flow_damping` of `G`, a thread per
+    /// element: at every face node between two elements, the share of the
+    /// layers' upwinding of `(u, v)` (thin columns at rest) that a step `dt`
+    /// cannot carry, from the layers' volume fluxes `face`.
+    #[kernel]
+    pub fn relieve_mean_flow(
+        nl: u32,
+        ne: u32,
+        thin_depth: f64,
+        dt: f64,
+        face: &[f64],
+        across: &[u32],
+        fnode: &[[f64; 3]],
+        jinv: &[f64],
+        lift: &[f64],
+        eta: &[f64],
+        bed: &[f64],
+        u: &[f64],
+        v: &[f64],
+        mut g_hu: DisjointSlice<f64>,
+        mut g_hv: DisjointSlice<f64>,
+    ) {
+        let k = thread::index_1d().get();
+        if k >= ne as usize {
+            return;
+        }
+        let nl = nl as usize;
+        for f in 0..4 {
+            for fi in 0..N1 {
+                let s = (k * 4 + f) * N1 + fi;
+                let node = face_node(f, fi);
+                let own = k * NN + node;
+                let d = eta[own] - bed[own];
+                if across[s] >= OPEN || d < thin_depth {
+                    continue;
+                }
+                let other = across[s] as usize;
+                let (mut both, mut net) = (0.0f64, 0.0f64);
+                let (mut flux_u, mut flux_v) = (0.0f64, 0.0f64);
+                for l in 0..nl {
+                    let flux = face[s * nl + l];
+                    let size = flux.abs();
+                    both += size;
+                    net += flux;
+                    flux_u += 0.5 * size * (u[own * nl + l] - u[other * nl + l]);
+                    flux_v += 0.5 * size * (v[own * nl + l] - v[other * nl + l]);
+                }
+                let kappa = both - net.abs();
+                if kappa <= 0.0 {
+                    continue;
+                }
+                let own_lift = fnode[s][2] * lift[(f * NN + node) * N1 + fi];
+                let mut room = d / own_lift;
+                let d_other = eta[other] - bed[other];
+                if d_other >= thin_depth {
+                    let other_lift = own_lift * (jinv[other] / jinv[own]);
+                    room = room.min(d_other / other_lift);
+                }
+                let excess = kappa - 0.5 * MEAN_FLOW_DAMPING_LIMIT / dt * room;
+                if excess > 0.0 {
+                    let relief = own_lift * (excess / both);
+                    // SAFETY: thread k alone writes element k's nodes.
+                    unsafe {
+                        *g_hu.get_unchecked_mut(own) += relief * flux_u;
+                        *g_hv.get_unchecked_mut(own) += relief * flux_v;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // =============================================================================
@@ -374,10 +449,12 @@ impl SlowForcing3D {
     /// `slow_forcing_into` of `state` with the momentum RHS `(rhs_u, rhs_v)`
     /// of it, the surface stress field `stress` (`[τ_x, τ_y]` per node at
     /// the step's time, if any) and the step's drag rates of `vertical`
-    /// (its cages' if `caged`, the columns under a cage): into [`Self::g`].
+    /// (its cages' if `caged`, the columns under a cage), for a step `dt`
+    /// from it: into [`Self::g`].
     pub fn compute(
         &mut self,
         state: &State3D,
+        dt: f64,
         rhs: [&DeviceBuffer<f64>; 2],
         stress: Option<[&DeviceBuffer<f64>; 2]>,
         cages: Option<(&Vertical3D, &DeviceBuffer<u32>)>,
@@ -477,6 +554,27 @@ impl SlowForcing3D {
                 caged,
                 layer_rate,
                 g_h,
+                g_hu,
+                g_hv,
+            )?;
+            // The layers' upwinding as far as the step carries its damping
+            // of the mean flow
+            m.relieve_mean_flow(
+                st,
+                launch(s.n_elements, LEVEL_BLOCK),
+                nl as u32,
+                s.n_elements as u32,
+                self.min_column_depth,
+                dt,
+                &self.layers.face,
+                &s.across,
+                &s.fnode,
+                &s.jinv,
+                &s.lift,
+                &state.eta,
+                &s.bed,
+                &self.masked_u,
+                &self.masked_v,
                 g_hu,
                 g_hv,
             )?;

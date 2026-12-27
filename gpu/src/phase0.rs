@@ -515,7 +515,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn std::error::Error>> {
         gpu,
     )?;
     // The 3D pass at a thin depth of 1 m also puts fully wet elements on
-    // subcells. Only those get the low-Froude momentum correction.
+    // subcells, whose interfaces between wet nodes get the low-Froude
+    // momentum correction.
     let mut shoal = bed;
     if let Formulation::WetDry { subcell_depth, .. } = &mut shoal.formulation {
         *subcell_depth = 2.0;

@@ -1140,7 +1140,9 @@ pub struct ThreeDSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfl: Option<f64>,
     /// Longest 3D step (s, default 60): it bounds how far past the end the
-    /// last step reads its forcing.
+    /// last step reads its forcing. With `levels_lts` the cap of the outer
+    /// step, which the currents' shear bounds as well
+    /// ([`crate::physics::slow_forcing_limit`]).
     #[serde(default = "default_dt_max_3d")]
     pub dt_max_s: f64,
     /// Local time stepping levels of the 3D stages (default 0: global).
@@ -1175,33 +1177,23 @@ pub struct ThreeDSection {
     /// turbid coastal water).
     #[serde(default = "default_jerlov")]
     pub jerlov: String,
-    /// The shore elements' barotropic exchange made skew about rest, so
-    /// that the stratification at rest holds there over a steep bed
-    /// (`Hydrostatic3D::with_first_order_shore_flux`; default false): the
-    /// barotropic pass moves the water of its subcell elements (a column
-    /// shallower than twice the thin depth) on subcells that are first
-    /// order in the departure from rest, and the stratification's force
-    /// there is that flux's adjoint. Where all nodes are wet, the local
-    /// Froude number limits velocity damping. The GPU runs it too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub first_order_shore_flux: bool,
-    /// The first-order shore flux on the lines with a shallow node alone
-    /// (`Hydrostatic3D::with_shallow_lines`; default false; an experiment,
-    /// P1.3): in a shore element, the GLL lines whose nodes all reach twice
-    /// the thin depth keep the barotropic pass's second-order volume term
-    /// (beside a dry node too), and the stratification's force along them
-    /// is the adjoint of the water they pass. Turns
-    /// `first_order_shore_flux` on. The GPU runs it too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shallow_lines: bool,
+    /// How the depth-mean flow crosses a shore element, one with a column
+    /// shallower than twice the thin depth (default `"shallow_lines"`: first
+    /// order in the departure from rest on the GLL lines with such a column,
+    /// and the open water's scheme on the others). The other two are there
+    /// for comparison and carry less water along the shores. The GPU runs
+    /// all three.
+    #[serde(default)]
+    pub shore_scheme: Shore3D,
     /// The scheme at equal heights, for a bed that is not smoothed
     /// (`Hydrostatic3D::with_equal_heights`; default false): the
     /// stratification's force and the tracers' advection between the nodes
     /// of an element along routes at equal heights instead of along the
     /// σ-levels (on a shore element's own interfaces too; the routes'
     /// climbs in the tracers' vertical scheme), the barotropic mass flux's
-    /// head and a thin column's interfaces at equal heights. A bed with shores that is not smoothed needs
-    /// `first_order_shore_flux` as well. Needs `[physics] wetting_drying`.
+    /// head and a thin column's interfaces at equal heights. A bed with
+    /// shores that is not smoothed needs a `shore_scheme` other than
+    /// `"state"` as well. Needs `[physics] wetting_drying`.
     /// The GPU runs it too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equal_heights: bool,
@@ -1248,6 +1240,32 @@ pub enum Mixing3D {
     KOmega,
     /// Umlauf & Burchard's generic length scale
     Generic,
+}
+
+/// `[three_d] shore_scheme` ([`crate::physics::ShoreScheme`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shore3D {
+    /// First order in the departure from rest on the lines with a shallow
+    /// node, flux differencing on the others.
+    #[default]
+    ShallowLines,
+    /// First order in the departure from rest on every line of the element.
+    FirstOrder,
+    /// Limited slopes of the free surface and the velocity on every line:
+    /// the scheme of the runs before 2026-12-27.
+    State,
+}
+
+impl Shore3D {
+    pub(crate) fn scheme(self) -> crate::physics::ShoreScheme {
+        use crate::physics::ShoreScheme;
+        match self {
+            Self::ShallowLines => ShoreScheme::ShallowLines,
+            Self::FirstOrder => ShoreScheme::FirstOrder,
+            Self::State => ShoreScheme::State,
+        }
+    }
 }
 
 impl ThreeDSection {

@@ -32,7 +32,7 @@ use dgcom::Reflective2D;
 use dgcom::physics::vertical_mixing::Forcing;
 use dgcom::physics::{
     BottomDrag3D, GlsMixing, Hydrostatic3D, ImplicitVerticalAdvection, JerlovWater, LinearEOS,
-    SeaSurface, SurfaceFluxFields, SurfaceFluxes3D, TimeStepLimit, TimeStepLimits,
+    SeaSurface, ShoreScheme, SurfaceFluxFields, SurfaceFluxes3D, TimeStepLimit, TimeStepLimits,
 };
 use dgcom::simulation::{NonFinite, RunModel3D, non_finite_field};
 use dgcom::solver::rhs::{PressureGradientForm, ShorePairing};
@@ -90,12 +90,9 @@ pub(crate) struct Terms {
     /// With the routes, their climbs in the vertical scheme: a shore
     /// element's own interfaces along them too (`with_shore_routes`)
     pub(crate) shore_routes: bool,
-    /// The first-order shore flux (`with_first_order_shore_flux`): the 2D
-    /// kernel's subcells reconstruct the bed alone, and the shore elements'
-    /// depth-mean force and bound take the interfaces' depths
-    pub(crate) shore_flux: bool,
-    /// Keep the 2D pairs on deep lines of shore elements.
-    pub(crate) shallow_lines: bool,
+    /// How the pass moves the water of the shore elements, and the
+    /// depth-mean force and the bound there (`with_shore_scheme`)
+    pub(crate) shore: ShoreScheme,
 }
 
 impl Terms {
@@ -116,8 +113,7 @@ impl Terms {
         thin_at_heights: false,
         limiter_at_heights: true,
         shore_routes: false,
-        shore_flux: false,
-        shallow_lines: false,
+        shore: ShoreScheme::ShallowLines,
     };
 }
 
@@ -249,12 +245,7 @@ pub(crate) fn physics_with(
     if terms.shore_routes {
         physics = physics.with_shore_routes(true);
     }
-    if terms.shore_flux {
-        physics = physics.with_first_order_shore_flux(true);
-    }
-    if terms.shallow_lines {
-        physics = physics.with_shallow_lines(true);
-    }
+    physics = physics.with_shore_scheme(terms.shore);
     physics.boundaries = fx.boundaries.clone();
     match &fx.profile {
         Some(profile) if terms.reference => physics.with_reference_profile(profile.clone()),
@@ -306,13 +297,13 @@ impl Run {
             return dt;
         }
         let mut element_dt = vec![0.0; physics.mesh.n_elements];
-        physics.element_steps_into(state, CFL, self.scheme, &mut element_dt);
+        let slow = physics.element_steps_into(state, CFL, self.scheme, &mut element_dt);
         let stencils = ModeSplitPhysics::stage_stencils(physics);
         integrator.assign_baroclinic_levels(
             &element_dt,
             &physics.mesh,
             &stencils,
-            Some(DT_MAX),
+            Some(slow.min(DT_MAX)),
             None,
         )
     }
@@ -402,13 +393,13 @@ fn on_device(
         } else {
             let mut element_dt = vec![0.0; physics.mesh.n_elements];
             let work = integrator.work_for(&model, &mut state);
-            model.element_steps(&state, work, CFL, run.scheme, &mut element_dt);
+            let (_, slow) = model.element_steps(&state, work, CFL, run.scheme, &mut element_dt);
             let stencils = ModeSplitPhysics::stage_stencils(physics);
             integrator.assign_baroclinic_levels(
                 &element_dt,
                 &physics.mesh,
                 &stencils,
-                Some(DT_MAX),
+                Some(slow.min(DT_MAX)),
                 None,
             )
         };
@@ -560,21 +551,16 @@ fn gate(
         let what = "the shore elements' own interfaces along the σ-levels, not along their routes";
         same &= report_mutant(what, &cpu, &mutant);
     }
-    if base.shallow_lines {
-        let mutant = self::physics(&fx, base).with_shallow_lines(false);
+    if base.shore != ShoreScheme::FirstOrder {
+        let mutant = self::physics(&fx, base).with_shore_scheme(ShoreScheme::FirstOrder);
         let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
-        same &= report_mutant("the whole shore element on subcells", &cpu, &mutant);
-    } else if base.shore_flux {
-        let mutant = self::physics(
-            &fx,
-            Terms {
-                shore_flux: false,
-                ..base
-            },
-        );
+        let what = "the shore elements first order on every line";
+        same &= report_mutant(what, &cpu, &mutant);
+    } else {
+        let mutant = self::physics(&fx, base).with_shore_scheme(ShoreScheme::State);
         let (mutant, _) = on_device(gpu, &mutant, run, &start, dt)?;
         let what = "the subcells' reconstruction of the state and the columns' own depths, \
-                    not the first-order shore flux";
+                    not the bed alone and the interfaces'";
         same &= report_mutant(what, &cpu, &mutant);
         // The 2D kernel's half of it alone: the force and the bound keep
         // the interfaces' depths
@@ -719,13 +705,14 @@ fn gate(
 }
 
 /// `limits`' bounds, by name.
-fn named(limits: &TimeStepLimits) -> [(&'static str, TimeStepLimit); 5] {
+fn named(limits: &TimeStepLimits) -> [(&'static str, TimeStepLimit); 6] {
     [
         ("advection", limits.advection),
         ("vertical", limits.vertical),
         ("Coriolis", limits.coriolis),
         ("sloping levels", limits.sloping_levels),
         ("viscosity", limits.viscosity),
+        ("slow forcing", limits.slow_forcing),
     ]
 }
 
@@ -797,8 +784,11 @@ fn bounds_agree(
             {
                 let ne = physics.mesh.n_elements;
                 let (mut on_cpu, mut on_device) = (vec![0.0; ne], vec![0.0; ne]);
-                physics.element_steps_into(state, cfl, scheme, &mut on_cpu);
-                steps.2 += model.element_steps(&s, &mut work, cfl, scheme, &mut on_device);
+                let slow = physics.element_steps_into(state, cfl, scheme, &mut on_cpu);
+                let (listed, slow_on_device) =
+                    model.element_steps(&s, &mut work, cfl, scheme, &mut on_device);
+                steps.2 += listed;
+                same &= gate::close(slow, slow_on_device);
                 steps.0 += ne;
                 steps.1 += on_cpu
                     .iter()
@@ -922,13 +912,17 @@ fn bound_gate(
             ),
         ));
     }
-    if base.shallow_lines {
+    if base.shore == ShoreScheme::ShallowLines {
         mutants.push((
             "interface rows in the bound on deep lines",
-            self::physics(&fx, base).with_shallow_lines(false),
+            self::physics(&fx, base).with_shore_scheme(ShoreScheme::FirstOrder),
         ));
     }
-    if base.shore_flux {
+    // (Not caught on the regular beach with the shore routes on the shallow
+    // lines alone: no element's bound is such a line's there)
+    let bound_by_a_shore_line = base.shore == ShoreScheme::FirstOrder
+        || (base.shore == ShoreScheme::ShallowLines && (shape.jitter > 0.0 || !base.shore_routes));
+    if bound_by_a_shore_line {
         // (the shore elements' bound with each column's own depth)
         let mut columns = self::physics(&fx, base);
         columns.shore_pairing = ShorePairing::ColumnTransports;
@@ -1333,63 +1327,64 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
         local(2),
         false,
     )?;
-    // The first-order shore flux (`with_first_order_shore_flux`): alone on
-    // global and on local 3D steps, and under the scheme at equal heights,
-    // as the checks on a bed that is not smoothed take the two
-    // (`debug_3d=shore1,heights`)
-    let shore_flux = |terms: Terms| Terms {
-        shore_flux: true,
+    // The shore elements first order on every line (`ShoreScheme`; the
+    // gates above take the runs' own, on the shallow lines alone): on
+    // global and on local 3D steps, and under the scheme at equal heights
+    let first_order = |terms: Terms| Terms {
+        shore: ShoreScheme::FirstOrder,
         ..terms
     };
     same &= gate(
         gpu,
-        "beach, jittered and stretched, the first-order shore flux",
+        "beach, jittered and stretched, first order at the shore",
         jittered,
-        shore_flux(base),
+        first_order(base),
         run,
         false,
     )?;
     same &= gate(
         gpu,
-        "beach, the first-order shore flux, local 3D steps",
+        "beach, first order at the shore, local 3D steps",
         Shape::BEACH,
-        shore_flux(base),
+        first_order(base),
         local(2),
         false,
     )?;
     same &= gate(
         gpu,
-        "beach, jittered and stretched, the scheme at equal heights, the first-order shore flux",
+        "beach, jittered and stretched, the scheme at equal heights, first order at the shore",
         jittered,
-        shore_flux(equal_heights),
+        first_order(equal_heights),
         run,
         false,
     )?;
     same &= gate(
         gpu,
-        "beach, the scheme at equal heights, the first-order shore flux, local 3D steps",
+        "beach, the scheme at equal heights, first order at the shore, local 3D steps",
         Shape::BEACH,
-        shore_flux(equal_heights),
+        first_order(equal_heights),
         local(2),
         false,
     )?;
-    let lines = |terms: Terms| Terms {
-        shallow_lines: true,
+    // The state's slopes on the shore's subcells, with the columns' own
+    // depths in the force: the scheme before 2026-12-27
+    let state = |terms: Terms| Terms {
+        shore: ShoreScheme::State,
         ..terms
     };
     same &= gate(
         gpu,
-        "beach, jittered and stretched, shallow lines",
+        "beach, jittered and stretched, the state's slopes at the shore",
         jittered,
-        lines(base),
+        state(base),
         run,
         false,
     )?;
     same &= gate(
         gpu,
-        "beach, at equal heights, shallow lines, local 3D steps",
+        "beach, at equal heights, the state's slopes at the shore, local 3D steps",
         Shape::BEACH,
-        lines(equal_heights),
+        state(equal_heights),
         local(2),
         false,
     )?;
@@ -1422,27 +1417,27 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     )?;
     same &= bound_gate(
         gpu,
-        "beach, jittered and stretched, the first-order shore flux",
+        "beach, jittered and stretched, first order at the shore",
         jittered,
-        shore_flux(base),
+        first_order(base),
     )?;
     same &= bound_gate(
         gpu,
-        "beach, the scheme at equal heights, the first-order shore flux",
+        "beach, the scheme at equal heights, first order at the shore",
         Shape::BEACH,
-        shore_flux(equal_heights),
+        first_order(equal_heights),
     )?;
     same &= bound_gate(
         gpu,
-        "beach, jittered and stretched, shallow lines",
+        "beach, jittered and stretched, the state's slopes at the shore",
         jittered,
-        lines(base),
+        state(base),
     )?;
     same &= bound_gate(
         gpu,
-        "beach, at equal heights, shallow lines",
+        "beach, at equal heights, the state's slopes at the shore",
         Shape::BEACH,
-        lines(equal_heights),
+        state(equal_heights),
     )?;
     if gpu.is_a_card() {
         time_all(
@@ -1451,12 +1446,8 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
                 (Terms::CASE_RUNNER, ""),
                 (equal_heights, ", the scheme at equal heights"),
                 (
-                    shore_flux(Terms::CASE_RUNNER),
-                    ", the first-order shore flux",
-                ),
-                (
-                    shore_flux(equal_heights),
-                    ", the scheme at equal heights with the first-order shore flux",
+                    state(Terms::CASE_RUNNER),
+                    ", the state's slopes at the shore",
                 ),
             ],
         )?;

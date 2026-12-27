@@ -1120,18 +1120,25 @@ file = \"parent.nc\"
         assert_eq!(slopes.thin_depth(with_slopes.three_d.as_ref()), 1.0);
         // The switches of a bed that is not smoothed (TODO P1.3): off by
         // default, and not written back when off
-        assert!(!d.first_order_shore_flux && !d.equal_heights && !d.shallow_lines);
+        assert!(!d.equal_heights);
         let written = toml::to_string(&case).unwrap();
-        assert!(!written.contains("equal_heights") && !written.contains("first_order_shore_flux"));
-        assert!(!written.contains("shallow_lines"));
-        let at_heights = parse(&three_d(&format!(
-            "{profile}\nequal_heights = true\nfirst_order_shore_flux = true"
-        )))
-        .unwrap();
+        assert!(!written.contains("equal_heights"));
+        let at_heights = parse(&three_d(&format!("{profile}\nequal_heights = true"))).unwrap();
         at_heights.validate().unwrap();
-        let d_heights = at_heights.three_d.as_ref().unwrap();
-        assert!(d_heights.equal_heights && d_heights.first_order_shore_flux);
-        assert!(!d_heights.shallow_lines);
+        assert!(at_heights.three_d.as_ref().unwrap().equal_heights);
+        // The shore's scheme is written back always: a restart's case that
+        // has none was run with the scheme before it had a name
+        assert_eq!(d.shore_scheme, Shore3D::ShallowLines);
+        assert!(written.contains("shore_scheme = \"shallow_lines\""));
+        for (name, scheme) in [
+            ("shallow_lines", Shore3D::ShallowLines),
+            ("first_order", Shore3D::FirstOrder),
+            ("state", Shore3D::State),
+        ] {
+            let case = parse(&three_d(&format!("{profile}\nshore_scheme = \"{name}\""))).unwrap();
+            case.validate().unwrap();
+            assert_eq!(case.three_d.as_ref().unwrap().shore_scheme, scheme);
+        }
         // The levels are refined at the bed too
         let lowest = |case: &Case| {
             let grid = case.three_d.as_ref().unwrap().sigma_grid();
@@ -1149,9 +1156,6 @@ file = \"parent.nc\"
         let resolved = case.resolved().to_toml();
         assert!(resolved.contains("hc_over_h = 0.08"), "{resolved}");
         assert_eq!(parse(&resolved).unwrap(), case.resolved());
-        let lines = parse(&three_d(&format!("{profile}\nshallow_lines = true"))).unwrap();
-        lines.validate().unwrap();
-        assert!(lines.three_d.as_ref().unwrap().shallow_lines);
 
         for (text, says) in [
             (

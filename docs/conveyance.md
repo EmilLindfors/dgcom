@@ -33,10 +33,10 @@ CPU:
 ```toml
 [bathymetry.slopes_3d]
 layers_only = true          # the tide on the bed as projected, the layers on the bounded one
-
-[three_d]
-shallow_lines = true
 ```
+
+The 3D model's shore elements keep DG on their deep lines by default
+(`[three_d] shore_scheme = "shallow_lines"`), which this bed needs.
 
 The tide's shoals keep their water down to the lowest of `[bathymetry]
 water_levels_m`, the case's own tide by default. A case whose boundaries have
@@ -292,6 +292,10 @@ sections.
 
 The same half day in the 3D model, six layers of uniform water, against the same
 2D run on 250 m elements:
+
+(These runs are from before `shallow_lines` became the 3D model's default on
+2026-12-27, `[three_d] shore_scheme`: "by default" and "without the switch" here
+and below are what is now `shore_scheme = "state"`.)
 
 | 3D model | Bed | transports off | currents off | speed | skerries: transports | currents | stream north-east of Mausund | strait south of Frøya |
 |---|---|---|---|---|---|---|---|---|

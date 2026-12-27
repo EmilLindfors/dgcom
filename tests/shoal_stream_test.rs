@@ -19,7 +19,7 @@ use dgcom::mesh::{Bathymetry2D, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::{
     BottomDrag3D, ConstantMixing, Forcing, Hydrostatic3D, LinearEOS, PhysicsBuilder,
-    SWEPhysics2DBuilder,
+    SWEPhysics2DBuilder, ShoreScheme,
 };
 use dgcom::simulation::{Simulation, Simulation3D};
 use dgcom::solver::state::Solution3D;
@@ -345,9 +345,8 @@ fn drying_coast(subcell_depth: Option<f64>) -> (f64, f64, f64) {
 }
 
 /// [`stream`] on 750 m elements in the 3D model: uniform water on six
-/// levels at the runs' thin depth of 1 m, so subcells under 2 m, with the
-/// first-order shore flux or the default.
-fn stream_3d(first_order_shore_flux: bool, top: f64, hours: f64) -> Stream {
+/// levels at the runs' thin depth of 1 m, so subcells under 2 m.
+fn stream_3d(scheme: ShoreScheme, top: f64, hours: f64) -> Stream {
     let sea = Sea::new(8, top);
     let sigma = Arc::new(SigmaGrid::new(6, UniformStretching));
     let mut state = Solution3D::new(sea.mesh.n_elements, sea.ops.n_nodes, 6);
@@ -374,7 +373,7 @@ fn stream_3d(first_order_shore_flux: bool, top: f64, hours: f64) -> Stream {
     )
     .with_bottom_drag(BottomDrag3D::quadratic(2.5e-3))
     .with_min_column_depth(1.0)
-    .with_first_order_shore_flux(first_order_shore_flux);
+    .with_shore_scheme(scheme);
     physics.update_density(&mut state);
     let mut mean = Mean::new(3600.0 * hours);
     let mut sim = Simulation3D::new(physics, ModeSplitIntegrator::new())
@@ -390,10 +389,7 @@ fn stream_3d(first_order_shore_flux: bool, top: f64, hours: f64) -> Stream {
         });
     });
     assert!(result.success, "{result:?}");
-    println!(
-        "3D, first-order shore flux {first_order_shore_flux}, tops at {top} m: {:.4?}",
-        mean.stream
-    );
+    println!("3D, {scheme:?}, tops at {top} m: {:.4?}", mean.stream);
     mean.stream
 }
 
@@ -467,25 +463,31 @@ fn a_drying_coast_keeps_its_films_slow_and_under_the_tide() {
     );
 }
 
-/// The same in the 3D model (uniform water; its subcells reach to 2 m): 0.72
-/// and 0.68 of the resolved transport with the default subcells, 0.65 and
-/// 0.60 with [`Hydrostatic3D::with_first_order_shore_flux`]. HLL at the
-/// element faces left 0.58 and 0.45, and 0.45 and 0.31.
+/// The same in the 3D model (uniform water; its shore elements reach to 2 m):
+/// 0.95 and 0.91 of the resolved transport with the default,
+/// `ShoreScheme::ShallowLines`, as in the 2D model; 0.76 and 0.65 with
+/// `State`, the default until 2026-12-27, and 0.85 and 0.78 with
+/// `FirstOrder`, whose subcells are on every line of such an element (0.67
+/// for 0.78 while a dry node put full HLL on all of its element's).
 ///
-/// Measured 2026-12-23, transport / speed over the shoals (m/s, tops at −0.7
-/// and 1 m): default 0.092 / 0.062, 0.084 / 0.052 (HLL 0.074 / 0.060,
-/// 0.056 / 0.045); first-order shore flux 0.083 / 0.031, 0.074 / 0.025 (HLL
-/// 0.057 / 0.034, 0.039 / 0.023).
+/// Measured 2026-12-27, transport / speed over the shoals (m/s, tops at −0.7
+/// and 1 m): 0.122 / 0.150 and 0.113 / 0.134; `State` 0.097 / 0.063 and
+/// 0.081 / 0.049; `FirstOrder` 0.109 / 0.104 and 0.097 / 0.092. (HLL at the
+/// element faces, until 2026-12-23: 0.074 / 0.060 and 0.056 / 0.045 with
+/// `State`.)
 #[test]
 fn a_3d_stream_over_shoals_keeps_its_speed() {
     for (top, resolved) in SEAS {
-        for (first_order_shore_flux, least) in [(false, 0.62), (true, 0.55)] {
-            let stream = stream_3d(first_order_shore_flux, top, HOURS);
+        for (scheme, least) in [
+            (ShoreScheme::ShallowLines, 0.88),
+            (ShoreScheme::State, 0.62),
+            (ShoreScheme::FirstOrder, 0.55),
+        ] {
+            let stream = stream_3d(scheme, top, HOURS);
             let share = stream.transport / resolved.transport;
             assert!(
                 share > least && share < 1.0,
-                "tops at {top} m, first-order shore flux {first_order_shore_flux}: {share:.3} \
-                 of the resolved transport"
+                "tops at {top} m, {scheme:?}: {share:.3} of the resolved transport"
             );
         }
     }

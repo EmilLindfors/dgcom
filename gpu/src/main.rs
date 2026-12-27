@@ -51,7 +51,7 @@
 //! - **The scheme at equal heights over days** (`heights`, TODO P1.3; not
 //!   in `all`, it takes minutes): the routes at rest over a cliff with the
 //!   mass flux's head, 60 h on the device beside the CPU's kernels.
-//! - **The first-order shore flux on a real shore** (`shore`, TODO P1.3;
+//! - **The shore elements' scheme on a real shore** (`shore`, TODO P1.3;
 //!   not in `all`, it takes minutes): cut-outs of a coastline mesh on its
 //!   bed, a steep shore element at rest for 8 h, two side by side at equal
 //!   heights for 48 h and a 2 m seiche, on the device beside the CPU's

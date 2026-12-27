@@ -77,6 +77,14 @@
 //! ([`ModeSplitPhysics::post_stage`]). One level is the step above, bit for
 //! bit.
 //!
+//! What `G` holds of the flow itself is extrapolated over the coarse step,
+//! however short the elements' own are: the exchange of the depth mean with
+//! the shear, and the damping of the depth mean where the layers cross a
+//! face both ways. The first bounds the coarse step
+//! ([`crate::physics::TimeStepLimits::slow_forcing`]), the second is cut to
+//! what the step carries
+//! ([`crate::solver::rhs::relieve_mean_flow_damping`]).
+//!
 //! # Division of labour
 //!
 //! The 2D module owns the depth-mean flow: the barotropic pressure gradient
@@ -488,7 +496,10 @@ pub trait ModeSplitPhysics {
     /// Overwrite `g` with the slow forcing of the barotropic transport at time
     /// `t`: `(0, G_hu, G_hv)` in m²/s², from `state` and its explicit
     /// velocity tendency `rhs` ([`Self::momentum_rhs_into`]; the advection,
-    /// which needs layer transports, is the implementation's to add).
+    /// which needs layer transports, is the implementation's to add). `dt` is
+    /// the step that starts at `t`: the splitter extrapolates `G` over it
+    /// (AB3), so a damping of the mean flow in `G` must have a rate below
+    /// `6/(11 dt)`.
     ///
     /// `G` must hold exactly the depth-integrated terms that the 2D module does
     /// not compute itself, so that nothing is counted twice.
@@ -497,6 +508,7 @@ pub trait ModeSplitPhysics {
         state: &Solution3D,
         rhs: &Solution3D,
         t: f64,
+        dt: f64,
         g: &mut SWESolution2D,
     );
 
@@ -922,9 +934,9 @@ pub trait SplitModel {
     fn drag_rates(&self, state: &Self::State, t: f64, work: &mut Self::Work) -> DragKinds;
 
     /// (1) The momentum tendency `R₃D` of `state` at `t` (kept for the first
-    /// 3D stage), and from it the slow forcing `G(t)` as the newest of the
-    /// last three, which move one back to make room.
-    fn slow_forcing(&self, state: &Self::State, t: f64, work: &mut Self::Work);
+    /// 3D stage), and from it the slow forcing `G(t)` of the step `dt` as the
+    /// newest of the last three, which move one back to make room.
+    fn slow_forcing(&self, state: &Self::State, t: f64, dt: f64, work: &mut Self::Work);
 
     /// (1) The step average of `G`: `Σ_j weights[j]·G_j` over the newest
     /// `weights.len()`, summed from zero in that order.
@@ -2518,7 +2530,7 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
         let times = &mut self.forcing_times;
         profiling::scope("split: slow forcing", || {
             times.push(t, dt);
-            model.slow_forcing(state, t, work)
+            model.slow_forcing(state, t, dt, work)
         });
         let (weights, n_weights) = times.step_average(dt);
         model.average_slow_forcing(work, &weights[..n_weights]);
@@ -2528,9 +2540,9 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
         // (the levels of the step's start state, as the global substep is)
         let (cfl, pass_scheme) = (self.barotropic_cfl, self.barotropic_scheme);
         // Its coarse step: at most Δt over the fewest substeps
+        let dt_cap = dt / self.min_substeps as f64;
         let dt_coarse = (self.barotropic_levels > 0)
             .then(|| {
-                let dt_cap = dt / self.min_substeps as f64;
                 model.assign_pass_levels(work, self.barotropic_levels, pass_scheme, cfl, dt_cap)
             })
             .flatten();
@@ -2539,15 +2551,20 @@ impl<W: SplitWork> ModeSplitIntegrator<W> {
             dt_bt_max > 0.0,
             "barotropic time step {dt_bt_max} is not positive"
         );
+        // At the cap, Δt over it is the fewest substeps but for its rounding
+        let substeps = if dt_bt_max >= dt_cap {
+            self.min_substeps as f64
+        } else {
+            (dt / dt_bt_max).ceil()
+        };
         // A blown-up state (wave speeds of 1e100 m/s) would ask for more
         // substeps than memory holds ("capacity overflow" in the filter)
-        let substeps = (dt / dt_bt_max).ceil();
         assert!(
             substeps <= MAX_BAROTROPIC_SUBSTEPS as f64,
             "{substeps:.3e} barotropic substeps for a {dt} s step (barotropic step \
              {dt_bt_max:.3e} s): the state has blown up"
         );
-        let n_bt = (substeps as usize).max(self.min_substeps);
+        let n_bt = substeps as usize;
         if self.filter.as_ref().is_none_or(|f| f.n_bt() != n_bt) {
             self.filter = Some(BarotropicFilter::new(n_bt));
         }
@@ -2999,14 +3016,14 @@ impl<P: ModeSplitPhysics> SplitModel for P {
         DragKinds { bottom, layers }
     }
 
-    fn slow_forcing(&self, state: &Solution3D, t: f64, work: &mut CpuWork) {
+    fn slow_forcing(&self, state: &Solution3D, t: f64, dt: f64, work: &mut CpuWork) {
         let Buffers { rhs_n, history, .. } = &mut work.buffers;
         history.rotate_right(1);
         profiling::scope("3d: momentum rhs", || {
             self.momentum_rhs_into(state, t, rhs_n)
         });
         profiling::scope("split: G", || {
-            self.slow_forcing_into(state, rhs_n, t, &mut history[0])
+            self.slow_forcing_into(state, rhs_n, t, dt, &mut history[0])
         });
     }
 
@@ -5228,6 +5245,7 @@ mod tests {
             _state: &Solution3D,
             _rhs: &Solution3D,
             t: f64,
+            _dt: f64,
             g: &mut SWESolution2D,
         ) {
             g.fill(0.0);

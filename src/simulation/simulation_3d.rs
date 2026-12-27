@@ -52,7 +52,8 @@ pub trait RunModel3D: SplitModel {
         work: &mut Self::Work,
     ) -> f64;
 
-    /// Every element's own 3D step into `out`, for local time stepping
+    /// Every element's own 3D step into `out`, for local time stepping, and
+    /// the longest coarse step their slow forcing holds
     /// ([`Hydrostatic3D::element_steps_into`]); `work` as for
     /// [`Self::compute_dt_ssp`].
     fn element_steps_into(
@@ -62,7 +63,7 @@ pub trait RunModel3D: SplitModel {
         scheme: SspScheme,
         out: &mut [f64],
         work: &mut Self::Work,
-    );
+    ) -> f64;
 
     /// What a 3D stage value reads, in turn
     /// ([`ModeSplitPhysics::stage_stencils`]).
@@ -113,8 +114,8 @@ where
         scheme: SspScheme,
         out: &mut [f64],
         _: &mut Self::Work,
-    ) {
-        Hydrostatic3D::element_steps_into(self, state, cfl, scheme, out);
+    ) -> f64 {
+        Hydrostatic3D::element_steps_into(self, state, cfl, scheme, out)
     }
 
     fn stencils(&self) -> Vec<RhsStencil> {
@@ -322,14 +323,23 @@ impl<M: RunModel3D> TimeStepper for Simulation3D<M> {
                 return (dt, dt);
             }
             self.element_dt.resize(self.physics.mesh().n_elements, 0.0);
-            self.physics
-                .element_steps_into(state, config.cfl, scheme, &mut self.element_dt, work);
+            // At most the step the slow forcing holds from one to the next
+            let slow_forcing = self.physics.element_steps_into(
+                state,
+                config.cfl,
+                scheme,
+                &mut self.element_dt,
+                work,
+            );
+            let cap = config
+                .dt_max
+                .map_or(slow_forcing, |cap| cap.min(slow_forcing));
             let stencils = self.physics.stencils();
             let fitted = self.integrator.assign_baroclinic_levels(
                 &self.element_dt,
                 self.physics.mesh(),
                 &stencils,
-                config.dt_max,
+                Some(cap),
                 Some(left),
             );
             let stable = self.integrator.stable_baroclinic_step();
@@ -613,7 +623,8 @@ mod tests {
     use crate::physics::vertical_mixing::{ConstantMixing, Forcing};
     use crate::physics::{
         AnalyticSurfaceStress, BottomDrag3D, Hydrostatic3D, ImplicitVerticalAdvection, JerlovWater,
-        LinearEOS, PhysicsBuilder, SWEPhysics2D, SeaSurface, SurfaceFluxFields, SurfaceFluxes3D,
+        LinearEOS, PhysicsBuilder, SWEPhysics2D, SeaSurface, ShoreScheme, SurfaceFluxFields,
+        SurfaceFluxes3D,
     };
     use crate::simulation::Simulation;
     use crate::solver::rhs::{VerticalAdvection, w_cell_thicknesses};
@@ -839,7 +850,7 @@ mod tests {
             let mut rhs = Solution3D::new(state.n_elements, state.n_nodes, nl);
             physics.momentum_rhs_into(state, 0.0, &mut rhs);
             let mut g = SWESolution2D::new(state.n_elements, state.n_nodes);
-            physics.slow_forcing_into(state, &rhs, 0.0, &mut g);
+            physics.slow_forcing_into(state, &rhs, 0.0, 1.0, &mut g);
             g.data
                 .iter()
                 .flatten()
@@ -1264,7 +1275,7 @@ mod tests {
         };
         let mut physics = hydrostatic(&mesh, &ops, &geom, &bed, swe, no_stress(), 0.0, 0.0)
             .with_min_column_depth(1.0)
-            .with_first_order_shore_flux(true)
+            .with_shore_scheme(ShoreScheme::FirstOrder)
             .with_equal_heights(true);
         physics.swe_physics.subcell_reconstruction = scheme;
         let mut state = Solution3D::new(mesh.n_elements, ops.n_nodes, 3);
@@ -1350,7 +1361,7 @@ mod tests {
     /// shore flux with every piece at equal heights, the runs' tracer
     /// limiter and SSP-RK(4,3) stages, a thin depth of 1 m. With `lines`
     /// the shore flux is on the lines with a shallow node alone
-    /// (`Hydrostatic3D::with_shallow_lines`). The four elements round the
+    /// (`ShoreScheme::ShallowLines`). The four elements round the
     /// crest have one corner of `crest_depth` and their other nodes from 23
     /// to 40 m: σ-levels across the pycnocline inside one element (from 5 m
     /// on the mesh refined three times, `refinement`). The run stops after
@@ -1389,8 +1400,11 @@ mod tests {
             RHO0,
         )
         .with_min_column_depth(1.0)
-        .with_first_order_shore_flux(true)
-        .with_shallow_lines(lines)
+        .with_shore_scheme(if lines {
+            ShoreScheme::ShallowLines
+        } else {
+            ShoreScheme::FirstOrder
+        })
         .with_tracer_limiter(production_limiter(reference.clone()))
         .with_equal_heights(true)
         .with_reference_profile(reference.clone());
@@ -1532,27 +1546,26 @@ mod tests {
         }
     }
 
+    /// The same over the tide's own 12.42 h, where the shoal itself is what
+    /// the mesh does not resolve: against the 2D model on the mesh refined
+    /// three times, the lines with a shallow node alone are no further off
+    /// than the 2D model on their own mesh, and nearer than the whole
+    /// elements on the subcells.
     #[test]
     #[ignore = "P1.3 diagnostic: slow tide and an exposed crest"]
     fn probe_shoal_transport() {
         use SubcellReconstruction::{Bed, BedOnShallowLines};
         let period = 44712.0;
         for depth in [-1.0, 0.5, 1.5] {
-            let reference = shoal_tide(depth, period, 1, None);
-            let whole = shoal_tide(depth, period, 1, Some(Bed));
-            let (ratio, error) = shoal_error(whole, reference);
-            assert!(
-                (0.4..1.2).contains(&ratio) && error < 1.0,
-                "crest {depth} m"
-            );
-            let lines = shoal_tide(depth, period, 1, Some(BedOnShallowLines));
-            // The coarse 2D solution itself reverses early at 0.5 m.
-            // Compare against an independently refined 2D grid.
             let fine = shoal_tide(depth, period, 3, None);
-            let (_, old) = shoal_error(whole, fine);
-            let (_, new) = shoal_error(lines, fine);
-            let limit = if depth < 0.0 { 0.2 } else { 0.15 };
-            assert!(new < limit && new < 0.25 * old, "crest {depth} m");
+            let error = |scheme| shoal_error(shoal_tide(depth, period, 1, scheme), fine).1;
+            let [mesh, whole, lines] = [None, Some(Bed), Some(BedOnShallowLines)].map(error);
+            println!(
+                "crest {depth} m: 2D on the same mesh {mesh:.3}, 3D with the whole elements on \
+                 the subcells {whole:.3}, with the lines {lines:.3}"
+            );
+            assert!(lines < mesh + 0.03, "crest {depth} m");
+            assert!(lines < whole, "crest {depth} m");
         }
     }
 
@@ -1563,8 +1576,10 @@ mod tests {
     /// With the lines with a shallow node alone, the four lines of each
     /// element that do not pass through the corner keep the flux
     /// differencing beside it. Measured against the refined 2D model over
-    /// the hour: 75 % off in 3D with the whole elements on the subcells,
-    /// 2.4 % with the lines, and 2.1 % in 2D.
+    /// the hour: 22 % off in 3D with the whole elements on the subcells
+    /// (75 % until the pairs of nodes chose the damping, 2026-12-27: the
+    /// dry corner had put the surface waves' on every interface), 1.8 %
+    /// with the lines, and 2.1 % in 2D.
     #[test]
     fn tidal_transport_past_an_exposed_crest() {
         use SubcellReconstruction::{Bed, BedOnShallowLines};
@@ -1574,7 +1589,7 @@ mod tests {
         let (ratio, lines) =
             shoal_error(shoal_tide(-1.0, 3600.0, 1, Some(BedOnShallowLines)), fine);
         assert!(
-            whole > 0.5,
+            whole > 0.1,
             "test regime: the subcells no longer choke the tide past the crest ({whole})"
         );
         assert!(same_mesh < 0.05, "2D: relative error {same_mesh}");
@@ -1588,7 +1603,7 @@ mod tests {
     /// summer pycnocline, the scheme at equal heights, a crest between the
     /// thin depth and twice it) carries what the 2D model carries on the
     /// same mesh over the hour, with the lines with a shallow node alone
-    /// (`Hydrostatic3D::with_shallow_lines`): the force's adjoint of the
+    /// (`ShoreScheme::ShallowLines`): the force's adjoint of the
     /// pairs' water through the cuts, and the step's bound with their
     /// couplings, in a run. Measured: 1.9 % off (20 % with the whole
     /// elements on the subcells, `probe_stratified_shoal`); T leaves its
@@ -4540,12 +4555,15 @@ mod tests {
     /// the banks, 1.6 m/s in the channel (sheared, the top layer at about
     /// 1.5 times the depth mean) and 0.05 m/s on the plateau, has no
     /// divergence. The plateau starts thin (0.9995 m) and floods as the
-    /// channel's level is raised. Steps of 0.93 of the bound.
+    /// channel's level is raised. 40 steps of 0.93 of the bound of the state
+    /// they start from (20.7 s at first, 4 to 8 s at the end).
     ///
-    /// Measured: the largest speed 2.70 from 2.40 m/s (the same over 40
-    /// steps). With the subcells at the thin depth, as before
-    /// `Hydrostatic3D::SUBCELL_DEPTH_RATIO`, 3.6·10¹⁷ m/s at the eighth step
-    /// and not finite at the ninth.
+    /// Measured with `ShoreScheme::ShallowLines`: the largest speed 3.00
+    /// from 2.40 m/s, after the first step, and falling (at such steps the
+    /// run is at 0.8 m/s after an hour and a half). With the subcells at the
+    /// thin depth, as before `Hydrostatic3D::SUBCELL_DEPTH_RATIO`,
+    /// 3.6·10¹⁷ m/s at the eighth step of 20.7 s and not finite at the
+    /// ninth.
     #[test]
     fn a_column_just_out_of_thin_water_beside_a_deep_current_holds() {
         use crate::vertical::SongHaidvogelStretching;
@@ -4649,16 +4667,21 @@ mod tests {
         physics.update_density(&mut state);
         let speeds = |s: &Solution3D| max_or_nan(s.u.iter().zip(&s.v).map(|(u, v)| u.hypot(*v)));
         let start = speeds(&state);
-        let dt = 0.93 * physics.compute_dt_ssp(&state, 4.0, SspScheme::Rk43);
-        let mut fastest = start;
-        run_beach_with(SspScheme::Rk43, dt, &physics, &mut state, 12, |s| {
-            fastest = max_or_nan([fastest, speeds(s)]);
-        });
+        let (mut fastest, mut lengths) = (start, Vec::new());
+        for _ in 0..40 {
+            let dt = 0.93 * physics.compute_dt_ssp(&state, 4.0, SspScheme::Rk43);
+            run_beach_with(SspScheme::Rk43, dt, &physics, &mut state, 1, |s| {
+                fastest = max_or_nan([fastest, speeds(s)]);
+            });
+            lengths.push(dt);
+        }
         println!(
-            "banks: {banks} elements, steps of {dt:.1} s, the largest speed {fastest:.3} from {start:.3} m/s"
+            "banks: {banks} elements, steps of {:.1} to {:.1} s, the largest speed {fastest:.3} \
+             from {start:.3} m/s",
+            lengths[0], lengths[39]
         );
         assert!(
-            fastest < 1.25 * start,
+            fastest < 1.4 * start,
             "a layer beside the banks ran to {fastest:.3e} m/s from {start:.3} m/s"
         );
     }
@@ -5648,7 +5671,7 @@ mod tests {
     fn the_steps_vertical_bound_leaves_out_the_elements_on_the_subcells() {
         use crate::solver::rhs::subcells::on_subcells;
         let options = || PatchOptions {
-            first_order_shore_flux: true,
+            shore: ShoreScheme::FirstOrder,
             equal_heights: true,
             ..PatchOptions::default()
         };
@@ -5954,7 +5977,7 @@ mod tests {
         let (physics, rest) = basin_physics(mesh, bed, None, pycnocline);
         let physics = physics
             .with_min_column_depth(1.0)
-            .with_first_order_shore_flux(true)
+            .with_shore_scheme(ShoreScheme::FirstOrder)
             .with_thin_interfaces_at_heights(at_heights);
         (physics, rest)
     }
@@ -6065,7 +6088,7 @@ mod tests {
     }
 
     /// The lines of `rest`'s shore elements that keep the 2D kernel's flux
-    /// differencing under `Hydrostatic3D::with_shallow_lines`
+    /// differencing under `ShoreScheme::ShallowLines`
     /// (`subcells::deep_lines`), and how many elements have one.
     fn lines_on_pairs(physics: &Physics, rest: &Solution3D) -> (usize, u32) {
         use crate::solver::rhs::subcells::{deep_lines, on_subcells};
@@ -6525,10 +6548,10 @@ mod tests {
     }
 
     /// The probes' switches on the shore elements' barotropic exchange
-    /// (P1.3), from the environment. `DGRS_SHORE`: 1 is
-    /// `Hydrostatic3D::with_first_order_shore_flux`, 2 its subcells alone
-    /// (the force still the adjoint of the columns' central flux), 3 its
-    /// force alone. The others take the 2D wet/dry kernel and the force
+    /// (P1.3), from the environment. `DGRS_SHORE`: 0 is
+    /// `ShoreScheme::State`, 1 `ShoreScheme::FirstOrder`, 2 its subcells
+    /// alone (the force still the adjoint of the columns' central flux), 3
+    /// its force alone, 4 `ShoreScheme::ShallowLines`. The others take the 2D wet/dry kernel and the force
     /// apart, to see which piece a mode needs:
     /// - `DGRS_SUBCELL_DISSIPATION`, `DGRS_FACE_DISSIPATION` (1): the share
     ///   kept of the dissipative part of the 2D mass flux on the subcell
@@ -6562,9 +6585,7 @@ mod tests {
     /// - `DGRS_SHORE_ROUTES=1`: the routes on a shore element's own
     ///   interfaces (`Hydrostatic3D::with_shore_routes`);
     /// - `DGRS_IMPLICIT=1`: the adaptive implicit vertical advection of the
-    ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`);
-    /// - `DGRS_LINES=1`: the first-order shore flux on the lines with a
-    ///   shallow node alone (`Hydrostatic3D::with_shallow_lines`).
+    ///   runs (`Hydrostatic3D::with_implicit_vertical_advection`).
     fn probed_shore_flux(physics: Physics) -> Physics {
         use crate::solver::SubcellReconstruction;
         use crate::solver::rhs::probe_2d;
@@ -6646,13 +6667,6 @@ mod tests {
         } else {
             physics
         };
-        // DGRS_LINES=1: the lines without a shallow node keep the 2D
-        // kernel's flux differencing
-        let physics = if asked("DGRS_LINES").is_some_and(|h| h != 0.0) {
-            physics.with_shallow_lines(true)
-        } else {
-            physics
-        };
         // (left as the caller set it without DGRS_SHORE)
         let Some(shore) = std::env::var("DGRS_SHORE")
             .ok()
@@ -6660,7 +6674,11 @@ mod tests {
         else {
             return physics;
         };
-        let mut physics = physics.with_first_order_shore_flux(shore != 0);
+        let mut physics = physics.with_shore_scheme(match shore {
+            0 => ShoreScheme::State,
+            4 => ShoreScheme::ShallowLines,
+            _ => ShoreScheme::FirstOrder,
+        });
         match shore {
             2 => physics.shore_pairing = Default::default(),
             3 => physics.swe_physics.subcell_reconstruction = SubcellReconstruction::State,
@@ -6677,10 +6695,8 @@ mod tests {
         order: usize,
         /// The thin depth (m)
         thin: f64,
-        /// `Hydrostatic3D::with_first_order_shore_flux`
-        first_order_shore_flux: bool,
-        /// `Hydrostatic3D::with_shallow_lines`
-        shallow_lines: bool,
+        /// `Hydrostatic3D::with_shore_scheme`
+        shore: ShoreScheme,
         /// The level of the water at rest (m): above 0, land nodes under it
         /// are shallow columns
         lift: f64,
@@ -6701,8 +6717,7 @@ mod tests {
             Self {
                 order: 2,
                 thin: Physics::DEFAULT_MIN_COLUMN_DEPTH,
-                first_order_shore_flux: false,
-                shallow_lines: false,
+                shore: ShoreScheme::default(),
                 lift: 0.0,
                 equal_heights: false,
                 limiter: false,
@@ -6805,8 +6820,7 @@ mod tests {
         .with_bottom_drag(BottomDrag3D::log_layer(0.003))
         .with_smagorinsky_viscosity(env_or("DGRS_SMAG", 0.1))
         .with_min_column_depth(options.thin)
-        .with_first_order_shore_flux(options.first_order_shore_flux)
-        .with_shallow_lines(options.shallow_lines);
+        .with_shore_scheme(options.shore);
         let physics = probed_shore_flux(physics);
         let reference = Arc::new(sampled_reference(&bathymetry, |z| {
             summer_pycnocline(&eos, z)
@@ -7414,46 +7428,48 @@ mod tests {
     /// that is not smoothed holds at rest about the reference
     /// ([`shore_patch`]: element 2926's patch, its element 17 with nodes
     /// from 71 m of water to land) with
-    /// `Hydrostatic3D::with_first_order_shore_flux`. The pseudo-energy of a
+    /// `ShoreScheme::FirstOrder`. The pseudo-energy of a
     /// random departure (1e-6 in every field, the volume, the heat and the
     /// salt kept) falls from 2 h to 8 h and never rises over a step, in 30 s
-    /// steps: measured 0.3212 of its start at 2 h, 0.2473 at 8 h (0.204 at
+    /// steps: measured 0.3217 of its start at 2 h, 0.2421 at 8 h (0.204 at
     /// 96 h in 5 s steps).
     ///
-    /// The default, the 2D kernel's subcells with the state's limited
-    /// slopes, holds here too since 2026-12-23 (0.3260 at 2 h, 0.2508 at
-    /// 8 h, 0.2146 at 36 h). With HLL at the element faces, which damps the
-    /// depth-mean flow's shear at the speed of the surface waves, the same
-    /// departure grew (0.3254, 2.50, and 1.1e12 at 36 h), a real eigenvalue
-    /// 1.272 of the 1800 s map, in the depth-mean flow through element 17
-    /// and the bed layer of its 18 and 24 m nodes. The subcells' mass flux
-    /// is still not the adjoint of their pressure force about rest
+    /// So it does with `ShoreScheme::ShallowLines`, the default (0.3212,
+    /// 0.2416),
+    /// and `ShoreScheme::State`, the default until 2026-12-27
+    /// (0.3260 at 2 h, 0.2508 at 8 h, 0.2146 at 36 h). With HLL at the
+    /// element faces, which damped the depth-mean flow's shear at the speed
+    /// of the surface waves until 2026-12-23, the same departure grew with
+    /// the last (0.3254, 2.50, and 1.1e12 at 36 h), a real eigenvalue 1.272
+    /// of the 1800 s map, in the depth-mean flow through element 17 and the
+    /// bed layer of its 18 and 24 m nodes. Its mass flux is still not the
+    /// adjoint of its pressure force about rest
     /// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
     /// barotropic exchange"), so nothing but this run says that it holds.
     #[test]
-    fn a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux() {
+    fn a_steep_shore_element_holds_at_rest_with_every_shore_scheme() {
         let hours = [2.0, 8.0];
-        let on = PatchOptions {
-            first_order_shore_flux: true,
-            ..PatchOptions::default()
-        };
-        let (physics, rest) = patch_physics(shore_patch(), None, on);
-        let (history, rise) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
-        assert!(
-            history[1] < history[0] && rise <= 1e-9,
-            "with the first-order shore flux the pseudo-energy went {history:?} of its start, \
-             rising by {rise:.2e} over a step"
-        );
-        let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
-        let (history, rise) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
-        assert!(
-            history[1] < 0.8 * history[0] && rise <= 1e-9,
-            "with the default subcells the pseudo-energy went {history:?} of its start, rising \
-             by {rise:.2e} over a step"
-        );
+        for shore in [
+            ShoreScheme::ShallowLines,
+            ShoreScheme::FirstOrder,
+            ShoreScheme::State,
+        ] {
+            let options = PatchOptions {
+                shore,
+                ..PatchOptions::default()
+            };
+            let (physics, rest) = patch_physics(shore_patch(), None, options);
+            let (history, rise) = pseudo_energy_history(&physics, &rest, 30.0, &hours);
+            println!("{shore:?}: {history:?} of the start, rising by {rise:.1e} at the most");
+            assert!(
+                history[1] < 0.8 * history[0] && rise <= 1e-9,
+                "{shore:?}: the pseudo-energy went {history:?} of its start, rising by \
+                 {rise:.2e} over a step"
+            );
+        }
     }
 
-    /// [`a_steep_shore_element_holds_at_rest_with_the_first_order_shore_flux`]
+    /// [`a_steep_shore_element_holds_at_rest_with_every_shore_scheme`]
     /// at the tidal runs' thin depth of 1 m (more of the shore elements'
     /// nodes are thin there) with the 3D stages of SSP-RK(4,3), and at P1
     /// (the bed at the elements' corners; no mode grows there with the
@@ -7466,7 +7482,7 @@ mod tests {
             (
                 PatchOptions {
                     thin: 1.0,
-                    first_order_shore_flux: true,
+                    shore: ShoreScheme::FirstOrder,
                     ..PatchOptions::default()
                 },
                 SspScheme::Rk43,
@@ -7474,7 +7490,7 @@ mod tests {
             (
                 PatchOptions {
                     order: 1,
-                    first_order_shore_flux: true,
+                    shore: ShoreScheme::FirstOrder,
                     ..PatchOptions::default()
                 },
                 SspScheme::Rk3,
@@ -7515,7 +7531,7 @@ mod tests {
     #[test]
     fn two_shore_elements_side_by_side_hold_at_rest_at_equal_heights() {
         let options = PatchOptions {
-            first_order_shore_flux: true,
+            shore: ShoreScheme::FirstOrder,
             equal_heights: true,
             ..PatchOptions::default()
         };
@@ -7531,7 +7547,7 @@ mod tests {
 
     /// The two steep shore fixtures hold at rest with the first-order
     /// shore flux on the lines with a shallow node alone
-    /// (`Hydrostatic3D::with_shallow_lines`) and the scheme at equal heights:
+    /// (`ShoreScheme::ShallowLines`) and the scheme at equal heights:
     /// their shore elements have land nodes, and the lines beside those
     /// keep the 2D kernel's flux differencing (48 lines of 17 elements round
     /// 2926 at a thin depth of 1 m, 24 lines of 7 round 9092), with the
@@ -7556,9 +7572,8 @@ mod tests {
         ] {
             let options = PatchOptions {
                 thin,
-                first_order_shore_flux: true,
+                shore: ShoreScheme::ShallowLines,
                 equal_heights: true,
-                shallow_lines: true,
                 ..PatchOptions::default()
             };
             let (physics, rest) = patch_physics(fixture, None, options);
@@ -7579,10 +7594,10 @@ mod tests {
     /// pycnocline, its depth mean on the bed as it is, with the layers'
     /// shores and 3.43 m of water elsewhere (two thin depths of 1 m under
     /// the low water): 0.10 to 2.80 times as deep. The shore elements'
-    /// interfaces carry the depth mean alone
-    /// (`Hydrostatic3D::with_first_order_shore_flux`), on every line or on
-    /// those with a shallow node (`Hydrostatic3D::with_shallow_lines`, 55
-    /// lines on the pairs). The pseudo-energy falls with every step.
+    /// interfaces carry the depth mean alone, on every line
+    /// ([`ShoreScheme::FirstOrder`]) or on those with a shallow node
+    /// ([`ShoreScheme::ShallowLines`], 55 lines on the pairs). The
+    /// pseudo-energy falls with every step.
     ///
     /// Measured (2026-12-25): 0.3429 of the start at 2 h on both, over one
     /// bed (the layers') 0.3429 and 0.3428. This does not tell the force
@@ -7592,11 +7607,10 @@ mod tests {
     /// `solver::rhs::baroclinic` does.
     #[test]
     fn a_steep_shore_settles_with_its_flow_on_the_bed_that_is_not_smoothed() {
-        for lines in [false, true] {
+        for shore in [ShoreScheme::FirstOrder, ShoreScheme::ShallowLines] {
             let options = PatchOptions {
                 thin: 1.0,
-                first_order_shore_flux: true,
-                shallow_lines: lines,
+                shore,
                 smoothed_for: Some(19.0),
                 ..PatchOptions::default()
             };
@@ -7621,8 +7635,8 @@ mod tests {
                 pseudo_energy_history_with(&physics, &rest, 30.0, &[0.5, 1.0], SspScheme::Rk43);
             assert!(
                 history[1] < history[0] && history[0] < 0.5 && rise <= 1e-9,
-                "shallow lines {lines}: the pseudo-energy went {history:?} of its start, rising \
-                 by {rise:.2e} over a step"
+                "{shore:?}: the pseudo-energy went {history:?} of its start, rising by \
+                 {rise:.2e} over a step"
             );
         }
     }
@@ -7636,7 +7650,7 @@ mod tests {
     fn the_shore_elements_interfaces_carry_the_mass_fluxs_head() {
         use crate::solver::rhs::subcells::{line_node, subcell_interfaces, subcell_slot};
         let options = PatchOptions {
-            first_order_shore_flux: true,
+            shore: ShoreScheme::FirstOrder,
             equal_heights: true,
             ..PatchOptions::default()
         };
@@ -7725,7 +7739,7 @@ mod tests {
         for (thin, hours) in [(0.5, [8.0, 24.0]), (2.0, [2.0, 8.0])] {
             let options = PatchOptions {
                 thin,
-                first_order_shore_flux: true,
+                shore: ShoreScheme::FirstOrder,
                 ..PatchOptions::default()
             };
             let (physics, rest) = patch_physics(shore_patch(), None, options);
@@ -7749,7 +7763,7 @@ mod tests {
     }
 
     /// TODO P1.3 gate: flow over the steep shore elements of [`shore_patch`]
-    /// with `Hydrostatic3D::with_first_order_shore_flux`. A seiche (the free
+    /// with `ShoreScheme::FirstOrder` and `ShallowLines`. A seiche (the free
     /// surface tilted by 0.5 m across the patch, the stratification level)
     /// runs for 20 min in 5 s steps: about four periods, the depth-mean
     /// current in water deeper than 10 m 0.19 m/s at 2 min, 0.10 at 5 min and
@@ -7760,11 +7774,13 @@ mod tests {
     ///   1e-13 over the 240 steps).
     /// - The pseudo-energy of the departure from rest never rises over a
     ///   step, by more than 1e-6 (measured: not at all), and is below 5 % of
-    ///   its start at the end (measured 2.4 and 2.5 %): the Riemann fluxes
-    ///   and the bottom drag take it.
+    ///   its start at the end (measured 3.2 and 3.4 %): the Riemann fluxes
+    ///   and the bottom drag take it. The lines keep twice the current at
+    ///   20 min (0.050 m/s against 0.024) and 8.2 % of the energy; below 12 %
+    ///   asserted.
     /// - The current is that of the test: at least 0.15 m/s at 2 min.
     ///
-    /// The control is the default (the subcells' limited slopes): its
+    /// The control is `ShoreScheme::State` (the subcells' limited slopes): its
     /// pseudo-energy rises over single steps, by 2.3e-3 within 5 min (6.5e-3
     /// within 10), the work of the free surface on the flow that also grows
     /// the fixture at rest.
@@ -7778,10 +7794,14 @@ mod tests {
     #[test]
     fn a_seiche_over_a_steep_shore_keeps_its_inventories_and_its_energy_falls() {
         let minutes = [2.0, 5.0, 20.0];
-        for (thin, scheme) in [(0.1, SspScheme::Rk3), (1.0, SspScheme::Rk43)] {
+        for (thin, scheme, shore, left) in [
+            (0.1, SspScheme::Rk3, ShoreScheme::FirstOrder, 0.05),
+            (1.0, SspScheme::Rk43, ShoreScheme::FirstOrder, 0.05),
+            (1.0, SspScheme::Rk43, ShoreScheme::ShallowLines, 0.12),
+        ] {
             let options = PatchOptions {
                 thin,
-                first_order_shore_flux: true,
+                shore,
                 ..PatchOptions::default()
             };
             let (physics, rest) = patch_physics(shore_patch(), None, options);
@@ -7797,12 +7817,16 @@ mod tests {
                 "thin {thin} m: the volume, the heat or the salt changed: {last:?}"
             );
             assert!(
-                last.rise <= 1e-6 && last.energy < 0.05,
+                last.rise <= 1e-6 && last.energy < left,
                 "thin {thin} m: the pseudo-energy rose over a step or stayed: {last:?}"
             );
         }
         // The control: the subcells' limited slopes
-        let (physics, rest) = patch_physics(shore_patch(), None, PatchOptions::default());
+        let options = PatchOptions {
+            shore: ShoreScheme::State,
+            ..PatchOptions::default()
+        };
+        let (physics, rest) = patch_physics(shore_patch(), None, options);
         let reports = patch_seiche(
             &physics,
             &rest,
@@ -7873,13 +7897,14 @@ mod tests {
             patch_seiche(&physics, &rest, 0.5, 5.0, &[5.0, 20.0], SspScheme::Rk3, 1.0)
         };
         let at_heights = PatchOptions {
-            first_order_shore_flux: true,
+            shore: ShoreScheme::FirstOrder,
             equal_heights: true,
             ..PatchOptions::default()
         };
         let routes = seiche(at_heights, true);
         let control = seiche(
             PatchOptions {
+                shore: ShoreScheme::State,
                 smoothed_for: Some(19.0),
                 ..PatchOptions::default()
             },
@@ -7962,7 +7987,7 @@ mod tests {
     fn a_strong_seiche_keeps_the_routed_elements_tracers_in_range() {
         let seiche = |net: bool, shore_routes: bool| {
             let options = PatchOptions {
-                first_order_shore_flux: true,
+                shore: ShoreScheme::FirstOrder,
                 equal_heights: true,
                 limiter: true,
                 ..PatchOptions::default()
@@ -8066,7 +8091,7 @@ mod tests {
         use std::cell::Cell;
         let model = |shore_routes: bool| {
             let options = PatchOptions {
-                first_order_shore_flux: true,
+                shore: ShoreScheme::FirstOrder,
                 equal_heights: true,
                 limiter: true,
                 ..PatchOptions::default()
@@ -8166,7 +8191,7 @@ mod tests {
     fn a_resumed_runs_first_bound_counts_the_shore_routes_climbs() {
         use crate::solver::rhs::subcells::on_subcells;
         let options = PatchOptions {
-            first_order_shore_flux: true,
+            shore: ShoreScheme::FirstOrder,
             equal_heights: true,
             limiter: true,
             ..PatchOptions::default()
@@ -8258,22 +8283,27 @@ mod tests {
     /// (`Hydrostatic3D::with_implicit_vertical_advection` with
     /// `with_net_vertical_flux`). The 2 m seiche of
     /// [`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`],
-    /// without a limiter and in steps of 20 s, several times the vertical
-    /// bound with the climbs (2.7 to 10 s in its first minutes): with the
-    /// implicit vertical advection the routed elements' T is 0.62 °C
-    /// outside the range of its start within 10 min, which is the scheme's
-    /// own value without a limiter (0.62 °C in explicit steps of 10 s and
-    /// less). Asserted: under 1 °C, and the inventories to round-off.
+    /// without a limiter, in steps of 20 s or the step's own bounds but the
+    /// vertical one, whichever is shorter (5.3 s at the shortest, up to 42
+    /// times the vertical bound with the climbs, 0.2 s): with the implicit
+    /// vertical advection the routed elements' T stays within 0.004 °C of
+    /// the range of its start for 10 min, which is the scheme's own value
+    /// without a limiter (0.003 °C in steps of 10 s, 0.002 in 5). Asserted:
+    /// under 0.1 °C, and the inventories to round-off.
     ///
-    /// The control is the same run in explicit steps: 2.5 °C at 5 min and
-    /// 53 °C at 10 (asserted: over 10 °C). A split of `Ω` alone, the
-    /// scheme until 2026-12-09, is the mutant: 49 °C, the climbs explicit
-    /// at their own Courant number.
+    /// Until 2026-12-27 every step was 20 s, three times and more the
+    /// horizontal bound while the water runs back up the shore: what left
+    /// the range then was the horizontal advection's (0.29 °C, and 3.2 with
+    /// the shore's faster currents since the damping by pairs of nodes).
+    ///
+    /// The control is the same run in explicit steps (asserted: over
+    /// 10 °C). A split of `Ω` alone, the scheme until 2026-12-09, was the
+    /// mutant: 49 °C, the climbs explicit at their own Courant number.
     #[test]
     fn a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split() {
         let seiche = |implicit: bool| {
             let options = PatchOptions {
-                first_order_shore_flux: true,
+                shore: ShoreScheme::FirstOrder,
                 equal_heights: true,
                 ..PatchOptions::default()
             };
@@ -8283,7 +8313,12 @@ mod tests {
             } else {
                 physics
             };
-            let reports = patch_seiche(&physics, &rest, 2.0, 20.0, &[10.0], SspScheme::Rk3, 1.0);
+            let step = |state: &Solution3D| {
+                let limits = physics.time_step_limits(state, 2.0, SspScheme::Rk3);
+                limits.step(false, SspScheme::Rk3).min(20.0)
+            };
+            let reports =
+                patch_seiche_stepped(&physics, &rest, 2.0, &step, &[10.0], SspScheme::Rk3, 1.0);
             (reports, physics.take_implicit_advection_stats())
         };
         let (reports, stats) = seiche(true);
@@ -8304,7 +8339,7 @@ mod tests {
             "the volume, the heat or the salt changed: {report:?}"
         );
         assert!(
-            report.most_outside_off_subcells[0] < 1.0,
+            report.most_outside_off_subcells[0] < 0.1,
             "T of the routed elements outside the start's range: {report:?}"
         );
         let (control, _) = seiche(false);
@@ -8316,7 +8351,7 @@ mod tests {
         let outside = control[0].most_outside_off_subcells[0];
         assert!(
             outside.is_nan() || outside >= 10.0,
-            "the control: explicit steps of 20 s hold ({:?})",
+            "the control: explicit steps past the vertical bound hold ({:?})",
             control[0]
         );
     }
@@ -9942,13 +9977,25 @@ mod tests {
         forcing: Forcing,
         viscosity: f64,
     ) -> (Physics, Solution3D) {
+        flat_periodic_3d_on(40e3, 1, depth, n_levels, forcing, viscosity)
+    }
+
+    /// [`flat_periodic_3d`], `side` long and wide in elements of `order`.
+    fn flat_periodic_3d_on(
+        side: f64,
+        order: usize,
+        depth: f64,
+        n_levels: usize,
+        forcing: Forcing,
+        viscosity: f64,
+    ) -> (Physics, Solution3D) {
         let mesh = Arc::new(
-            Mesh2DBuilder::new(0.0, 40e3, 0.0, 40e3)
+            Mesh2DBuilder::new(0.0, side, 0.0, side)
                 .with_resolution(4, 4)
                 .fully_periodic()
                 .build(),
         );
-        let ops = Arc::new(DGOperators2D::new(1));
+        let ops = Arc::new(DGOperators2D::new(order));
         let geom = Arc::new(GeometricFactors2D::compute(&mesh, &ops));
         let bathymetry = Arc::new(Bathymetry2D::constant(mesh.n_elements, ops.n_nodes, -depth));
         let swe = PhysicsBuilder::swe_2d(
@@ -9980,6 +10027,139 @@ mod tests {
         state.salt.fill(eos.s0);
         physics.update_density(&mut state);
         (physics, state)
+    }
+
+    /// P4.5 gate (2026-12-26): the depth-mean flow on coarse steps many
+    /// times the elements' own. Water without stratification, 10 m deep in
+    /// 100 m P2 elements, its layers at up to 1 m/s along x, and a grid-scale
+    /// `v(x)` of 1 cm/s, each layer's its own: the layers carry it along, so
+    /// neither they nor their mean can grow. On 5 s steps of the elements
+    /// and a coarse step of the slow forcing's bound
+    /// ([`TimeStepLimits::slow_forcing`]) they do not. Twice it is too long
+    /// for two opposed layers, and with all of the layers' upwinding in `G`
+    /// ([`relieve_mean_flow_damping`]) so is half of it.
+    /// Frøya's 60 m elements beside a steep shore took 200 s, and blew up.
+    ///
+    /// The same with the mean flow on a bed of its own
+    /// ([`crate::time::TwoBeds`]), a quarter as deep as the layers' and four
+    /// times. There the bound is a quarter as long (they held on twice it),
+    /// and only the layers without a net flow are asked: with one the split
+    /// step's matrix grows on any step over two beds (`notes/3d-numerics.md`,
+    /// "The layers' upwinding over two beds").
+    ///
+    /// [`TimeStepLimits::slow_forcing`]: crate::physics::TimeStepLimits::slow_forcing
+    /// [`relieve_mean_flow_damping`]: crate::solver::rhs::relieve_mean_flow_damping
+    #[test]
+    fn a_sheared_mean_flow_holds_on_the_slow_forcings_longest_step() {
+        let (n_levels, amplitude) = (10, 0.01);
+        // The layers' speeds along x from σ, and the grid-scale v(x)
+        let sheared = |profile: fn(f64) -> f64, exchange: f64| {
+            let (mut physics, mut state) =
+                flat_periodic_3d_on(400.0, 2, 10.0, n_levels, no_stress(), 0.0);
+            let nn = state.n_nodes;
+            if exchange != 1.0 {
+                let own = Bathymetry2D::constant(state.n_elements, nn, -10.0 * exchange);
+                physics.swe_physics.bathymetry = Some(Arc::new(own));
+            }
+            for idx in 0..state.eta.data.len() {
+                // The node's place along x, the same in every row
+                let i = 3 * (idx / nn % 4) + idx % 3;
+                let columns = idx * n_levels..(idx + 1) * n_levels;
+                for (l, j) in columns.clone().enumerate() {
+                    state.u[j] = profile((l as f64 + 0.5) / n_levels as f64 - 1.0);
+                    state.v[j] = amplitude * (2.4 * i as f64 + 1.1 * l as f64).sin();
+                }
+                let mean = |u: &[f64]| u.iter().sum::<f64>() / n_levels as f64;
+                state.ubar.data[idx] = mean(&state.u[columns.clone()]);
+                state.vbar.data[idx] = mean(&state.v[columns]);
+            }
+            physics.update_density(&mut state);
+            physics.post_process(&mut state);
+            (physics, state)
+        };
+        let scheme = SspScheme::Rk43;
+        // The largest |v̄| over the last ten of `steps` coarse steps of
+        // `factor` times the bound, and the bound
+        let run = |profile: fn(f64) -> f64, exchange: f64, factor: f64, steps: usize| {
+            let (physics, mut state) = sheared(profile, exchange);
+            let mut own = vec![0.0; physics.mesh.n_elements];
+            let bound = physics.element_steps_into(&state, 4.0, scheme, &mut own);
+            let limits = physics.time_step_limits(&state, 4.0, scheme);
+            assert_eq!(limits.slow_forcing.dt, bound);
+            // The elements' own steps, one of them with nothing to bound it
+            own.fill(5.0);
+            own[0] = 1e3;
+            let dt = factor * bound;
+            let mut integrator = ModeSplitIntegrator::new()
+                .with_baroclinic_scheme(scheme)
+                .with_baroclinic_levels(5);
+            let stencils = ModeSplitPhysics::stage_stencils(&physics);
+            let mut largest = 0.0_f64;
+            for step in 0..steps {
+                physics.update_density(&mut state);
+                let coarse = integrator.assign_baroclinic_levels(
+                    &own,
+                    &physics.mesh,
+                    &stencils,
+                    Some(dt),
+                    None,
+                );
+                assert_eq!(coarse, dt);
+                integrator.step(&mut state, &physics, dt, step as f64 * dt);
+                physics.post_process(&mut state);
+                let v = max_or_nan(state.vbar.data.iter().map(|v| v.abs()));
+                assert!(v.is_finite(), "blown up at step {step}");
+                if v > 20.0 * amplitude {
+                    return (v, bound);
+                }
+                if step + 10 >= steps {
+                    largest = largest.max(v);
+                }
+            }
+            (largest, bound)
+        };
+        let opposed = |s: f64| if s < -0.5 { -0.5 } else { 0.5 };
+        for (name, profile) in [
+            ("two opposed layers", opposed as fn(f64) -> f64),
+            ("a linear shear about rest", |s| s + 0.5),
+            ("a linear shear on a current", |s| 1.0 + 0.5 * s),
+            ("a current over a layer at rest", |s| {
+                if s < -0.9 { 0.0 } else { 0.5 }
+            }),
+        ] {
+            let net = name.contains("current");
+            for exchange in [1.0, 0.25, 4.0].into_iter().take(if net { 2 } else { 3 }) {
+                let (v, bound) = run(profile, exchange, 1.0, 40);
+                println!("{name}, {exchange}: {v:.2e} m/s on steps of {bound:.1} s");
+                assert!(
+                    v < amplitude,
+                    "{name}, the flow {exchange} times as deep: the mean flow at {v:.1e} m/s \
+                     on steps of {bound:.0} s"
+                );
+            }
+        }
+        let (v, bound) = run(opposed, 1.0, 2.0, 40);
+        assert!(
+            v > 10.0 * amplitude,
+            "test regime: two opposed layers hold {v:.1e} m/s on twice {bound:.0} s"
+        );
+        let (_, deeper) = run(opposed, 4.0, 1.0, 1);
+        assert!((deeper / bound - 0.25).abs() < 1e-12);
+
+        // The runner's step where nothing else bounds it, global and local
+        for levels in [0, 5] {
+            let (physics, mut state) = sheared(opposed, 1.0);
+            let integrator = ModeSplitIntegrator::new()
+                .with_baroclinic_scheme(scheme)
+                .with_baroclinic_levels(levels);
+            let mut sim = Simulation3D::new(physics, integrator).with_cfl(400.0);
+            let config = sim.config.clone();
+            let dt = sim.step_length(&mut state, &config, 1e6).stable;
+            assert!(
+                (dt / bound - 1.0).abs() < 1e-12,
+                "{levels} levels: the runner takes {dt:.1} s for {bound:.1}"
+            );
+        }
     }
 
     /// TODO P4.4 gate: wind against quadratic bottom drag over a flat,
@@ -10574,8 +10754,9 @@ mod tests {
             dragged = dragged.max(speed(s))
         });
         assert_eq!(physics.swe_physics.negative_depth_clips(), 0);
-        // Measured 3.15 m/s free, 0.72 m/s with drag
-        assert!(dragged < 0.5 * free, "drag {dragged} vs free {free}");
+        // Measured 1.29 m/s free, 0.65 m/s with drag (3.15 and 0.72 with
+        // `ShoreScheme::State`)
+        assert!(dragged < 0.6 * free, "drag {dragged} vs free {free}");
     }
 
     /// A cage over the whole of `physics`' periodic 40 km square, net depth

@@ -47,7 +47,7 @@ use dgcom::equations::ShallowWater2D;
 use dgcom::mesh::{Bathymetry2D, Mesh2D};
 use dgcom::operators::{DGOperators2D, GeometricFactors2D};
 use dgcom::physics::vertical_mixing::Forcing;
-use dgcom::physics::{GlsMixing, JerlovWater};
+use dgcom::physics::{GlsMixing, JerlovWater, ShoreScheme};
 use dgcom::simulation::{RunModel3D, Simulation};
 use dgcom::solver::state::Solution3D;
 use dgcom::solver::{SWESolution2D, SubcellReconstruction};
@@ -699,14 +699,6 @@ const EQUAL_HEIGHTS: Terms = Terms {
     ..QUIET
 };
 
-/// [`EQUAL_HEIGHTS`] with the first-order shore flux
-/// (`Hydrostatic3D::with_first_order_shore_flux`): what a bed that is not
-/// smoothed takes (TODO P1.3).
-const SHORE_SCHEME: Terms = Terms {
-    shore_flux: true,
-    ..EQUAL_HEIGHTS
-};
-
 const NO_STRESS: Forcing = Forcing {
     surface_stress: [0.0, 0.0],
     bottom_stress: [0.0, 0.0],
@@ -749,13 +741,14 @@ fn run_3d(
         } else {
             let mut element_dt = vec![0.0; physics.mesh.n_elements];
             let work = integrator.work_for(&model, &mut state);
-            model.element_steps(&state, work, CFL_3D, SspScheme::Rk43, &mut element_dt);
+            let (_, slow) =
+                model.element_steps(&state, work, CFL_3D, SspScheme::Rk43, &mut element_dt);
             let stencils = ModeSplitPhysics::stage_stencils(physics);
             integrator.assign_baroclinic_levels(
                 &element_dt,
                 &physics.mesh,
                 &stencils,
-                Some(DT_MAX),
+                Some(slow.min(DT_MAX)),
                 None,
             )
         };
@@ -796,13 +789,13 @@ fn run_3d_cpu(
                 .compute_dt_ssp(&state, CFL_3D, SspScheme::Rk43)
                 .min(DT_MAX)
         } else {
-            physics.element_steps_into(&state, CFL_3D, SspScheme::Rk43, &mut element_dt);
+            let slow = physics.element_steps_into(&state, CFL_3D, SspScheme::Rk43, &mut element_dt);
             let stencils = ModeSplitPhysics::stage_stencils(physics);
             integrator.assign_baroclinic_levels(
                 &element_dt,
                 &physics.mesh,
                 &stencils,
-                Some(DT_MAX),
+                Some(slow.min(DT_MAX)),
                 None,
             )
         };
@@ -1241,50 +1234,37 @@ pub fn run(gpu: &Arc<Gpu>) -> Result<(), Box<dyn Error>> {
     let at_heights = ", the scheme at equal heights";
     tracers_3d(gpu, &mut tally, 0, EQUAL_HEIGHTS, at_heights)?;
     tracers_3d(gpu, &mut tally, 2, EQUAL_HEIGHTS, at_heights)?;
-    // The first-order shore flux, alone and under the scheme at equal
-    // heights (a bed that is not smoothed takes the two), to the same bars
-    rest_3d(
-        gpu,
-        &mut tally,
-        &beach_3d(),
-        "the wet/dry beach, the first-order shore flux",
-        Terms {
-            shore_flux: true,
-            ..QUIET
-        },
-        false,
-    )?;
-    rest_3d(
-        gpu,
-        &mut tally,
-        &beach_3d(),
-        "the wet/dry beach, the scheme at equal heights with the first-order shore flux",
-        SHORE_SCHEME,
-        false,
-    )?;
-    let with_shore_flux = ", the scheme at equal heights with the first-order shore flux";
-    tracers_3d(gpu, &mut tally, 0, SHORE_SCHEME, with_shore_flux)?;
-    tracers_3d(gpu, &mut tally, 2, SHORE_SCHEME, with_shore_flux)?;
-    let lines = Terms {
-        shallow_lines: true,
-        ..EQUAL_HEIGHTS
-    };
-    rest_3d(
-        gpu,
-        &mut tally,
-        &beach_3d(),
-        "the wet/dry beach, shallow lines at equal heights",
-        lines,
-        false,
-    )?;
-    for levels in [0, 2] {
-        tracers_3d(
+    // The shore elements first order on every line, and with the state's
+    // slopes (`ShoreScheme`; the judges above take the runs' own, on the
+    // shallow lines alone), to the same bars
+    for (shore, name) in [
+        (ShoreScheme::FirstOrder, "first order at the shore"),
+        (ShoreScheme::State, "the state's slopes at the shore"),
+    ] {
+        rest_3d(
             gpu,
             &mut tally,
-            levels,
-            lines,
-            ", shallow lines at equal heights",
+            &beach_3d(),
+            &format!("the wet/dry beach, {name}"),
+            Terms { shore, ..QUIET },
+            false,
         )?;
+        let at_heights = Terms {
+            shore,
+            ..EQUAL_HEIGHTS
+        };
+        let label = format!(", the scheme at equal heights with {name}");
+        rest_3d(
+            gpu,
+            &mut tally,
+            &beach_3d(),
+            &format!("the wet/dry beach{label}"),
+            at_heights,
+            false,
+        )?;
+        for levels in [0, 2] {
+            tracers_3d(gpu, &mut tally, levels, at_heights, &label)?;
+        }
     }
     tally.verdict("the device's judges")
 }

@@ -166,7 +166,22 @@ Not needed for this goal: P0.11/P2.7 (GPU, MPI), P3.2, P5.2–P5.4, most of P6 a
   - The speed within the nets' depth and below it is weighted by the layers' thickness there. The old report took the plain mean of the layers whose centre was above the nets' bottom, so the thin surface layers of a stretched grid counted most: 0.854 of the open run's speed became 0.86 in the 3D channel.
   - The departure is over the open run's RMS current of the window, not of the frame, for at slack water it jumped with nothing happening (0.35 at slack between 0.08 and 0.09 before and after it in the channel). So the departures here are not those of the tables above.
 - **Gates:** `tests/case_farm_test.rs`: three cages across a tidal channel. The force is ½ρC_d a V|u|u by hand to 1.7 % at a tenth of the drag, where the farm barely changes its own current; the deficit 200 m behind the farm is 10.2 % against 1.1 % for the control and 1.9 % ahead of it; the region's file gives the same record as the whole state's; a branch from the open run's restart at 1 h; the 3D layers; the refusals. The unit tests (`analysis::farm_wake`) find a known wake in both directions of a rotating tide and leave no tide in a mean over whole periods.
-- **To run:** Kattholmen's three runs of today's numerics (the numbers above are from October's, before the shoreline and face-flux fixes of December 2026 and with the nets in their still shape), `cases/froya/kattholmen_farm.toml`, which has the commands.
+- **Kattholmen's three runs of today's numerics (2026-12-26)**, `cases/froya/kattholmen_farm.toml` on one CPU core each, 17 h (hours 4.58 to 17, one M2 period), on two beds that hold the farm's own depths alike: the raster kriged to the farms' depths alone at 800 m, as shipped a day before, and to the sea chart too at 250 m (`notes/inputs-forcing.md`, "The sea chart's contours"). The first bed's runs are over hours 4.08 to 16.5.
+
+  | | farms' depths, 800 m | the chart too, 250 m |
+  |---|---|---|
+  | current at the centre, mean / largest (m/s): open | 0.129 / 0.326 | 0.044 / 0.085 |
+  | ... a tenth of the drag | 0.126 / 0.323 | 0.067 / 0.125 |
+  | ... with the cages | 0.083 / 0.246 | 0.051 / 0.144 |
+  | speed at the cages' centres over the open run's: cages, control | 0.60, 0.90 | 0.89, 1.21 |
+  | drag on the farm, mean / largest (kN) | 41.9 / 143 | 21.4 / 57 |
+  | deficit 100–200 m down-current: cages, control (%) | 36–46, 2–6 | 18–19, −13 to 6 |
+  | area over 5 % deficit, main direction: cages, control (ha) | 264, 159 | 276, 263 |
+  | within 500 m of the centre, apart from the open run at 6–6.5 h: cages, control | 0.25, 0.06 | 0.95, 0.59 |
+
+  - **The bed decides the current.** With the cages' own depths within 4 m of each other (25 to 64 m), the farm has a third of the current on the second bed, and the box does not: the mean speed over the water 1–2 km off is 0.15 m/s on both, with the same pattern (r = 0.82), and within 500 m of the farm the two patterns share little (r = 0.36, 17 points). The farm lies in the lee between streams, so what the bed does to their edges is all of its current.
+  - **On the second bed one tide does not show a wake.** A tenth of the drag parts from the open run nearly as far as all of it from 6 h on, and slower water behind the farm covers as much. What is left above the control is the cages' own water (0.89 against 1.21 of the open speed) and the 100–200 m behind them.
+  - **So neither run's current or drag is Kattholmen's** until one is measured there (P3.1), and a wake in a current this weak needs several tides or several controls (Parked, F.1).
 
 ### The farm's structure: the nets' shape and the moorings (F.1, 2026-12-03)
 

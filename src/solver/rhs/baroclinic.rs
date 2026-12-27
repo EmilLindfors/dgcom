@@ -177,15 +177,15 @@
 //! reconstruction decides its flux).
 //!
 //! Which barotropic flux the force's depth mean is the adjoint of is
-//! [`ShorePairing`]'s. By default
-//! it is the central flux of the two columns' transports,
-//! `½ m·(Q̄_a + Q̄_b)`, which the 2D kernel's flux of limited, reconstructed
-//! states is not; and that kernel's own exchange between the depth-mean
-//! flow and the free surface is not skew there, so that the free surface
-//! that answers this force does work on the flow (a shore element of the
-//! Frøya coastline grew at rest). With
-//! [`crate::physics::Hydrostatic3D::with_first_order_shore_flux`] the 2D
-//! kernel's subcells are first order in the departure from rest
+//! [`ShorePairing`]'s, by the model's
+//! [`crate::physics::ShoreScheme`]. With its `State` it is the central flux
+//! of the two columns' transports, `½ m·(Q̄_a + Q̄_b)`, which the 2D
+//! kernel's flux of limited, reconstructed states is not; and that kernel's
+//! own exchange between the depth-mean flow and the free surface is not
+//! skew there, so that the free surface that answers this force does work
+//! on the flow (a shore element of the Frøya coastline grew at rest). With
+//! the others (the default is one) the 2D kernel's subcells are first order
+//! in the departure from rest
 //! ([`crate::solver::rhs::reconstruct_subcell_bed`]), their flux about rest
 //! is `½ m·(h*_a ū_a + h*_b ū_b)` less the Riemann flux's jump term, with
 //! the depths `h*` its hydrostatic reconstruction leaves at the interface,
@@ -1887,7 +1887,7 @@ pub struct ReferenceFields {
     /// Whether the 2D kernel keeps the flux differencing on a shore
     /// element's lines without a shallow node
     /// ([`crate::solver::rhs::SubcellReconstruction::BedOnShallowLines`],
-    /// [`deep_lines`]; `Hydrostatic3D::with_shallow_lines`): the depth-mean
+    /// [`deep_lines`]; `ShoreScheme::ShallowLines`): the depth-mean
     /// force along such a line is then the adjoint of the pairs' water
     /// through its cuts ([`subcell_interface_term`]), and the step's bound counts
     /// their couplings. Off: every line of a shore element is on the

@@ -170,7 +170,34 @@
 
           The 3D model's slope bound (r_x0 ≤ 0.15, volume kept) does most of it: farms stand on slopes, in 57 m of water in the mean over Frøya's 43, where the smoothed bed has 45 (53 without it). The rest is the mesh (elements of 380 m there, 250 at Bodø). The scored 2D cases, and Kattholmen's, carry that bed to share it with their 3D runs. Under Kattholmen, on 18 m elements, the smoothed bed is 1.9 m off (14 stations), so its own runs stand; over all 19 farms of its box (290 stations) it is 13.7.
           A run logs both since (`io::BedAtSoundings`): `the raster on the mesh at <file>` and `the run's bed at <file>`, so a bed that has left its soundings says so at the start. At the chart's points (median size): Frøya 5.1 m as the raster lies on the mesh and 17.3 as run (the bed 11.1 too deep in the median), Bodø 5.6 and 34.4 (21.2 too deep).
-          Days on the bed without the bound are running (2D, `r_max = 0.99`, cliffs and ponds treated, and without `slopes_3d`). In September the unsmoothed bed had the worse currents (`notes/validation.md`, P3.1: 0.02 for 0.19 m/s at the NorKyst point), but on the raster in chart datum, without the chart and with untreated cliffs and ponds. For 3D, `[bathymetry.slopes_3d] layers_only` (#335) keeps the flow's bed as projected, and a 2D run of the same case takes that bed: on Frøya's 500 m box 6.6 m off the farms' depths in the median where the bounded bed is 15.0 (2026-12-27, `notes/geometry-mesh.md` "Two beds").
+        - **The slope bound costs the farms' currents more than any depth we corrected (2D, 2026-12-26).** The scored 2D days on the chart's raster again, with the bound (as the cases have it) and without (`slopes_3d.r_max = 0.99`: no node smoothed, cliffs and ponds treated; `slopes_3d = false` is the same within 0.6 cm²/s² and 3 % at the farms). The judge is dgcom itself on Frøya's mesh with every element split in four (46,630 elements of about 190 m, the same shores, forcing and raster, no bound, 17 h, 1.5 h on 4 cores), over hours 4 to 16:
+
+          | against the finer run, Frøya | with the bound | without |
+          |---|---|---|
+          | currents off, 1.5 km blocks (723) | 36 % | 19 % |
+          | ... 0–30, 30–60, 60–120, 120–500 m deep | 70, 48, 39, 12 % | 37, 25, 21, 7 % |
+          | transports off | 26 % | 21 % |
+          | ... 0–30, 30–60, 60–120, 120–500 m deep | 171, 71, 44, 21 % | 39, 30, 33, 20 % |
+          | 43 farms: mean speed over the finer run's, median (quartiles) | 1.42 (0.97, 2.26) | 0.95 (0.62, 1.09) |
+          | ... transport over the finer run's | 1.28 (0.82, 1.65) | 0.87 (0.63, 1.15) |
+          | ... depth over the finer run's | 0.75 (0.64, 0.96) | 0.99 (0.86, 1.01) |
+          | ... speed off by a factor of (median, RMS of ln) | 1.6, 2.1 | 1.2, 1.6 |
+
+          So the farms' excess on the bound's bed is half depth and half transport. Without the bound a single farm is still off by a factor of 1.6 (RMS) at 380 m: that is the mesh's. The bound's effect is the same way at Bodø's farms, less of it: without it the 15 farms' median speed falls from 0.023 to 0.015 m/s (ratio 0.87, over 10 % at 10), Frøya's from 0.093 to 0.065 (ratio 0.63, over 10 % at 38 of 43).
+          Neither judge we scored by until now sees this. The gauges do not (centred RMSE against the observations, with and without: Mausund 4.02 and 3.99 cm, Bodø 2.89 and 2.96). NorKyst's M2 current prefers the bound (RMS 5.1 cm/s with, 7.7 without; Bodø 1.95 and 3.66), but it prefers it to the finer run too (hours 4 to 17, 2,430 points: 6.7 with, 10.0 without, 10.3 the finer run): its own bed is smooth, on 800 m cells, and carries more water over 30–60 m than the raster's does (depth over NorKyst's 0.95 with, 0.76 without, 0.75 finer). **So a score against NorKyst cannot choose a bed, nor a mesh, where it is under about 100 m deep.** September's verdict on the unsmoothed bed (`notes/validation.md`, P3.1: 0.02 for 0.19 m/s at the NorKyst point) was that judge's, on the raster in chart datum.
+          **The same day in 3D (2026-12-27; `shallow_lines`, 20 levels, 17 h, the same judge over the same hours).** On the bound's bed, and with the flow on the bed as it is and the bound for the layers alone (#335's `slopes_3d.layers_only`, merged in a local copy):
+
+          | against the finer 2D run, Frøya | one bed, with the bound | two beds, the layers' speeds | two beds, the flow's transport over its own bed |
+          |---|---|---|---|
+          | currents off, 1.5 km blocks | 45 % | 36 % | 34 % |
+          | transports off; in 0–30 m | 35 %; 190 % | 30 %; 49 % | the same |
+          | 43 farms: mean speed over the finer run's, median (quartiles) | 1.19 (0.76, 1.86) | 0.92 (0.61, 1.33) | 0.74 (0.54, 1.09) |
+          | ... correlation of ln speed over the farms | 0.69 | 0.74 | 0.76 |
+          | Mausund's η against the tidal prediction, centred RMSE | 4.6 cm | 4.3 cm | |
+
+          Two beds take the bound's false transport out of the shallow water in 3D as they do in 2D. The layers still lie in the bound's column (37 m for 53 m at the median farm), so their speed is the transport over a shallower water: 0.92 is 0.74 with that error on top, not a better current.
+          What a finer run cannot say is whether the raster is right; its depths at the farms are measured, and the currents need P3.1.
+          What follows: a 2D run should not carry the bound. `slopes_3d.r_max = 0.99` does it today; `slopes_3d.layers_only` (PR #335, merged 2026-12-27) is the clean way, one key for a 2D run and the 3D run that shares its case (the flow on the bed as projected, the σ-layers on the bounded one). The cases are left as they are for now (`TODO.md`, P1.6). On Frøya's 500 m box a 2D run of such a case is 6.6 m off the farms' depths in the median, the bounded bed 15.0 (`notes/geometry-mesh.md`, "Two beds").
         - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m.
       - **Stated in Frøya's cases (2026-12-26).** `cases/froya/scored_2026-06-12.toml` on 12 June 2026 (2D, 24 h, the kernel of 2026-12-25) with the 682 stations and without, both on the datum:
 

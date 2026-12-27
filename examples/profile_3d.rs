@@ -129,10 +129,11 @@ impl<P: ModeSplitPhysics> ModeSplitPhysics for Timed<'_, P> {
         state: &Solution3D,
         rhs: &Solution3D,
         t: f64,
+        dt: f64,
         g: &mut SWESolution2D,
     ) {
         self.time("slow_forcing", || {
-            self.inner.slow_forcing_into(state, rhs, t, g)
+            self.inner.slow_forcing_into(state, rhs, t, dt, g)
         })
     }
 
@@ -258,9 +259,6 @@ fn main() {
         RHO0,
     )
     .with_bottom_drag(BottomDrag3D::log_layer(0.005))
-    // `shore=1`: `Hydrostatic3D::with_first_order_shore_flux` (this basin has
-    // no shore element: what the switch costs where it has nothing to do)
-    .with_first_order_shore_flux(arg("shore", 0) != 0)
     .with_turbulence_advection(match arg("turbulence", "advected".to_string()).as_str() {
         "advected" => Some(VerticalAdvection::LimitedAkima),
         "local" => None,

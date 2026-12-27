@@ -815,14 +815,7 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
         let half = f64x8::<S>::splat(simd, 0.5);
         let nodes = data.nodes(g);
         let outer = self.gather_outer::<S, N1, NN>(simd, data, lanes);
-        let low_froude = if self.subcell_reconstruction.bed_alone() {
-            let dry = f64x8::<S>::splat(simd, h_dry);
-            data.h
-                .iter()
-                .fold(zero.simd_ge(zero), |wet, h| wet & h.simd_ge(dry))
-        } else {
-            zero.simd_lt(zero)
-        };
+        let dry = f64x8::<S>::splat(simd, h_dry);
         // The depth from which every node of a line keeps it off the subcells
         let line_depth = self
             .subcells
@@ -984,6 +977,11 @@ impl<BC: SWEBoundaryCondition2D> SplitFormSWE2D<'_, '_, BC> {
                         let head = lanes.map(|k| heads.subcell(k, slot));
                         f64x8::<S>::from_slice(simd, &head)
                     });
+                    let low_froude = if self.subcell_reconstruction.bed_alone() {
+                        data.h[ia].simd_ge(dry) & data.h[ib].simd_ge(dry)
+                    } else {
+                        zero.simd_lt(zero)
+                    };
                     #[allow(unused_mut)]
                     let (mut f_a, mut f_b) = hydrostatic_hll_with(
                         &faces[a].1,

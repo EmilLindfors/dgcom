@@ -103,9 +103,9 @@ pub struct SWEPhysics2D<BC: SWEBoundaryCondition2D> {
     pub subcell_depth: Option<f64>,
     /// `WetDry` only: what the subcells reconstruct between the nodes, and
     /// on which lines (the state on the lines with a shallow node by
-    /// default; on every line in the barotropic pass of a 3D model, where it
-    /// is the bed alone with
-    /// [`crate::physics::Hydrostatic3D::with_first_order_shore_flux`]).
+    /// default; in the barotropic pass of a 3D model as its
+    /// [`crate::physics::ShoreScheme`] says: the bed alone on those lines by
+    /// default).
     pub subcell_reconstruction: crate::solver::SubcellReconstruction,
     /// `WetDry` only: the head of the mass flux at the interior faces and
     /// on the subcell interfaces, if any

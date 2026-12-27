@@ -97,13 +97,13 @@ use crate::solver::core::blocks::{
 use crate::solver::rhs::subcells::on_subcells;
 use crate::solver::rhs::{
     AdvectedTracer, BalancedReference, BarotropicFlux, Boundaries3D, Exterior3D,
-    ExtrapolationTracerBC3D, HorizontalViscosity3D, LayerTransport, MetricForm,
+    ExtrapolationTracerBC3D, HorizontalViscosity3D, LayerTransport, LayerUpwinding, MetricForm,
     MomentumAdvectionForm, PressureGradientForm, ReferenceFields, Rhs3DConfig, ShorePairing,
     TracerBoundaryCondition3D, VerticalAdvection, ViscosityScratch3D, apply_coriolis_3d,
     apply_horizontal_viscosity_3d, apply_momentum_transport_3d, apply_w_point_transport_3d,
     compute_momentum_rhs_3d, compute_transport_rhs_3d, element_dt_viscous_swe_2d,
-    hold_lone_extrema, largest_horizontal_viscosity_3d, viscous_dt, viscous_metric,
-    w_cell_thicknesses,
+    hold_lone_extrema, largest_horizontal_viscosity_3d, layer_upwinding, relieve_mean_flow_damping,
+    viscous_dt, viscous_metric, w_cell_thicknesses,
 };
 use crate::solver::state::SWE_VAR_H;
 use crate::solver::state::Solution3D;
@@ -116,6 +116,67 @@ use crate::time::multirate::RhsStencil;
 use crate::time::{ModeSplitPhysics, SspScheme, StageElements, StageStash, StepDrag, TwoBeds};
 use crate::types::ElementIndex;
 use crate::vertical::{MeanProfile, SigmaGrid};
+
+/// How the barotropic pass of a 3D model moves the water of a shore element
+/// (one with a column shallower than [`Hydrostatic3D::subcell_depth`],
+/// [`Hydrostatic3D::SUBCELL_DEPTH_RATIO`] thin depths), with the depth-mean
+/// force of the stratification to match
+/// ([`Hydrostatic3D::with_shore_scheme`]).
+///
+/// A stratification at rest in its reference
+/// ([`Hydrostatic3D::with_reference_profile`]) holds there over a steep bed
+/// if the pass's mass flux is the adjoint of its pressure force and the
+/// stratification's force the adjoint of that flux
+/// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
+/// barotropic exchange"). The first two have that, less the Riemann flux's
+/// dissipation; the third holds by measurement alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShoreScheme {
+    /// [`Self::FirstOrder`] on the lines with a shallow node alone. The
+    /// lines whose nodes all reach the subcell depth keep the flux
+    /// differencing, beside a dry node too: one shallow corner of a P2
+    /// element then costs two of its six lines their order, not all six. The
+    /// pairs' water is passed on through the cuts between adjacent nodes,
+    /// so the layers move as in any shore element, and the stratification's
+    /// depth-mean force along such a line is the adjoint of those cut
+    /// fluxes, each pair working against the sum of its cuts' mean pressure
+    /// differences with the columns' own depths (`baroclinic`'s
+    /// `subcell_interface_term`). The step's bound on the reference's waves
+    /// counts every node of the line in a cut's flux
+    /// ([`ReferenceFields::sloping_level_rate`]).
+    ///
+    /// The default since 2026-12-27. The tide's transport across a shoal
+    /// with a 1.5 m crest came out 84 % short of the refined 2D answer with
+    /// whole elements at first order and 10 % with this; over a day of the
+    /// Frøya coast the current beside dry nodes is 0.5 to 0.76 of the 2D
+    /// model's with it and 0.26 to 0.39 with [`Self::State`]
+    /// (`notes/geometry-mesh.md`, "Subcells on shallow lines" and "The shore
+    /// scheme over a whole day").
+    #[default]
+    ShallowLines,
+    /// Every line of the element on subcells that are first order in the
+    /// departure from rest: the node's free surface and velocity over a bed
+    /// with the limited slope of the nodes' beds
+    /// ([`SubcellReconstruction::Bed`]). The stratification's depth-mean
+    /// force along a subcell interface takes each column's velocity with the
+    /// depth the 2D kernel's hydrostatic reconstruction leaves at the
+    /// interface ([`ShorePairing::InterfaceDepths`]), not with its own. The
+    /// HLL mass flux damps the nodes' surface differences; between two wet
+    /// nodes the velocity jump over the common water depth is damped at the
+    /// current speed up to the gravity wave speed
+    /// ([`crate::solver::rhs::hydrostatic_hll_with`]), beside a dry node at
+    /// the latter.
+    FirstOrder,
+    /// Every line of the element on subcells with the limited slopes of the
+    /// free surface and the velocity ([`SubcellReconstruction::State`],
+    /// second order on smooth flow), the scheme until 2026-12-27. The mass
+    /// flux is not the adjoint of the pressure force: the free surface that
+    /// answers the stratification's depth-mean force does work on the flow.
+    /// A shore element of the unsmoothed Frøya coastline grew at rest,
+    /// e-folding 2.1 h, with HLL at the element faces; with
+    /// [`crate::solver::rhs::hydrostatic_hllc`] there (2026-12-23) it holds.
+    State,
+}
 
 /// Hydrostatic 3D Physics Module.
 ///
@@ -266,7 +327,7 @@ where
     reference_fields: Mutex<(ReferenceFields, Neighbourhood)>,
     /// The flux through a shore element's subcell interfaces that the
     /// anomaly's depth-mean force is the adjoint of (see
-    /// [`Self::with_first_order_shore_flux`]).
+    /// [`Self::with_shore_scheme`]).
     pub shore_pairing: ShorePairing,
 }
 
@@ -391,6 +452,12 @@ pub struct TimeStepLimits {
     pub sloping_levels: TimeStepLimit,
     /// Horizontal viscosity.
     pub viscosity: TimeStepLimit,
+    /// The depth mean's exchange with the shear, which the slow forcing
+    /// holds and the splitter extrapolates over the step
+    /// ([`slow_forcing_limit`]). It bounds the step from one slow forcing to
+    /// the next: on local time steps the coarse one
+    /// ([`Hydrostatic3D::element_steps_into`]).
+    pub slow_forcing: TimeStepLimit,
 }
 
 impl TimeStepLimits {
@@ -404,7 +471,8 @@ impl TimeStepLimits {
             .advection
             .dt
             .min(self.coriolis.dt)
-            .min(self.viscosity.dt);
+            .min(self.viscosity.dt)
+            .min(self.slow_forcing.dt);
         if explicit_vertical {
             needed = needed.min(scheme.ssp_coefficient() * self.vertical.dt);
         }
@@ -419,12 +487,39 @@ impl TimeStepLimits {
             .dt
             .min(self.coriolis.dt)
             .min(self.sloping_levels.dt)
-            .min(self.viscosity.dt);
+            .min(self.viscosity.dt)
+            .min(self.slow_forcing.dt);
         if explicit_vertical {
             dt = dt.min(scheme.ssp_coefficient() * self.vertical.dt);
         }
         if dt == f64::INFINITY { 1.0 } else { dt }
     }
+}
+
+/// `√(u' |u|) Δt / h` at most this between two slow forcings at polynomial
+/// order `order` ([`ElementRates::shear`]; `1/h` as [`inverse_length`]).
+///
+/// The slow forcing `G` holds the momentum dispersion `Σ_l A_l(u) − A(ū)` of
+/// the shear `u' = u − ū`, and the shear is what the layers' advection makes
+/// of `ū`: an exchange at the rate of the grid scale's advection by `u'`,
+/// which `G` carries from step to step (AB3, in place while the flow moves
+/// on at `ū`), however short the layers' own steps are. No bound of theirs
+/// sees it. `4/(N + 1)²` is `√(u' |u|) Δt` against the side of a square of
+/// `2/(N + 1)²`: 0.5, 0.22 and 0.125 at P1 to P3. The amplification matrix
+/// of the split step of a flow `v(x)` carried by layers `u_l`
+/// (`scripts/split_step_stability.py`) holds to 0.68, 0.26 and 0.10 at the
+/// least over 40 profiles of 2 to 4 layers with a mean of 0 to 2 times the
+/// shear, and to 0.83, 0.32 and 0.18 in the median (`u'` the root mean square
+/// of the shear over the column, `|u|` the largest layer's speed; neither
+/// alone holds its critical value over the profiles; `notes/3d-numerics.md`,
+/// "The mean flow on long outer steps"). Over a bed of its own the mean flow
+/// takes `χ` times what the layers push it with ([`TwoBeds::exchange`]).
+/// The same analysis for `χ` from 0.1 to 8 has two opposed layers hold to
+/// `χ √(u' |u|) Δt/h` of 0.27 to 0.35 where `χ ≥ 1` (P2), and all profiles
+/// to 0.28 without the factor where it is less: the step is `max(1, χ)`
+/// times shorter.
+pub fn slow_forcing_limit(order: usize) -> f64 {
+    4.0 / (order as f64 + 1.0).powi(2)
 }
 
 /// The share of the scheme's reach along the imaginary axis that the step
@@ -520,6 +615,12 @@ pub struct ElementRates {
     pub vertical: f64,
     /// The reference's internal waves along the σ-levels (1/s)
     pub sloping_levels: f64,
+    /// The largest `max(1, χ) √(u' |u|)/h` of its columns, `u'` the root mean
+    /// square of the shear `u − ū` over the column, `|u|` its largest speed
+    /// and `χ` the depth mean's share of the exchange
+    /// ([`ColumnState::exchange`]): what the slow forcing's step is held to
+    /// ([`slow_forcing_limit`])
+    pub shear: f64,
     /// The speed, the internal-wave speed, the length and the depth of the
     /// column that set `wave`
     pub speed: f64,
@@ -540,6 +641,9 @@ pub struct ColumnState<'a> {
     pub rho: &'a [f64],
     /// `1/h = (|∇r| + |∇s|)/2` at its node
     pub inverse_length: f64,
+    /// The depth mean's share of what its layers push it with: 1, or over a
+    /// bed of its own [`TwoBeds::exchange`]
+    pub exchange: f64,
 }
 
 /// Floor (m/s) of the internal-wave speed of the 3D step's bound
@@ -605,10 +709,17 @@ pub fn element_column_rates<'a>(
             continue;
         };
         let mut speed = 0.0_f64;
+        let (mut mean_u, mut mean_v, mut square) = (0.0, 0.0, 0.0);
         for l in 0..nl {
             speed = speed.max(crate::math::hypot(c.u[l], c.v[l]));
             rates.vertical = rates.vertical.max(c.w[l].abs() / (d_sigma[l] * c.depth));
+            mean_u += d_sigma[l] * c.u[l];
+            mean_v += d_sigma[l] * c.v[l];
+            square += d_sigma[l] * (c.u[l] * c.u[l] + c.v[l] * c.v[l]);
         }
+        let shear = (square - mean_u * mean_u - mean_v * mean_v).max(0.0).sqrt();
+        let exchange = c.exchange.max(1.0) * (shear * speed).sqrt();
+        rates.shear = rates.shear.max(exchange * c.inverse_length);
         let c1 =
             first_mode_speed_bound(c.rho, d_sigma, c.depth, g, rho0).max(MIN_INTERNAL_WAVE_SPEED);
         let wave = (speed + c1) * c.inverse_length;
@@ -655,14 +766,9 @@ where
         g: f64,
         rho0: f64,
     ) -> Self {
-        // The 2D wet/dry kernel's subcells where the layers take them, and on
-        // every line of a shore element: the stratification's force has the
-        // lines without a shallow node only in `with_shallow_lines`' form
+        // The 2D wet/dry kernel's subcells where the layers take them
         swe_physics.subcell_depth =
             Some(Self::SUBCELL_DEPTH_RATIO * Self::DEFAULT_MIN_COLUMN_DEPTH);
-        if swe_physics.subcell_reconstruction == SubcellReconstruction::StateOnShallowLines {
-            swe_physics.subcell_reconstruction = SubcellReconstruction::State;
-        }
         let transport_scratch =
             Mutex::new(LayerTransport::new(mesh.n_elements, &ops, sigma.n_levels()));
         // The 3D walls are the 2D boundary condition's
@@ -723,116 +829,37 @@ where
             reference_fields: Mutex::new((ReferenceFields::default(), Neighbourhood::default())),
             shore_pairing: ShorePairing::default(),
         }
+        .with_shore_scheme(ShoreScheme::default())
     }
 
-    /// The barotropic exchange of the shore elements (those on the 2D
-    /// kernel's subcells: a column shallower than
-    /// [`Self::SUBCELL_DEPTH_RATIO`] thin depths) made skew about rest, so
-    /// that a stratification at rest in its reference
-    /// ([`Self::with_reference_profile`]) holds there over a steep bed
-    /// (`docs/stratified-rest-over-steep-beds.md`, "The shore elements'
-    /// barotropic exchange"). Off by default. Two things change:
+    /// How the barotropic pass moves the water of the shore elements (those
+    /// on the 2D kernel's subcells: a column shallower than
+    /// [`Self::subcell_depth`]), and with it the depth-mean force of the
+    /// stratification there ([`ShoreScheme`]; the lines with a shallow node
+    /// alone at first order by default). It sets the 2D module's
+    /// reconstruction and [`Self::shore_pairing`]; a 2D model run on its own
+    /// is not touched.
     ///
-    /// - the barotropic pass moves the water of the subcell elements with
-    ///   subcells that are first order in the departure from rest: the
-    ///   node's free surface and velocity over a bed with the limited slope
-    ///   of the nodes' beds
-    ///   ([`crate::solver::SubcellReconstruction::Bed`], set on the 2D
-    ///   module: its mass flux through a subcell interface is then the
-    ///   adjoint of its pressure force, less the Riemann flux's
-    ///   dissipation). With the limited slopes of the free surface and the
-    ///   velocity (the default, second order on smooth flow) it is not, and
-    ///   the free surface that answers the stratification's depth-mean force
-    ///   does work on the flow: a shore element of the unsmoothed Frøya
-    ///   coastline grew at rest, e-folding 2.1 h (with HLL at the element
-    ///   faces; since they take [`crate::solver::rhs::hydrostatic_hllc`],
-    ///   2026-12-23, it holds with the default as well, by measurement);
-    /// - the stratification's depth-mean force along a subcell interface is
-    ///   the adjoint of that flux, each column's velocity with the depth the
-    ///   2D kernel's hydrostatic reconstruction leaves at the interface
-    ///   ([`ShorePairing::InterfaceDepths`]), not with its own depth.
-    ///
-    /// The shore elements are those on the 2D kernel's subcells, with this
-    /// switch or without ([`Self::subcell_depth`]).
-    ///
-    /// A 2D model run on its own is not touched (its subcells reconstruct
-    /// the state unless it is told otherwise). The price is the accuracy of
-    /// the depth-mean flow in the subcell elements of a 3D run: first order
-    /// there. The HLL mass flux damps the nodes' surface differences.
-    /// In fully wet elements the velocity jump over the common water
-    /// depth is damped at the current speed up to the gravity wave speed
-    /// ([`crate::solver::rhs::hydrostatic_hll_with`]). Element faces and
-    /// elements with dry nodes keep full HLL.
-    ///
-    /// Not covered by this switch alone: an interface to a thin column that
-    /// holds water beside deep ones, which the scheme leaves without
-    /// tangent or force. The rest state grows slowly there (measured from a
-    /// thin depth of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m
-    /// columns beside 150 m at 1 m; the doc's section has the numbers).
-    /// [`Self::with_thin_interfaces_at_heights`] closes it.
-    ///
-    /// `false` takes back what `true` set ([`Self::with_shallow_lines`]
-    /// too) and leaves a model it was never on in as it is (its 2D module's
-    /// reconstruction included).
-    pub fn with_first_order_shore_flux(mut self, on: bool) -> Self {
-        if on {
-            let h_min = self.swe_physics.equation.h_min.meters();
-            if !self.shallow_lines() {
-                self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
-            }
-            self.shore_pairing = ShorePairing::InterfaceDepths { h_min };
-        } else if self.first_order_shore_flux() {
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::State;
-            self.shore_pairing = ShorePairing::ColumnTransports;
-        }
+    /// Not covered by any of them: an interface to a thin column that holds
+    /// water beside deep ones, which the scheme leaves without tangent or
+    /// force. The rest state grows slowly there (measured from a thin depth
+    /// of 1.2 m on the Frøya shore patch, and on a slice of 0.5 m columns
+    /// beside 150 m at 1 m; `docs/stratified-rest-over-steep-beds.md` has
+    /// the numbers). [`Self::with_thin_interfaces_at_heights`] closes it.
+    pub fn with_shore_scheme(mut self, scheme: ShoreScheme) -> Self {
+        let interfaces = ShorePairing::InterfaceDepths {
+            h_min: self.swe_physics.equation.h_min.meters(),
+        };
+        (self.swe_physics.subcell_reconstruction, self.shore_pairing) = match scheme {
+            ShoreScheme::ShallowLines => (SubcellReconstruction::BedOnShallowLines, interfaces),
+            ShoreScheme::FirstOrder => (SubcellReconstruction::Bed, interfaces),
+            ShoreScheme::State => (SubcellReconstruction::State, ShorePairing::ColumnTransports),
+        };
         self
     }
 
-    /// Whether [`Self::with_first_order_shore_flux`] is on.
-    pub fn first_order_shore_flux(&self) -> bool {
-        self.shore_pairing != ShorePairing::ColumnTransports
-    }
-
-    /// The first-order shore flux ([`Self::with_first_order_shore_flux`],
-    /// which `true` turns on) on the lines with a shallow node alone (P1.3,
-    /// an experiment; off by default). A shore element is on the subcells
-    /// for one column shallower than [`Self::subcell_depth`], and loses its
-    /// order on every line: the tide's transport across a shoal with a
-    /// 1.5 m crest came out 84 % short of the refined 2D answer
-    /// (`notes/geometry-mesh.md`, "Subcells on shallow lines"). With this
-    /// switch, in a shore element (with a dry node or without):
-    ///
-    /// - the barotropic pass keeps the flux differencing on the lines whose
-    ///   nodes all reach the subcell depth
-    ///   ([`crate::solver::SubcellReconstruction::BedOnShallowLines`], set on
-    ///   the 2D module), and passes the pairs' water on through the cuts
-    ///   between adjacent nodes, so the layers move as in any shore element;
-    /// - the stratification's depth-mean force along such a line is the
-    ///   adjoint of those cut fluxes, each pair working against the sum of
-    ///   its cuts' mean pressure differences, with the columns' own depths
-    ///   (`baroclinic`'s `subcell_interface_term`): the exchange of pseudo-energy
-    ///   with the reference's advection stays exact;
-    /// - the step's bound on the reference's waves counts every node of the
-    ///   line in a cut's flux ([`ReferenceFields::sloping_level_rate`]).
-    ///
-    /// The lines through a shallow node are as with the first-order shore
-    /// flux alone.
-    ///
-    /// Runs on the GPU and on the CPU.
-    ///
-    /// `false` takes back what `true` set and keeps the first-order shore
-    /// flux.
-    pub fn with_shallow_lines(mut self, on: bool) -> Self {
-        if on {
-            self = self.with_first_order_shore_flux(true);
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::BedOnShallowLines;
-        } else if self.shallow_lines() {
-            self.swe_physics.subcell_reconstruction = SubcellReconstruction::Bed;
-        }
-        self
-    }
-
-    /// Whether [`Self::with_shallow_lines`] is on.
+    /// Whether the shore elements' lines without a shallow node keep the
+    /// flux differencing ([`ShoreScheme::ShallowLines`]).
     pub fn shallow_lines(&self) -> bool {
         self.swe_physics.subcell_reconstruction == SubcellReconstruction::BedOnShallowLines
     }
@@ -970,7 +997,7 @@ where
     /// ([`Self::with_limiter_at_heights`], its default). They run on the
     /// GPU too
     /// (`gpu/`, since 2026-12-10); the shore elements' exchange
-    /// ([`Self::with_first_order_shore_flux`], also needed on an unsmoothed
+    /// ([`Self::with_shore_scheme`]'s first two, also needed on an unsmoothed
     /// bed with shores) runs on both backends.
     ///
     /// `false` takes them back from a model whose pairs are routed and
@@ -2847,8 +2874,11 @@ where
                 return None;
             }
             let layers = idx * nl..(idx + 1) * nl;
+            let eta = state.eta.data[idx];
+            let depth = eta - self.bathymetry.data[idx];
             Some(ColumnState {
-                depth: state.eta.data[idx] - self.bathymetry.data[idx],
+                depth,
+                exchange: Self::two_beds(flow_bed, depth, eta, idx).exchange,
                 u: &state.u[layers.clone()],
                 v: &state.v[layers.clone()],
                 w: &state.w[layers.clone()],
@@ -2889,13 +2919,18 @@ where
     /// 3 m/s sound, on its own bound, blew the tide up within four coarse
     /// steps). Infinite for an element of thin columns only with no wet
     /// neighbour, which no 3D bound limits.
+    ///
+    /// Returns the longest step from one slow forcing to the next
+    /// ([`TimeStepLimits::slow_forcing`]), the coarse step's bound: it holds
+    /// the whole mesh to the element that needs it most, whatever levels the
+    /// elements take.
     pub fn element_steps_into(
         &self,
         state: &Solution3D,
         cfl: f64,
         scheme: SspScheme,
         out: &mut [f64],
-    ) {
+    ) -> f64 {
         let ne = self.mesh.n_elements;
         assert_eq!(out.len(), ne, "one step per element");
         let order_factor = (self.ops.order as f64 + 1.0).powi(2);
@@ -2904,12 +2939,13 @@ where
         // Each element's rates once: its advective bound, and its vertical
         // rate for the pass below
         let (mut vertical, mut sloping_levels) = (vec![0.0; ne], vec![0.0; ne]);
+        let mut shear = 0.0_f64;
         let scratch = SLOPING_SCRATCH * state.n_nodes * state.n_levels;
         let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
         let flow_bed = self.barotropic_bathymetry();
         self.with_reference_fields(state, |reference| {
-            for_each_block(
+            shear = reduce_blocks(
                 ne,
                 [&mut out[..], &mut vertical[..], &mut sloping_levels[..]],
                 || vec![0.0; scratch],
@@ -2919,7 +2955,10 @@ where
                     dt[0] = cfl / rates.wave / order_factor;
                     vertical[0] = rates.vertical;
                     sloping_levels[0] = rates.sloping_levels;
+                    rates.shear
                 },
+                || 0.0,
+                f64::max,
             );
             // The advective bound over the face neighbours too, then the
             // element's own others
@@ -2961,6 +3000,7 @@ where
         if !self.horizontal_viscosity.is_zero() {
             self.viscous_element_steps_into(state, cfl, out);
         }
+        slow_forcing_limit(self.ops.order) / shear
     }
 
     /// Every element's step `out` bounded by its explicit horizontal
@@ -3050,7 +3090,8 @@ where
         let net_vertical = self.net_vertical_rates_at(state);
         let net_vertical: &[f64] = &net_vertical;
         let flow_bed = self.barotropic_bathymetry();
-        let [advection, vertical, coriolis] = self.with_reference_fields(state, |reference| {
+        let slow_limit = slow_forcing_limit(self.ops.order);
+        let limits = self.with_reference_fields(state, |reference| {
             reduce_blocks(
                 ne,
                 [&mut sloping_rates[..]],
@@ -3060,6 +3101,7 @@ where
                         wave: wave_rate,
                         vertical: vertical_rate,
                         sloping_levels,
+                        shear,
                         ..
                     } = self.element_rates(state, k, reference, flow_bed, net_vertical, scratch);
                     sloping_rate[0] = sloping_levels;
@@ -3074,12 +3116,14 @@ where
                         bound(cfl / wave_rate / (self.ops.order as f64 + 1.0).powi(2)),
                         bound(1.0 / vertical_rate),
                         bound(1.0 / f),
+                        bound(slow_limit / shear),
                     ]
                 },
-                || [TimeStepLimit::NONE; 3],
-                |a, b| [0, 1, 2].map(|j| a[j].min(b[j])),
+                || [TimeStepLimit::NONE; 4],
+                |a, b| [0, 1, 2, 3].map(|j| a[j].min(b[j])),
             )
         });
+        let [advection, vertical, coriolis, slow_forcing] = limits;
 
         // The horizontal viscosity, explicit in the SSP stages: BR1
         // couples an element to its face neighbours' gradients, so each
@@ -3128,6 +3172,7 @@ where
             coriolis,
             sloping_levels: TimeStepLimit::NONE,
             viscosity,
+            slow_forcing,
         };
         let needed = limits.needed(self.implicit_vertical_advection.is_none(), scheme);
         limits.sloping_levels = self.with_reference_fields(state, |reference| {
@@ -3340,6 +3385,7 @@ where
         let SlowForcingScratch {
             advection_u,
             advection_v,
+            upwinding,
             advection_of,
             ..
         } = scratch;
@@ -3374,6 +3420,13 @@ where
                 self.momentum_advection_form,
                 self.momentum_vertical_advection,
                 Blocks::All(state.n_elements),
+            );
+            layer_upwinding(
+                transport,
+                [&state.u, &state.v],
+                &self.mesh,
+                &self.ops,
+                upwinding,
             );
         });
         *advection_of = Some(flow_fingerprint(state));
@@ -3477,12 +3530,15 @@ where
 
     /// `G = D·⟨R_PGF+Cor(u)⟩ + Σ_l A_l(u) − A(ū) − D·R_Cor(ū) + (τ_s − τ_b)/ρ₀
     /// − r·(u_b − ū)`, zero in thin columns (see the module docs), with the
-    /// surface stress at `t`.
+    /// surface stress at `t`, less the share of the layers' upwinding in
+    /// `Σ_l A_l(u) − A(ū)` that a step `dt` cannot carry
+    /// ([`relieve_mean_flow_damping`]).
     fn slow_forcing_into(
         &self,
         state: &Solution3D,
         rhs: &Solution3D,
         t: f64,
+        dt: f64,
         g: &mut SWESolution2D,
     ) {
         let (ne, nn, nl) = (state.n_elements, state.n_nodes, state.n_levels);
@@ -3504,6 +3560,7 @@ where
         let SlowForcingScratch {
             advection_u,
             advection_v,
+            upwinding,
             bar,
             bar_rhs,
             bar_transport,
@@ -3648,6 +3705,28 @@ where
                 },
             )
         });
+        // The layers' upwinding as far as a step `dt` of the extrapolated
+        // `G` carries its damping of the mean flow
+        relieve_mean_flow_damping(
+            [&mut g_hu[..ne * nn], &mut g_hv[..ne * nn]],
+            upwinding,
+            |idx| {
+                // (as above: none in thin columns)
+                let eta = state.eta.data[idx];
+                let depth = eta - self.bathymetry.data[idx];
+                let share = Self::two_beds(own_bed, depth, eta, idx).exchange;
+                if depth.min(share * depth) < self.min_column_depth {
+                    0.0
+                } else {
+                    share
+                }
+            },
+            |idx| state.eta.data[idx] - self.bathymetry.data[idx],
+            dt,
+            &self.mesh,
+            &self.ops,
+            &self.geom,
+        );
     }
 
     /// `r = C_d|u_b|` of every column from the bottom-layer velocity (the
@@ -3848,6 +3927,8 @@ struct SlowForcingScratch {
     /// `A_l(u)` of every layer, `[element][node][level]`.
     advection_u: Vec<f64>,
     advection_v: Vec<f64>,
+    /// The layers' upwinding in it at every face node ([`layer_upwinding`]).
+    upwinding: Vec<LayerUpwinding>,
     /// The [`flow_fingerprint`] of the state they are of, if any.
     advection_of: Option<u64>,
     /// One layer carrying `ū`, and its advection + Coriolis tendency
@@ -3864,6 +3945,7 @@ impl SlowForcingScratch {
         Self {
             advection_u: vec![0.0; n_elements * nn * n_levels],
             advection_v: vec![0.0; n_elements * nn * n_levels],
+            upwinding: vec![LayerUpwinding::default(); n_elements * 4 * ops.n_face_nodes],
             advection_of: None,
             bar: Solution3D::new(n_elements, nn, 1),
             bar_rhs: Solution3D::new(n_elements, nn, 1),

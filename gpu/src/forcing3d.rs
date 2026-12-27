@@ -37,6 +37,9 @@ use crate::vertical::{Vertical3D, VerticalSetup, caged_columns};
 
 /// The step's time (s): the wind field's.
 const TIME: f64 = 1800.0;
+/// The step from it (s): longer than the layers' upwinding of the depth mean
+/// lets the slow forcing take (`relieve_mean_flow_damping`).
+const STEP: f64 = 600.0;
 /// The uniform surface and bottom stresses (N/m²).
 const STRESS: [f64; 4] = [0.06, -0.02, 0.004, 0.001];
 
@@ -126,7 +129,7 @@ fn on_cpu(
     rhs: &Solution3D,
 ) -> Snapshots {
     let mut g = SWESolution2D::new(fx.n_elements(), NN);
-    physics.slow_forcing_into(state, rhs, TIME, &mut g);
+    physics.slow_forcing_into(state, rhs, TIME, STEP, &mut g);
     let [h, hu, hv] = g.data;
     vec![("G h".into(), h), ("G hu".into(), hu), ("G hv".into(), hv)]
 }
@@ -143,6 +146,7 @@ struct Run {
     wind: bool,
     stress: [f64; 4],
     vertical: VerticalAdvection,
+    step: f64,
 }
 
 impl Run {
@@ -156,6 +160,7 @@ impl Run {
         wind: true,
         stress: STRESS,
         vertical: VerticalAdvection::Centred,
+        step: STEP,
     };
 }
 
@@ -245,7 +250,7 @@ impl Device {
         self.vertical.drag_rates(&self.statics, state)?;
         let cages = run.cages.then_some((&self.vertical, &self.caged));
         let wind = run.wind.then(|| [&self.wind[0], &self.wind[1]]);
-        self.forcing.compute(state, rhs, wind, cages)?;
+        self.forcing.compute(state, run.step, rhs, wind, cages)?;
         let _ = gpu;
         Ok(())
     }
@@ -330,6 +335,17 @@ fn gate(
                 "the momentum upwind in the vertical",
                 Run {
                     vertical: VerticalAdvection::Upwind,
+                    ..base
+                },
+            ),
+            (
+                "the damping of the mean flow a short step carries",
+                Run { step: 1.0, ..base },
+            ),
+            (
+                "... and one twice as long",
+                Run {
+                    step: 2.0 * STEP,
                     ..base
                 },
             ),
