@@ -268,6 +268,8 @@ pub mod kernels_bound {
                 w: &w[layers.clone()],
                 rho: &rho[layers],
                 inverse_length: inverse_lengths[idx],
+                // (one bed: `Model3D::new` refuses the flow's own)
+                exchange: 1.0,
             })
         };
         let rates = element_column_rates(NN, d_sigma, g, rho0, column);

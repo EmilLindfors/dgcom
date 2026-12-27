@@ -9,11 +9,15 @@
 //! ([`Bathymetry2D::from_function`]), or L2-projected onto each element's
 //! polynomial space and limited to the data range ([`Bathymetry2D::project`]),
 //! the right choice for raster data finer than the node spacing (e.g.
-//! [`crate::io::BedRaster`]).
+//! [`crate::io::BedRaster`]). The projection keeps the data's volume;
+//! [`Bathymetry2D::restore_conveyance`] gives it their conveyance instead.
 
 use faer::Mat;
 use faer::linalg::solvers::Solve;
 
+use super::conveyance::BedKeeps;
+use super::tide_change::{NodeSets, least_change, tide_error, tide_power};
+use crate::math::{exp, ln};
 use crate::mesh::{BoundaryTag, Mesh2D};
 use crate::operators::{DGOperators2D, GeometricFactors2D};
 use crate::polynomial::{gauss_legendre_nodes_weights, legendre, mode_degrees};
@@ -21,7 +25,7 @@ use crate::types::ElementIndex;
 
 /// Physical position and Jacobian determinant of the bilinear map of an
 /// element with vertices `v` (counter-clockwise) at reference `(r, s)`.
-fn bilinear_map(v: &[[f64; 2]; 4], r: f64, s: f64) -> ([f64; 2], f64) {
+pub(super) fn bilinear_map(v: &[[f64; 2]; 4], r: f64, s: f64) -> ([f64; 2], f64) {
     let shape = [
         (1.0 - r) * (1.0 - s),
         (1.0 + r) * (1.0 - s),
@@ -40,6 +44,24 @@ fn bilinear_map(v: &[[f64; 2]; 4], r: f64, s: f64) -> ([f64; 2], f64) {
         y_s += d_s[c] * vy;
     }
     ([0.25 * x, 0.25 * y], 0.0625 * (x_r * y_s - x_s * y_r))
+}
+
+/// Sub-cells along r and s on which data of `resolution` (m) are integrated
+/// over the element with vertices `v`: no longer than half the resolution, at
+/// most [`Bathymetry2D::MAX_PROJECTION_SUBCELLS`].
+pub(super) fn projection_subcells(v: &[[f64; 2]; 4], resolution: f64) -> [usize; 2] {
+    assert!(
+        resolution > 0.0 && resolution.is_finite(),
+        "projection resolution must be positive, got {resolution} in the element {v:?}"
+    );
+    let dist = |a: usize, b: usize| {
+        let ([xa, ya], [xb, yb]) = (v[a], v[b]);
+        ((xb - xa).powi(2) + (yb - ya).powi(2)).sqrt()
+    };
+    [dist(0, 1).max(dist(3, 2)), dist(0, 3).max(dist(1, 2))].map(|length| {
+        ((2.0 * length / resolution).ceil() as usize)
+            .clamp(1, Bathymetry2D::MAX_PROJECTION_SUBCELLS)
+    })
 }
 
 /// The representative of every node's set of coincident nodes (on shared
@@ -113,21 +135,33 @@ fn coincident_nodes(mesh: &Mesh2D, ops: &DGOperators2D) -> Vec<usize> {
 /// `notes/geometry-mesh.md`). Global nodes at one position that the
 /// connectivity keeps apart (the two sides of a slit) are ordered by their
 /// first node.
-struct NodeGraph {
+pub(super) struct NodeGraph {
     /// Global node of every `k·n_nodes + i`
-    global: Vec<usize>,
+    pub(super) global: Vec<usize>,
     /// Mass `Σ w J` of every global node (over its coincident nodes)
-    area: Vec<f64>,
+    pub(super) area: Vec<f64>,
     /// Neighbouring global nodes along the grid lines, each pair once
     pairs: Vec<[usize; 2]>,
     /// The nodes `k·n_nodes + i` by global node: those of global node `g`
     /// are `members[first_member[g]..first_member[g + 1]]`
-    members: Vec<usize>,
-    first_member: Vec<usize>,
+    pub(super) members: Vec<usize>,
+    pub(super) first_member: Vec<usize>,
+}
+
+/// What a bound on the bed's slopes did to the global nodes' depths.
+struct BedMoved {
+    /// Nodes whose depth changed
+    nodes: usize,
+    /// Largest change (m)
+    max_change: f64,
+    /// The factors on their volume `Σ A h` and on their geometric mean depth
+    /// `exp(Σ A ln h / Σ A)`; 1 where no node changed
+    volume: f64,
+    conveyance: f64,
 }
 
 impl NodeGraph {
-    fn new(mesh: &Mesh2D, ops: &DGOperators2D, geom: &GeometricFactors2D) -> Self {
+    pub(super) fn new(mesh: &Mesh2D, ops: &DGOperators2D, geom: &GeometricFactors2D) -> Self {
         let group = coincident_nodes(mesh, ops);
         let n = ops.n_nodes;
         // A set's position: the least of its nodes' (each element maps its
@@ -206,7 +240,7 @@ impl NodeGraph {
     /// `Σ term(node)` over the coincident nodes of every global node, added
     /// in the order of the terms' values: the same sum to the last bit
     /// however the elements are numbered.
-    fn sums(&self, term: impl Fn(usize) -> f64) -> Vec<f64> {
+    pub(super) fn sums(&self, term: impl Fn(usize) -> f64) -> Vec<f64> {
         let mut terms = Vec::new();
         self.first_member
             .windows(2)
@@ -233,6 +267,40 @@ impl NodeGraph {
         depth
     }
 
+    /// Move the nodal `bed` by the change of the global nodes' depths from
+    /// `old` to `new` (both of them water where they differ).
+    fn move_bed(&self, bed: &mut [f64], old: &[f64], new: &[f64]) -> BedMoved {
+        let (mut nodes, mut max_change) = (0, 0.0_f64);
+        let (mut area, mut log_depth, mut volume) = (0.0, 0.0, [0.0; 2]);
+        for ((&a, &h_old), &h_new) in self.area.iter().zip(old).zip(new) {
+            if h_new != h_old {
+                nodes += 1;
+                max_change = max_change.max((h_new - h_old).abs());
+                area += a;
+                log_depth += a * ln(h_new / h_old);
+                volume[0] += a * h_old;
+                volume[1] += a * h_new;
+            }
+        }
+        if nodes == 0 {
+            return BedMoved {
+                nodes,
+                max_change,
+                volume: 1.0,
+                conveyance: 1.0,
+            };
+        }
+        for (b, &g) in bed.iter_mut().zip(&self.global) {
+            *b -= new[g] - old[g];
+        }
+        BedMoved {
+            nodes,
+            max_change,
+            volume: volume[1] / volume[0],
+            conveyance: exp(log_depth / area),
+        }
+    }
+
     /// Every pair of distinct global nodes of one element, each pair once.
     fn element_pairs(&self, n_elements: usize, n_nodes: usize) -> Vec<[usize; 2]> {
         let mut pairs = Vec::with_capacity(n_elements * n_nodes * (n_nodes - 1) / 2);
@@ -249,6 +317,18 @@ impl NodeGraph {
         pairs.sort_unstable();
         pairs.dedup();
         pairs
+    }
+
+    /// The elements in the order of their global nodes, which are numbered by
+    /// position: what is summed or swept over the elements in it does not
+    /// depend on the mesh's numbering.
+    pub(super) fn elements_by_place(&self, n_nodes: usize) -> Vec<usize> {
+        let mut nodes = self.global.clone();
+        nodes.chunks_mut(n_nodes).for_each(<[_]>::sort_unstable);
+        let of = |k: usize| &nodes[k * n_nodes..][..n_nodes];
+        let mut order: Vec<usize> = (0..nodes.len() / n_nodes).collect();
+        order.sort_by(|&a, &b| of(a).cmp(of(b)));
+        order
     }
 
     /// Every element's excess over `bound` (m), from the global nodes'
@@ -292,6 +372,18 @@ fn rx0(h1: f64, h2: f64) -> f64 {
     (h1 - h2).abs() / (h1 + h2)
 }
 
+/// The depths of a pair of nodes, the deeper first, after the least exchange
+/// of volume that brings the deeper one to `free` or to `ratio` times the
+/// shallower (`area`, the nodes' masses A), for a pair over that bound. It
+/// leaves `Σ A h`, and raises `Σ A ln h`, by 1/h_s − 1/h_d per unit of it:
+/// two depths that approach each other gain conveyance.
+fn exchange_volume([deep, shallow]: [f64; 2], area: [f64; 2], ratio: f64, free: f64) -> [f64; 2] {
+    let to_free = (deep - free) * area[0];
+    let to_ratio = (deep - ratio * shallow) / (1.0 / area[0] + ratio / area[1]);
+    let volume = to_free.min(to_ratio);
+    [deep - volume / area[0], shallow + volume / area[1]]
+}
+
 /// The largest slope factor of a bed and where it is, from
 /// [`Bathymetry2D::max_rx0`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -312,7 +404,19 @@ pub struct Rx0Smoothing {
     pub changed: usize,
     /// Largest change of the bed (m)
     pub max_change: f64,
-    /// Sweeps over the constrained pairs
+    /// The factor on the changed nodes' volume, `Σ w J h`: 1 where the
+    /// bound kept it ([`BedKeeps`])
+    pub volume: f64,
+    /// The factor on their geometric mean depth, which a tide's transport
+    /// over rough ground follows (`docs/conveyance.md`): more than 1 where
+    /// the bound kept the volume
+    pub conveyance: f64,
+    /// How far the bound takes a tide from what it was on the bed before: the
+    /// root mean square error of its transports and slopes, in the norm of
+    /// its energy, known without running it (`super::tide_change`)
+    pub tide_error: f64,
+    /// Sweeps over the constrained pairs, or the iterations that found the
+    /// bed a tide changes least on ([`BedKeeps::Conveyance`])
     pub sweeps: usize,
 }
 
@@ -344,6 +448,18 @@ pub struct TidalPonds {
     pub volume: f64,
     /// Ponds of more than `max_nodes` nodes, left alone
     pub left: usize,
+}
+
+/// What [`Bathymetry2D::share_shores`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SharedShores {
+    /// Global nodes (sets of coincident nodes) that keep another bed than
+    /// the layers'
+    pub own: usize,
+    /// The largest difference between the two there (m)
+    pub largest: f64,
+    /// Global nodes lowered to the least depth: shoals over deeper layers
+    pub lowered: usize,
 }
 
 /// What [`Bathymetry2D::lower_wall_land`] did.
@@ -463,7 +579,19 @@ pub struct ElementSlopeSmoothing {
     pub changed: usize,
     /// Largest change of the bed (m)
     pub max_change: f64,
-    /// Sweeps over the element pairs
+    /// The factor on the changed nodes' volume, `Σ w J h`: 1 where the
+    /// bound kept it ([`BedKeeps`])
+    pub volume: f64,
+    /// The factor on their geometric mean depth, which a tide's transport
+    /// over rough ground follows (`docs/conveyance.md`): more than 1 where
+    /// the bound kept the volume
+    pub conveyance: f64,
+    /// How far the bound takes a tide from what it was on the bed before: the
+    /// root mean square error of its transports and slopes, in the norm of
+    /// its energy, known without running it (`super::tide_change`)
+    pub tide_error: f64,
+    /// Sweeps over the element pairs, or the iterations that found the bed a
+    /// tide changes least on ([`BedKeeps::Conveyance`])
     pub sweeps: usize,
 }
 
@@ -602,7 +730,9 @@ impl Bathymetry2D {
     /// - Exact for `f` in Q_N (e.g. linear fields on any quadrilateral).
     /// - Volume-preserving: `Σ_i w_i J_i B_i = ∫_k f` to quadrature accuracy
     ///   (for N ≥ 2, or on parallelograms), so the still-water volume is the
-    ///   data's.
+    ///   data's. Its conveyance is not: over a bed the element does not
+    ///   resolve the mean depth carries too much
+    ///   ([`Self::restore_conveyance`]).
     /// - Bounded: an unresolved step (a coastline cliff) would overshoot like
     ///   any L2 projection, so the nodal values are scaled towards the element
     ///   mean until they lie within the minimum and maximum of `f` over the
@@ -670,23 +800,7 @@ impl Bathymetry2D {
         let mut phi = vec![0.0; n];
         for k in ElementIndex::iter(mesh.n_elements) {
             let verts = mesh.element_vertices(k);
-            let resolution = resolution(&verts);
-            assert!(
-                resolution > 0.0 && resolution.is_finite(),
-                "projection resolution must be positive, got {resolution} in element {}",
-                k.as_usize()
-            );
-            let dist = |a: usize, b: usize| {
-                let [xa, ya] = verts[a];
-                let [xb, yb] = verts[b];
-                ((xb - xa).powi(2) + (yb - ya).powi(2)).sqrt()
-            };
-            let subcells = |length: f64| {
-                ((2.0 * length / resolution).ceil() as usize)
-                    .clamp(1, Self::MAX_PROJECTION_SUBCELLS)
-            };
-            let m_r = subcells(dist(0, 1).max(dist(3, 2)));
-            let m_s = subcells(dist(0, 3).max(dist(1, 2)));
+            let [m_r, m_s] = projection_subcells(&verts, resolution(&verts));
             for m in [m_r, m_s] {
                 if rules[m].is_none() {
                     rules[m] = Some(composite(m));
@@ -1007,29 +1121,32 @@ impl Bathymetry2D {
     pub const MAX_RX0_SWEEPS: usize = 10_000;
 
     /// Smooth the bed to a slope factor r_x0 ≤ `r_max` between neighbouring
-    /// nodes whose depths h = −B are both at least `min_depth`, keeping the
-    /// volume `Σ w J B`, and recompute the gradients.
+    /// nodes whose depths h = −B are both at least `min_depth`, keeping what
+    /// `keeps` says, and recompute the gradients.
     ///
-    /// This is the volume-preserving "PlusMinus" smoothing of Sikirić,
-    /// Janeković & Kuzmić (2009, Ocean Modelling 29): every pair over the
-    /// bound, deeper h_d and shallower h_s with node masses A_d and A_s, is
-    /// brought to r_x0 = `r_max` by moving the volume
+    /// With [`BedKeeps::Volume`] this is the volume-preserving "PlusMinus"
+    /// smoothing of Sikirić, Janeković & Kuzmić (2009, Ocean Modelling 29):
+    /// every pair over the bound, deeper h_d and shallower h_s with node
+    /// masses A_d and A_s, is brought to r_x0 = `r_max`, the depth ratio
+    /// `R = (1 + r)/(1 − r)`, by moving the volume
     ///
     /// ```text
-    /// V = (h_d (1 − r) − h_s (1 + r)) / ((1 − r)/A_d + (1 + r)/A_s)
+    /// V = (h_d − R h_s) / (1/A_d + R/A_s)
     /// ```
     ///
     /// from the shallow node's water column to the deep one's (h_d −= V/A_d,
     /// h_s += V/A_s), sweeping over the pairs until the largest r_x0 is
     /// within 1e-6 of `r_max` (at most [`Self::MAX_RX0_SWEEPS`] sweeps; the
     /// result reports what is left). Only local extremes and steep steps
-    /// change, by as little as the bound needs.
+    /// change, by as little as the bound needs. With
+    /// [`BedKeeps::Conveyance`] the bed is the one within the bound on which
+    /// a tide changes least (`super::tide_change`).
     ///
     /// Nodes shallower than `min_depth`, land and the shore, are left alone,
-    /// and no node crosses it (the shallower node of a pair only deepens, the
-    /// deeper one stays deeper), so the coastline and the dry area do not
-    /// move. Coincident nodes move together, so a continuous bed stays
-    /// continuous; a discontinuous one keeps its jumps.
+    /// and no node crosses it (no depth leaves the range of the depths the
+    /// bound is on), so the coastline and the dry area do not move.
+    /// Coincident nodes move together, so a continuous bed stays continuous; a
+    /// discontinuous one keeps its jumps.
     pub fn smooth_rx0(
         &mut self,
         mesh: &Mesh2D,
@@ -1037,6 +1154,7 @@ impl Bathymetry2D {
         geom: &GeometricFactors2D,
         r_max: f64,
         min_depth: f64,
+        keeps: BedKeeps,
     ) -> Rx0Smoothing {
         assert!(
             r_max > 0.0 && r_max < 1.0,
@@ -1063,40 +1181,43 @@ impl Bathymetry2D {
         };
         let before = largest(&depth);
         let area = &graph.area;
+        let ratio = (1.0 + r_max) / (1.0 - r_max);
         let tolerance = r_max * (1.0 + 1e-6);
+        let mut power = Vec::new();
         let mut sweeps = 0;
+        if before > tolerance {
+            power = tide_power(mesh, ops, geom, &graph, &original);
+            if keeps == BedKeeps::Conveyance {
+                let mut sets = NodeSets::default();
+                pairs.iter().for_each(|&pair| sets.push(pair.into_iter()));
+                (depth, sweeps) = least_change(&original, &power, area, &sets, ratio, 0.0);
+            }
+        }
+        // (the least change is within the bound; if ever its iterations ran
+        // out, the exchanges bring what is left)
         while sweeps < Self::MAX_RX0_SWEEPS && largest(&depth) > tolerance {
             for &[a, b] in &pairs {
                 let (d, s) = if depth[a] >= depth[b] { (a, b) } else { (b, a) };
-                let excess = depth[d] * (1.0 - r_max) - depth[s] * (1.0 + r_max);
-                if excess > 0.0 {
-                    let volume = excess / ((1.0 - r_max) / area[d] + (1.0 + r_max) / area[s]);
-                    depth[d] -= volume / area[d];
-                    depth[s] += volume / area[s];
+                if depth[d] > ratio * depth[s] {
+                    [depth[d], depth[s]] =
+                        exchange_volume([depth[d], depth[s]], [area[d], area[s]], ratio, 0.0);
                 }
             }
             sweeps += 1;
         }
 
-        let mut changed = 0;
-        let mut max_change: f64 = 0.0;
-        for (&new, &old) in depth.iter().zip(&original) {
-            if new != old {
-                changed += 1;
-                max_change = max_change.max((new - old).abs());
-            }
-        }
-        if changed > 0 {
-            for (b, &g) in self.data.iter_mut().zip(&graph.global) {
-                *b -= depth[g] - original[g];
-            }
+        let moved = graph.move_bed(&mut self.data, &original, &depth);
+        if moved.nodes > 0 {
             self.compute_gradients(ops, geom);
         }
         Rx0Smoothing {
             before,
             after: largest(&depth),
-            changed,
-            max_change,
+            changed: moved.nodes,
+            max_change: moved.max_change,
+            volume: moved.volume,
+            conveyance: moved.conveyance,
+            tide_error: tide_error(&power, &original, &depth),
             sweeps,
         }
     }
@@ -1124,19 +1245,28 @@ impl Bathymetry2D {
     /// Smooth the bed until every element is within `bound`
     /// ([`ElementSlopeBound`]: the deepest node at most `max(free_depth,
     /// R·h_s)` beside the shallowest `h_s`) over its nodes at least
-    /// `min_depth` deep, keeping the volume `Σ w J B`, and recompute the
+    /// `min_depth` deep, keeping what `keeps` says, and recompute the
     /// gradients.
     ///
     /// For the 3D model: a σ-level that crosses the pycnocline between two
     /// nodes of one element makes the stratified rest state unstable (TODO
-    /// P1.3). Every pair of nodes of an element over the bound, deeper `h_d`
-    /// and shallower `h_s` with node masses `A_d`, `A_s`, moves the least
-    /// volume from the shallow node's water column to the deep one's that
-    /// brings it within the bound (as [`Self::smooth_rx0`]'s "PlusMinus"):
-    /// the smaller of `(h_d − free_depth) A_d` (the deep node at the free
-    /// depth) and `(h_d − R h_s)/(1/A_d + R/A_s)` (the pair at the ratio).
-    /// Sweeps run until the largest excess is within 1e-6 of the free depth
-    /// (at most [`Self::MAX_RX0_SWEEPS`]).
+    /// P1.3). With [`BedKeeps::Volume`] every pair of nodes of an element
+    /// over the bound, deeper `h_d` and shallower `h_s` with node masses
+    /// `A_d`, `A_s`, exchanges the least volume that brings it within the
+    /// bound (as [`Self::smooth_rx0`]'s "PlusMinus"): the smaller of
+    /// `(h_d − free_depth) A_d` (the deep node at the free depth) and
+    /// `(h_d − R h_s)/(1/A_d + R/A_s)` (the pair at the ratio), moved from
+    /// the shallow node's water column to the deep one's. Sweeps run until
+    /// the largest excess is within 1e-6 of the free depth (at most
+    /// [`Self::MAX_RX0_SWEEPS`]), and `Σ w J B` stays.
+    ///
+    /// The volume kept is not the tide kept: the exchanges raise `Σ w J ln h`,
+    /// and over skerries at 500–750 m, where most nodes are over the bound,
+    /// the bed carries 1.3 to 1.9 times what the data do
+    /// (`docs/conveyance.md`). With [`BedKeeps::Conveyance`] the bed is the
+    /// one within the bound on which a tide changes least
+    /// (`super::tide_change`). Either way the report's `tide_error` says by
+    /// how much.
     ///
     /// Pairs with a node shallower than `min_depth` are left alone, and those
     /// nodes never move, so the coastline stays. For the 3D model take its
@@ -1144,8 +1274,8 @@ impl Bathymetry2D {
     /// exchanges no baroclinic transport, and an element with one moves its
     /// layers on the 2D wet/dry kernel's subcells, which keep a stratified
     /// shore at rest without bounding its slope. Coincident nodes move
-    /// together; no node crosses `min_depth` (the shallower node of a pair
-    /// only deepens, the deeper one stays below the free depth).
+    /// together; no node crosses `min_depth` (no depth leaves the range of
+    /// the depths the bound is on).
     ///
     /// # Panics
     /// If `bound.r_max` is not in (0, 1), or `min_depth` is not positive and
@@ -1157,6 +1287,7 @@ impl Bathymetry2D {
         geom: &GeometricFactors2D,
         bound: ElementSlopeBound,
         min_depth: f64,
+        keeps: BedKeeps,
     ) -> ElementSlopeSmoothing {
         assert!(
             bound.r_max > 0.0 && bound.r_max < 1.0,
@@ -1191,35 +1322,40 @@ impl Bathymetry2D {
         let (elements_before, excess_before) = survey(&depth);
         let area = &graph.area;
         let ratio = bound.ratio();
+        let mut power = Vec::new();
         let mut sweeps = 0;
+        if excess_before > tolerance {
+            power = tide_power(mesh, ops, geom, &graph, &original);
+            if keeps == BedKeeps::Conveyance {
+                let mut sets = NodeSets::default();
+                for k in graph.elements_by_place(ops.n_nodes) {
+                    let nodes = graph.global[k * ops.n_nodes..][..ops.n_nodes].iter();
+                    sets.push(nodes.copied().filter(|&g| original[g] >= min_depth));
+                }
+                (depth, sweeps) =
+                    least_change(&original, &power, area, &sets, ratio, bound.free_depth);
+            }
+        }
+        // (as in `smooth_rx0`)
         while sweeps < Self::MAX_RX0_SWEEPS && survey(&depth).1 > tolerance {
             for &pair in &pairs {
                 let (d, s) = ordered(&depth, pair);
                 if bound.excess(depth[s], depth[d]) <= tolerance {
                     continue;
                 }
-                let to_free_depth = (depth[d] - bound.free_depth) * area[d];
-                let to_ratio = (depth[d] - ratio * depth[s]) / (1.0 / area[d] + ratio / area[s]);
-                let volume = to_free_depth.min(to_ratio);
-                depth[d] -= volume / area[d];
-                depth[s] += volume / area[s];
+                [depth[d], depth[s]] = exchange_volume(
+                    [depth[d], depth[s]],
+                    [area[d], area[s]],
+                    ratio,
+                    bound.free_depth,
+                );
             }
             sweeps += 1;
         }
         let (elements_after, excess_after) = survey(&depth);
 
-        let mut changed = 0;
-        let mut max_change: f64 = 0.0;
-        for (&new, &old) in depth.iter().zip(&original) {
-            if new != old {
-                changed += 1;
-                max_change = max_change.max((new - old).abs());
-            }
-        }
-        if changed > 0 {
-            for (b, &g) in self.data.iter_mut().zip(&graph.global) {
-                *b -= depth[g] - original[g];
-            }
+        let moved = graph.move_bed(&mut self.data, &original, &depth);
+        if moved.nodes > 0 {
             self.compute_gradients(ops, geom);
         }
         ElementSlopeSmoothing {
@@ -1227,8 +1363,11 @@ impl Bathymetry2D {
             elements_after,
             excess_before,
             excess_after,
-            changed,
-            max_change,
+            changed: moved.nodes,
+            max_change: moved.max_change,
+            volume: moved.volume,
+            conveyance: moved.conveyance,
+            tide_error: tide_error(&power, &original, &depth),
             sweeps,
         }
     }
@@ -1309,6 +1448,54 @@ impl Bathymetry2D {
             }
             self.compute_gradients(ops, geom);
         }
+        report
+    }
+
+    /// Make this the bed of a depth-mean flow over layers on the bed `layers`
+    /// ([`crate::time::mode_split`], "Two beds"): the two fall dry at the
+    /// same nodes, and stay under water at the same nodes. Where `layers` is
+    /// less than `depth` (m) under mean sea level, land included, this bed
+    /// takes its value; elsewhere it stays as it is, but at least `depth`
+    /// deep. The gradients are recomputed.
+    ///
+    /// Take `depth` as the lowest water's plus the depth below which the 2D
+    /// kernel moves an element's water on its subcells
+    /// (`Hydrostatic3D::subcell_depth`): then no shoal of this bed puts an
+    /// element there, or falls dry, over layers that do not.
+    ///
+    /// # Panics
+    /// If the beds are not on the same nodes, or `depth` is not positive.
+    pub fn share_shores(
+        &mut self,
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        layers: &Self,
+        depth: f64,
+    ) -> SharedShores {
+        assert!(depth > 0.0, "the least depth must be positive, got {depth}");
+        assert_eq!(
+            (self.n_elements, self.n_nodes),
+            (layers.n_elements, layers.n_nodes),
+            "the two beds must be on the same nodes"
+        );
+        let group = coincident_nodes(mesh, ops);
+        let mut counted = vec![false; group.len()];
+        let mut report = SharedShores::default();
+        for ((b, &other), &g) in self.data.iter_mut().zip(&layers.data).zip(&group) {
+            if other > -depth {
+                *b = other;
+                continue;
+            }
+            let shoal = *b > -depth;
+            *b = b.min(-depth);
+            if *b != other && !std::mem::replace(&mut counted[g], true) {
+                report.own += 1;
+                report.lowered += usize::from(shoal);
+                report.largest = report.largest.max((*b - other).abs());
+            }
+        }
+        self.compute_gradients(ops, geom);
         report
     }
 
@@ -1746,12 +1933,21 @@ pub mod profiles {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn k(idx: usize) -> ElementIndex {
         ElementIndex::new(idx)
     }
+
+    const ORDERS_AND_KEEPS: [(usize, BedKeeps); 6] = [
+        (1, BedKeeps::Volume),
+        (2, BedKeeps::Volume),
+        (3, BedKeeps::Volume),
+        (1, BedKeeps::Conveyance),
+        (2, BedKeeps::Conveyance),
+        (3, BedKeeps::Conveyance),
+    ];
 
     const TOL: f64 = 1e-10;
 
@@ -2013,7 +2209,7 @@ mod tests {
 
     /// `n` × `n` mesh of [0, 1]² with interior vertices moved, so that
     /// the elements are general (non-parallelogram) quadrilaterals.
-    fn distorted_mesh(n: usize) -> Mesh2D {
+    pub(in super::super) fn distorted_mesh(n: usize) -> Mesh2D {
         let mut mesh = Mesh2D::uniform_rectangle(0.0, 1.0, 0.0, 1.0, n, n);
         let tau = 2.0 * std::f64::consts::PI;
         let a = 0.3 / n as f64;
@@ -2025,14 +2221,17 @@ mod tests {
         mesh
     }
 
-    fn setup(mesh: Mesh2D, order: usize) -> (Mesh2D, DGOperators2D, GeometricFactors2D) {
+    pub(in super::super) fn setup(
+        mesh: Mesh2D,
+        order: usize,
+    ) -> (Mesh2D, DGOperators2D, GeometricFactors2D) {
         let ops = DGOperators2D::new(order);
         let geom = GeometricFactors2D::compute(&mesh, &ops);
         (mesh, ops, geom)
     }
 
     /// Largest |B − f| over the nodes.
-    fn nodal_error(
+    pub(in super::super) fn nodal_error(
         bathy: &Bathymetry2D,
         mesh: &Mesh2D,
         ops: &DGOperators2D,
@@ -2121,7 +2320,12 @@ mod tests {
     }
 
     /// Coincident nodes (same position to 1e-9) carry the same B.
-    fn assert_continuous(bathy: &Bathymetry2D, mesh: &Mesh2D, ops: &DGOperators2D, order: usize) {
+    pub(in super::super) fn assert_continuous(
+        bathy: &Bathymetry2D,
+        mesh: &Mesh2D,
+        ops: &DGOperators2D,
+        order: usize,
+    ) {
         let mut seen: std::collections::HashMap<(i64, i64), f64> = Default::default();
         for e in ElementIndex::iter(mesh.n_elements) {
             for i in 0..ops.n_nodes {
@@ -2367,8 +2571,36 @@ mod tests {
         (mesh, ops, geom, bathy)
     }
 
-    fn volume(bathy: &Bathymetry2D, geom: &GeometricFactors2D) -> f64 {
-        bathy.data.iter().zip(&geom.mass).map(|(b, m)| b * m).sum()
+    /// A slope bound that keeps the volume did, to round-off, over the nodes
+    /// it moved, and raised their geometric mean depth, as the logarithm's
+    /// concavity has it. Either way the factors on the two, `reported`, are
+    /// the bed's.
+    fn assert_kept(
+        keeps: BedKeeps,
+        [before, after]: [&Bathymetry2D; 2],
+        geom: &GeometricFactors2D,
+        reported: [f64; 2],
+    ) {
+        let (mut area, mut log_depth, mut volume) = (0.0, 0.0, [0.0; 2]);
+        for ((b, a), m) in before.data.iter().zip(&after.data).zip(&geom.mass) {
+            if a != b {
+                area += m;
+                log_depth += m * (a / b).ln();
+                volume[0] -= m * b;
+                volume[1] -= m * a;
+            }
+        }
+        let factors = [volume[1] / volume[0], (log_depth / area).exp()];
+        assert!(
+            keeps != BedKeeps::Volume || (factors[0] - 1.0).abs() < 1e-13 && factors[1] > 1.001,
+            "volume and geometric mean depth × {factors:?}"
+        );
+        for (reported, factor) in reported.iter().zip(factors) {
+            assert!(
+                (reported / factor - 1.0).abs() < 1e-12,
+                "{reported} {factor}"
+            );
+        }
     }
 
     #[test]
@@ -2389,14 +2621,27 @@ mod tests {
     }
 
     #[test]
-    fn test_smooth_element_slopes_bounds_every_element_and_keeps_the_volume_and_the_shore() {
+    fn test_smooth_element_slopes_bounds_every_element_and_keeps_what_it_says_and_the_shore() {
         let bound = ElementSlopeBound::for_pycnocline(19.0);
         let min_depth = 3.0;
-        for order in 1..=3 {
+        for (order, keeps) in ORDERS_AND_KEEPS {
             let (mesh, ops, geom, mut bathy) = shoal_bed(order);
             let original = bathy.clone();
             let excess = bathy.element_slope_excess(&mesh, &ops, &geom, bound, min_depth);
-            let report = bathy.smooth_element_slopes(&mesh, &ops, &geom, bound, min_depth);
+            let report = bathy.smooth_element_slopes(&mesh, &ops, &geom, bound, min_depth, keeps);
+            if keeps == BedKeeps::Conveyance {
+                // A tide changes least: less than with the volume kept
+                let volume = original.clone().smooth_element_slopes(
+                    &mesh,
+                    &ops,
+                    &geom,
+                    bound,
+                    min_depth,
+                    BedKeeps::Volume,
+                );
+                println!("N = {order}: {} {}", report.tide_error, volume.tide_error);
+                assert!(report.tide_error < volume.tide_error);
+            }
             let tolerance = 1e-6 * bound.free_depth;
             assert_eq!(
                 report.elements_before,
@@ -2423,18 +2668,14 @@ mod tests {
                     assert!(-b >= min_depth, "N = {order}: node {node} {b0} → {b}");
                 }
             }
-            // The volume is kept, the bed stays continuous
-            let (v0, v1) = (volume(&original, &geom), volume(&bathy, &geom));
-            assert!(
-                (v1 - v0).abs() < 1e-13 * v0.abs(),
-                "N = {order}: {v0} vs {v1}"
-            );
+            let reported = [report.volume, report.conveyance];
+            assert_kept(keeps, [&original, &bathy], &geom, reported);
             assert_continuous(&bathy, &mesh, &ops, order);
             let mut fresh = bathy.clone();
             fresh.compute_gradients(&ops, &geom);
             assert_eq!(fresh.gradient_x, bathy.gradient_x);
             // A second pass has nothing to do
-            let again = bathy.smooth_element_slopes(&mesh, &ops, &geom, bound, min_depth);
+            let again = bathy.smooth_element_slopes(&mesh, &ops, &geom, bound, min_depth, keeps);
             assert_eq!(again.elements_before, 0, "N = {order}: {again:?}");
             assert_eq!(again.changed, 0, "N = {order}: {again:?}");
         }
@@ -2493,6 +2734,63 @@ mod tests {
         let none = untouched.raise_cliff_shores(&mesh, &ops, &geom, 80.5, 1.0, 2.0, 2.0);
         assert_eq!(none, CliffShores::default());
         assert_eq!(untouched.data, original.data);
+    }
+
+    /// Two beds of a mode-split model on 4 P2 elements in a row (node spacing
+    /// 1/2): the layers' has land for x ≤ 1/2, 2 m of water at x = 1 and 30 m
+    /// beyond; the flow's own has 5 and 9 m there, a shoal of 1 m at x = 3/2,
+    /// the layers' depth at x = 2 and 60 m beyond.
+    #[test]
+    fn test_share_shores_takes_the_layers_shores_and_keeps_the_rest_at_depth() {
+        let (mesh, ops, geom) = setup(Mesh2D::uniform_rectangle(0.0, 4.0, 0.0, 1.0, 4, 1), 2);
+        let on =
+            |bed: fn(f64) -> f64| Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| bed(x));
+        let layers = on(|x| match x {
+            x if x < 0.7 => 2.0,
+            x if x < 1.2 => -2.0,
+            _ => -30.0,
+        });
+        let mut own = on(|x| match x {
+            x if x < 0.7 => -5.0,
+            x if x < 1.2 => -9.0,
+            x if x < 1.7 => -1.0,
+            x if x < 2.2 => -30.0,
+            _ => -60.0,
+        });
+        let report = own.share_shores(&mesh, &ops, &geom, &layers, 3.0);
+        let expected = on(|x| match x {
+            x if x < 0.7 => 2.0,
+            x if x < 1.2 => -2.0,
+            x if x < 1.7 => -3.0,
+            x if x < 2.2 => -30.0,
+            _ => -60.0,
+        });
+        assert_eq!(own.data, expected.data);
+        assert_eq!(own.gradient_x, expected.gradient_x);
+        // Three global nodes in each of the columns x = 3/2, 5/2, 3, 7/2, 4
+        let shared = SharedShores {
+            own: 15,
+            largest: 30.0,
+            lowered: 3,
+        };
+        assert_eq!(report, shared);
+        // Again, there is nothing left to do
+        let again = own.share_shores(&mesh, &ops, &geom, &layers, 3.0);
+        assert_eq!(own.data, expected.data);
+        assert_eq!(
+            again,
+            SharedShores {
+                lowered: 0,
+                ..shared
+            }
+        );
+        // A bed over itself has none of its own
+        let mut one = layers.clone();
+        assert_eq!(
+            one.share_shores(&mesh, &ops, &geom, &layers, 3.0),
+            SharedShores::default()
+        );
+        assert_eq!(one.data, layers.data);
     }
 
     #[test]
@@ -2598,26 +2896,27 @@ mod tests {
     #[test]
     fn test_smoothing_does_not_depend_on_the_numbering_of_the_elements() {
         let bound = ElementSlopeBound::for_pycnocline(19.0);
-        for order in 1..=3 {
+        for (order, keeps) in ORDERS_AND_KEEPS {
             let (mesh, ops, geom, bathy) = shoal_bed(order);
             let (renumbered, old) = mesh.in_hilbert_order();
             assert_ne!(old, (0..mesh.n_elements).collect::<Vec<_>>());
             let renumbered_geom = GeometricFactors2D::compute(&renumbered, &ops);
 
             let mut slopes = bathy.clone();
-            let report = slopes.smooth_element_slopes(&mesh, &ops, &geom, bound, 3.0);
+            let report = slopes.smooth_element_slopes(&mesh, &ops, &geom, bound, 3.0, keeps);
             let mut other = bathy.select_elements(&old);
             let other_report =
-                other.smooth_element_slopes(&renumbered, &ops, &renumbered_geom, bound, 3.0);
+                other.smooth_element_slopes(&renumbered, &ops, &renumbered_geom, bound, 3.0, keeps);
             assert!(report.changed > 0, "N = {order}: {report:?}");
             assert_eq!(report.sweeps, other_report.sweeps, "N = {order}");
             assert_eq!(report.changed, other_report.changed, "N = {order}");
             assert_eq!(other.data, slopes.select_elements(&old).data, "N = {order}");
 
             let mut rx0 = bathy.clone();
-            let report = rx0.smooth_rx0(&mesh, &ops, &geom, 0.2, 3.0);
+            let report = rx0.smooth_rx0(&mesh, &ops, &geom, 0.2, 3.0, keeps);
             let mut other = bathy.select_elements(&old);
-            let other_report = other.smooth_rx0(&renumbered, &ops, &renumbered_geom, 0.2, 3.0);
+            let other_report =
+                other.smooth_rx0(&renumbered, &ops, &renumbered_geom, 0.2, 3.0, keeps);
             assert!(report.changed > 0, "N = {order}: {report:?}");
             assert_eq!(report.sweeps, other_report.sweeps, "N = {order}");
             assert_eq!(report.changed, other_report.changed, "N = {order}");
@@ -2632,20 +2931,32 @@ mod tests {
         let (mesh, ops, geom) = setup(distorted_mesh(4), 2);
         let mut bathy = Bathymetry2D::from_function(&mesh, &ops, &geom, |x, _| -20.0 - 8.0 * x);
         let original = bathy.clone();
-        let report = bathy.smooth_element_slopes(&mesh, &ops, &geom, bound, 3.0);
+        let report = bathy.smooth_element_slopes(&mesh, &ops, &geom, bound, 3.0, BedKeeps::Volume);
         assert_eq!(report.elements_before, 0);
         assert_eq!(report.changed, 0);
         assert_eq!(bathy.data, original.data);
     }
 
     #[test]
-    fn test_smooth_rx0_bounds_a_shoal_and_keeps_the_volume_and_the_shore() {
+    fn test_smooth_rx0_bounds_a_shoal_and_keeps_what_it_says_and_the_shore() {
         let (r_max, min_depth) = (0.2, 3.0);
-        for order in 1..=3 {
+        for (order, keeps) in ORDERS_AND_KEEPS {
             let (mesh, ops, geom, mut bathy) = shoal_bed(order);
             let original = bathy.clone();
             let before = bathy.max_rx0(&mesh, &ops, &geom, min_depth).unwrap();
-            let report = bathy.smooth_rx0(&mesh, &ops, &geom, r_max, min_depth);
+            let report = bathy.smooth_rx0(&mesh, &ops, &geom, r_max, min_depth, keeps);
+            if keeps == BedKeeps::Conveyance {
+                let volume = original.clone().smooth_rx0(
+                    &mesh,
+                    &ops,
+                    &geom,
+                    r_max,
+                    min_depth,
+                    BedKeeps::Volume,
+                );
+                println!("N = {order}: {} {}", report.tide_error, volume.tide_error);
+                assert!(report.tide_error < volume.tide_error);
+            }
             assert_eq!(report.before, before.value);
             assert!(report.before > 0.5, "N = {order}: {report:?}");
             assert!(
@@ -2654,12 +2965,8 @@ mod tests {
             );
             let after = bathy.max_rx0(&mesh, &ops, &geom, min_depth).unwrap();
             assert!((after.value - report.after).abs() < 1e-12);
-            // The volume is kept, the bed stays continuous
-            let (v0, v1) = (volume(&original, &geom), volume(&bathy, &geom));
-            assert!(
-                (v1 - v0).abs() < 1e-13 * v0.abs(),
-                "N = {order}: {v0} vs {v1}"
-            );
+            let reported = [report.volume, report.conveyance];
+            assert_kept(keeps, [&original, &bathy], &geom, reported);
             assert_continuous(&bathy, &mesh, &ops, order);
             // The shoal is lowered, the shore untouched, and every node
             // that changed stays deeper than `min_depth`
@@ -2701,7 +3008,7 @@ mod tests {
             fresh.compute_gradients(&ops, &geom);
             assert_eq!(fresh.gradient_x, bathy.gradient_x);
             // A second pass has nothing to do
-            let again = bathy.smooth_rx0(&mesh, &ops, &geom, r_max, min_depth);
+            let again = bathy.smooth_rx0(&mesh, &ops, &geom, r_max, min_depth, keeps);
             assert!(again.changed == 0 || again.max_change < 1e-6, "{again:?}");
         }
     }
@@ -2711,7 +3018,7 @@ mod tests {
         let (mesh, ops, geom, bathy) = shoal_bed(2);
         let bound = bathy.max_rx0(&mesh, &ops, &geom, 3.0).unwrap().value;
         let mut smoothed = bathy.clone();
-        let report = smoothed.smooth_rx0(&mesh, &ops, &geom, bound, 3.0);
+        let report = smoothed.smooth_rx0(&mesh, &ops, &geom, bound, 3.0, BedKeeps::Volume);
         assert_eq!((report.changed, report.sweeps), (0, 0));
         assert_eq!(smoothed.data, bathy.data);
     }

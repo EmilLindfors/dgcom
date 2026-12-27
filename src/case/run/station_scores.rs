@@ -10,6 +10,11 @@
 //! depth a record turns out to have, also after the run. They are hourly by
 //! default, which the fits and the paired samples take as they are
 //! ([`CurrentTimeSeries::paired_by_time`]).
+//!
+//! Where a 3D run's depth-mean flow has a bed of its own (`[bathymetry.slopes_3d]
+//! layers_only`), its layers have `D/D′` times the flow's speed, `D` deep for
+//! the flow and `D′` for them. The current at a depth is the layers' as they
+//! are, and the notes give the ratio.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -171,9 +176,10 @@ impl CaseFile {
         let spinup = 3600.0 * self.case.spinup_hours();
         let interval = 60.0 * self.case.output.interval_minutes;
         let why = match levels {
-            Ok(Some(levels)) => match levels.current(s, p, depth) {
-                Ok((current, note)) => {
-                    notes.extend(note.map(|n| format!("station {:?}: {n}", s.name)));
+            Ok(Some(levels)) => match levels.current(s, p, depth, series) {
+                Ok((current, of_it)) => {
+                    let of_it = of_it.into_iter();
+                    notes.extend(of_it.map(|n| format!("station {:?}: {n}", s.name)));
                     // (a run resumed in another directory)
                     let wanted = series.time_s.first().map(|&t| t.max(spinup));
                     let first = current.data.first().map(|p| p.time);
@@ -255,6 +261,8 @@ struct Levels {
     bathymetry: Bathymetry2D,
     /// The layered fields u and v
     velocity: [usize; 2],
+    /// Its depth-mean flow has a bed of its own, not `bathymetry`
+    two_beds: bool,
 }
 
 impl Levels {
@@ -273,7 +281,9 @@ impl Levels {
         // (the bed alone: a probe does not read its gradient)
         let mut bathymetry = Bathymetry2D::flat(run.header.mesh.n_elements, ops.n_nodes);
         bathymetry.data = std::mem::take(&mut run.header.bathymetry);
+        let two_beds = run.case.keys.get("bathymetry.slopes_3d.layers_only");
         Ok(Some(Self {
+            two_beds: two_beds.and_then(|v| v.as_bool()) == Some(true),
             run,
             ops,
             bathymetry,
@@ -283,8 +293,9 @@ impl Levels {
 
     /// The current `depth` metres below mean sea level at station `s` at `p`,
     /// frame by frame (model times, along the mesh's axes), where the run's
-    /// station records sample it; and a note if the run's bed is above that
-    /// depth.
+    /// station records `series` sample it; and notes, if the run's bed is
+    /// above that depth, and of the two depths where the layers are not on
+    /// the depth-mean flow's bed.
     ///
     /// The depth is a level: a moored meter stays where it is while the
     /// surface rises and falls, so it is `depth + η` below the surface.
@@ -293,7 +304,8 @@ impl Levels {
         s: &Station,
         p: [f64; 2],
         depth: f64,
-    ) -> Result<(CurrentTimeSeries, Option<String>), String> {
+        series: &StationSeries,
+    ) -> Result<(CurrentTimeSeries, Vec<String>), String> {
         let Finished {
             path,
             reader,
@@ -310,6 +322,7 @@ impl Levels {
         let [u, v] = self.velocity;
         let mut frame = SnapshotFrame::default();
         let mut below_the_bed = false;
+        let mut depths = Vec::with_capacity(times.len());
         let mut data = Vec::with_capacity(times.len());
         for i in 0..times.len() {
             reader
@@ -324,20 +337,32 @@ impl Levels {
             }
             let down = depth + column.surface();
             below_the_bed |= down > water;
+            depths.push(water);
             let fields = [&frame.layers[u][..], &frame.layers[v][..]];
             let [u, v] = column.velocity_at_sigma(fields, -(down / water).clamp(0.0, 1.0));
             data.push(CurrentPoint::new(frame.t, u, v));
         }
-        let note = below_the_bed.then(|| {
-            format!(
+        let mut notes = Vec::new();
+        if below_the_bed {
+            notes.push(format!(
                 "its record is {depth} m down, below the run's bed there at {:.1} m: the lowest \
                  layer is scored",
                 -probe.evaluate(bed)
-            )
-        });
-        let mut series = CurrentTimeSeries::new(&[], &[], &[]);
-        series.data = data;
-        Ok((series, note))
+            ));
+        }
+        if self.two_beds {
+            let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+            let (layers, flow) = (mean(&depths), mean(&series.depth_m));
+            notes.push(format!(
+                "its layers lie on {layers:.1} m of water and their depth-mean flow on {flow:.1} m \
+                 (bathymetry.slopes_3d.layers_only): the current scored is the layers', about \
+                 {:.2} times the flow's",
+                flow / layers
+            ));
+        }
+        let mut current = CurrentTimeSeries::new(&[], &[], &[]);
+        current.data = data;
+        Ok((current, notes))
     }
 }
 

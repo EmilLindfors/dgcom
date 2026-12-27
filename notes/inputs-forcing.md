@@ -197,7 +197,7 @@
 
           Two beds take the bound's false transport out of the shallow water in 3D as they do in 2D. The layers still lie in the bound's column (37 m for 53 m at the median farm), so their speed is the transport over a shallower water: 0.92 is 0.74 with that error on top, not a better current.
           What a finer run cannot say is whether the raster is right; its depths at the farms are measured, and the currents need P3.1.
-          What follows: a 2D run should not carry the bound. `slopes_3d.r_max = 0.99` does it today; `slopes_3d.layers_only` (PR #335, open) is the clean way, one key for a 2D run and the 3D run that shares its case (the flow on the bed as projected, the σ-layers on the bounded one). The cases are left as they are until that is merged.
+          What follows: a 2D run should not carry the bound. `slopes_3d.r_max = 0.99` does it today; `slopes_3d.layers_only` (PR #335, merged 2026-12-27) is the clean way, one key for a 2D run and the 3D run that shares its case (the flow on the bed as projected, the σ-layers on the bounded one). The cases are left as they are for now (`TODO.md`, P1.6). On Frøya's 500 m box a 2D run of such a case is 6.6 m off the farms' depths in the median, the bounded bed 15.0 (`notes/geometry-mesh.md`, "Two beds").
         - **What is not known:** the chart's own error away from the farms, whose depths are mostly under 100 m.
       - **Stated in Frøya's cases (2026-12-26).** `cases/froya/scored_2026-06-12.toml` on 12 June 2026 (2D, 24 h, the kernel of 2026-12-25) with the 682 stations and without, both on the datum:
 

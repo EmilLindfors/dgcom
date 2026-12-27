@@ -1534,8 +1534,9 @@ impl LayerTransport {
     /// (the flat node index). Zero for an element whose climbs the
     /// vertical scheme does not take: none routed, or one on the subcells
     /// without [`Self::shore_routes`]. The stages put an element on the
-    /// subcells where a column is under `subcell_depth` (the 2D kernel's,
-    /// twice the thin depth), and these transports, taken at a state
+    /// subcells where its depth-mean flow, `flow_depth(node)` deep (`depth`'s
+    /// unless that has a bed of its own), is under `subcell_depth` (the 2D
+    /// kernel's, twice the thin depth), and these transports, taken at a state
     /// outside the stages, know only its thin columns: an element with a
     /// column between the two had its pairs' climbs counted here until
     /// 2026-12-10, though no scheme carries them (the 2 m seiche over the
@@ -1551,6 +1552,7 @@ impl LayerTransport {
         ops: &DGOperators2D,
         geom: &GeometricFactors2D,
         depth: impl Fn(usize) -> f64 + Sync,
+        flow_depth: impl Fn(usize) -> f64 + Sync,
         subcell_depth: f64,
         out: &mut [f64],
     ) {
@@ -1567,7 +1569,7 @@ impl LayerTransport {
                 }
                 // On the subcells in the stages, a pairs' element here
                 let between = !element.subcell_element
-                    && on_subcells((0..nn).map(|i| depth(k * nn + i)), subcell_depth);
+                    && on_subcells((0..nn).map(|i| flow_depth(k * nn + i)), subcell_depth);
                 if between && !element.shore_routes {
                     return;
                 }
@@ -3284,14 +3286,17 @@ pub fn layer_upwinding(
 /// layers keep their own upwinding in their stages, and the pass that of the
 /// mean flow. Where the step carries `κ`, nothing changes.
 ///
-/// `depth` is the columns' depth; `g` stays zero in a column thinner than
-/// `min_depth`, and such a column does not bound its neighbour's `κ'`.
+/// `depth` is the columns' depth and `share` what `g` takes of the layers'
+/// forces: 1, or over a bed of the mean flow's own its depth over the
+/// layers' ([`crate::time::TwoBeds::exchange`], `χ`), which is then in the
+/// damping's rate too (`D/ℓ` is `D/(χℓ)`). It is zero in a thin column:
+/// `g` stays zero there, and it does not bound its neighbour's `κ'`.
 #[allow(clippy::too_many_arguments)]
 pub fn relieve_mean_flow_damping(
     g: [&mut [f64]; 2],
     upwinding: &[LayerUpwinding],
+    share: impl Fn(usize) -> f64 + Sync,
     depth: impl Fn(usize) -> f64 + Sync,
-    min_depth: f64,
     dt: f64,
     mesh: &Mesh2D,
     ops: &DGOperators2D,
@@ -3312,24 +3317,24 @@ pub fn relieve_mean_flow_damping(
                 for (fi, &node) in ops.face_nodes[f].iter().enumerate() {
                     let layers = &upwinding[(k * 4 + f) * nfn + fi];
                     let kappa = layers.both - layers.net;
-                    let d = depth(k * nn + node);
-                    if kappa <= 0.0 || d < min_depth {
+                    let own = share(k * nn + node);
+                    if kappa <= 0.0 || own <= 0.0 {
                         continue;
                     }
                     let other_node = ops.face_nodes[nb.face][nfn - 1 - fi];
                     let own_lift = geom.lift_scale(k, f, fi, node) * ops.lift[f][(node, fi)];
-                    let mut room = d / own_lift;
-                    let d_other = depth(nb.element * nn + other_node);
-                    if d_other >= min_depth {
+                    let mut room = depth(k * nn + node) / (own * own_lift);
+                    let other = nb.element * nn + other_node;
+                    if share(other) > 0.0 {
                         // The same face from its other side: `sJ` and `w` are one
                         let other_lift = own_lift
                             * (geom.jacobian_inv(nb.element, other_node)
                                 / geom.jacobian_inv(k, node));
-                        room = room.min(d_other / other_lift);
+                        room = room.min(depth(other) / (share(other) * other_lift));
                     }
                     let excess = kappa - 0.5 * MEAN_FLOW_DAMPING_LIMIT / dt * room;
                     if excess > 0.0 {
-                        let relief = own_lift * (excess / layers.both);
+                        let relief = own * own_lift * (excess / layers.both);
                         g_hu[node] += relief * layers.flux[0];
                         g_hv[node] += relief * layers.flux[1];
                     }
@@ -5049,7 +5054,7 @@ mod tests {
         let ne = case.mesh.n_elements;
         let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
         let mut rates = vec![f64::NAN; ne];
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, depth, 0.0, &mut rates);
         let d_sigma = filled.d_sigma().to_vec();
         for (k, &rate) in rates.iter().enumerate() {
             let expected = (k * nn..(k + 1) * nn)
@@ -5067,7 +5072,14 @@ mod tests {
                 "element {k}: the bound's rate {rate:.6e} for the volume's {expected:.6e}"
             );
         }
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        filled.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         assert!(
             rates.iter().all(|&rate| rate == 0.0),
             "elements on the subcells are in the vertical bound: {rates:?}"
@@ -5518,7 +5530,7 @@ mod tests {
             .to_vec();
         let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
         let mut rates = vec![f64::NAN; ne];
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, depth, 0.0, &mut rates);
         let d_sigma = filled.d_sigma().to_vec();
         for k in shore {
             let climbs = max_abs(
@@ -5547,7 +5559,14 @@ mod tests {
         // interfaces (none without the shore routes: the pairs' climbs are
         // no scheme's there)
         let pairs = rates.clone();
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        filled.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         for k in 0..ne {
             if shore.contains(&k) {
                 assert_eq!(rates[k], pairs[k], "element {k} is on the subcells already");
@@ -5562,7 +5581,14 @@ mod tests {
         }
         let mut without = set(false, true);
         without.fill_tracers_omega(&case.ops, &case.geom, ne.into());
-        without.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        without.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         assert!(rates.iter().all(|&rate| rate == 0.0), "{rates:?}");
     }
 
@@ -5754,7 +5780,7 @@ mod tests {
             .to_vec();
         let depth = |idx: usize| case.state.eta.data[idx] - case.bathymetry.data[idx];
         let mut rates = vec![f64::NAN; ne];
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, 0.0, &mut rates);
+        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, depth, 0.0, &mut rates);
         let d_sigma = filled.d_sigma().to_vec();
         if nl < 2 {
             assert!(rates.iter().all(|&r| r == 0.0), "{label}: {rates:?}");
@@ -5779,7 +5805,14 @@ mod tests {
             }
         }
         // Every other element as one between the two depths
-        filled.net_vertical_rates_into(&case.ops, &case.geom, depth, f64::INFINITY, &mut rates);
+        filled.net_vertical_rates_into(
+            &case.ops,
+            &case.geom,
+            depth,
+            depth,
+            f64::INFINITY,
+            &mut rates,
+        );
         assert!(rates.iter().all(|r| r.is_finite()), "{label}: {rates:?}");
     }
 
@@ -5995,7 +6028,10 @@ mod tests {
     /// elements and makes none. With layers of one velocity (`u_l = ū`) what
     /// is left beyond the net flow's own takes energy from the mean flow, at
     /// a rate of at most `MEAN_FLOW_DAMPING_LIMIT / Δt` at every node. A step
-    /// that carries it all takes nothing out.
+    /// that carries it all takes nothing out. So too over a bed of the mean
+    /// flow's own, 0.3 to 3 times as deep from node to node: a force there
+    /// goes to the flow by its share (`TwoBeds::exchange`), and the momentum
+    /// and the energy are the layers', without it.
     #[test]
     fn the_relieved_upwinding_of_the_mean_flow_conserves_dissipates_and_fits_the_step() {
         for (order, distort) in [(1, true), (2, false), (2, true), (3, true)] {
@@ -6021,7 +6057,9 @@ mod tests {
                     .map(|j| mean[j / nl] + shear * (0.9 * j as f64).cos())
                     .collect()
             };
-            let relief = |shear: f64, dt: f64| {
+            let one = |_: usize| 1.0;
+            let two = |idx: usize| 3.0_f64.powf((2.3 * idx as f64).sin());
+            let relief = |share: &(dyn Fn(usize) -> f64 + Sync), shear: f64, dt: f64| {
                 let (u, v) = (columns(&rough, shear), columns(&signs, shear));
                 let mut upwinding = vec![LayerUpwinding::default(); ne * 4 * case.ops.n_face_nodes];
                 layer_upwinding(&transport, [&u, &v], &case.mesh, &case.ops, &mut upwinding);
@@ -6030,8 +6068,8 @@ mod tests {
                 relieve_mean_flow_damping(
                     [gu, gv],
                     &upwinding,
+                    share,
                     depth,
-                    0.1,
                     dt,
                     &case.mesh,
                     &case.ops,
@@ -6041,14 +6079,18 @@ mod tests {
             };
             let endless = f64::INFINITY;
             let mut most = 0.0_f64;
-            for dt in [1e-3, 200.0, 1e3, 1e4] {
+            let shares: [&(dyn Fn(usize) -> f64 + Sync); 2] = [&one, &two];
+            for (share, dt) in shares
+                .into_iter()
+                .flat_map(|share| [1e-3, 200.0, 1e3, 1e4].map(|dt| (share, dt)))
+            {
                 // All of the excess κ is what an endless step gives back
-                let (whole, out) = (relief(0.0, endless), relief(0.0, dt));
+                let (whole, out) = (relief(share, 0.0, endless), relief(share, 0.0, dt));
                 for ((out, whole), mean) in out.iter().zip(&whole).zip([&rough, &signs]) {
                     let scale = sum(&|i| mass(i) * whole[i].abs());
-                    let made = sum(&|i| mass(i) * out[i]);
+                    let made = sum(&|i| mass(i) * out[i] / share(i));
                     assert!(made.abs() < 1e-12 * scale, "P{order}, {dt} s: {made:.2e}");
-                    let work = sum(&|i| mass(i) * mean[i] * (out[i] - whole[i]));
+                    let work = sum(&|i| mass(i) * mean[i] * (out[i] - whole[i]) / share(i));
                     assert!(work <= 1e-12 * scale, "P{order}, {dt} s: energy {work:.2e}");
                     for i in 0..ne * nn {
                         let rate = (out[i] - whole[i]).abs() / depth(i) * dt;
@@ -6065,10 +6107,10 @@ mod tests {
                 );
                 most = most.max(taken);
                 // With a shear of its own in every column
-                let (whole, out) = (relief(0.3, endless), relief(0.3, dt));
+                let (whole, out) = (relief(share, 0.3, endless), relief(share, 0.3, dt));
                 for (out, whole) in out.iter().zip(&whole) {
                     let scale = sum(&|i| mass(i) * whole[i].abs());
-                    let made = sum(&|i| mass(i) * out[i]);
+                    let made = sum(&|i| mass(i) * out[i] / share(i));
                     assert!(made.abs() < 1e-12 * scale, "P{order}, {dt} s: {made:.2e}");
                 }
             }

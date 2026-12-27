@@ -122,13 +122,17 @@ impl CaseFile {
             .iter()
             .map(|(n, v)| (*n, v.as_slice()))
             .collect();
+        let mut node_fields: Vec<(&str, &[f64])> = vec![("depth_at_rest_m", &q.data[0])];
+        if let Some(own) = &domain.flow_bed {
+            node_fields.push(("depth_mean_bed_m", &own.data));
+        }
         write_files(
             &dir,
             name,
             &domain.mesh,
             &domain.ops,
             &domain.bathymetry,
-            &[("depth_at_rest_m", &q.data[0])],
+            &node_fields,
             &fields,
             &mut report.files,
         )?;

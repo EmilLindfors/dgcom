@@ -39,7 +39,12 @@ pub struct Rhs3DConfig<'a> {
     pub mesh: &'a Mesh2D,
     pub ops: &'a DGOperators2D,
     pub geom: &'a GeometricFactors2D,
+    /// The bed the layers lie on.
     pub bathymetry: &'a Bathymetry2D,
+    /// The bed of the depth-mean flow, where it has one of its own
+    /// (`Hydrostatic3D::barotropic_bathymetry`): the 2D kernel's subcells
+    /// are this one's.
+    pub flow_bed: Option<&'a Bathymetry2D>,
     pub sigma: &'a SigmaGrid,
     pub coriolis: &'a CoriolisSource2D,
     pub temp_bc: &'a dyn TracerBoundaryCondition3D,
@@ -53,9 +58,9 @@ pub struct Rhs3DConfig<'a> {
     pub rho0: f64,
     /// Columns shallower than this (m) are thin (3D wetting and drying).
     pub min_column_depth: f64,
-    /// An element with a column shallower than this (m) is on the 2D
-    /// kernel's subcells (`Hydrostatic3D::subcell_depth`): no pressure
-    /// gradient between the pairs of its nodes.
+    /// An element with a column of the depth-mean flow shallower than this
+    /// (m) is on the 2D kernel's subcells (`Hydrostatic3D::subcell_depth`):
+    /// no pressure gradient between the pairs of its nodes.
     pub subcell_depth: f64,
     /// Reconstruction of the tracers at the σ-surfaces.
     pub vertical_advection: VerticalAdvection,
@@ -111,6 +116,7 @@ pub fn compute_momentum_rhs_3d(rhs: &mut Solution3D, state: &Solution3D, config:
         state,
         config.mesh,
         config.bathymetry,
+        config.flow_bed,
         config.sigma,
         config.ops,
         config.geom,

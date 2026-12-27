@@ -286,6 +286,14 @@ impl Finished {
         cages.iter().map(|c| c.drag_per_length).fold(0.0, f64::max)
     }
 
+    /// Whether it is a 3D run whose depth-mean flow has a bed of its own
+    /// (`[bathymetry.slopes_3d] layers_only`): its snapshots' bed and
+    /// velocities are the layers'.
+    fn layers_on_their_own_bed(&self) -> bool {
+        let key = self.case.keys.get("bathymetry.slopes_3d.layers_only");
+        self.header.levels.is_some() && key.and_then(|v| v.as_bool()) == Some(true)
+    }
+
     /// Refuse a run on another mesh, bed or σ-grid than `other`'s.
     fn check_same_grid(&self, other: &Self) -> Result<(), CaseError> {
         let (a, b) = (&self.header, &other.header);
@@ -405,6 +413,23 @@ impl CaseFile {
                  them, and this one as farm.report.open",
                 dir.display()
             ));
+        }
+        if run.layers_on_their_own_bed() {
+            if farm.moorings.is_some() {
+                return invalid(format!(
+                    "farm.moorings: the depth-mean flow of the 3D run in {} had a bed of its own \
+                     (bathymetry.slopes_3d.layers_only). Its snapshots have the layers' currents, \
+                     which are not the flow's where the two beds differ, and the loads on the lines \
+                     go as their square: take the run's current from a run without it",
+                    dir.display()
+                ));
+            }
+            notes.push(
+                "the currents are the layers', and the drag goes as their square: where the bed of \
+                 the depth-mean flow (bathymetry.slopes_3d.layers_only) is another than theirs, \
+                 they are the flow's times the ratio of the two depths"
+                    .into(),
+            );
         }
         let (site, projection, cages) = self.run_cages(&run)?;
         let mut other = |path: &Option<PathBuf>, what: &str| -> Result<_, CaseError> {

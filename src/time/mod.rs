@@ -31,7 +31,7 @@ pub use mode_split::{
     BarotropicFilter, BarotropicPhysics, BarotropicTransport, Columns, Combination, CpuWork,
     DragKinds, LocalPass, MIN_BAROTROPIC_SUBSTEPS, ModeSplitIntegrator, ModeSplitPhysics, PassDrag,
     PassInputs, PassWork, RkStage, Slot, SlowForcingRecord, SplitMethod, SplitModel, SplitPass,
-    SplitWork, StageElements, StageRhs, StageSlots, StageStash, StageTime, StepDrag,
+    SplitWork, StageElements, StageRhs, StageSlots, StageStash, StageTime, StepDrag, TwoBeds,
     barotropic_node_rates, barotropic_pass, barotropic_pass_local, barotropic_rates,
     barotropic_stages, column_drag_rates, filtered_state, pooled_element, pooled_elements,
     shu_osher, step_average_weights, to_transport,
