@@ -10,7 +10,9 @@
 //!    below them, and the force is the layers'.
 //! 3. On its moorings the farm gives down-current, and the lines up-current
 //!    carry it.
-//! 4. Runs that cannot be compared are refused, naming why.
+//! 4. Runs that cannot be compared are refused, naming why, and so are
+//!    moorings in a 3D run whose layers lie on another bed than its
+//!    depth-mean flow.
 
 use std::fs;
 use std::path::Path;
@@ -465,6 +467,32 @@ fn a_farm_in_3d_slows_the_layers_its_nets_reach() {
     assert!(ratio(0) < 0.99 && ratio(1) > ratio(0) + 0.005);
     let share = control.mean_drag / cages.mean_drag;
     assert!((0.1..0.15).contains(&share), "{share}");
+
+    // Its depth-mean flow on a bed of its own (`layers_only`): the snapshots
+    // have the layers' currents, so the report says so and holds no farm on
+    // its lines in them
+    let moored = "farm.moorings.chain_m=20";
+    let says = "bathymetry.slopes_3d.layers_only";
+    let alone = ["farm.report={}", "output.directory=two_beds"];
+    let one_bed = report(dir, &["farm.report={}", moored]);
+    assert!(one_bed.moorings.is_some());
+    assert!(!one_bed.notes.iter().any(|n| n.contains(says)));
+    run(
+        dir,
+        &[
+            "output.directory=two_beds",
+            "run.duration_hours=1.0",
+            "bathymetry.slopes_3d.layers_only=true",
+        ],
+    );
+    let two_beds = report(dir, &alone);
+    assert!(two_beds.notes.iter().any(|n| n.contains(says)));
+    let refused = case(dir, &[alone[0], alone[1], moored]).farm_report();
+    let refused = refused.err().unwrap().to_string();
+    assert!(
+        refused.starts_with("farm.moorings: ") && refused.contains(says),
+        "{refused}"
+    );
 }
 
 #[test]

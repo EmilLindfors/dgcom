@@ -242,10 +242,11 @@ is deeper than 100 m), but over ground shallower than 20 m, a fifth of the area,
 their median is 0.2 to 0.5 of it. A station's level and depth mean are the flow's
 own. Everything else that reads the layers (snapshots, particles, a farm's report,
 a current scored at its record's depth, whose log gives κ there) reads their
-speeds. So does a finer box nested in the run, unless its
-`transport_scaling` is set; a patch of the run's own mesh, in 3D or in 2D, takes
-the transport. And the layers' water, tracers and baroclinic flow stay on the
-bounded bed. A run takes 4 % longer: the flow's bed is the steeper one, and the
+speeds. A load goes as their square, so `dgcom farm` says so in its report and
+refuses `[farm.moorings]` in such a run. A finer box nested in the run reads the
+layers' speeds too, unless its `transport_scaling` is set; a patch of the run's
+own mesh, in 3D or in 2D, takes the transport. And the layers' water, tracers and
+baroclinic flow stay on the bounded bed. A run takes 4 % longer: the flow's bed is the steeper one, and the
 depth-mean pass needs a fifth more element steps on it.
 
 ## Measurements
@@ -274,7 +275,8 @@ geometric mean 20 m.
 ### The real coast: half a day nested in NorKyst
 
 The Frøya box of `cases/froya/nested.toml` (59 × 45 km, 500 m elements, 2D,
-nested in NorKyst-800 from 15 June 2025), 15 h on each bed against the same run
+nested in NorKyst-800 from 15 June 2025; the case as it was before it took the
+farms' and the sea chart's soundings on 2026-12-26), 15 h on each bed against the same run
 on 250 m elements: hours 3 to 15, more than 4.5 km from the open boundary. "Off"
 is the rms error on 1.5 km blocks. The skerries are the three boxes of the next
 sections.
