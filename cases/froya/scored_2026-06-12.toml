@@ -5,12 +5,14 @@
 # The coastline-fitted mesh, nested in a day of NorKyst-800 whose tide is
 # corrected from theory, with no gauge: the atlas infers K2 and P1 at
 # NorKyst's own ratios, and the correction moves them to the equilibrium
-# ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is the 3D
-# model's (`[bathymetry.slopes_3d]`), as in the scored runs, which shared
-# the bed with their 3D runs. At Kartverket's Mausund gauge this run scores
-# 4.0 cm centred RMSE against the observations over hours 3–24 (9.5 cm
-# without `correction`, NorKyst's tide as it is). The inputs, besides
-# `case.toml`'s raster and soundings, fetched once:
+# ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is the raster's
+# without the slope bound that σ-layers need, which makes the farms' currents
+# 1.4 times too fast (`notes/inputs-forcing.md`, "The slope bound costs the
+# farms' currents"), and with a 3D run's shores: what a 3D run's depth-mean
+# flow is on under `[bathymetry.slopes_3d] layers_only`. At Kartverket's
+# Mausund gauge it scores 4.0 cm centred RMSE against the observations over
+# hours 3–24 (9.5 cm without `correction`, NorKyst's tide as it is). The
+# inputs, besides `case.toml`'s raster and soundings, fetched once:
 #
 #   uv run scripts/gmsh_coastline_mesh.py dem=data/froya_topobathy.tif \
 #       bbox=8.0,63.6,9.2,64.0 out=data/froya_coast.msh
@@ -59,6 +61,7 @@ range_m = 250.0
 noise_m = 3.0
 
 [bathymetry.slopes_3d]
+layers_only = true              # σ-layers' slope bound is not this run's
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
 
 [physics]

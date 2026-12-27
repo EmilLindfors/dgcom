@@ -1837,8 +1837,48 @@ The measurements again, on the scheme as it is now (HLLC at the element faces, #
 - **It is the first order of those lines, not where they begin.** Second-order lines from the same 2 m change only the water over them.
 - **The damping is what it cost in speed.** The first-order lines damp the velocity's jump between two nodes at the current's speed, not the surface waves', where every node of the element is wet (2026-12-16); one dry node put full HLL back on all of its interfaces. That rule was set against a 2D run that itself carried a fifth of the tide past an island ("What changed", above). **Now the two nodes of the interface decide** (`hydrostatic_hll_with`'s `low_froude`): between two wet nodes the jump over the common depth is damped at the current's speed, to a dry one at the waves'. The mass flux, its adjoint force and the exchange about rest are as they were, the damping only smaller and still a loss (`test_bed_subcells_exchange_is_skew_about_rest`), and the kernels need no look at the whole element. In the channel it had looked like too little beside the shallow lines (`notes/2d-numerics.md`, "Tried on the way": 97 → 64 % off past the island, for the lines' 27 %); on this coast, with the lines, it is most of the speed. In 2D, hours 4–17, elements with a dry node carry 0.96, 1.10, 1.06 and 1.07 of the default's speed in 0–10, 10–20, 20–50 and 50–100 m (0.57, 0.79, 0.84, 0.80 by the element's rule), those with a node under 2 m 0.81 and 0.99 (0.68, 0.90), the others 0.97 to 1.02 (0.84 to 1.00). The vectors gain less (0.42 for 0.45 at 20–50 m beside dry nodes, 0.23 for 0.28 at 20–50 m in the others): that is the first order. At the farms the median speed is 1.02 (0.97, 1.06) of the default's for 0.97 (0.88, 1.03), the vectors 0.23 of the mean speed apart for 0.30 (hours 4–9: 0.13 for 0.24). The channel's island over 12.42 h (`probe_shoal_transport`, whole elements on the subcells) carries 0.51 of its mesh's 2D tide for 0.08, and over the hour it is 22 % off the refined 2D run for 75 % (`tidal_transport_past_an_exposed_crest`).
 - **The finer run does not see any of it.** Against 2D on 190 m elements (hours 4–16, the judge of `notes/inputs-forcing.md`, "The slope bound costs the farms' currents") the default 2D, first-order and second-order lines from 2 m, and 3D at one density are the same distance off: currents in 1.5 km blocks 36, 36, 36 and 35 %, transports 26, 26, 26 and 25 %, the farms' speeds 1.42, 1.32, 1.41 and 1.30 of the finer run's, their vectors 1.25, 1.24, 1.23 and 1.18 of its mean speed apart (the first-order lines with the damping by pairs: 37 %, 26 %, 1.45 and 1.25). The bound's bed (37 m of water at the median farm for 53) is all that judge sees, so a better shore scheme can wait for a better bed (the parked "Second-order subcells with a skew exchange").
+- **In 3D it does the same (17 h asked for, stopped at 13 on 2026-12-27).** The stratified day with the damping by pairs over hours 4–13, speed over the 2D run's on the same bed (before, by the element's rule): elements with a dry node 0.86, 0.99, 0.97 and 0.89 in 0–10, 10–20, 20–50 and 50–100 m (0.51, 0.72, 0.77, 0.69), with a node under 2 m 0.79 and 0.91 (0.66, 0.83), the others 0.86 to 0.99 (0.76 to 0.99). The 43 farms' median 0.96 (quartiles 0.81, 1.09) for 0.84 (0.75, 0.97), their vectors 0.47 of the mean speed off for 0.53. T and S have the same ranges at 13 h, the largest depth-mean current is 0.73 m/s for 0.69. Against the finer 2D run nothing moves, as in 2D (currents 45 % off with either).
 
 **The bed's drag is not 1.7 to 1.9 times 2D's (corrected 2026-12-27).** The coefficient is, but it acts on the bottom cell's own current, which is slower than the depth mean. By the work done, `C_d |u_b|³` over 2D's `g n² h^(−1/3) |ū|³` of the same columns' depth mean, over the day with one density: 1.05 in 1–5 m of water, 1.00 in 5–10, 1.28 in 10–20, 1.27 in 20–50, 1.45 in 50–100, 1.76 in 100–200 and 2.22 below 200. With the stratification 1.06, 1.01, 1.17, 1.00, 0.90, 0.81 and 1.43. In the water where drag matters the two models brake the same to a quarter, and a 2D run with 1.8 times the drag loses 0.06 at the farms.
+
+### The bed as it is at equal heights, against the finer run (2026-12-27, F.5/P1.3; 10 h of 17)
+
+The Frøya day without the slope bound (`slopes_3d = false`, `[three_d] equal_heights = true`, 20 levels, the lines with the damping by pairs, 4 levels of local steps to 240 s), stopped at 10 h of 17: whole-day runs are for a larger machine. Over hours 4–10 against the 2D run on 190 m elements (the judge of `notes/inputs-forcing.md`, "The slope bound costs the farms' currents"):
+
+| hours 4–10 | currents off, 1.5 km blocks | transports off | 43 farms: speed over the finer run's, median (quartiles) | r of ln speed | median depth, m (53) |
+|---|---|---|---|---|---|
+| 2D, no bound | 16 % | 20 % | 0.95 (0.68, 1.17) | 0.75 | 50 |
+| **3D, no bound, equal heights** | 32 % | 27 % | 0.88 (0.57, 1.24) | 0.62 | 50 |
+| 3D, two beds: the flow over its own bed | 31 % | 27 % | 0.79 (0.48, 1.15) | 0.67 | 46 |
+| ... the layers' speeds | 33 % | 27 % | 0.90 (0.57, 1.39) | 0.67 | 37 |
+| 3D, one bed with the bound | 45 % | 33 % | 1.18 (0.89, 1.93) | 0.60 | 37 |
+
+- **Either cure takes the bound's error out, by as much.** What is left, 32 % for the 2D model's 16, is the stratification and the first-order shores, which this judge, a 2D run, does not have.
+- **At equal heights the farms' speeds are right for the right reason:** the layers lie in the farms' own water (50 m for the bound's 37). Over two beds the flow's transport is 0.79, and the layers' 0.90 is that in too shallow a column.
+- Beside the 2D run on its own bed (hours 4–10) it carries 0.87, 0.93, 0.88 and 0.84 in elements with a dry node (0–10, 10–20, 20–50, 50–100 m), 0.81 to 0.91 in the others and 1.01 below 200 m. T is within 6.98 and 11.95 °C at 10 h, as over two beds; the largest depth-mean current is 1.10 m/s for 0.75.
+- Seven hours are half a tide: the choice waits for the whole day. Its cost was not timed (the runs shared four cores).
+- The commands for the whole day are in `cases/froya/scored_3d_2026-06-12.toml`. The judge is `scripts/run_against_finer.py` now, and the finer mesh `scripts/refine_mesh.py`'s.
+
+### The blend to the parent put cliffs back into the 3D bed (P1.3, done 2026-12-27)
+
+**The finding.** A disturbance of 1e-3 °C on Frøya's bed with the slope bound, at rest, walls all round, grew: 0.04 °C and 1 cm/s after 5 h on the whole mesh, in two elements at (27.3, 22.0) km. They lie across a cliff, 22 m beside 83, which the bound (r_x0 ≤ 0.15 below 19 m) does not allow. The bound was met when the bed was made ("0 elements left over"). Then the bed is blended to the parent's across the 3 km band, and the blend moves an element's deep nodes and keeps the ones it shares with a shore (`blend_bathymetry`, since 2026-10-05). On the scored mesh that put 461 of 12136 elements over the bound again, all in the band, up to r_x0 0.70 (21 m beside 115 m).
+
+**The change.** The slopes are bounded again after the blend, for the bed the layers lie on; the depth-mean flow's own bed (`layers_only`) is blended as before. 3331 nodes move, by up to 61 m, their volume the same. The line "3D bed: every element within the σ-levels' slope bound" is now said of the bed the run steps on. (`the_bed_is_blended_to_the_parents_across_the_band`.)
+
+**What it was worth.** The 43 elements within 0.9 km of (28.4, 22.0) km, closed, at rest, 1e-3 °C put in, constant mixing and no limiter:
+
+| 3D steps | before | after |
+|---|---|---|
+| one step for all (46.9 s) | 0.6 mm/s at 5 h | |
+| two levels, to 94 s | 11 cm/s, 0.4 °C at 2.5 h | 0.5 mm/s at 4 h |
+| four levels, to 120 s | 65 cm/s, 1.6 °C at 2.9 h | 0.5 mm/s at 5 h |
+| four levels, to 174 s (142 after) | 8 mm/s at 4.3 h, growing | 0.6 mm/s at 3.5 h |
+
+With the runs' closure and limiter the old bed's growth stops at 4 mm/s and 0.007 °C, and in a run the band pulls the state to the parent's besides, so the scores so far need not have suffered; none was made again. The least step there goes from 23 to 41 s, the whole mesh's stays (20.1 s, another element).
+
+**What it also says.** The same cliffs hold at rest on one step for all and grow on local steps of twice that, so the elements' own bound is too long over a slope beyond the σ-levels' ("Parked"). At equal heights, the scheme for such beds, the same two levels hold (0.3 mm/s at 2.6 h).
+
+**Not finished:** the whole mesh at rest over a day and more on the bed as it now is (`diagnose_3d <the day's case> steps=600 every=25 perturb=1e-3 --set three_d.levels_lts=4 --set three_d.dt_max_s=240`), which is what the check was for: the damping by pairs of nodes. In a cut-out of 2 km it and the 2D model's subcells (`shore_scheme = "state"`) agree to 1 % over 2 h.
 
 ### The bed's conveyance (P1.3, 2026-12-25)
 

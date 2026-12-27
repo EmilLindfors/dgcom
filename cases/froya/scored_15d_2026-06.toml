@@ -3,7 +3,7 @@
 # theory", pre-registered 2026-11-15, scored 2026-11-17).
 #
 # `scored_2026-06-12.toml` with the window and a 2D parent file of 15 days
-# swapped in, and nothing else changed: the coastline mesh, the 3D model's
+# swapped in, and nothing else changed: the coastline mesh, the raster's
 # bed, NorKyst-800's tide corrected from theory with no gauge. The scores
 # cover hours 3–363 at Kartverket's Mausund gauge. The raw run, NorKyst's
 # tide as it is, is the same case with
@@ -46,6 +46,7 @@ range_m = 250.0
 noise_m = 3.0
 
 [bathymetry.slopes_3d]
+layers_only = true              # σ-layers' slope bound is not this run's
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
 
 [physics]

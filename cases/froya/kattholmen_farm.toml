@@ -1,10 +1,11 @@
 # The Kattholmen salmon farm (Fiskeridirektoratet site 14042) at Mausund.
 #
-# The Mausund box (22 × 19 km around the gauge) on a coastline mesh refined
-# at the farm (20 m quads) that keeps the island 100 m west of it, nested in
-# NorKyst-800 with its tide corrected at Mausund (as `nested.toml`), the bed
-# a 3D model's, and the farm's cages (`[farm]`): a 160 m ring frame divided
-# into cells with a cage in each, their nets dragging on the depth mean.
+# The Mausund box (22 × 19 km around the gauge) on a coastline mesh
+# refined at the farm (20 m quads) that keeps the island 100 m west of it,
+# nested in NorKyst-800 with its tide corrected at Mausund (as
+# `nested.toml`), the bed without σ-layers' slope bound (`layers_only`),
+# and the farm's cages (`[farm]`): a 160 m ring frame divided into cells
+# with a cage in each, their nets dragging on the depth mean.
 # The bed is moved from chart datum to mean sea level and kriged to the
 # farms' measured depths (24–65 m under the frame, where the raster has
 # 11–46 m), with the coast of Kartverket's lidar. The inputs, besides
@@ -74,6 +75,7 @@ noise_m = 3.0
 file = "../../data/kattholmen_topobathy_2m.tif"
 
 [bathymetry.slopes_3d]
+layers_only = true                       # σ-layers' slope bound is not this run's
 thin_depth_m = 1.0
 
 [physics]

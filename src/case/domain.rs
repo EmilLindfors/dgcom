@@ -360,6 +360,18 @@ impl CaseFile {
             parent_files.insert(self.resolve(&spec.file), reader.clone());
             parent_reader = Some(reader);
         }
+        if let Some(three_d) = &case.three_d {
+            Self::report_3d_slopes(
+                &case.bathymetry,
+                case.bathymetry.slopes_3d_for(true).as_ref(),
+                three_d.thin_depth_m,
+                &mesh,
+                &ops,
+                &geom,
+                &bathymetry,
+                &mut notes,
+            );
+        }
         // A 3D patch whose cut left its nested boundary out still starts
         // its columns from the parent, as the whole run does
         if parent_reader.is_none()
@@ -1076,6 +1088,34 @@ impl CaseFile {
         }
     }
 
+    /// `[bathymetry.slopes_3d]`'s first step: the bed within the slope
+    /// bound. What it did, for a note that opens a parenthesis.
+    fn bound_slopes(
+        spec: &Slopes3D,
+        thin: f64,
+        keeps: BedKeeps,
+        grid: &Mesh2D,
+        ops: &DGOperators2D,
+        geom: &GeometricFactors2D,
+        bed: &mut Bathymetry2D,
+    ) -> String {
+        let s = bed.smooth_element_slopes(grid, ops, geom, spec.bound(), thin, keeps);
+        format!(
+            "within an element r_x0 ≤ {} below {} m, columns ≥ {thin} m, {} sweeps): {} \
+             elements over the bound (largest excess {:.1} m), {} nodes changed by up to {:.1} \
+             m, {}; {} elements left over",
+            spec.r_max,
+            spec.free_depth_m,
+            s.sweeps,
+            s.elements_before,
+            s.excess_before,
+            s.changed,
+            s.max_change,
+            kept(keeps, [s.volume, s.conveyance], s.tide_error),
+            s.elements_after
+        )
+    }
+
     /// `[bathymetry.slopes_3d]`: smooth the element slopes, then raise the
     /// cliff shores to the highest of the water `levels` and fill the tidal
     /// ponds between them, raising the wet nodes either leaves isolated
@@ -1092,21 +1132,8 @@ impl CaseFile {
         bed: &mut Bathymetry2D,
         notes: &mut Vec<String>,
     ) {
-        let s = bed.smooth_element_slopes(grid, ops, geom, spec.bound(), thin, keeps);
-        notes.push(format!(
-            "smoothed for 3D (within an element r_x0 ≤ {} below {} m, columns ≥ {thin} m, \
-             {} sweeps): {} elements over the bound (largest excess {:.1} m), {} nodes changed \
-             by up to {:.1} m, {}; {} elements left over",
-            spec.r_max,
-            spec.free_depth_m,
-            s.sweeps,
-            s.elements_before,
-            s.excess_before,
-            s.changed,
-            s.max_change,
-            kept(keeps, [s.volume, s.conveyance], s.tide_error),
-            s.elements_after
-        ));
+        let smoothed = Self::bound_slopes(spec, thin, keeps, grid, ops, geom, bed);
+        notes.push(format!("smoothed for 3D ({smoothed}"));
         if spec.raise_cliffs {
             let [_, high] = levels();
             let deep = spec.cliff_depth_m;
@@ -1256,6 +1283,25 @@ impl CaseFile {
                  node shallower than {} m kept)",
                 spec.blend_shore_depth_m
             ));
+            // The blend moves an element's deep nodes and keeps those it
+            // shares with a shore: a bed made for σ-layers is within their
+            // slope bound no longer. (A 2D run's bed under `layers_only` is
+            // the depth-mean flow's, which has no bound.)
+            let three_d = self.case.three_d.as_ref();
+            let bed = &self.case.bathymetry;
+            if let Some(slopes) = bed
+                .slopes_3d_for(three_d.is_some())
+                .filter(|s| three_d.is_some() || !s.layers_only)
+            {
+                let thin = slopes.thin_depth(three_d);
+                let keeps = match flow_bed {
+                    Some(_) => BedKeeps::Volume,
+                    None => bed.keeps,
+                };
+                let smoothed =
+                    Self::bound_slopes(&slopes, thin, keeps, mesh, ops, geom, bathymetry);
+                notes.push(format!("the blended bed smoothed for 3D again ({smoothed}"));
+            }
             if let Some((own, depth)) = flow_bed {
                 parent.blend_bathymetry(own, ops, geom, spec.blend_shore_depth_m);
                 own.share_shores(mesh, ops, geom, bathymetry, depth);
@@ -1641,18 +1687,6 @@ impl CaseFile {
                     None => bed = own,
                 }
             }
-        }
-        if let Some(three_d) = &case.three_d {
-            Self::report_3d_slopes(
-                b,
-                slopes_3d.as_ref(),
-                three_d.thin_depth_m,
-                &grid,
-                &ops,
-                &grid_geom,
-                &bed,
-                notes,
-            );
         }
 
         let built = if m.drop_land {
