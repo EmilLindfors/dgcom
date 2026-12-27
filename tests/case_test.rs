@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use dgcom::case::{Case, CaseError, CaseFile, Domain, StationSeries};
-use dgcom::mesh::BedKeeps;
+use dgcom::mesh::{Bathymetry2D, BedKeeps, ElementSlopeBound};
 use dgcom::source::NetCage;
 use dgcom::tides::constituent_period;
 
@@ -3293,6 +3293,44 @@ fn the_bed_is_blended_to_the_parents_across_the_band() {
         .unwrap();
     assert_eq!(two.bathymetry.data, domain.bathymetry.data);
     assert_eq!(two.flow_bed.unwrap().data, domain.bathymetry.data);
+
+    // A bed made for σ-layers is within their slope bound after the blend
+    // too: a parent 100 m deep over the 10 m channel falls 15 m an element,
+    // out of the bound where the channel is shallow
+    write_parent(
+        &dir.path().join("parent.nc"),
+        [-10_000.0, 25_000.0],
+        4,
+        |_| 0.0,
+        100.0,
+    );
+    let steep = |set: &str| {
+        let mut keys = two_beds.to_vec();
+        keys[1] = set.into();
+        let domain = CaseFile::read(&path, &keys)
+            .unwrap()
+            .build_domain()
+            .unwrap();
+        let bound = ElementSlopeBound::for_pycnocline(19.0);
+        let over = |bed: &Bathymetry2D| {
+            bed.element_slope_excess(&domain.mesh, &domain.ops, &domain.geom, bound, 1.0)
+                .iter()
+                .filter(|&&e| e > bound.tolerance())
+                .count()
+        };
+        let layers = over(&domain.bathymetry);
+        let own = domain.flow_bed.as_ref().map(|b| over(b));
+        println!("{set}: {layers} elements over the bound, the flow's own bed {own:?}");
+        (layers, own, domain.bathymetry.data.clone())
+    };
+    let (blended, _, as_blended) = steep("bathymetry.slopes_3d=false");
+    assert!(blended > 0);
+    let (layers, _, bounded) = steep("bathymetry.slopes_3d.r_max=0.15");
+    assert_eq!(layers, 0);
+    let (layers, own, of_the_layers) = steep("bathymetry.slopes_3d.layers_only=true");
+    assert_eq!((layers, own), (0, Some(blended)));
+    assert_eq!(of_the_layers, bounded);
+    assert_ne!(as_blended, bounded);
 }
 
 // ---------------------------------------------------------------------------
