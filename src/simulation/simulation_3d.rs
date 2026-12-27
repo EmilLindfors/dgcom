@@ -10042,10 +10042,10 @@ mod tests {
     ///
     /// The same with the mean flow on a bed of its own
     /// ([`crate::time::TwoBeds`]), a quarter as deep as the layers' and four
-    /// times. There the bound is a quarter as long (they held on twice it),
-    /// and only the layers without a net flow are asked: with one the split
-    /// step's matrix grows on any step over two beds (`notes/3d-numerics.md`,
-    /// "The layers' upwinding over two beds").
+    /// times, where the bound is a quarter as long. With all of the mean
+    /// flow's upwinding taken back a current over a layer at rest passes
+    /// 20 cm/s there on steps of 2, 6 and 20 s alike
+    /// ([`relieve_mean_flow_damping`], "Over two beds").
     ///
     /// [`TimeStepLimits::slow_forcing`]: crate::physics::TimeStepLimits::slow_forcing
     /// [`relieve_mean_flow_damping`]: crate::solver::rhs::relieve_mean_flow_damping
@@ -10127,9 +10127,10 @@ mod tests {
                 if s < -0.9 { 0.0 } else { 0.5 }
             }),
         ] {
-            let net = name.contains("current");
-            for exchange in [1.0, 0.25, 4.0].into_iter().take(if net { 2 } else { 3 }) {
-                let (v, bound) = run(profile, exchange, 1.0, 40);
+            for exchange in [1.0, 0.25, 4.0] {
+                // (steps a quarter as long: more of them)
+                let steps = if exchange > 1.0 { 80 } else { 40 };
+                let (v, bound) = run(profile, exchange, 1.0, steps);
                 println!("{name}, {exchange}: {v:.2e} m/s on steps of {bound:.1} s");
                 assert!(
                     v < amplitude,
