@@ -5,8 +5,9 @@
 # whose tide is corrected from theory, with no gauge: the atlas infers K2
 # and P1 at NorKyst's own ratios, and the correction moves them to the
 # equilibrium ratios (`notes/boundaries-nesting.md`, 2026-11-06). The bed is
-# the 3D model's (`[bathymetry.slopes_3d]`), as in the scored runs, which
-# shared the bed with their 3D runs. At the Bodø gauge this run scores 2.9 cm
+# the raster's without the slope bound that σ-layers need, and with a 3D
+# run's shores (`[bathymetry.slopes_3d] layers_only`; Frøya's
+# `scored_2026-06-12.toml` has why). At the Bodø gauge it scores 3.0 cm
 # centred RMSE against the observations over hours 3–24 (11.8 cm without
 # `correction`, NorKyst's tide as it is). The inputs, fetched once:
 #
@@ -57,6 +58,7 @@ range_m = 250.0
 noise_m = 3.0
 
 [bathymetry.slopes_3d]
+layers_only = true              # σ-layers' slope bound is not this run's
 thin_depth_m = 1.0              # the scored runs' `debug_3d=thin=1`
 
 [physics]

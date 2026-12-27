@@ -10,7 +10,7 @@
 # depths, and the lidar's coast and land (`[bathymetry.raster.fine_land]`:
 # the 50 m model put a headland 45–65 m into the water south-west of the
 # farm, `notes/farm.md`, "The headland in the finer model").
-# `kattholmen_farm.toml` has the same mesh and bed in June. This run is
+# `kattholmen_farm.toml` has the same mesh and inputs in June. This run is
 # 2025-08-23 18:00 to 2025-08-24 20:00 UTC, twelve hours before the pen
 # box's start for the island's lee to spin up, nested in NorKyst v3 with
 # its tide corrected at Mausund, and writes a frame every 2 minutes for
@@ -67,8 +67,8 @@ noise_m = 3.0
 [bathymetry.raster.fine_land]                # the island's coast and land from Kartverket's lidar
 file = "../../data/kattholmen_topobathy_2m.tif"
 
-[bathymetry.slopes_3d]
-thin_depth_m = 1.0                       # the 3D parent's bed, and the pen box's
+[bathymetry.slopes_3d]                   # the 3D parent's bed, and the pen box's
+thin_depth_m = 1.0
 
 [physics]
 coriolis = { f_plane = 1.31e-4 }

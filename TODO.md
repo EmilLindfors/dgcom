@@ -10,7 +10,7 @@ Direction (from the 2026-09-25 review, `notes/review-2026-09-25.md`): the salmon
 
 ## Top priority for the next dedicated session
 
-- [ ] **F.5 / P1.3 / P3.1** The 3D current on the bed as it is. At one density the 3D model is the 2D model with its shore scheme, and a 2D run on a mesh twice as fine cannot tell those schemes apart: what it sees is the slope bound's bed, 37 m of water for 53 at the median farm and currents 1.2 to 1.4 times its own ([notes](notes/geometry-mesh.md#the-shore-scheme-over-a-whole-day-done-2026-12-27-f5p13)). Score the Frøya day without the bound at equal heights (`slopes_3d = false`, `equal_heights = true`; the last steps of GitHub issue #323) against that run, beside the two beds (`slopes_3d.layers_only`).
+- [ ] **F.5 / P1.3 / P3.1** The 3D current on the bed as it is: choose between the bed without the slope bound at equal heights (`slopes_3d = false`, `equal_heights = true`; the last steps of GitHub issue #323) and the two beds (`slopes_3d.layers_only`) on whole Frøya days, and time both. Over hours 4–10 either is 32 % off a 2D run on a mesh twice as fine, for 45 % on the one bounded bed, and the farms' speeds are 0.88 and 0.90 of its for 1.18; at equal heights the layers lie in the farms' own 50 m of water, over two beds in 37 ([notes](notes/geometry-mesh.md#the-bed-as-it-is-at-equal-heights-against-the-finer-run-2026-12-27-f5p13-10-h-of-17)). Before it, the whole mesh at rest for a day on the bed bounded again after the blend (same file, the next section).
 
 The nested gauge tracks the parent closely (P3.4). The farm current still needs an independent measurement. None of the three runs compared (the day run, `3d_thin`, `p45`) used the chart datum's offset or the farm soundings (2026-12-15): their beds are the raster's, tens of metres too shallow under Kattholmen and Olausskjæret.
 
@@ -21,7 +21,7 @@ The nested gauge tracks the parent closely (P3.4). The farm current still needs 
 
 ## Inputs and forcing (P1.6) — [notes/inputs-forcing.md](notes/inputs-forcing.md)
 
-- [ ] **P1.6** The 2D runs' bed without the 3D model's slope bound: on the measured bed (the sea chart's contours and the farms' surveys, since 2026-12-26) the bound makes the farms' currents 1.42× those of a run on a mesh twice as fine, 0.95× without it, and neither the gauges nor NorKyst's currents see it (`notes/inputs-forcing.md`, "The slope bound costs the farms' currents"). One key for the scored cases and Kattholmen's, `slopes_3d.layers_only` (in since 2026-12-27). Then on that bed: Kattholmen's current, wake and drag over several tides (one shows no wake, `notes/farm.md`), the 3D days of Frøya and Bodø, and the fifteen days.
+- [ ] **P1.6** Runs on the bed the 2D cases have since 2026-12-27, without the 3D model's slope bound (`notes/inputs-forcing.md`, "The slope bound costs the farms' currents"), each of hours to a day on a large machine: the fifteen days of Frøya and Bodø, Kattholmen's current, wake and drag over several tides (one shows no wake, `notes/farm.md`), and Bodø's 3D day.
 
 ## Validation (P3) — [notes/validation.md](notes/validation.md)
 
