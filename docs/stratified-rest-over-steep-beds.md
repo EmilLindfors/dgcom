@@ -2251,7 +2251,8 @@ implicit part); at 40 s, four times advection's bound, it is not.
 With the limiter at heights 8.7e-2, 9.6e-2 and 4.8e-2 °C at 20, 30 and 40 s
 (explicit: 9.3e-2, 7.4e-2 and 7.3e-2). Gates:
 `a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split`
-(the 20 s row: under 1 °C, where the explicit control is over 10) and
+(the 20 s row, since 2026-12-27 in the step's bounds but the vertical one:
+0.004 °C, asserted under 0.1, where the explicit control is over 10) and
 `the_implicit_vertical_advection_takes_the_routes_climbs` (a current of
 1.2 m/s along the levels across a cliff, outflow Courant numbers of 0.81
 with the climbs and 0.06 for `Ω`: implicit in 15 columns, in none with a

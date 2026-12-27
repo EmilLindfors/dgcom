@@ -1546,27 +1546,26 @@ mod tests {
         }
     }
 
+    /// The same over the tide's own 12.42 h, where the shoal itself is what
+    /// the mesh does not resolve: against the 2D model on the mesh refined
+    /// three times, the lines with a shallow node alone are no further off
+    /// than the 2D model on their own mesh, and nearer than the whole
+    /// elements on the subcells.
     #[test]
     #[ignore = "P1.3 diagnostic: slow tide and an exposed crest"]
     fn probe_shoal_transport() {
         use SubcellReconstruction::{Bed, BedOnShallowLines};
         let period = 44712.0;
         for depth in [-1.0, 0.5, 1.5] {
-            let reference = shoal_tide(depth, period, 1, None);
-            let whole = shoal_tide(depth, period, 1, Some(Bed));
-            let (ratio, error) = shoal_error(whole, reference);
-            assert!(
-                (0.4..1.2).contains(&ratio) && error < 1.0,
-                "crest {depth} m"
-            );
-            let lines = shoal_tide(depth, period, 1, Some(BedOnShallowLines));
-            // The coarse 2D solution itself reverses early at 0.5 m.
-            // Compare against an independently refined 2D grid.
             let fine = shoal_tide(depth, period, 3, None);
-            let (_, old) = shoal_error(whole, fine);
-            let (_, new) = shoal_error(lines, fine);
-            let limit = if depth < 0.0 { 0.2 } else { 0.15 };
-            assert!(new < limit && new < 0.25 * old, "crest {depth} m");
+            let error = |scheme| shoal_error(shoal_tide(depth, period, 1, scheme), fine).1;
+            let [mesh, whole, lines] = [None, Some(Bed), Some(BedOnShallowLines)].map(error);
+            println!(
+                "crest {depth} m: 2D on the same mesh {mesh:.3}, 3D with the whole elements on \
+                 the subcells {whole:.3}, with the lines {lines:.3}"
+            );
+            assert!(lines < mesh + 0.03, "crest {depth} m");
+            assert!(lines < whole, "crest {depth} m");
         }
     }
 
@@ -1577,8 +1576,10 @@ mod tests {
     /// With the lines with a shallow node alone, the four lines of each
     /// element that do not pass through the corner keep the flux
     /// differencing beside it. Measured against the refined 2D model over
-    /// the hour: 75 % off in 3D with the whole elements on the subcells,
-    /// 2.4 % with the lines, and 2.1 % in 2D.
+    /// the hour: 22 % off in 3D with the whole elements on the subcells
+    /// (75 % until the pairs of nodes chose the damping, 2026-12-27: the
+    /// dry corner had put the surface waves' on every interface), 1.8 %
+    /// with the lines, and 2.1 % in 2D.
     #[test]
     fn tidal_transport_past_an_exposed_crest() {
         use SubcellReconstruction::{Bed, BedOnShallowLines};
@@ -1588,7 +1589,7 @@ mod tests {
         let (ratio, lines) =
             shoal_error(shoal_tide(-1.0, 3600.0, 1, Some(BedOnShallowLines)), fine);
         assert!(
-            whole > 0.5,
+            whole > 0.1,
             "test regime: the subcells no longer choke the tide past the crest ({whole})"
         );
         assert!(same_mesh < 0.05, "2D: relative error {same_mesh}");
@@ -7994,17 +7995,22 @@ mod tests {
     /// (`Hydrostatic3D::with_implicit_vertical_advection` with
     /// `with_net_vertical_flux`). The 2 m seiche of
     /// [`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`],
-    /// without a limiter and in steps of 20 s, several times the vertical
-    /// bound with the climbs (2.7 to 10 s in its first minutes): with the
-    /// implicit vertical advection the routed elements' T is 0.62 °C
-    /// outside the range of its start within 10 min, which is the scheme's
-    /// own value without a limiter (0.62 °C in explicit steps of 10 s and
-    /// less). Asserted: under 1 °C, and the inventories to round-off.
+    /// without a limiter, in steps of 20 s or the step's own bounds but the
+    /// vertical one, whichever is shorter (5.3 s at the shortest, up to 42
+    /// times the vertical bound with the climbs, 0.2 s): with the implicit
+    /// vertical advection the routed elements' T stays within 0.004 °C of
+    /// the range of its start for 10 min, which is the scheme's own value
+    /// without a limiter (0.003 °C in steps of 10 s, 0.002 in 5). Asserted:
+    /// under 0.1 °C, and the inventories to round-off.
     ///
-    /// The control is the same run in explicit steps: 2.5 °C at 5 min and
-    /// 53 °C at 10 (asserted: over 10 °C). A split of `Ω` alone, the
-    /// scheme until 2026-12-09, is the mutant: 49 °C, the climbs explicit
-    /// at their own Courant number.
+    /// Until 2026-12-27 every step was 20 s, three times and more the
+    /// horizontal bound while the water runs back up the shore: what left
+    /// the range then was the horizontal advection's (0.29 °C, and 3.2 with
+    /// the shore's faster currents since the damping by pairs of nodes).
+    ///
+    /// The control is the same run in explicit steps (asserted: over
+    /// 10 °C). A split of `Ω` alone, the scheme until 2026-12-09, was the
+    /// mutant: 49 °C, the climbs explicit at their own Courant number.
     #[test]
     fn a_strong_seiche_in_long_steps_holds_with_the_climbs_in_the_implicit_split() {
         let seiche = |implicit: bool| {
@@ -8019,7 +8025,12 @@ mod tests {
             } else {
                 physics
             };
-            let reports = patch_seiche(&physics, &rest, 2.0, 20.0, &[10.0], SspScheme::Rk3, 1.0);
+            let step = |state: &Solution3D| {
+                let limits = physics.time_step_limits(state, 2.0, SspScheme::Rk3);
+                limits.step(false, SspScheme::Rk3).min(20.0)
+            };
+            let reports =
+                patch_seiche_stepped(&physics, &rest, 2.0, &step, &[10.0], SspScheme::Rk3, 1.0);
             (reports, physics.take_implicit_advection_stats())
         };
         let (reports, stats) = seiche(true);
@@ -8040,7 +8051,7 @@ mod tests {
             "the volume, the heat or the salt changed: {report:?}"
         );
         assert!(
-            report.most_outside_off_subcells[0] < 1.0,
+            report.most_outside_off_subcells[0] < 0.1,
             "T of the routed elements outside the start's range: {report:?}"
         );
         let (control, _) = seiche(false);
@@ -8052,7 +8063,7 @@ mod tests {
         let outside = control[0].most_outside_off_subcells[0];
         assert!(
             outside.is_nan() || outside >= 10.0,
-            "the control: explicit steps of 20 s hold ({:?})",
+            "the control: explicit steps past the vertical bound hold ({:?})",
             control[0]
         );
     }
