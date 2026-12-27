@@ -183,6 +183,7 @@ All notable changes to this project should be documented in this file.
 ### Changed
 
 - **A 3D run's shore elements are first order on the lines with a shallow node alone (`physics::ShoreScheme::ShallowLines`, F.5/P1.3, 2026-12-27; `notes/geometry-mesh.md` "The shore scheme over a whole day").** Every 3D run with wetting and drying changes at its shores. One column under twice the thin depth had put all six GLL lines of its P2 element on the 2D kernel's subcells, with the state's limited slopes, which choked the current along the coast. Over a day of the Frøya coast the depth-mean current beside dry nodes goes from 0.26–0.39 to 0.50–0.76 of the 2D model's on the same bed, and at the fish farms from 0.71 to 0.84 (medians). The tide at Mausund and the ranges of T and S stay.
+  - The first-order subcells damp the velocity's jump between any two wet nodes at the current's speed; until now a dry node anywhere in the element put the surface waves' damping on all of them (`solver::rhs::hydrostatic_hll_with`, on the GPU too).
   - One key, `[three_d] shore_scheme` (`"shallow_lines"`, `"first_order"`, `"state"`: the scheme before), in place of `shallow_lines` and `first_order_shore_flux`, which are gone.
   - A restart written before is refused until the case gives `shore_scheme = "state"` or names the change (`restart.changes = ["three_d.shore_scheme"]`).
   - Library: `Hydrostatic3D::with_shore_scheme` in place of `with_first_order_shore_flux` and `with_shallow_lines`; `Hydrostatic3D::new` takes the new default whatever the 2D module's reconstruction.

@@ -466,12 +466,13 @@ fn a_drying_coast_keeps_its_films_slow_and_under_the_tide() {
 /// The same in the 3D model (uniform water; its shore elements reach to 2 m):
 /// 0.95 and 0.91 of the resolved transport with the default,
 /// `ShoreScheme::ShallowLines`, as in the 2D model; 0.76 and 0.65 with
-/// `State`, the default until 2026-12-27, and 0.85 and 0.67 with
-/// `FirstOrder`, whose subcells are on every line of such an element.
+/// `State`, the default until 2026-12-27, and 0.85 and 0.78 with
+/// `FirstOrder`, whose subcells are on every line of such an element (0.67
+/// for 0.78 while a dry node put full HLL on all of its element's).
 ///
 /// Measured 2026-12-27, transport / speed over the shoals (m/s, tops at −0.7
-/// and 1 m): 0.122 / 0.150 and 0.113 / 0.133; `State` 0.097 / 0.063 and
-/// 0.081 / 0.049; `FirstOrder` 0.109 / 0.104 and 0.084 / 0.056. (HLL at the
+/// and 1 m): 0.122 / 0.150 and 0.113 / 0.134; `State` 0.097 / 0.063 and
+/// 0.081 / 0.049; `FirstOrder` 0.109 / 0.104 and 0.097 / 0.092. (HLL at the
 /// element faces, until 2026-12-23: 0.074 / 0.060 and 0.056 / 0.045 with
 /// `State`.)
 #[test]

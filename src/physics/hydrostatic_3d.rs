@@ -153,11 +153,11 @@ pub enum ShoreScheme {
     /// force along a subcell interface takes each column's velocity with the
     /// depth the 2D kernel's hydrostatic reconstruction leaves at the
     /// interface ([`ShorePairing::InterfaceDepths`]), not with its own. The
-    /// HLL mass flux damps the nodes' surface differences; in fully wet
-    /// elements the velocity jump over the common water depth is damped at
-    /// the current speed up to the gravity wave speed
-    /// ([`crate::solver::rhs::hydrostatic_hll_with`]). Element faces and
-    /// elements with dry nodes keep full HLL.
+    /// HLL mass flux damps the nodes' surface differences; between two wet
+    /// nodes the velocity jump over the common water depth is damped at the
+    /// current speed up to the gravity wave speed
+    /// ([`crate::solver::rhs::hydrostatic_hll_with`]), beside a dry node at
+    /// the latter.
     FirstOrder,
     /// Every line of the element on subcells with the limited slopes of the
     /// free surface and the velocity ([`SubcellReconstruction::State`],

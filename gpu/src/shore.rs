@@ -24,14 +24,15 @@
 //! - **two shore elements side by side at rest**
 //!   (`two_shore_elements_side_by_side_hold_at_rest_at_equal_heights`: the
 //!   12 elements around 9092, 18 s steps): the scheme at equal heights
-//!   with the default scheme, what a bed that is not smoothed takes, falls from 24 h to 48 h and rises over
-//!   no step;
+//!   with the default scheme, what a bed that is not smoothed takes, falls
+//!   from 24 h to 48 h and rises over no step;
 //! - **a 2 m seiche** (`a_strong_seiche_keeps_the_routed_elements_tracers_in_range`:
-//!   the 2926 patch, 5 s steps for 5 min, the scheme at equal heights, the runs' limiter and implicit vertical split): T and
-//!   S stay near the range of their start in the patch and in the elements
-//!   whose pairs the routes take, the volume, the heat and the salt are
-//!   kept; without the routes on the shore elements' own interfaces (the
-//!   mutant) the patch leaves its range.
+//!   the 2926 patch, 5 s steps for 5 min, the scheme at equal heights, the
+//!   runs' limiter and implicit vertical split): T and S stay near the range
+//!   of their start in the patch and in the elements whose pairs the routes
+//!   take, the volume, the heat and the salt are kept; without the routes on
+//!   the shore elements' own interfaces (the mutant) the patch leaves its
+//!   range.
 //!
 //! As in `heights`, the closure is GLS at its floor with the gates'
 //! viscosity as its background where dgcom's gates have constant mixing

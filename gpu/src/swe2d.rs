@@ -597,7 +597,6 @@ fn line_terms(
     h_min: f64,
     h_dry: f64,
     bed_only: bool,
-    low_froude: bool,
     (heads, headed): ([f64; N1 - 1], bool),
 ) -> ([[SWEState2D; LINE_TERMS]; N1], [f64; N1 - 1]) {
     let mut terms = [[SWEState2D::zero(); LINE_TERMS]; N1];
@@ -675,7 +674,7 @@ fn line_terms(
             &faces[a].1,
             &faces[a + 1].0,
             if headed { Some(heads[a]) } else { None },
-            low_froude,
+            bed_only && q[a].h >= h_dry && q[a + 1].h >= h_dry,
             (closed[a], closed[a + 1]),
             m,
             g,
@@ -1751,15 +1750,6 @@ pub mod kernels {
                 heads[a] = head[k * NSUB + subcell_slot(N1, direction, line, a)];
             }
         }
-        // Match the CPU's whole-element test, including dry nodes on
-        // other lines of this element.
-        let mut low_froude = bed_only != 0;
-        if low_froude {
-            #[unroll]
-            for a in 0..NN {
-                low_froude &= h[k * NN + a] >= h_dry;
-            }
-        }
         let (line_t, line_mass) = line_terms(
             &q,
             &metric,
@@ -1772,7 +1762,6 @@ pub mod kernels {
             h_min,
             h_dry,
             bed_only != 0,
-            low_froude,
             (heads, headed),
         );
         if !mass.is_empty() {

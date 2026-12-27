@@ -81,7 +81,8 @@ impl<T: Lane> HllSide<T> {
 /// dry side gives none of what it does not have. The head leaves momentum
 /// and the one-sided fluxes of a supercritical face unchanged.
 ///
-/// On fully wet bed-only elements (`low_froude`), split each momentum jump into
+/// Between two wet nodes of bed-only subcells (`low_froude`), split each
+/// momentum jump into
 /// `h_c Δu` over the depth common to both sides `h_c = min(h_l, h_r)`
 /// and the excess water's momentum. Scale only the former by
 /// `min(1, max(|u_l|, |u_r|) / √(g h_c))`. For equal depths this changes

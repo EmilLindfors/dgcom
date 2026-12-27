@@ -1504,3 +1504,5 @@ All of its gates hold, bit for bit ("Every gate without a card").
 `[three_d] shore_scheme` (`notes/geometry-mesh.md`, "The shore scheme over a whole day"). The kernels take it from the model as before; what changed is the gates'. `step3d`'s fixtures and the case runner's run the lines, with a row each for `FirstOrder` and `State` and a mutant for each from the lines; the judges take the three in turn. Held on `gpu/host`, bit for bit; not run on a card.
 
 `dgcom-gpu shore` judges the lines. Its first mutant was `State`, which holds at rest since HLLC (above). It is now the lines with the stratification's depth-mean force over the columns' own depths (`ShorePairing::ColumnTransports`), not the adjoint of their flux.
+
+The first-order subcells' damping by pairs of nodes (the same day, same section of `notes/geometry-mesh.md`) takes the look at the whole element out of `line_terms`' callers. On `gpu/host` `phase0`, `pass3d` and `step3d` hold bit for bit, and their mutants are caught; not run on a card.

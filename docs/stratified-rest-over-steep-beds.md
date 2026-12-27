@@ -1145,7 +1145,7 @@ below); the third is `ShoreScheme::State`'s too, the default before.
    **Momentum damping on a submerged shoal (2026-12-16).** Full HLL
    diffused momentum at the gravity wave speed even on submerged
    shoals where a standalone 2D run uses the DG volume term.
-   On a bed-only subcell interface in a fully wet element (`χ = 0`),
+   On a bed-only subcell interface between two wet nodes (`χ = 0`),
    let `h_c` be the smaller of the two
    hydrostatically reconstructed depths. The HLL jump now takes
 
@@ -1154,8 +1154,9 @@ below); the third is `ShoreScheme::State`'s too, the default before.
    ```
 
    Both velocity components use the same factor. Where either side is
-   dry (`h_c ≤ h_min`) or the element has a dry node anywhere (`χ = 1`),
-   take `θ = 1`. The jump in depth keeps its full
+   dry (`h_c ≤ h_min`) or either node is (`χ = 1`), take `θ = 1`. (Until
+   2026-12-27 a dry node anywhere in the element did that to all of its
+   interfaces.) The jump in depth keeps its full
    momentum contribution at constant velocity. The HLL mass flux, its
    pressure head and the one-sided fluxes all stay as before. On the
    submerged shoal both `θ h_c Δu` and the momentum of the excess depth
