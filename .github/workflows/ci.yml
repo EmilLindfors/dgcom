@@ -24,12 +24,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The default feature set pulls in NetCDF, which needs native HDF5/netCDF-C
-  # (see docs/windows-native-deps.md) and is awkward to provision on hosted
-  # runners. These jobs therefore exercise the feature combinations that build
-  # with only the Rust toolchain — crucially the `--no-default-features` path,
-  # which regressed once (TODO P0.10) because a hot loop called
-  # `rayon::current_num_threads()` unconditionally.
+  # The default feature set pulls in NetCDF, which needs native HDF5/netCDF-C:
+  # the `netcdf` job below has them. The other jobs build with only the Rust
+  # toolchain — crucially the `--no-default-features` path, which regressed
+  # once (TODO P0.10) because a hot loop called `rayon::current_num_threads()`
+  # unconditionally.
   check:
     name: check (other features)
     runs-on: ubuntu-latest
@@ -74,6 +73,34 @@ jobs:
         run: >-
           cargo nextest run --cargo-profile ci --no-default-features --features parallel,simd
           --profile ${{ github.event_name == 'pull_request' && 'pr' || 'default' }}
+
+  # What only the default features have: the NetCDF readers and writer, the
+  # case files' ocean parent, weather and rivers, and the examples that fetch
+  # them. The rest of the suite is the `test` job's.
+  netcdf:
+    name: NetCDF (default features)
+    # Pinned for its packages, HDF5 1.10.10 and netCDF 4.9.2: Ubuntu 26.04 has
+    # HDF5 1.14.6, which docs/windows-native-deps.md does not list as accepted
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: HDF5 and netCDF-C
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config libhdf5-dev libnetcdf-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+      # A test behind `cfg(feature = "netcdf")` runs in CI only if it is in one
+      # of these modules or in `tests/case_test.rs`
+      - name: the unit tests of io, case and boundary
+        run: >-
+          cargo test --profile ci --lib -- io:: case:: boundary::
+      - name: the case tests
+        run: cargo test --profile ci --test case_test
 
   clippy:
     name: clippy (parallel+simd)

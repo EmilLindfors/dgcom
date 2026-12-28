@@ -34,6 +34,8 @@ Case files cover the 2D model:
 
 The default feature set enables NetCDF I/O, so Windows builds need native HDF5 and netCDF-C libraries available to Cargo.
 
+(On Ubuntu 24.04 `sudo apt-get install pkg-config libhdf5-dev libnetcdf-dev` is all it takes; CI's NetCDF job builds with these.)
+
 Use the Miniforge/conda-forge setup in [docs/windows-native-deps.md](docs/windows-native-deps.md). The important detail is to pin HDF5 to the supported 1.14 line:
 
 ```powershell
