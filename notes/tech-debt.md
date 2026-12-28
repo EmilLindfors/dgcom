@@ -15,7 +15,7 @@
 - [x] **`solver/simd/` is retired with the `Standard` formulation (2026-12-24)**: "One 2D discretization" below.
 - [ ] faer 0.23's own pulp paths (everything except matmul) stop at AVX2 on stable; its matmul already uses AVX-512 through `private-gemm-x86`. faer 0.24's `nightly` feature is now just `pulp/x86-v4` and builds on stable. It only matters for setup-time solves (harmonic analysis, bathymetry fits, the test spectra), so upgrade when convenient, not for speed.
 - [x] ~~`cargo clippy` reports 103 warnings (2026-10-07, Rust 1.98) and CI runs it without `-D warnings`.~~ Done 2026-10-09 (branch `chore/clippy-pass`): none in any feature set (none, `parallel`, `simd`, `parallel,simd`, default with NetCDF; `--all-targets`, 157 warnings and one error before). `needless_range_loop` and `too_many_arguments` are allowed crate-wide in `Cargo.toml` `[lints.clippy]` (the 79 per-site allows removed). CI runs `--all-targets -- -D warnings`. Two lessons from `cargo clippy --fix`: it sees one feature set, so it removed an import that other feature sets needed and left a `#[cfg]` hanging on the next item (`examples/high_res_benchmark.rs`); and it rewrote five `for v in &mut x { *v = c }` loops as `&mut x.fill(c);`. Check every feature set after it.
-- [ ] Build the `netcdf` feature in CI. It is excluded because it needs native HDF5/netCDF-C, so the NetCDF reader and nesting tests (P0.20) only run locally. `cargo check --features netcdf/static` builds HDF5 and netCDF-C from source with CMake and no conda (verified on Windows 2026-09-25: ~5.5 min cold, cached afterwards); use it for a CI job, and consider it as the documented local alternative to conda.
+- [x] ~~Build the `netcdf` feature in CI.~~ Done 2026-12-28: "NetCDF in CI" below.
 - [ ] Characteristic-based limiting for the 2D SWE system (1D version exists but is dead code; was P2.4). Likely subsumed by P1.2.
 - [x] ~~Consolidate the root markdown files into `docs/`.~~ Done 2026-10-10: `OUTLINE.md` → `docs/architecture.md`, `ACCURACY.md` → `docs/accuracy.md`, `REVIEW.md` → `notes/review-2026-09-25.md`; the outdated ones deleted (see CHANGELOG). Decide crate vs repo name; `dg-core`/`roms-rs` workspace split.
 - Name settled 2026-11-07: **DGCOM**, the Discontinuous Galerkin Coastal Ocean Model. The crate `dg-rs` became `dgcom`. The repo `roms-rs` is renamed to match; GitHub redirects the old URLs.
@@ -82,6 +82,15 @@ The first two parts of issue #219 (part of #221, the coast-agnostic core). No nu
 - `TidalPotential::cartesian` converts with `x * PI / 180`, as the deleted preset did, not `to_radians`, which can differ in the last bit.
 - The `CoriolisSource2D` doctest asserts its source terms (the comment still had the 1.2e-4 preset's numbers).
 
+## NetCDF in CI (P6, 2026-12-28)
+
+CI built the crate without NetCDF, which the default features have, so 29 tests ran only where someone ran `cargo test` at home: 22 unit tests of the readers and the writer (`io::netcdf_read`, `netcdf_io`, `river_forcing`, `wave_spectra`) and 7 of `tests/case_test.rs` (the nested channel, the bed blended to the parent's, the weather, a river in 3D). What seven examples do with NorKyst's and MET's files was compiled nowhere. PR #342 showed the other side of it: the author's clippy, with NetCDF, passed what CI's refused.
+
+- **The job** (`netcdf` in `.github/workflows/ci.yml`): Ubuntu's own HDF5 and netCDF packages, clippy on the default features with every example, the unit tests of `io`, `case` and `boundary`, and `case_test`. Its steps took 16 min from nothing on a 4-core container (clippy 1.7, the unit tests 12.2, `case_test` 2.4), nearly all of it building: the tests themselves run in 35 s. With the dependencies built, as CI's cache has them, the two test programs build in 4 min.
+- **What it leaves out:** the rest of the suite, which has nothing behind the feature and runs in the `test` job. A test behind `cfg(feature = "netcdf")` elsewhere would not run: put it in one of those modules or extend the job.
+- **Ubuntu is pinned to 24.04** (HDF5 1.10.10, netCDF 4.9.2, what the tests have been run with). `ubuntu-latest` is 26.04 by now, with HDF5 1.14.6 and netCDF 4.9.3: the build scripts seem to take both (read, not tried).
+- **`netcdf/static` was the plan** (~5.5 min to build both libraries from source); the packages install in seconds.
+
 ## Out of TODO.md (2026-11-15)
 
 The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the path to farm-site currents with a measured error on any coast, and the known defects of the runs made at farm depths. The lines below left it, verbatim. A folded line is part of a line there now (its context). A parked line comes back when a run, a measurement or a user asks for it. A dropped line is not to be done, for the reason after it. New opportunities in this area go under Parked.
@@ -97,10 +106,11 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **P6** CI's `test` job spends half its time building: 12.5 min of 25 on PR #342 (12 min for the 1833 tests, dependencies cached). `tests/` is 36 test binaries, each linking the crate; one binary of modules (`tests/main.rs`) would link once. `case_test` alone could stay out. Not tried.
 - **P6** `MetricForm::Conservative` has no run since `Standard` went (2026-12-24): only gates of `baroclinic.rs`, `tests/curvilinear_3d_test.rs` and `gpu/` take it on general quadrilaterals. Delete the enum with the device's cases. The conservative operator itself stays: it is the averaged one on parallelograms, and cheaper (`MetricForm::averaged_on`).
 - **P6** `tests/allocation_test.rs`, `simulation_steps_do_not_allocate_state_sized_buffers`, depends on the machine's load (2026-12-10, found on PR #317's branch, whose change is in 3D code the test does not run). In the full PR tier beside an 8-thread run and a device build it failed twice with the same numbers (`Standard`: the 20-step run 1,105,580 B where it is 940,208 B alone, so 18,265 B a warm step for 1,728 B: 165 kB more, the size of a thread's workspace first used in the longer of the two runs), and it passed alone six times of six, under `cargo test` and under nextest. Warm the pool on every thread before counting (a `rayon::broadcast` of one step's work), or count on a pool of one thread.
 - **P6** `GriddedAtmosphere2D::split_for_3d` and its other configuration panic once the atmosphere is cloned (`inner_mut`); a case's domain has to split it before anything else holds it. Keep the switches (wind, pressure) per handle instead of in the shared `Inner`, so one sampled weather serves the 2D module, the columns, the waves and the boundary's level without an order to build them in.
-- **P6** Build the `netcdf` feature in CI with `--features netcdf/static` (~5.5 min cold); consider it the documented alternative to conda.
+- **P6** Consider `--features netcdf/static` as the documented alternative to conda on Windows: it builds HDF5 and netCDF-C from source with CMake (verified on Windows 2026-09-25, ~5.5 min cold, cached afterwards).
 - **P6** Collapse duplicate config types: the three limiter enums, `HorizontalViscosity2D`/`3D` (differ only by `h_min`).
 - **P6** Error handling: `SimulationResult` → `Result<SimulationStats, SimulationError>`; reachable panics (`timeseries_reader.rs:198`, `geotiff.rs:239-245`); library `eprintln!` in `tide_gauge.rs`.
 - **P6** Prune ~200 root re-exports to a `prelude`; export `Simulation3D`.
