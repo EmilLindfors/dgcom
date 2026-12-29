@@ -75,14 +75,6 @@ def sigma_rho(path, s):
     return take("f8", nl).copy()
 
 
-def origin(s):
-    for key, value in s.meta:
-        if key == "projection" and value.startswith("local,"):
-            _, lat, lon = value.split(",")
-            return float(lat), float(lon)
-    sys.exit("the snapshot has no `projection=local,lat,lon` line")
-
-
 def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
@@ -143,7 +135,7 @@ def main(argv):
     for path in runs:
         s = Snap(str(path))
         clock = s.clock if clock is None else clock
-        lat0, lon0 = origin(s)
+        lat0, lon0 = s.origin()
         sr = sigma_rho(path, s)
         t = np.array([s.time(k) for k in range(s.n_frames)]) / 3600.0
         a, b = window if window else (min(3.0, t[-1]), t[-1])
@@ -202,7 +194,7 @@ def main(argv):
 
     if parent:
         import netCDF4 as nc
-        lat0, lon0 = origin(Snap(str(runs[0])))
+        lat0, lon0 = Snap(str(runs[0])).origin()
         with nc.Dataset(parent) as ds:
             lat = ds["lat"][:].filled(np.nan)
             lon = ds["lon"][:].filled(np.nan)

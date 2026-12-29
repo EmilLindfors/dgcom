@@ -139,7 +139,7 @@ same model (`[bathymetry.raster]`); `cases/froya/storm_2025-10-09.toml` does:
 
 ```bash
 uv run scripts/gmsh_coastline_mesh.py [coast=200] [far=1500] [dist=6000] \
-    [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat] \
+    [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat;…] \
     [farm_size=50] [farm_radius=1000] [rivers=<file>] [river_size=50] \
     [river_radius=1000] [river_min_water=2·river_size] [keep=lon,lat] \
     [keep_size=25] [keep_radius=1000] [out=data/froya_coast.msh]
@@ -165,7 +165,9 @@ cargo run --release --bin dgcom -- run cases/froya/storm_2025-10-09.toml
 - **Mesher.** The default is recombination (minimum quality
   `recombine_quality=0.3`) and subdivision, then `smooth=5` Laplace passes,
   with sizes from `coast` at the shore to `far` beyond `dist`, optionally
-  `farm_size` near `farm`. Gmsh's quasi-structured quads (`mesher=qs`) took
+  `farm_size` within `farm_radius` of `farm` (several: `;` between them, or a
+  soundings file for all its farms). A farm's mean current needs elements of
+  about 100 m there (`notes/farm.md`, "What a mesh costs at a farm"). Gmsh's quasi-structured quads (`mesher=qs`) took
   over 20 minutes on the Frøya coastline.
 - **River mouths.** `rivers=<file>` (a river file from
   `examples/norkyst_river_subset.rs`) refines to `river_size` within

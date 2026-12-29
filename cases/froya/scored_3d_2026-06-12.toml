@@ -23,13 +23,15 @@
 #       --set 'output.directory="output/froya_2d_half"'
 #   uv run scripts/run_against_finer.py \
 #       cases/froya/output/froya_2d_half/froya_2026-06-12.dgsnap \
-#       one=<run>.dgsnap two=<run>.dgsnap heights=<run>.dgsnap \
-#       --origin 63.8,8.6 --farms data/froya_farm_soundings.csv
+#       one=<one>.dgsnap two=<two>.dgsnap@<heights>.dgsnap heights=<heights>.dgsnap \
+#       --farms data/froya_farm_soundings.csv
 #
-# Over hours 4–10 (2026-12-27) the farms' speeds were 1.18, 0.90 and 0.88 of
-# the finer run's, the currents 45, 33 and 32 % off
-# (`notes/geometry-mesh.md`, "The bed as it is at equal heights, against the
-# finer run"). The inputs are `scored_2026-06-12.toml`'s.
+# (`@`: two beds write the layers' bed and speeds; this is the flow over its
+# own). Over hours 4–10 (2026-12-27) the farms' speeds were 1.18, 0.79 and 0.88
+# of the finer run's, the currents 45, 31 and 32 % off. On a cut-out equal
+# heights came out ahead (`notes/geometry-mesh.md`, "The three beds on a
+# cut-out, against runs on a finer mesh"): it is the one to run first, then
+# two beds. The inputs are `scored_2026-06-12.toml`'s.
 
 [run]
 name = "froya_3d_2026-06-12"

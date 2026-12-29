@@ -83,6 +83,13 @@ class Snap:
         self.n_frames = (os.path.getsize(path) - 16 - hlen) // self.frame_bytes
         self.mm = np.memmap(path, np.uint8, "r", 16 + hlen, (self.n_frames * self.frame_bytes,))
 
+    def origin(self):
+        """Latitude and longitude of x = y = 0, from the header's projection."""
+        kind, *point = dict(self.meta).get("projection", "").split(",")
+        if kind != "local":
+            sys.exit("the snapshot has no `projection=local,lat,lon` line")
+        return tuple(map(float, point))
+
     def _f32(self, start, n):
         return np.frombuffer(self.mm[start:start + 4 * n].tobytes(), "<f4")
 
@@ -110,7 +117,7 @@ def gll(n):
     from numpy.polynomial import legendre
     c = np.zeros(n + 1)
     c[n] = 1
-    inner = np.sort(legendre.legroots(legendre.legder(c))) if n > 1 else []
+    inner = np.sort(legendre.legroots(legendre.legder(c)).real) if n > 1 else []
     return np.concatenate([[-1.0], inner, [1.0]])
 
 
@@ -225,8 +232,7 @@ def check_stations(s, run):
 
 def check_waves(s, path):
     """The snapshot's sea state against the run's `wave_points.csv`."""
-    projection = dict(s.meta).get("projection", "").split(",")
-    ref_lat, ref_lon = float(projection[1]), float(projection[2])
+    ref_lat, ref_lon = s.origin()
     times = np.array([s.time(k) for k in range(s.n_frames)])
     points = {}
     for row in rows(path):
