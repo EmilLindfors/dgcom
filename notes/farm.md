@@ -549,7 +549,7 @@ Found because the nets in the site's film (`notes/viz.md`, "The current averaged
 
 ### What a mesh costs at a farm (F.5, 2026-12-29)
 
-**The finding.** On the scored cases' mesh (elements of about 300–500 m round the farms) a farm's mean speed is 17–49 % off, either way, for the mesh alone. Elements of 100 m at the farms bring it within 13 %. The hourly current is not settled on any mesh tried.
+**The finding.** On the scored cases' mesh (elements of about 300–500 m round the farms) a farm's mean speed is 17–49 % off, either way, for the mesh alone. Elements of 100 m bring it within 13 % where they reach 2.7 km round the farms, and 8–20 % low where they reach 700 m, as in the mesh for all 43 farms. The hourly current is not settled on any mesh tried. In 3D the same mesh does as much ("The same in 3D", below).
 
 **The test.** 2D, 12 June 2026, hours 2–12 of 03–15 UTC, frames of 10 minutes. Four of Frøya's farms stand within 2.6 km of one point (63.7955°N 8.5552°E). The coast mesh's elements within 4.2 km of it, each split into 4, 16 (`A0`, `A1`, `A2`; median size 310, 160, 80 m; the same shores), at orders 2 and 3, all nested in the same run on 190 m elements 8 km round (frames of 10 minutes), so the mesh is all they differ in. And the whole coast meshed anew with 100 m elements within 2.7 km of the point (`G100`), as a cut-out of 8 km in the 190 m run of the whole coast. Mean speed over the farm's footprint (within 150 m of its surveys' middle), cm/s:
 
@@ -563,8 +563,9 @@ Found because the nets in the site's film (`notes/viz.md`, "The current averaged
 | 80 m, 1 % more friction | 5,524 | 11.0 | 7.4 | 17.8 | 12.4 | 494 s |
 | 80 m, order 3 | 5,524 | 11.1 | 8.9 | 21.4 | 11.5 | 1,225 s |
 | **100 m at the farms, the coast's mesh beyond** | 4,490 (8 km) | 11.5 | 10.1 | 20.6 | 12.7 | 316 s |
+| **... within 700 m of each of the 43** | 1,539 | 8.9 | 7.4 | 17.5 | 10.6 | 146 s on 3 |
 
-- **The mean speed settles**, to 12–25 % between the three best resolved (160 m at order 3, 80 m at both orders). The refined coast mesh is within 13 % of the finest run at each farm.
+- **The mean speed settles**, to 12–25 % between the three best resolved (160 m at order 3, 80 m at both orders). The coast mesh refined for 2.7 km round is within 13 % of the finest run at each farm. The one refined for 700 m round every farm, cut to the same circle, is 20, 17, 18 and 8 % slow at the four (18, 0, 1 and 16 % against 80 m at order 2).
 - **At one point it does not.** Within 100 m of a farm's middle the mean speed runs from 5.5 to 18 cm/s (33737, 80 m). A farm is scored over its footprint since (`scripts/run_against_finer.py`), and a current meter's record (P3.1) will need its position to tens of metres.
 - **The hourly vectors do not settle.** Over the footprint they are 0.3–1.5 of the farm's mean speed from the finest run's on the other meshes, the 80 m one's 0.4–0.5 at three farms and 1.3 at the fourth. Expected: eddies no mesh can place. Tested with 1 % more friction on the 80 m mesh: that moves them by 0.38 and 0.17 at 12380 and 28636 but by 0.05 at 12385 and 33737. So at two farms part of it is the flow's own sensitivity, and at the other two it is the mesh's (or the bed's on it) and may still settle on a finer one. 40 m was not run (1.5 h on 4 cores).
 - **Part of it is the bed.** Against the depths surveyed at the four farms the bed is 6–15 m off (RMS) on the 310 m elements, 4–9 on 160 m and 2–7 there at order 3.
@@ -574,6 +575,37 @@ Found because the nets in the site's film (`notes/viz.md`, "The current averaged
 **What it costs on the whole coast** (`gmsh_coastline_mesh.py farm=data/froya_farm_soundings.csv farm_size=100 farm_radius=700`, `farm=` takes several points or a soundings file since): all 43 farms, 22,700 elements for 12,504, 2.3 times the element evaluations and 2.1 times the wall time (0.1 h of the scored day, one core each). The run's bed is then 2.7 m from the 1,697 depths surveyed at the farms in the median, for 6.2. The four farms alone cost 31 % more.
 
 **What it does not say.** One tide, one coast, 2D, no viscosity, four farms. The circle's surroundings are the 190 m run's in all but `G100`. Whether the current is right is P3.1's.
+
+### The same in 3D (F.5, 2026-12-29)
+
+**The finding.** The mesh refined at every farm does in 3D what it does in 2D: a farm's mean speed at 5 m is within 12 % of a finer 3D run's, for 12–62 % on the cases' mesh, and its hourly current 0.3 to 0.7 times as far off. The slope bound's bed is not cured by it.
+
+**The test.** The circle of 4.2 km about the four farms again, nested in the same 2D run (10-minute frames), 12 h from 03 UTC, with 20 levels at equal heights (`slopes_3d = false`) in the layered water of `notes/geometry-mesh.md`, "The three beds on a cut-out". Hours 2–12, within 150 m of the farms' middles, all frames. The reference is the circle on 160 m elements at order 3, not 80 m: 80 m would have taken over two hours here. In 2D that reference is itself 11–22 % from the finest run.
+
+| mean speed at 5 m, cm/s (depth mean) | elements | 12380 | 12385 | 28636 | 33737 | wall time, 12 h |
+|---|---|---|---|---|---|---|
+| 310 m (the cases' mesh) | 370 | 11.7 (6.1) | 17.0 (10.8) | 22.6 (18.5) | 10.9 (6.9) | 541 s on one core |
+| 160 m | 1,432 | 9.3 (5.5) | 10.5 (8.8) | 20.3 (16.3) | 13.7 (7.3) | 1,156 s on 3 |
+| **100 m within 700 m of every farm** | 1,539 | 10.2 (6.4) | 9.4 (7.5) | 20.8 (18.3) | 15.1 (8.9) | 1,252 s on 3 |
+| ... on one bed with the slope bound | 1,539 | 12.6 (10.8) | 11.7 (8.2) | 22.3 (16.5) | 18.8 (15.9) | 2,063 s on one core |
+| 160 m, order 3 | 1,431 | 9.1 (5.8) | 10.5 (9.1) | 20.1 (16.3) | 17.0 (9.3) | 3,050 s on 4 |
+
+| off the last row, share of its mean speed: velocity at 5 m (depth mean), hour by hour | 12380 | 12385 | 28636 | 33737 |
+|---|---|---|---|---|
+| 310 m | 0.94 (1.02) | 1.94 (1.53) | 0.36 (0.36) | 0.66 (0.55) |
+| 160 m | 0.56 (0.53) | 0.28 (0.27) | 0.29 (0.26) | 0.41 (0.44) |
+| **refined at the farms** | 0.42 (0.30) | 0.52 (0.47) | 0.23 (0.26) | 0.47 (0.35) |
+| ... with the slope bound | 1.06 (1.40) | 0.79 (0.93) | 0.55 (0.61) | 0.56 (1.20) |
+
+- **The depth mean gains less than the current at 5 m:** 4–18 % off on the refined mesh for 5–26 % on the cases'. At 15 m only 33737 gains (2 % off for 36): 12385 is 24 % slow for 21, 28636 15 % fast for 14, 12380 9 % fast for 3.
+- **It is the farms' depth first.** The cases' mesh has 12385 in 20.7 m of water and 33737 in 33.4; the refined one in 27.3 and 43.8, the reference in 27.2 and 42.3.
+- **Smaller elements do not cure the slope bound.** With it 12380 and 33737 lie in 41 and 35 m for 51 and 44, and their depth-mean speeds are 1.9 and 1.7 times the reference's. The surveyed depths there are 7.0 m off in the median, 2.7 without it.
+- **Hour by hour 3D is a little closer to its finer run than 2D to the same mesh's** (hourly means of the depth mean, refined mesh against 160 m at order 3: 0.38, 0.52, 0.26, 0.34 in 3D, 0.68, 0.63, 0.33, 0.52 in 2D). Whether the 80 m mesh's eddies come in 3D too is not known: in 2D the swing within the hour goes from 0.17–0.32 of the mean speed at 160 m to 0.20–0.53 at 80 m (order 3), and in 3D only the 160 m was run (0.15–0.28).
+- **3D's depth mean is not 2D's.** At 12380 it is half of it (5.8 for 13.5 cm/s at 160 m, order 3), at the others from 27 % less to 28 % more. Layered water and the log layer's drag for Manning's; not taken apart.
+
+**What it costs.** The whole coast at equal heights, 12 model minutes from the same start: 22,220 elements for 12,182, 2.8 times the element evaluations of the 3D stages and 2.4 times those of the barotropic pass per model second (272 s on three cores for 276 s on one). In 2D it was 2.1 times the time. The first minutes have the shortest steps, so a day's ratio may differ.
+
+**What it does not say.** One tide, water at rest in flat layers at the start, four farms, and a reference that is only 160 m at order 3 (Parked). Whether the current is right is P3.1's.
 
 ### F.5 Out of TODO.md (parked, 2026-11-30)
 
@@ -602,6 +634,8 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 ### Parked
 
 - **F.5** (2026-12-29, "What a mesh costs at a farm") The four farms on 40 m elements, order 2 (24,400 elements, about 1.5 h on 4 cores): does 33737's and 12385's hourly current settle? And the same with the case's bed taken from the 80 m mesh's nodes, which tells the bed's part from the flow's.
+- **F.5** (2026-12-29, "The same in 3D") The four farms in 3D on 80 m elements (`farmA`'s third mesh; 2.4 h for 12 h on 4 cores): is 160 m at order 3 a fair reference, and do the 2D model's swings within the hour (0.2–0.5 of the mean speed at 80 m) come in 3D? The refined mesh's score rests on it.
+- **F.5** (2026-12-29) How far round a farm the mesh has to be fine: 100 m elements 2.7 km round came within 13 % of the finest 2D run, 700 m round every farm 8–20 % slow. One mesh with `farm_radius=1500` tells whether that is the radius; 43 farms at 1.5 km cost more.
 - **F.5** (2026-12-29) The eddies at the farms are those of a 2D model without viscosity (`viscosity_m2_s = 0`, `smagorinsky = 0`). Their strength on 80 m elements (the part of the current faster than M2: 3–16 cm/s) against runs with `smagorinsky = 0.1–0.2`, and against 3D.
 - **F.1** (2026-12-25, not tried; since 2026-12-26 `analysis::CableNet` solves the moorings' network by its own iteration, "The farm on its moorings", so for those this would be a second opinion on the answer and its uniqueness, and the nets are what is left) The still shape of nets and moorings as a convex problem: threads that only pull, `|x_i − x_j| ≤ l_ij`, under given weights and drag, minimise a linear energy, a second-order cone program with one answer and the tensions as its multipliers. The drag's dependence on the shape is an outer loop, and the sinker tube, which also pushes and bends, a rigid ring. It would replace the dynamic relaxation of `scripts/blender/net_motion.py` where only the equilibrium is wanted, the frame on its certificate's lines included (`TODO.md` F.1).
 - **F.1** One command for a farm's runs (`dgcom farm --run`, or a case's `[[variant]]` list): the open, control and caged runs are three commands today, each building the same mesh, bed and nesting columns. Branches from one open run (`--resume`) share the spin-up but not the set-up.
