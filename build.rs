@@ -21,22 +21,28 @@ fn main() {
     for source in SOURCES {
         println!("cargo:rerun-if-changed={source}");
     }
-    let Some(git_dir) = git(&["rev-parse", "--git-dir"]) else {
-        return;
-    };
-    // A commit moves HEAD's ref (or, packed, packed-refs); staging writes the index
-    let git_dir = Path::new(&git_dir);
-    for file in ["HEAD", "index", "packed-refs"] {
-        println!("cargo:rerun-if-changed={}", git_dir.join(file).display());
-    }
-    if let Some(head) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        println!("cargo:rerun-if-changed={}", git_dir.join(head).display());
+    // A commit or a checkout writes HEAD's log and moves HEAD or its ref (loose,
+    // or packed). Not the index: `git status` rewrites it, and each time the
+    // crate would be compiled anew. A file that is not there would count as
+    // changed in every build.
+    let head = git(&["symbolic-ref", "-q", "HEAD"]);
+    for file in ["HEAD", "logs/HEAD", "packed-refs"]
+        .into_iter()
+        .chain(head.as_deref())
+    {
+        // In a worktree some of them are in the main repository's directory
+        let Some(path) = git(&["rev-parse", "--git-path", file]) else {
+            return;
+        };
+        if Path::new(&path).exists() {
+            println!("cargo:rerun-if-changed={path}");
+        }
     }
     let Some(commit) = git(&["rev-parse", "--short=12", "HEAD"]) else {
         return;
     };
     println!("cargo:rustc-env=DGCOM_GIT_COMMIT={commit}");
-    let mut status = vec!["status", "--porcelain", "--"];
+    let mut status = vec!["--no-optional-locks", "status", "--porcelain", "--"];
     status.extend(SOURCES);
     if let Some(changes) = git(&status) {
         let modified = if changes.is_empty() { "false" } else { "true" };
