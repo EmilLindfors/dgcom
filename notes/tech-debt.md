@@ -82,6 +82,16 @@ The first two parts of issue #219 (part of #221, the coast-agnostic core). No nu
 - `TidalPotential::cartesian` converts with `x * PI / 180`, as the deleted preset did, not `to_radians`, which can differ in the last bit.
 - The `CoriolisSource2D` doctest asserts its source terms (the comment still had the 1.2e-4 preset's numbers).
 
+## One program of the test files (P6, 2026-12-29)
+
+CI's `test` job built for 10 of its 16.5 min on PR #343, with the dependencies cached. Cargo made a program of each of the 36 files in `tests/`, and each compiled anew the kernels it takes from the crate (they are generic or inlined): `wet_dry_test.rs` has 62 lines, `allocation_test.rs` 118, and the second took 57 s and 1.5 GB by itself. `cargo nextest run` also built the 31 examples, which clippy's `--all-targets` compiles anyway.
+
+- **Now three programs:** `tests/suite.rs`, `tests/cases.rs` (the tests that run case files) and `allocation_test` (its global allocator). The files stayed where they were, as modules. The `test` job takes `--tests`, which leaves the examples out.
+- **The build, by CI's flags on a 4-core container with the dependencies built:** 14 min 42 s → 6 min 40 s. Of the core time before, the 36 programs had 1304 s, the unit tests 528, the examples 443 and the library 164; now the programs have 354.
+- **What is left is the crate's own unit tests**, one program of about 1600 tests: 400 s and 9 GB of memory. The suite takes 4 GB beside it; 3.4 GB of 15 stayed free.
+- **A test's name has its file in it** (`convergence_test::test_convergence_p3`): `.config/nextest.toml` lists the slow gates so. `cargo test --test suite convergence_test::` runs one file. After an edit of one test the suite is rebuilt in 7 s (`ci` profile, incremental).
+- `every_test_file_is_in_a_program` fails for a file in `tests/` that no program names; Cargo would skip it without a word.
+
 ## NetCDF in CI (P6, 2026-12-28)
 
 CI built the crate without NetCDF, which the default features have, so 29 tests ran only where someone ran `cargo test` at home: 22 unit tests of the readers and the writer (`io::netcdf_read`, `netcdf_io`, `river_forcing`, `wave_spectra`) and 7 of `tests/case_test.rs` (the nested channel, the bed blended to the parent's, the weather, a river in 3D). What seven examples do with NorKyst's and MET's files was compiled nowhere. PR #342 showed the other side of it: the author's clippy, with NetCDF, passed what CI's refused.
@@ -106,7 +116,6 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
-- **P6** CI's `test` job spends half its time building: 12.5 min of 25 on PR #342 (12 min for the 1833 tests, dependencies cached). `tests/` is 36 test binaries, each linking the crate; one binary of modules (`tests/main.rs`) would link once. `case_test` alone could stay out. Not tried.
 - **P6** `MetricForm::Conservative` has no run since `Standard` went (2026-12-24): only gates of `baroclinic.rs`, `tests/curvilinear_3d_test.rs` and `gpu/` take it on general quadrilaterals. Delete the enum with the device's cases. The conservative operator itself stays: it is the averaged one on parallelograms, and cheaper (`MetricForm::averaged_on`).
 - **P6** `tests/allocation_test.rs`, `simulation_steps_do_not_allocate_state_sized_buffers`, depends on the machine's load (2026-12-10, found on PR #317's branch, whose change is in 3D code the test does not run). In the full PR tier beside an 8-thread run and a device build it failed twice with the same numbers (`Standard`: the 20-step run 1,105,580 B where it is 940,208 B alone, so 18,265 B a warm step for 1,728 B: 165 kB more, the size of a thread's workspace first used in the longer of the two runs), and it passed alone six times of six, under `cargo test` and under nextest. Warm the pool on every thread before counting (a `rayon::broadcast` of one step's work), or count on a pool of one thread.
 - **P6** `GriddedAtmosphere2D::split_for_3d` and its other configuration panic once the atmosphere is cloned (`inner_mut`); a case's domain has to split it before anything else holds it. Keep the switches (wind, pressure) per handle instead of in the shared `Inner`, so one sampled weather serves the 2D module, the columns, the waves and the boundary's level without an order to build them in.

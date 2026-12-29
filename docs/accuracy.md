@@ -75,7 +75,7 @@ n= 24: error=6.52e-10, ratio=59.18, order=5.89
 
 ```bash
 # Run all convergence tests with output
-cargo test --test convergence_test -- --nocapture
+cargo test --test suite convergence_test:: -- --nocapture
 
 # Run specific order test
 cargo test test_convergence_p3 -- --nocapture
@@ -333,13 +333,13 @@ f-plane with f = 1.2×10⁻⁴ s⁻¹:
 
 ```bash
 # Run 2D convergence tests
-cargo test --test convergence_test test_convergence_2d -- --nocapture
+cargo test --test suite test_convergence_2d -- --nocapture
 
 # Run 2D SWE tests
-cargo test --test swe_2d_test -- --nocapture
+cargo test --test suite swe_2d_test:: -- --nocapture
 
 # Split-form (entropy-stable) SWE convergence with bathymetry
-cargo test --test convergence_test split_form -- --nocapture
+cargo test --test suite split_form -- --nocapture
 
 # Run all 2D-related tests
 cargo test 2d -- --nocapture

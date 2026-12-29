@@ -29,7 +29,7 @@ Correction to the brief: Mausund's K1 1.14× and O1 0.95× came from a year fit 
 | Tables, the pair test, UTide, datum, pressure, plots | `scripts/norkyst_tide_report.py` | `tables.md`, `ratios_latitude.png`, `phases_latitude.png`, `n2_monthly.png` |
 | The forcing files themselves | `scripts/norkyst_tide_forcing.py` | `forcing.md` |
 | Pressure on NorKyst's open boundary against the residuals (section 6, "Cause") | `scripts/norkyst_pressure_boundary.py` (ERA5 cached in `data/pressure/boundary/`) | `pressure_boundary.md` |
-| The analysis gates | `cargo test --test harmonic_analysis_test` | `test_n2_q1_recovery_against_independent_astronomy`, `test_thirty_day_n2_q1_under_weather_noise` |
+| The analysis gates | `cargo test --test suite harmonic_analysis_test::` | `test_n2_q1_recovery_against_independent_astronomy`, `test_thirty_day_n2_q1_under_weather_noise` |
 
 Every comparison uses the instants both series have (NorKyst's aggregation has five 25–27 h gaps in 2024, which are left out, never filled). Ratios are NorKyst over the gauge; ΔG = G_NorKyst − G_gauge (> 0: NorKyst later). Pressure is ERA5 `pressure_msl` from the Open-Meteo archive (cached in `data/pressure/`); MSL and NN2000 come from Kartverket's `locationlevels` (cached in `data/kartverket/`).
 
