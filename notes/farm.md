@@ -547,6 +547,34 @@ Found because the nets in the site's film (`notes/viz.md`, "The current averaged
 - All these runs are at ν = 0: the device has no form of the 2D module's viscosity, and the case says 0.05 (`notes/gpu.md`, Parked). Without viscosity nothing but bottom friction and the upwind fluxes removes a 50–100 m eddy ("Farm runs need a spun-up tide and horizontal viscosity", above).
 - What it changes: the instantaneous figures at the pen (F.1's drag ratios at "the ebb's peak", the volumes kept, the pen's largest speeds) sit on these swings. Whether they are the water's needs the CPU run at the case's ν beside it, and a record at 1–5 minute sampling (`TODO.md` F.5).
 
+### What a mesh costs at a farm (F.5, 2026-12-29)
+
+**The finding.** On the scored cases' mesh (elements of about 300–500 m round the farms) a farm's mean speed is 17–49 % off, either way, for the mesh alone. Elements of 100 m at the farms bring it within 13 %. The hourly current is not settled on any mesh tried.
+
+**The test.** 2D, 12 June 2026, hours 2–12 of 03–15 UTC, frames of 10 minutes. Four of Frøya's farms stand within 2.6 km of one point (63.7955°N 8.5552°E). The coast mesh's elements within 4.2 km of it, each split into 4, 16 (`A0`, `A1`, `A2`; median size 310, 160, 80 m; the same shores), at orders 2 and 3, all nested in the same run on 190 m elements 8 km round (frames of 10 minutes), so the mesh is all they differ in. And the whole coast meshed anew with 100 m elements within 2.7 km of the point (`G100`), as a cut-out of 8 km in the 190 m run of the whole coast. Mean speed over the farm's footprint (within 150 m of its surveys' middle), cm/s:
+
+| | elements | 12380 | 12385 | 28636 | 33737 | wall time (4 cores where not said) |
+|---|---|---|---|---|---|---|
+| 310 m (the cases' mesh) | 370 | 5.7 | 11.9 | 17.8 | 7.6 | 74 s on one core |
+| 310 m, order 3 | 371 | 5.5 | 7.5 | 16.9 | 7.9 | 131 s on one core |
+| 160 m | 1,432 | 10.2 | 7.0 | 14.6 | 7.2 | 300 s on one core |
+| 160 m, order 3 | 1,431 | 13.5 | 7.1 | 18.0 | 12.8 | 750 s on one core |
+| 80 m | 5,524 | 10.8 | 7.4 | 17.6 | 12.6 | 501 s |
+| 80 m, 1 % more friction | 5,524 | 11.0 | 7.4 | 17.8 | 12.4 | 494 s |
+| 80 m, order 3 | 5,524 | 11.1 | 8.9 | 21.4 | 11.5 | 1,225 s |
+| **100 m at the farms, the coast's mesh beyond** | 4,490 (8 km) | 11.5 | 10.1 | 20.6 | 12.7 | 316 s |
+
+- **The mean speed settles**, to 12–25 % between the three best resolved (160 m at order 3, 80 m at both orders). The refined coast mesh is within 13 % of the finest run at each farm.
+- **At one point it does not.** Within 100 m of a farm's middle the mean speed runs from 5.5 to 18 cm/s (33737, 80 m). A farm is scored over its footprint since (`scripts/run_against_finer.py`), and a current meter's record (P3.1) will need its position to tens of metres.
+- **The hourly vectors do not settle.** Over the footprint they are 0.3–1.5 of the farm's mean speed from the finest run's on the other meshes, the 80 m one's 0.4–0.5 at three farms and 1.3 at the fourth. Expected: eddies no mesh can place. Tested with 1 % more friction on the 80 m mesh: that moves them by 0.38 and 0.17 at 12380 and 28636 but by 0.05 at 12385 and 33737. So at two farms part of it is the flow's own sensitivity, and at the other two it is the mesh's (or the bed's on it) and may still settle on a finer one. 40 m was not run (1.5 h on 4 cores).
+- **Part of it is the bed.** Against the depths surveyed at the four farms the bed is 6–15 m off (RMS) on the 310 m elements, 4–9 on 160 m and 2–7 there at order 3.
+- **Order 3 on the coarse mesh is no cure.** At 1.8 times the time it leaves the speeds where they were at three of the four.
+- **The judge until now was not settled at the farms.** `run_against_finer.py`'s 190 m run is itself 0.80 of the same mesh at order 3 there (12 farms, one point each, 7 hours; r of ln speed 0.68). The farms' figures of `notes/geometry-mesh.md` and `notes/inputs-forcing.md` against it say how beds compare on one mesh, not how far a farm's current is off.
+
+**What it costs on the whole coast** (`gmsh_coastline_mesh.py farm=data/froya_farm_soundings.csv farm_size=100 farm_radius=700`, `farm=` takes several points or a soundings file since): all 43 farms, 22,700 elements for 12,504, 2.3 times the element evaluations and 2.1 times the wall time (0.1 h of the scored day, one core each). The run's bed is then 2.7 m from the 1,697 depths surveyed at the farms in the median, for 6.2. The four farms alone cost 31 % more.
+
+**What it does not say.** One tide, one coast, 2D, no viscosity, four farms. The circle's surroundings are the 190 m run's in all but `G100`. Whether the current is right is P3.1's.
+
 ### F.5 Out of TODO.md (parked, 2026-11-30)
 
 - **F.1** (2026-12-03) `FarmSite` holds one frame: 8 of the 1,088 NYTEK sites with areas have two production units (Grøttingsøy, 12435), and `fiskeridir_site.sh` keeps the one nearest the register position with its lines. Read each unit as its own frame, and the rafts' areas (285 sites) as where the barge is, in place of the point on its first line.
@@ -573,6 +601,8 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 ### Parked
 
+- **F.5** (2026-12-29, "What a mesh costs at a farm") The four farms on 40 m elements, order 2 (24,400 elements, about 1.5 h on 4 cores): does 33737's and 12385's hourly current settle? And the same with the case's bed taken from the 80 m mesh's nodes, which tells the bed's part from the flow's.
+- **F.5** (2026-12-29) The eddies at the farms are those of a 2D model without viscosity (`viscosity_m2_s = 0`, `smagorinsky = 0`). Their strength on 80 m elements (the part of the current faster than M2: 3–16 cm/s) against runs with `smagorinsky = 0.1–0.2`, and against 3D.
 - **F.1** (2026-12-25, not tried; since 2026-12-26 `analysis::CableNet` solves the moorings' network by its own iteration, "The farm on its moorings", so for those this would be a second opinion on the answer and its uniqueness, and the nets are what is left) The still shape of nets and moorings as a convex problem: threads that only pull, `|x_i − x_j| ≤ l_ij`, under given weights and drag, minimise a linear energy, a second-order cone program with one answer and the tensions as its multipliers. The drag's dependence on the shape is an outer loop, and the sinker tube, which also pushes and bends, a rigid ring. It would replace the dynamic relaxation of `scripts/blender/net_motion.py` where only the equilibrium is wanted, the frame on its certificate's lines included (`TODO.md` F.1).
 - **F.1** One command for a farm's runs (`dgcom farm --run`, or a case's `[[variant]]` list): the open, control and caged runs are three commands today, each building the same mesh, bed and nesting columns. Branches from one open run (`--resume`) share the spin-up but not the set-up.
 - **F.1** A list of controls in `[farm.report]` (`control` takes one run today), whose spread is the floor of the next line.

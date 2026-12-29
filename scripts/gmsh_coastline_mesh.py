@@ -35,7 +35,8 @@ case's `[mesh] gmsh`.
    across (126 m within 500 m of a 200 m coast).
 4. Gmsh meshes the water with a size field growing from `coast` (m) at the
    coastline to `far` (m) `dist` metres offshore, optionally refined to
-   `farm_size` within `farm_radius` of `farm=lon,lat`, further to
+   `farm_size` within `farm_radius` of `farm=lon,lat[;lon,lat…]` (or of every
+   farm of a soundings file, `farm=data/froya_farm_soundings.csv`), further to
    `pen_size` within `pen_radius` of `pen=lon,lat` (one cage resolved inside
    the farm, growing as fast as from the coast), and to `river_size`
    within `river_radius` of the river mouths of `rivers=<file>` (a river
@@ -82,7 +83,7 @@ on the box), in metres.
 Usage:
     uv run scripts/gmsh_coastline_mesh.py [dem=data/froya_topobathy.tif] \\
         [bbox=8.0,63.6,9.2,64.0] [coast=200] [far=1500] [dist=6000] \\
-        [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat] [farm_size=50] \\
+        [min_land=2·coast] [min_water=2·coast] [min_island=40000] [farm=lon,lat;…] [farm_size=50] \\
         [farm_radius=1000] [pen=lon,lat] [pen_size=4] [pen_radius=40] [rivers=data/froya_rivers.nc] [river_size=50] [river_radius=1000] \\
         [river_min_water=2·river_size] [keep=lon,lat] [keep_size=25] [keep_radius=1000] \\
         [keep_min_land=2·keep_size] [keep_min_water=2·keep_size] [keep_min_island=keep_min_land²] \
@@ -90,6 +91,7 @@ Usage:
         [recombine_quality=0.3] [smooth=5] [out=data/froya_coast.msh]
 """
 
+import csv
 import math
 import sys
 
@@ -101,6 +103,19 @@ import shapely
 from scipy import ndimage
 from shapely.geometry import LineString, Polygon, box, shape
 from shapely.ops import unary_union
+
+
+def farm_points(spec):
+    """lon, lat of `farm=`: `lon,lat[;lon,lat…]`, or a soundings file, whose farms
+    stand at the mean of their surveys' stations."""
+    if not spec.endswith(".csv"):
+        return [tuple(float(v) for v in p.split(",")) for p in spec.split(";")]
+    stations = {}
+    with open(spec, encoding="utf-8") as f:
+        for row in csv.DictReader(line for line in f if not line.startswith("#")):
+            if row["kind"] == "survey":
+                stations.setdefault(row["site"], []).append((float(row["lon"]), float(row["lat"])))
+    return [tuple(np.mean(p, 0)) for p in stations.values()]
 
 
 def local_projection(lat0, lon0):
@@ -413,12 +428,11 @@ def main(opts):
     field.setNumber(threshold, "DistMax", dist)
     fields = [threshold]
     if "farm" in opts:
-        fx, fy = project(*[float(v) for v in opts["farm"].split(",")])
-        farm = geo.addPoint(fx, fy, 0.0)
+        farms = [geo.addPoint(*project(*p), 0.0) for p in farm_points(opts["farm"])]
         geo.synchronize()
-        gmsh.model.mesh.embed(0, [farm], 2, surface)
+        gmsh.model.mesh.embed(0, farms, 2, surface)
         farm_distance = field.add("Distance")
-        field.setNumbers(farm_distance, "PointsList", [farm])
+        field.setNumbers(farm_distance, "PointsList", farms)
         farm_threshold = field.add("Threshold")
         field.setNumber(farm_threshold, "InField", farm_distance)
         field.setNumber(farm_threshold, "SizeMin", scale * float(opts.get("farm_size", 50)))

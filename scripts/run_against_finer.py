@@ -23,9 +23,11 @@ so, well inside its cut; without it a run needs the finer run's box.
   the transport per width and the current (transport over water) are off the finer
   run's, RMS over blocks and frames as a share of the finer run's own RMS, in all and
   by the block's mean depth.
-- *Farms* (the sites of a soundings file with `kind` = `survey`, at their stations'
-  mean position): the mean speed over the finer run's, the correlation of the speeds'
-  logarithms, the vectors' RMS distance, and the depth.
+- *Farms* (the sites of a soundings file with `kind` = `survey`, the 150 m round their
+  stations' mean position: a farm's frame): the mean speed over the finer run's, the
+  correlation of the speeds' logarithms, the RMS distance of the mean velocities, and the
+  depth. Not at one point: over 100 m the mean speed can change by a factor of three
+  (`notes/farm.md`, "What a mesh costs at a farm").
 
 A run is no measurement: this tells what a mesh, a bed or a scheme costs against one
 better resolved (`notes/inputs-forcing.md`, "The slope bound costs the farms' currents").
@@ -42,6 +44,7 @@ from scripts.dgsnap_check import Snap, local_xy, node_xy, probe  # noqa: E402
 
 BLOCK = 1500.0  # m
 MARGIN = 3  # blocks left out along the box's sides
+FOOTPRINT = [(x, y) for x in range(-150, 151, 75) for y in range(-150, 151, 75) if x * x + y * y <= 150**2]
 DEPTHS = [(0, 30), (30, 60), (60, 120), (120, 500)]
 GLL = {2: [1, 1], 3: [1 / 3, 4 / 3, 1 / 3], 4: [1 / 6, 5 / 6, 5 / 6, 1 / 6]}
 
@@ -80,12 +83,13 @@ class Run:
         velocity = np.array([[nodes(at[t], c) for c in "uv"] for t in times])
         water = np.maximum(np.array([nodes(at[t], "eta") for t in times]) - bed, 0)
 
-        self.farms = {}  # site: (depth, its current [frame, component])
+        self.farms = {}  # site: (depth, mean velocity [frame, component], mean speed)
         for site, (x, y) in sites.items():
-            found = probe(s, x, y)
-            if found is not None:
-                element, weights = found
-                self.farms[site] = (-weights @ bed[element], velocity[:, :, element] @ weights)
+            found = [f for f in (probe(s, x + dx, y + dy) for dx, dy in FOOTPRINT) if f]
+            if found:
+                depth = np.mean([-weights @ bed[element] for element, weights in found])
+                u = np.stack([velocity[:, :, element] @ weights for element, weights in found])
+                self.farms[site] = (depth, u.mean(0), np.hypot(u[..., 0], u[..., 1]).mean())
 
         # Every node's share of its element's area, by the GLL weights
         xy = node_xy(s)
@@ -133,7 +137,7 @@ def compare(name, run, finer):
     sites = [k for k in finer.farms if k in run.farms and min(finer.farms[k][0], run.farms[k][0]) > 5]
     if len(sites) < 3:
         return
-    speed = lambda r: np.array([np.hypot(*r.farms[k][1].T).mean() for k in sites])
+    speed = lambda r: np.array([r.farms[k][2] for k in sites])
     deep = lambda r: np.median([r.farms[k][0] for k in sites])
     ours, theirs = speed(run), speed(finer)
     apart = np.array([rms(run.farms[k][1] - finer.farms[k][1]) * 2**0.5 for k in sites])
