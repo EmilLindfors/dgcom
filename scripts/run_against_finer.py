@@ -6,7 +6,7 @@
 """Runs of a coast against one on a finer mesh: the depth-mean current in blocks over the
 box and at the farms.
 
-    uv run scripts/run_against_finer.py <finer.dgsnap> [<name>=]<run.dgsnap>... \
+    uv run scripts/run_against_finer.py <finer.dgsnap> [<name>=]<run.dgsnap>[@<bed.dgsnap>]... \
         --farms data/froya_farm_soundings.csv [--hours 4,16] [--within 63.82,8.55,6]
 
 The finer run is the same case on `scripts/refine_mesh.py`'s mesh. The runs, 2D or 3D,
@@ -28,6 +28,11 @@ so, well inside its cut; without it a run needs the finer run's box.
   correlation of the speeds' logarithms, the RMS distance of the mean velocities, and the
   depth. Not at one point: over 100 m the mean speed can change by a factor of three
   (`notes/farm.md`, "What a mesh costs at a farm").
+
+A 3D run on two beds (`[bathymetry.slopes_3d] layers_only`) writes the layers' bed and
+their speeds, which are not the depth-mean flow's. `<run.dgsnap>@<other.dgsnap>` takes its
+transport over the bed of another run on the same mesh, whose bed is the flow's own (one
+with `slopes_3d = false`; their shores differ in a few nodes).
 
 A run is no measurement: this tells what a mesh, a bed or a scheme costs against one
 better resolved (`notes/inputs-forcing.md`, "The slope bound costs the farms' currents").
@@ -69,10 +74,23 @@ def instants(s):
     return [round(start + s.time(k)) for k in range(s.n_frames)]
 
 
+def bed_of(path, s):
+    """The bed of the run at `path` at the nodes of `s`, a run on the same mesh; an element
+    that only `s` keeps (its water is a shore's) has its own."""
+    other = Snap(path)
+    corners = lambda r: [tuple(q) for q in r.verts[r.quads].round(2).reshape(-1, 8)]
+    at = {q: k for k, q in enumerate(corners(other))}
+    found = np.array([at.get(q, -1) for q in corners(s)])
+    if (found < 0).mean() > 0.05:
+        sys.exit(f"{path}: another mesh")
+    return np.where(found[:, None] < 0, s.bed, other.bed[found]).astype(float)
+
+
 class Run:
     """A run's currents at the farms and in blocks over `box`."""
 
     def __init__(self, path, times, box, sites, within):
+        path, _, flow_bed = path.partition("@")
         s = Snap(path)
         at = {t: k for k, t in enumerate(instants(s))}
         missing = [t for t in times if t not in at]
@@ -81,7 +99,12 @@ class Run:
         nodes = lambda k, name: s.surface(k, name).astype(float).reshape(-1, s.np_)
         bed = s.bed.reshape(-1, s.np_).astype(float)
         velocity = np.array([[nodes(at[t], c) for c in "uv"] for t in times])
-        water = np.maximum(np.array([nodes(at[t], "eta") for t in times]) - bed, 0)
+        eta = np.array([nodes(at[t], "eta") for t in times])
+        water = np.maximum(eta - bed, 0)
+        if flow_bed:  # the layers' transport over the flow's bed
+            bed, layers = bed_of(flow_bed, s), water
+            water = np.maximum(eta - bed, 0)
+            velocity *= (layers / np.maximum(water, 0.3))[:, None]
 
         self.farms = {}  # site: (depth, mean velocity [frame, component], mean speed)
         for site, (x, y) in sites.items():
@@ -152,14 +175,14 @@ def main():
     numbers = lambda text: tuple(float(v) for v in text.split(","))
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("finer")
-    parser.add_argument("runs", nargs="+", metavar="[name=]run")
+    parser.add_argument("runs", nargs="+", metavar="[name=]run[@bed]")
     parser.add_argument("--farms", required=True, help="a soundings file of the farms' surveys")
     parser.add_argument("--hours", type=numbers, default=(4.0, 16.0),
                         help="first,last of the finer run's time (4,16)")
     parser.add_argument("--within", type=numbers, help="lat,lon,km: judge only this circle")
     args = parser.parse_args()
 
-    finer = Snap(args.finer)
+    finer = Snap(args.finer.partition("@")[0])
     first, last = (3600 * h for h in args.hours)
     start = np.nan_to_num(finer.clock)
     times = [t for t in instants(finer) if first - 1 <= t - start <= last + 1]

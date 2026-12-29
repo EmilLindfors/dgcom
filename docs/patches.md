@@ -120,6 +120,26 @@ At Frøya's Mausund gauge, 5 km around it (322 of 9,848 elements), from the
   because the error is the same in both patch runs. That is why step 3
   compares patch with patch.
 
+## Patches against a finer run
+
+Which bed, mesh or scheme is nearer a better resolved run can be asked on a
+patch too, in half an hour instead of days. Run the whole coast once in 2D on
+`scripts/refine_mesh.py`'s mesh, and nest every patch in that run
+(`[boundary.run]`, `start = "run"`; it may be of another mesh and bed), also
+one on the finer mesh itself. Then
+
+```bash
+uv run scripts/run_against_finer.py <finer patch>.dgsnap a=<a>.dgsnap b=<b>.dgsnap \
+    --farms <soundings>.csv --hours 3,9 --within <lat>,<lon>,<km>
+```
+
+- `--within` stays two kilometres or so inside the cut.
+- A 2D patch about 63.82°N 8.55°E of Frøya scored as the whole coast's run
+  does over the same circle (currents 30 and 29 % off the finer run's).
+- In layered water make the finer patch a 3D run, one for each scheme in
+  question: each run is nearest the finer one of its own kind
+  (`notes/geometry-mesh.md`, "The three beds on a cut-out").
+
 ## Patches for optimizing
 
 The patch keeps the whole run's elements and bed, so its kernels do the

@@ -1859,6 +1859,45 @@ The Frøya day without the slope bound (`slopes_3d = false`, `[three_d] equal_he
 - Seven hours are half a tide: the choice waits for the whole day. Its cost was not timed (the runs shared four cores).
 - The commands for the whole day are in `cases/froya/scored_3d_2026-06-12.toml`. The judge is `scripts/run_against_finer.py` now, and the finer mesh `scripts/refine_mesh.py`'s.
 
+### The three beds on a cut-out, against runs on a finer mesh (2026-12-29, F.5/P1.3)
+
+The choice above in runs of half an hour: the 8 km about 63.8225°N 8.549°E of Frøya's scored domain, nested in the 2D run on 190 m elements (`[mesh.patch]`, `[boundary.run]`), 13 h from 03 UTC, 2,060 elements, 20 levels, 4 levels of local steps to 240 s. Layered water: 10.9 °C at the surface, 9.1 at 50 m, 7.8 at 150 m, everywhere the same at the start. The judges are 3D runs too this time, the same water on 190 m elements (6,080 of them, 7 km, 9 h), one on each of the two better beds, so stratification is no longer part of the error.
+
+**The one bounded bed is out; the other two carry the same current.** Hours 3–9, within 5.5 km (40 blocks of 1.5 km, 11 farms over their 150 m), depth-mean flow over its own bed:
+
+| 380 m elements | against the finer run at equal heights: currents, transports off | farms: speed (quartiles), r of ln speed, vectors | against the finer run on two beds: currents, transports off | farms |
+|---|---|---|---|---|
+| one bed, bounded (the default) | 54, 46 % | 1.31 (1.13, 1.37), 0.71, 0.81 | 52, 42 % | 1.42 (1.07, 1.52), 0.67, 0.95 |
+| two beds | 25, 23 % | 0.93 (0.77, 1.11), 0.78, 0.49 | 23, 20 % | 1.00 (0.83, 1.03), 0.74, 0.53 |
+| ... the layers' speeds | 34, 23 % | 1.01 (0.86, 1.37), 0.68, 0.61 | | |
+| equal heights | 19, 16 % | 0.98 (0.80, 1.12), 0.90, 0.39 | 22, 18 % | 0.98 (0.79, 1.25), 0.90, 0.45 |
+| the two finer runs, of each other | 14, 13 % | 0.96 (0.90, 1.02), 0.96, 0.27 | | |
+
+- **Each is nearer the finer run of its own kind, and equal heights is no worse than two beds against the other's.** The two beds' schemes agree to 14 % at 190 m, where the bound bites less: they are on the way to one answer.
+- **The 2D judge says the same with less resolution** (hours 6–16, 6 km): currents 48, 29 and 32 % off in layered water (one, two, equal heights), 56, 28 and 27 % in uniform water, 30 % for the 2D model.
+- **What a farm meets is the layers' current, and over two beds that is the flow's times the ratio of the depths.** Its snapshots, stations and farm loads have that one (34 % off for the flow's 25). Hourly currents at 5, 15 and 30 m, in blocks, against the finer run at equal heights: one bed 56, 50 and 50 % off, two beds 33, 26 and 33 %, equal heights 27, 23 and 22 %; against the finer run on two beds 57, 46, 45, then 31, 25, 28, then 37, 31, 28 %. Here each wins on its own judge.
+- **At rest equal heights is the quietest.** Closed, 1e-3 °C put in, 20 h: the largest false current is 0.85 cm/s on one bed, 0.86 over two, 0.10 at equal heights; T moves by 0.048, 0.052 and 0.006 °C.
+- **It keeps the deep water:** T down to 7.80 °C and S up to 34.30 at 13 h, as at the start. One bed and two beds lose it (8.00 °C and 33.97 at 10 h), their layers' bed being 154 m deep for 179.
+- **It costs 1.3 to 1.45 times two beds' time** (2,714 s for 2,105 on 190 m elements, 2,644 for 1,824 on 380 m; one bed 1,956). Two beds do not run on the GPU, and a farm's mooring loads are refused from them (`farm.moorings`); equal heights has both.
+
+**Its surface water cools more, and that is the scheme, not the closure.** Mean change of T from the start over the same points within 5.5 km (°C):
+
+| | hour 3: 2 m | 5 m | 15 m | 40 m | hour 9: 2 m | 5 m | 15 m | 40 m |
+|---|---|---|---|---|---|---|---|---|
+| equal heights, 380 m | −0.24 | −0.28 | −0.15 | +0.34 | −0.35 | −0.38 | −0.25 | +0.23 |
+| ... 190 m | −0.24 | −0.29 | −0.20 | +0.32 | −0.35 | −0.40 | −0.26 | +0.23 |
+| two beds, 380 m | −0.02 | −0.04 | −0.01 | +0.35 | −0.07 | −0.11 | −0.10 | +0.17 |
+| ... 190 m | −0.06 | −0.10 | −0.07 | +0.37 | −0.15 | −0.19 | −0.13 | +0.32 |
+| one bed, 380 m | −0.01 | −0.03 | −0.03 | +0.36 | −0.10 | −0.16 | −0.18 | +0.17 |
+
+- With no vertical diffusion of T and S at all (`diagnose_3d forcing=case switch=constant`, which also has a constant viscosity) the first two hours are the same: −0.13, −0.19 and −0.11 °C at 2, 5 and 15 m for the closure's −0.16, −0.21 and −0.11. So it is the grid-scale mixing of `notes/3d-validation.md`, "The tide's mixing on a synthetic coast", where equal heights (with first-order shores) lost a fifth more variance as well. That both meshes give the same amount does not make it right: a rough bed is as steep per element on either.
+- **Most of the difference comes in the first three hours**, when a tide already running meets water at rest in flat layers. From hour 3 to hour 9 the 5 m water cools by 0.10 °C at equal heights and 0.07 over two beds (190 m: 0.11 and 0.09). A run that starts from the parent's columns and shear, as the scored day does, has less of a shock; what it does there is for that day to say.
+- The farms' thermometers are colder than NorKyst and dgcom both (`notes/3d-validation.md`, "Level at the farms"), so colder is not wrong by itself. T at a farm is the thing to score on the whole day.
+
+**What follows.** Equal heights is the bed to go on with: the farms' own water, one current for the flow and the layers, the quietest at rest, on the GPU, for a third to a half more time. The whole Frøya day (`cases/froya/scored_3d_2026-06-12.toml`) has two things left to say: that it holds for a day on the whole coast, and what its T does at the farms. The default of a 3D run, one bounded bed, should go with it; not changed here.
+
+**The judge.** A run on two beds writes the layers' bed and speeds, so `run_against_finer.py` scored those for the flow's. `<run>@<other run>` takes its transport over the bed of a run on the same mesh without the bound (above: over the equal heights'). The figures of 2026-12-27 have both rows and stand.
+
 ### The blend to the parent put cliffs back into the 3D bed (P1.3, done 2026-12-27)
 
 **The finding.** A disturbance of 1e-3 °C on Frøya's bed with the slope bound, at rest, walls all round, grew: 0.04 °C and 1 cm/s after 5 h on the whole mesh, in two elements at (27.3, 22.0) km. They lie across a cliff, 22 m beside 83, which the bound (r_x0 ≤ 0.15 below 19 m) does not allow. The bound was met when the bed was made ("0 elements left over"). Then the bed is blended to the parent's across the 3 km band, and the blend moves an element's deep nodes and keeps the ones it shares with a shore (`blend_bathymetry`, since 2026-10-05). On the scored mesh that put 461 of 12136 elements over the bound again, all in the band, up to r_x0 0.70 (21 m beside 115 m).
@@ -2052,6 +2091,8 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 - **P1.3** Rerun the full coastline mesh at rest with today's defaults for 24–48 h, seeded (`debug_3d=…,perturb=1e-6`): the 12 h round-off runs cannot see a 2 h mode. *(Folded 2026-11-15 into `TODO.md`'s P1.3 the 3D bed layers over steep beds.)*
 
 ### Parked
+- **P1.3** (2026-12-29) If equal heights becomes a 3D run's bed, the two beds' part of the 3D model has no use left: `TwoBeds` and `layer_bed` through `time::mode_split`, `solver::rhs::transport_3d`, `physics::hydrostatic_3d` and `case::run::three_d`, its gates and its refusals in `farm.rs`, `station_scores.rs` and `gpu/src/model3d.rs`. 2D cases use `layers_only` only to say "without the bound", which `slopes_3d = false` says too (less the 1,947 shoals lowered under the resolved layers at Frøya). Taking it out is less code in the hot loops and one scheme to port; not before the whole day.
+- **P1.3** (2026-12-29) The slope bound leaves "0 elements over" and the run then finds one 5.1 m too deep (190 m Frøya mesh, two beds, at (3.1, 1.6) km): the cliff shores, ponds and lone nodes are changed after it (`case::domain`). No effect seen.
 - **P1.3** (2026-12-29) Gmsh 5 does not give one mesh for one command: `scripts/gmsh_coastline_mesh.py` with the same arguments made one of two meshes (14,988 and 14,992 quads, `farm=` at Frøya), run after run. A mesh is data: keep the file, or find the option (threads, `Mesh.RandomFactor`) before a score is compared across remeshed coasts.
 - **P1.3** (2026-12-25, "Two beds") Read the layers' water on the flow's bed. Their speeds are κ = D/D′ times the flow's, 0.2–0.5 of it over the shoals the bound sinks. A layer's speed times D′/D at the same σ on the real bed has the right transport and depth mean, and T and S come with it (their inventory then is not quite the layers'). As an output (snapshots, `WaterColumn`, particles, `dgcom farm`) it needs the flow's bed in the snapshot, and a patch or a nested run must still get the layers' own. With that bed in the file a box on another mesh could also take the run's current as the flow's by itself (it has to set `transport_scaling` now, by hand), and `nest_check` could compare the two runs' flows.
 - **P1.3** (2026-12-25, "The bed's conveyance") The scheme loses transport over relief at the scale of its nodes: the polynomials of Froan's 750 m bed carry ×0.86 of the reference on their own elements and ×1.06 on 250 m elements (2D, `WetDry`, the same bed). The volume's excess in `Bathymetry2D::project` covers it at 750 m. Find the term (the faces' dissipation across a velocity that changes with the depth is the first suspect: HLLC's normal part, `½ c` on the jump of `hu`), then judge `keeps` on the projection again.
