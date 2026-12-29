@@ -24,7 +24,7 @@
 #   uv run scripts/run_against_finer.py \
 #       cases/froya/output/froya_2d_half/froya_2026-06-12.dgsnap \
 #       one=<run>.dgsnap two=<run>.dgsnap heights=<run>.dgsnap \
-#       --origin 63.8,8.6 --farms data/froya_farm_soundings.csv
+#       --farms data/froya_farm_soundings.csv
 #
 # Over hours 4–10 (2026-12-27) the farms' speeds were 1.18, 0.90 and 0.88 of
 # the finer run's, the currents 45, 33 and 32 % off
