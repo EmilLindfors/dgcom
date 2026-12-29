@@ -68,10 +68,11 @@ jobs:
       # unoptimized suite spent ~10 min in a few dozen simulation gates.
       # Pull requests run the fast tier (nextest profile `pr`,
       # `.config/nextest.toml`: every test but the slow gates listed there);
-      # pushes to main and manual runs run the whole suite.
+      # pushes to main and manual runs run the whole suite. `--tests` leaves out
+      # the examples, which clippy's `--all-targets` compiles below.
       - name: cargo nextest run
         run: >-
-          cargo nextest run --cargo-profile ci --no-default-features --features parallel,simd
+          cargo nextest run --tests --cargo-profile ci --no-default-features --features parallel,simd
           --profile ${{ github.event_name == 'pull_request' && 'pr' || 'default' }}
 
   # What only the default features have: the NetCDF readers and writer, the
@@ -100,7 +101,8 @@ jobs:
         run: >-
           cargo test --profile ci --lib -- io:: case:: boundary::
       - name: the case tests
-        run: cargo test --profile ci --test case_test
+        run: >-
+          cargo test --profile ci --test cases case_test::
 
   clippy:
     name: clippy (parallel+simd)

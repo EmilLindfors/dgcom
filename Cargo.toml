@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 description = "DGCOM: a discontinuous Galerkin coastal ocean model"
 license-file = "LICENSE.md"
+# The files in tests/ are modules of the programs below (tests/suite.rs)
+autotests = false
 
 [features]
 default = ["parallel", "simd", "netcdf", "mimalloc"]
@@ -55,6 +57,18 @@ geo = "0.28"           # Geometric types and algorithms
 approx = "0.5"
 tempfile = "3.10"
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "cases"
+path = "tests/cases.rs"
+
+[[test]]
+name = "allocation_test"
+path = "tests/allocation_test.rs"
 
 [[bench]]
 name = "rhs_computation_bench"

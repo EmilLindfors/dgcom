@@ -206,14 +206,14 @@ cargo test --features parallel
 cargo test --profile ci
 
 # The fast tier that pull requests run (all but the slow gates in .config/nextest.toml)
-cargo nextest run --profile pr --cargo-profile ci --no-default-features --features parallel,simd
+cargo nextest run --tests --profile pr --cargo-profile ci --no-default-features --features parallel,simd
 
 # Windows default-feature build with native HDF5/netCDF-C
 conda activate roms-rs
 cargo check
 
 # Run convergence tests with output
-cargo test --test convergence_test -- --nocapture
+cargo test --test suite convergence_test:: -- --nocapture
 
 # Run example
 cargo run --release --example advection_1d

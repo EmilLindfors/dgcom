@@ -1701,7 +1701,7 @@ The shoals go from 0.53 to 0.76 of 2D's speed and the elements with a dry node f
 cargo test --profile ci --no-default-features --lib shallow_lines
 cargo test --profile ci --no-default-features --lib tidal_transport
 cargo test --profile ci --no-default-features --lib the_reference_advection_and_the_pressure_gradient_exchange -- --nocapture
-cargo test --profile ci --no-default-features --test wet_dry_2d_test thacker_planar_oscillation_with_shallow_lines -- --nocapture
+cargo test --profile ci --no-default-features --test suite thacker_planar_oscillation_with_shallow_lines -- --nocapture
 # the stratified tide: DGRS_CREST (0.5 and 1.5; -1 is the island), DGRS_REFINE, DGRS_WHERE=1
 $env:DGRS_PERIOD = '44712'; $env:DGRS_CREST = '1.5'; $env:DGRS_REFINE = '2'; $env:DGRS_WHERE = '1'
 cargo test --profile ci --no-default-features --lib probe_stratified_shoal -- --ignored --nocapture
