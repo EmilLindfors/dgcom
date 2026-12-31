@@ -599,6 +599,37 @@ Found because the nets in the site's film (`notes/viz.md`, "The current averaged
 
 **What follows.** The mesh with 700 m stays the one to run in 3D (2.4 to 2.8 times today's work). In 2D a whole day on both costs 2 and 4 core-hours, and all 43 farms can settle the 15 %.
 
+### Viscosity does not settle the hourly current (F.5, 2026-12-31)
+
+**The question.** The 2D cases have no horizontal viscosity (`viscosity_m2_s = 0`, `smagorinsky = 0`), and the current at a farm does not settle hour by hour on any mesh. Is it eddies that no mesh can place, and would a viscosity make two meshes agree?
+
+**The answer: no viscosity worth having does.** The four farms' circle of "What a mesh costs at a farm" on 160 and 80 m elements at order 2, hours 2–12. Velocity over the farm's 150 m, hourly means, RMS distance of the 160 m run from the 80 m one with the same viscosity, over the 80 m one's mean speed (cm/s in brackets), and the 80 m run's mean speed over that without viscosity:
+
+| | 12380 | 12385 | 28636 | 33737 | mean speed at 80 m, of none's | 80 m, 4 cores |
+|---|---|---|---|---|---|---|
+| none | 0.72 (7.7) | 0.55 (4.1) | 0.32 (5.7) | 0.90 (11.8) | 1 | 501 s |
+| Smagorinsky 0.1 | 0.71 (6.9) | 0.55 (3.9) | 0.40 (6.4) | 0.72 (9.0) | 0.90, 0.94, 0.89, 0.96 | 998 s |
+| Smagorinsky 0.2 | 0.61 (7.3) | 0.45 (2.9) | 0.36 (5.4) | 0.56 (6.4) | 1.12, 0.87, 0.83, 0.88 | 1,619 s on 2 |
+| 1 m²/s | 0.44 (3.6) | 0.35 (2.0) | 0.19 (2.7) | 0.66 (6.9) | 0.76, 0.75, 0.82, 0.80 | 1,547 s on 2 |
+
+- **Smagorinsky at 0.1 does nothing for it.** Where the shear is strong (its 90 % point, 4–5e-3 1/s) it is 0.3 m²/s on the 160 m elements and 0.08 on the 80 m ones, at 0.2 four times that. It falls with the mesh, so the two meshes do not even have the same viscosity.
+- **1 m²/s halves the distance, and takes a fifth of the current.** So about half of the disagreement is small-scale motion that a viscosity can take out, the rest is the mesh's or the bed's. At 33737 the 160 m mesh carries 0.52–0.63 of the 80 m one's speed with any viscosity: there it is the mesh.
+- **None is nearer the finest run** (80 m at order 3, no viscosity): 0.51 of its mean speed off without, 0.53, 0.55 and 0.49 with (mean of the four farms), and slower at most of them.
+- 1 m²/s is much for eddies of 100 m: Okubo's (1971) diffusivity at that scale, `0.0103 l^1.15` in cm and s, is 0.04 m²/s. The Kattholmen sweep (2026-10-25) found too that 1 m²/s and more sets the farm's current.
+- A viscosity costs 1.6 (160 m) to 2 times (80 m) the time.
+
+**What does settle.** The speed's distribution as well as its mean. Over the farm's 150 m and the ten hours, RMS over the four farms from the finest run (nine 2D runs of the sections above):
+
+| | mean | median | 90 % | 99 % |
+|---|---|---|---|---|
+| the cases' mesh, two cut-outs | 35, 35 % | 31, 32 % | 35, 37 % | 41, 43 % |
+| 100 m at the farms (0.7, 1.5, 2.7 km; five runs) | 10–23 % | 13–25 % | 12–22 % | 7–26 % |
+| 160 m at order 3, 80 m at order 2 | 18, 13 % | 34, 16 % | 13, 15 % | 19, 17 % |
+
+The mean velocity, the net drift of those hours, does not at 12380: 0.13 to 0.87 of its mean speed off, 0.02 to 0.43 at the others on these refined meshes.
+
+**What follows.** The cases stay without viscosity. A run can give a farm its mean and its strong currents (10–25 % by the mesh), not the current at a given hour (a third to all of the mean speed). A score against a current meter (P3.1) should take the speeds' distribution before the hours.
+
 ### The same in 3D (F.5, 2026-12-29)
 
 **The finding.** The mesh refined at every farm does in 3D what it does in 2D: a farm's mean speed at 5 m is within 12 % of a finer 3D run's, for 12–62 % on the cases' mesh, and its hourly current 0.3 to 0.7 times as far off. The slope bound's bed is not cured by it.
@@ -658,7 +689,6 @@ The triage of 2026-11-15 (`notes/overview.md`) kept in `TODO.md` what is on the 
 
 - **F.5** (2026-12-29, "What a mesh costs at a farm") The four farms on 40 m elements, order 2 (24,400 elements, about 1.5 h on 4 cores): does 33737's and 12385's hourly current settle? And the same with the case's bed taken from the 80 m mesh's nodes, which tells the bed's part from the flow's.
 - **F.5** (2026-12-29, "The same in 3D") The four farms in 3D on 80 m elements (`farmA`'s third mesh; 2.4 h for 12 h on 4 cores): is 160 m at order 3 a fair reference, and do the 2D model's swings within the hour (0.2–0.5 of the mean speed at 80 m) come in 3D? The refined mesh's score rests on it.
-- **F.5** (2026-12-29) The eddies at the farms are those of a 2D model without viscosity (`viscosity_m2_s = 0`, `smagorinsky = 0`). Their strength on 80 m elements (the part of the current faster than M2: 3–16 cm/s) against runs with `smagorinsky = 0.1–0.2`, and against 3D.
 - **F.1** (2026-12-25, not tried; since 2026-12-26 `analysis::CableNet` solves the moorings' network by its own iteration, "The farm on its moorings", so for those this would be a second opinion on the answer and its uniqueness, and the nets are what is left) The still shape of nets and moorings as a convex problem: threads that only pull, `|x_i − x_j| ≤ l_ij`, under given weights and drag, minimise a linear energy, a second-order cone program with one answer and the tensions as its multipliers. The drag's dependence on the shape is an outer loop, and the sinker tube, which also pushes and bends, a rigid ring. It would replace the dynamic relaxation of `scripts/blender/net_motion.py` where only the equilibrium is wanted, the frame on its certificate's lines included (`TODO.md` F.1).
 - **F.1** One command for a farm's runs (`dgcom farm --run`, or a case's `[[variant]]` list): the open, control and caged runs are three commands today, each building the same mesh, bed and nesting columns. Branches from one open run (`--resume`) share the spin-up but not the set-up.
 - **F.1** A list of controls in `[farm.report]` (`control` takes one run today), whose spread is the floor of the next line.
