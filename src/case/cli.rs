@@ -816,10 +816,15 @@ fn print_current_scores(stations: &[StationSeries], spinup: f64) {
             let Some(v) = statistics else { continue };
             let [u, w] = v.residual;
             println!(
-                "  {name:12}: mean {:.1}, largest {:.1} cm/s; {:.0} % under 1 and {:.0} % under \
-                 3 cm/s; residual {:.1} cm/s toward {:.0}°{}",
+                "  {name:12}: mean {:.1}, median {:.1}, 90 % {:.1}, 99 % {:.1}, largest {:.1} cm/s \
+                 ({} samples); {:.0} % under 1 and {:.0} % under 3 cm/s; residual {:.1} cm/s \
+                 toward {:.0}°{}",
                 100.0 * v.mean_speed,
+                100.0 * v.median_speed,
+                100.0 * v.p90_speed,
+                100.0 * v.p99_speed,
                 100.0 * v.max_speed,
+                v.n,
                 100.0 * v.under_1_cm_s,
                 100.0 * v.under_3_cm_s,
                 100.0 * u.hypot(w),

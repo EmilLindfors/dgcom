@@ -3062,7 +3062,8 @@ pub struct Station {
     /// `run.start`). A station has one record: a mooring with meters at 5 and
     /// 15 m is two stations. The skill against the observations and their
     /// tide, the tidal ellipses against the record's, and the statistics that
-    /// a site survey prints ([`crate::analysis::CurrentComparison`]) go into
+    /// a site survey prints with the speed's distribution (median, 90 and
+    /// 99 %; [`crate::analysis::CurrentComparison`]) go into
     /// `current_skill.csv`, `current_constituents.csv` and
     /// `current_statistics.csv`.
     ///

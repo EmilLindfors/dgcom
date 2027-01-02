@@ -3136,7 +3136,10 @@ fn a_nested_run_is_scored_against_its_parent_and_its_parent_against_the_gauge() 
     ] {
         assert!(ran[3].contains(row), "{row}: {}", ran[3]);
     }
-    for row in ["head,run,mean,61,", "head,parent,mean,11,0,0,1,1,0,0,"] {
+    for row in [
+        "head,run,mean,61,",
+        "head,parent,mean,11,0,0,0,0,0,1,1,0,0,",
+    ] {
         assert!(ran[4].contains(row), "{row}: {}", ran[4]);
     }
     for row in [
