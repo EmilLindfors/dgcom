@@ -1346,9 +1346,9 @@ mod tests {
         /// ∫hu dy through the crest at the eighths of the period (m³/s)
         transport: [f64; 8],
         /// The furthest T went outside the start's range in a column that
-        /// is not thin, over the samples (°C)
+        /// is not thin, over every step (°C)
         out_of_range: f64,
-        /// The largest layer speed over the samples (m/s)
+        /// The largest layer speed at the eighths (m/s)
         speed: f64,
         /// The smallest and the mean step taken (s)
         steps: (f64, f64),
@@ -1450,12 +1450,18 @@ mod tests {
         let (mut n_steps, mut last) = (0_usize, 0.0);
         for j in 0..eighths {
             let t0 = j as f64 * interval;
-            let result = sim.run_with_callback(&mut state, t0, t0 + interval, |_, time| {
+            let result = sim.run_with_callback(&mut state, t0, t0 + interval, |state, time| {
                 if time > last {
                     measured.steps.0 = measured.steps.0.min(time - last);
                     n_steps += 1;
                 }
                 last = time;
+                for idx in (0..mesh.n_elements * nn).filter(|&idx| wet(state, idx)) {
+                    for &t in &state.temp[idx * nl..(idx + 1) * nl] {
+                        let beyond = (t - warmest).max(coldest - t);
+                        measured.out_of_range = measured.out_of_range.max(beyond);
+                    }
+                }
             });
             assert!(result.success, "3D, lines {lines}: {:?}", result.error);
             measured.transport[j] = section
@@ -1469,7 +1475,6 @@ mod tests {
                     let t = state.temp[p];
                     assert!(t.is_finite(), "T at {idx} after {:.0} s", t0 + interval);
                     let beyond = (t - warmest).max(coldest - t);
-                    measured.out_of_range = measured.out_of_range.max(beyond);
                     measured.speed = measured.speed.max(state.u[p].hypot(state.v[p]));
                     out += usize::from(beyond > 0.01);
                     if beyond > worst.0 {
@@ -1607,7 +1612,7 @@ mod tests {
     /// pairs' water through the cuts, and the step's bound with their
     /// couplings, in a run. Measured: 1.9 % off (20 % with the whole
     /// elements on the subcells, `probe_stratified_shoal`); T leaves its
-    /// start's range by 8e-4 °C.
+    /// start's range by 7e-4 °C at any step.
     #[test]
     fn a_stratified_tide_across_a_shoal_keeps_its_transport_on_the_shallow_lines() {
         let reference = shoal_tide(1.5, 3600.0, 1, None);
@@ -1631,8 +1636,10 @@ mod tests {
     /// the shore routes: out of interior cells, in hops into other levels.
     /// With the centred value on those hops (until 2026-12-24) the cells
     /// near the 38.6 m column's bed fell 0.100 °C below the coldest water of
-    /// the start; [`crate::solver::rhs::transport_3d::hop_value`]
-    /// limits every such hop now, and 0.021 °C is left.
+    /// the start, and by 0.021 °C with the hops of the whole elements' pairs
+    /// still centred (until 2026-12-25);
+    /// [`crate::solver::rhs::transport_3d::hop_value`] limits them all now,
+    /// and 0.002 °C is left at any step.
     #[test]
     fn the_first_flood_over_a_shoal_keeps_the_stratifications_range() {
         let flood = stratified_shoal_tide(1.5, 44_712.0, 1, true, 2);
@@ -1642,7 +1649,7 @@ mod tests {
             flood.transport[1]
         );
         assert!(
-            flood.out_of_range < 0.04,
+            flood.out_of_range < 5e-3,
             "T left its range by {:.2e} °C",
             flood.out_of_range
         );

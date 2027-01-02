@@ -259,8 +259,11 @@ impl TracerLimiter3DConfig {
     ///
     /// Only the levels of an element that rise across it by more than a
     /// layer are taken so ([`STEEP_LEVEL`]); the others keep the layers'
-    /// means, so over a flat bed, whatever the free surface does, the
-    /// limiter is the one without the switch.
+    /// means, bounded by the layers' own values besides their departures
+    /// ([`HeightBracket::column_within`]). So over a flat bed, whatever the
+    /// free surface does, the limiter is the one without the switch where the
+    /// reference does not vary, and where it does keeps water unlike it
+    /// closer to its range.
     pub fn with_columns_at_heights(mut self, on: bool) -> Self {
         self.columns_at_heights = on;
         self
@@ -1474,8 +1477,11 @@ impl KuzminTracer {
     }
 
     /// Element `e`'s column at the height `bracket` was found for (its
-    /// `level`), if it has water there: its value and the means of its two
-    /// layers bracketing that height.
+    /// `level`), if it has water there, for a node whose reference is
+    /// `at_node`: its value and bounds ([`HeightBracket::column_value`]:
+    /// the means of its two layers bracketing that height), with the
+    /// columns at equal heights within the layers' own values too
+    /// ([`HeightBracket::column_within`]).
     #[inline]
     fn column_at(
         &self,
@@ -1483,11 +1489,17 @@ impl KuzminTracer {
         bracket: &HeightBracket,
         level: usize,
         n_levels: usize,
+        at_node: f64,
     ) -> Option<(f64, f64, f64)> {
         let column = e * n_levels..(e + 1) * n_levels;
-        self.averages[column.start + level]
-            .is_finite()
-            .then(|| bracket.column_value(&self.averages[column], self.end_ranges[e]))
+        if !self.averages[column.start + level].is_finite() {
+            return None;
+        }
+        let (means, ends) = (&self.averages[column.clone()], self.end_ranges[e]);
+        Some(match &self.reference_averages {
+            Some(references) => bracket.column_within(means, &references[column], ends, at_node),
+            None => bracket.column_value(means, ends),
+        })
     }
 }
 
@@ -1679,14 +1691,19 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                 }
             }
 
-            // Element `e`'s column at the height `z` of a node of `level`:
+            // Element `e`'s column at the height `z` of node `i` of `level`:
             // its bounds, into the `range` of each tracer that is `wanted`
             let widen = |range: &mut [(f64, f64); 2],
                          wanted: [bool; 2],
-                         (e, z, level): (usize, f64, usize)| {
+                         (e, z): (usize, f64),
+                         (i, level): (usize, usize)| {
                 let bracket = bracket_at(e, z, level);
+                let node = index(k, i, level, n_nodes, n_levels);
                 for c in (0..2).filter(|&c| wanted[c]) {
-                    if let Some((value, a, b)) = tracers[c].column_at(e, &bracket, level, n_levels)
+                    let tracer = &tracers[c];
+                    let at_node = tracer.references[node];
+                    if let Some((value, a, b)) =
+                        tracer.column_at(e, &bracket, level, n_levels, at_node)
                     {
                         let (lo, hi) = range[c];
                         range[c] = (lo.min(value.min(a).min(b)), hi.max(value.max(a).max(b)));
@@ -1713,7 +1730,7 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                     let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 2];
                     let others = patch_of(i).iter().copied().filter(|&e| e != k);
                     for e in std::iter::once(k).chain(others) {
-                        widen(&mut range, out, (e, z, level));
+                        widen(&mut range, out, (e, z), (i, level));
                         for c in 0..2 {
                             if !out[c] || range[c].0 > range[c].1 {
                                 continue;
@@ -1753,11 +1770,11 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                     let node_weight = columns.weight(element, i, ds, thin);
                     for c in (0..2).filter(|&c| limit[c]) {
                         let (tracer, scratch) = (&tracers[c], &mut tracer_scratch[c]);
-                        let (own, ..) = tracer
-                            .column_at(k, &bracket, level, n_levels)
-                            .expect("the layer has water");
                         let node_reference =
                             tracer.references[index(k, i, level, n_nodes, n_levels)];
+                        let (own, ..) = tracer
+                            .column_at(k, &bracket, level, n_levels, node_reference)
+                            .expect("the layer has water");
                         let field = fields[c][local(i, level)];
                         let node_value = field - node_reference;
                         weight_sum[c] += node_weight;
@@ -1776,7 +1793,7 @@ fn apply_horizontal_kuzmin_fields<const AT_HEIGHTS: bool>(
                 for i in 0..n_nodes {
                     let mut range = [(f64::INFINITY, f64::NEG_INFINITY); 2];
                     for &e in patch_of(i) {
-                        widen(&mut range, limit, (e, height[i], level));
+                        widen(&mut range, limit, (e, height[i]), (i, level));
                     }
                     for c in (0..2).filter(|&c| limit[c]) {
                         let scratch = &mut tracer_scratch[c];
@@ -2055,6 +2072,57 @@ impl HeightBracket {
             },
             single: false,
         }
+    }
+
+    /// [`Self::column_value`] of the departures `means` as `(value, least,
+    /// largest)`, brought within what the two layers' own values allow a
+    /// node whose reference is `at_node` (`references`: the reference's
+    /// layer means; [`TracerLimiter3DConfig::with_columns_at_heights`], on
+    /// the levels that stay on the layers' means).
+    ///
+    /// The departures alone bound water unlike the reference by the
+    /// reference's change over the two layers: a cell of 9.93 °C, the
+    /// coldest water there is, 1.5 °C under its reference, allowed 9.18 °C
+    /// at a node half a layer below (the stratified tide across a shoal,
+    /// 2026-12-22). So the node's value, `departure + at_node`, also stays
+    /// between the two layers' mean values, widened by as much as the
+    /// reference at the node lies outside *its* two layers' means (beyond
+    /// the end layers' heights, and by the reference's curvature over a
+    /// layer that rises). The two intervals always meet: a node whose
+    /// reference lies between the layers' has the departure interpolated
+    /// there *in the reference* in both, any other the departure of the
+    /// layer nearer it. The reference at rest, whose departures are zero, is
+    /// within the bounds, and where the reference does not vary they are
+    /// [`Self::column_value`]'s to the bit. Beyond the end layers the
+    /// extrapolated value stays allowed.
+    #[inline]
+    pub fn column_within(
+        &self,
+        means: &[f64],
+        references: &[f64],
+        end_ranges: [f64; 4],
+        at_node: f64,
+    ) -> (f64, f64, f64) {
+        let (value, a, b) = self.column_value(means, end_ranges);
+        if self.single {
+            return (value, a, b);
+        }
+        let (r_a, r_b) = (references[self.lo], references[self.lo + 1]);
+        if r_a == at_node && r_b == at_node {
+            return (value, a, b);
+        }
+        let outside = (r_a.min(r_b) - at_node)
+            .max(at_node - r_a.max(r_b))
+            .max(0.0);
+        let (at_a, at_b) = (a + (r_a - at_node), b + (r_b - at_node));
+        let (mut from, mut to) = (at_a.min(at_b) - outside, at_a.max(at_b) + outside);
+        if self.beyond != 0 {
+            (from, to) = (from.min(value), to.max(value));
+        }
+        let (lower, upper) = (value.min(a).min(b).max(from), value.max(a).max(b).min(to));
+        // (they meet but for round-off)
+        let (lower, upper) = (lower.min(upper), lower.max(upper));
+        (value.max(lower).min(upper), lower, upper)
     }
 
     /// The column's `(value, lower, upper)` from its layer `means` and the
@@ -2946,6 +3014,9 @@ mod tests {
     /// on it). A front across the middle element under a tilted surface,
     /// with overshoots on both sides. The control: on the straddle the two
     /// limiters differ.
+    /// The reference does not vary here: about one that does, the bounds are
+    /// within the layers' own values too
+    /// ([`water_unlike_the_reference_keeps_its_range_over_a_flat_bed`]).
     #[test]
     fn the_limiter_at_heights_is_the_layers_limiter_over_a_flat_bed() {
         let (mesh, ops, geom, steep_bed, sigma, reference) = straddle();
@@ -2954,7 +3025,11 @@ mod tests {
             TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
             1.0,
         )
-        .with_reference_profile(reference.clone());
+        .with_reference_profile(Arc::new(TracerReferenceProfile::new(
+            vec![-81.0, 1.0],
+            vec![0.0; 2],
+            vec![0.0; 2],
+        )));
         let n_levels = sigma.n_levels();
         let front = |bathymetry: &Bathymetry2D, at_heights: bool| {
             let mut state = straddle_state((&mesh, &ops, bathymetry, &sigma), &reference, 1.0);
@@ -3015,6 +3090,184 @@ mod tests {
         assert!(
             n > 0 && most > 1e-3,
             "the control: over the straddle the two limiters agree ({n} values, {most:.3e} °C)"
+        );
+    }
+
+    /// Regression (2026-12-22): on a level that keeps the layers' means,
+    /// water unlike the reference stays within what the water around it
+    /// holds. The bounds of its departures alone let it past by the
+    /// reference's change over a layer: the stratified channel's tide built
+    /// water 0.15 °C colder than its coldest on such levels. Here mixed
+    /// water under a stratified reference over a flat bed, one node of each
+    /// layer of the middle element 0.3 °C colder: with the columns at equal
+    /// heights each node ends within the means of its own level and the next
+    /// ones, over the row of elements. The control: without them the limiter
+    /// leaves cold nodes (their reference is colder a layer down). Both keep
+    /// the heat.
+    #[test]
+    fn water_unlike_the_reference_keeps_its_range_over_a_flat_bed() {
+        let (mesh, ops, geom, _, sigma, reference) = straddle();
+        let bed = Bathymetry2D::constant(mesh.n_elements, ops.n_nodes, -20.0);
+        let default = TracerLimiter3DConfig::horizontal_kuzmin(
+            TracerBounds::new(-100.0, 100.0, 0.0, 40.0),
+            1.0,
+        )
+        .with_reference_profile(reference.clone());
+        let (nn, nl) = (ops.n_nodes, sigma.n_levels());
+        let mixed = {
+            let mut state = straddle_state((&mesh, &ops, &bed, &sigma), &reference, 0.0);
+            state.temp.fill(10.0);
+            for l in 0..nl {
+                state.temp[index(1, l % nn, l, nn, nl)] -= 0.3;
+            }
+            state
+        };
+        // (over a flat bed under a level surface a layer's thickness and
+        // the elements' equal areas drop out of the means)
+        let mean = |temp: &[f64], k: usize, l: usize| {
+            let (sum, weight) = (0..nn).fold((0.0, 0.0), |(sum, weight), i| {
+                let m = geom.node_mass(k, i);
+                (sum + m * temp[index(k, i, l, nn, nl)], weight + m)
+            });
+            sum / weight
+        };
+        // How far the furthest node lies outside the means of its own level
+        // and the next ones, over every element (three in a row: the middle
+        // one touches both others)
+        let furthest_out = |temp: &[f64]| {
+            let mut furthest = 0.0_f64;
+            for l in 0..nl {
+                let around = l.saturating_sub(1)..(l + 2).min(nl);
+                let (low, high) = (0..mesh.n_elements)
+                    .flat_map(|k| around.clone().map(move |l| (k, l)))
+                    .map(|(k, l)| mean(&mixed.temp, k, l))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+                        (a.min(t), b.max(t))
+                    });
+                for (k, i) in (0..mesh.n_elements).flat_map(|k| (0..nn).map(move |i| (k, i))) {
+                    let t = temp[index(k, i, l, nn, nl)];
+                    furthest = furthest.max(t - high).max(low - t);
+                }
+            }
+            furthest
+        };
+        let before = furthest_out(&mixed.temp);
+        assert!(before > 0.15, "test regime: {before:.3} °C out before");
+        for (at_heights, bound) in [(false, None), (true, Some(1e-12))] {
+            let config = default.clone().with_columns_at_heights(at_heights);
+            let mut state = mixed.clone();
+            one_pass((&mesh, &ops, &geom, &bed, &sigma), &config, &mut state);
+            let out = furthest_out(&state.temp);
+            match bound {
+                Some(bound) => assert!(
+                    out < bound,
+                    "a node {out:.3e} °C outside the layers around it"
+                ),
+                None => assert!(
+                    out > 0.15,
+                    "the control: the departures' bounds alone hold the water ({out:.3e} °C)"
+                ),
+            }
+            for (k, l) in (0..mesh.n_elements).flat_map(|k| (0..nl).map(move |l| (k, l))) {
+                let change = mean(&state.temp, k, l) - mean(&mixed.temp, k, l);
+                assert!(
+                    change.abs() < 1e-13,
+                    "columns at heights {at_heights}, element {k}, layer {l}: the mean \
+                     changed by {change:.3e} °C"
+                );
+            }
+        }
+    }
+
+    /// [`HeightBracket::column_within`] over random columns: its bounds are
+    /// within the departures' own ([`HeightBracket::column_value`]), hold
+    /// the column's value and a node of any mixture of the reference and
+    /// mixed water at the reference between the layers', and keep a node's
+    /// value between the two layers' unless its reference lies outside
+    /// theirs, then by no more than that. A reference that does not vary
+    /// changes nothing.
+    #[test]
+    fn the_bounds_within_the_layers_values_are_the_departures_and_the_values() {
+        let noise = |n: usize| ((12.9898 * n as f64).sin() * 43758.5453).fract();
+        let heights = [-30.0, -18.0, -9.0, -2.0];
+        let mut tighter = 0;
+        for draw in 0..2000 {
+            let at = |p: usize| noise(16 * draw + p);
+            let means: [f64; 4] = std::array::from_fn(|l| 2.0 * at(l));
+            let references: [f64; 4] = std::array::from_fn(|l| 10.0 + l as f64 + 1.5 * at(4 + l));
+            let z = -16.0 + 18.0 * at(8);
+            let bracket = HeightBracket::find(&heights, z, draw % 4);
+            let ends = [means[0], means[0], means[3], means[3]];
+            let (lo, hi) = (bracket.lo, bracket.lo + 1);
+            // The node's reference between the layers' or a little outside
+            let fraction = 0.5 + 0.8 * at(9);
+            let (r_a, r_b) = (references[lo], references[hi]);
+            let at_node = r_a + fraction * (r_b - r_a);
+            let outside = (r_a.min(r_b) - at_node)
+                .max(at_node - r_a.max(r_b))
+                .max(0.0);
+
+            let (value, a, b) = bracket.column_value(&means, ends);
+            let old = (value.min(a).min(b), value.max(a).max(b));
+            let (own, lower, upper) = bracket.column_within(&means, &references, ends, at_node);
+            assert!(
+                lower <= own && own <= upper,
+                "draw {draw}: {lower} {own} {upper}"
+            );
+            assert!(
+                old.0 - 1e-14 <= lower && upper <= old.1 + 1e-14,
+                "draw {draw}: {lower} to {upper}, the departures' {old:?}"
+            );
+            if bracket.beyond == 0 {
+                let values = [a + r_a, b + r_b];
+                let (least, largest) = (values[0].min(values[1]), values[0].max(values[1]));
+                assert!(
+                    least - outside - 1e-13 <= lower + at_node
+                        && upper + at_node <= largest + outside + 1e-13,
+                    "draw {draw}: {} to {} °C between layers of {values:?}, {outside} outside",
+                    lower + at_node,
+                    upper + at_node
+                );
+            }
+            tighter += usize::from(upper - lower < 0.9 * (old.1 - old.0));
+
+            // `share` of the reference's stratification, 3 °C off
+            let share = 0.5 + 0.5 * at(10);
+            let mixture = |r: f64| share * r + 3.0 - r;
+            let mixed: [f64; 4] = std::array::from_fn(|l| mixture(references[l]));
+            let ends = [mixed[0], mixed[0], mixed[3], mixed[3]];
+            let (_, lower, upper) = bracket.column_within(&mixed, &references, ends, at_node);
+            if outside == 0.0 {
+                let node = mixture(at_node);
+                assert!(
+                    lower - 1e-13 <= node && node <= upper + 1e-13,
+                    "draw {draw}: a mixture at {node} outside {lower} to {upper}"
+                );
+            }
+
+            let ends = [means[0], means[0], means[3], means[3]];
+            assert_eq!(
+                bracket.column_within(&means, &[10.0; 4], ends, 10.0),
+                (value, a, b)
+            );
+        }
+        assert!(tighter > 500, "test regime: {tighter} of 2000 tighter");
+
+        // The case of the channel: water of 9.93 °C in both layers, the
+        // reference 11.4 and 12.9 °C there. A node between them could be
+        // 0.7 °C colder; now it is that water or nothing.
+        let (cold, references) = (9.93, [11.4, 12.9]);
+        let means = references.map(|r| cold - r);
+        let bracket = HeightBracket::find(&[-20.0, -10.0], -15.0, 0);
+        let (ends, at_node) = ([means[0], means[0], means[1], means[1]], 12.2);
+        let (_, a, b) = bracket.column_value(&means, ends);
+        assert!(a.min(b) + at_node < 9.3 && a.max(b) + at_node > 10.6);
+        let (_, lower, upper) = bracket.column_within(&means, &references, ends, at_node);
+        assert!(
+            (lower + at_node - cold).abs() < 1e-14 && (upper + at_node - cold).abs() < 1e-14,
+            "{} to {} °C",
+            lower + at_node,
+            upper + at_node
         );
     }
 
