@@ -1886,7 +1886,8 @@ Only the
 levels of an element that rise across it by more than the thinnest of their
 layers are taken so (`STEEP_LEVEL`, the hydrostatic consistency number
 above one, Haney 1991); the others keep the layers' means, so over a flat
-bed the limiter is the one without the switch, bit for bit
+bed the limiter is the one without the switch, bit for bit, where the
+reference does not vary
 (`the_limiter_at_heights_is_the_layers_limiter_over_a_flat_bed`). That
 criterion is from a failure: with every level at equal heights a lock
 exchange over a flat bed left its range by 1.4e-5 °C (6e-13 with the
@@ -1897,6 +1898,17 @@ that keep the layers' means: water unlike the reference is limited there
 through the reference's change over the level's rise, up to a layer of it
 (uniform water in the 2926 patch's seiche: 4.1e-6 °C out of its range at
 one and two hours, round-off with every level at equal heights).
+
+On those levels the bounds are within the layers' own values too
+(`HeightBracket::column_within`). The departures' two layer means alone let
+a cell of 9.93 °C, 1.5 °C under its reference, bound a node half a layer
+below it at 9.18 °C, water the basin does not hold. Now a node's value also
+stays between the two layers' mean values, widened by as much as the
+reference at the node lies outside *its* two layers' means. The two
+intervals always meet, the reference at rest is within both, and the
+layers' means still scale every node of the layer within them, so nothing
+is left outside the bounds where the scheme put it. Without the switch the
+limiter keeps the departures' bounds alone, on every level.
 
 **5. The routes' climbs in the tracers' vertical scheme**
 (`Hydrostatic3D::with_net_vertical_flux`,

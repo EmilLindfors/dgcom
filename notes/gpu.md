@@ -1390,6 +1390,10 @@ So no kernel was wrong; two gates were, and would have stopped the next run on a
 
 `TracerLimiter3DConfig::with_columns_at_heights` is on unless a run says otherwise, and holds only with a reference (`at_heights()`; `notes/3d-numerics.md`, "The limiter that cooled the bed"). In `gpu/`: `limiter.rs` asks `config.at_heights()`; `step3d.rs`'s case runner has `limiter_at_heights: true` and a gate with it off; `limiter3d.rs`'s fourth configuration and its mutants are now the layers' means; `judges.rs`, `shore.rs` and `model3d.rs` follow. Written without a device (held since, "Every gate without a card").
 
+## The limiter's bounds on gentle levels (P1.3, 2027-01-02)
+
+On the levels that are not steep `kuzmin_limit` bounds a node by `HeightBracket::column_within`, dgcom's own function, where it took `column_value` (`notes/geometry-mesh.md`, "The limiter's bounds on gentle levels"): its closure `column_at` mirrors `KuzminTracer::column_at`, with the reference's layer means it already had for the steep levels. Nothing new is passed to the kernel. Every gate of `all` held with it on the RTX 3090 (2027-01-02): 144 fixtures in each build, without contraction and with it, and the 42 judges with their 35 mutants. The kernel without it (`column_value` again) fails all four fixtures of `limiter3d`.
+
 ## Covered sills and films: not run on a device yet (P1.2, 2026-12-25)
 
 Two changes of the shared 2D kernel (`notes/2d-numerics.md`, "A covered sill is a wall too" and "Films that do not run off, and nodes that do not flood"). `reconstruct_subcell` holds the bed at a face to the ground: shared code, nothing to port. `hydrostatic_hll_with` takes a new argument, the share of each side's subcell that higher bed closes at both ends; `line_terms` (`gpu/src/swe2d.rs`) forms it with the shared `closed_share` at the interior nodes of a line, as the CPU's kernels do. Written without a device (held since, "Every gate without a card": a mutant that leaves `closed` at zero fails `phase0` and `phase1`).

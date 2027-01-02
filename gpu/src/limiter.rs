@@ -28,7 +28,8 @@
 //!   means of the departures and of the reference (`pair_bounds_at`), and
 //!   `kuzmin_layer_alpha_at_heights`. The CPU takes all of a node's levels
 //!   through the other columns together, to the same bits (dgcom's
-//!   `column_lanes`).
+//!   `column_lanes`). The other levels keep the layers' means, their bounds
+//!   within the layers' own values too (`HeightBracket::column_within`).
 //!
 //! - **The lone cells** ([`kernels_limiter::hold_lone_extrema`], a thread per
 //!   element and level): not a pass over the values but the advection's part
@@ -258,8 +259,10 @@ pub mod kernels_limiter {
     /// `at_heights` a level that rises across the element by more than a
     /// layer takes the columns at equal heights (the module docs): the
     /// reference's layer means `ref_avg_t`, `ref_avg_s` and the departures
-    /// before the pass `input_t`, `input_s` (`kuzmin_means`). Only the
-    /// elements `listed` (empty: every element).
+    /// before the pass `input_t`, `input_s` (`kuzmin_means`); its other
+    /// levels bound a node within the layers' own values too
+    /// (`HeightBracket::column_within`). Only the elements `listed` (empty:
+    /// every element).
     #[kernel]
     pub fn kuzmin_limit(
         nl: u32,
@@ -316,6 +319,19 @@ pub mod kernels_limiter {
             let r = &ends[c][e * 4..e * 4 + 4];
             [r[0], r[1], r[2], r[3]]
         };
+        let reference_averages = [ref_avg_t, ref_avg_s];
+        // `KuzminTracer::column_at`: element e's column around a node's
+        // height, for a node whose reference is `at_node`
+        let column_at = |c: usize, e: usize, bracket: &HeightBracket, at_node: f64| {
+            let column = e * nl..(e + 1) * nl;
+            let means = &averages[c][column.clone()];
+            if at_heights != 0 {
+                let references = &reference_averages[c][column];
+                bracket.column_within(means, references, end_range(c, e), at_node)
+            } else {
+                bracket.column_value(means, end_range(c, e))
+            }
+        };
         let present = [0, 1].map(|c| averages[c][k * nl + level].is_finite());
         if !present[0] && !present[1] {
             return;
@@ -346,7 +362,6 @@ pub mod kernels_limiter {
             steep = high - low > STEEP_LEVEL * thinnest;
         }
         let inputs = [input_t, input_s];
-        let reference_averages = [ref_avg_t, ref_avg_s];
         // Each node's own element's bounds at its height (a steep level's)
         let mut own_range = [[(0.0, 0.0); NN]; 2];
         // The element's own column at each node's height, `T̂_i`
@@ -399,7 +414,7 @@ pub mod kernels_limiter {
                 let (own, lower, upper) = if steep {
                     at_height[c]
                 } else {
-                    bracket.column_value(&averages[c][own_column.clone()], end_range(c, k))
+                    column_at(c, k, &bracket, references[c][j])
                 };
                 // SAFETY: thread t alone reads and writes element layer t
                 // of either tracer.
@@ -477,8 +492,7 @@ pub mod kernels_limiter {
                             reference[c][i],
                         )
                     } else {
-                        let (value, a, b) =
-                            bracket.column_value(&averages[c][column.clone()], end_range(c, e));
+                        let (value, a, b) = column_at(c, e, &bracket, reference[c][i]);
                         (value.min(a).min(b), value.max(a).max(b))
                     };
                     let (lo, hi) = range[c];
