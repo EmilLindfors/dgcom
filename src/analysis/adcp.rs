@@ -14,7 +14,10 @@
 //! - **What a site survey prints** ([`CurrentStatistics`]): the mean and the
 //!   largest speed, the time in nearly still water, the residual current and
 //!   the tide's share. They compare where no series can: a survey's report
-//!   has the statistics of its weeks and not the record.
+//!   has the statistics of its weeks and not the record. With them the
+//!   median and the speeds of 90 and 99 % of the time: how strong the current
+//!   is depends less on the mesh than when it is so (`notes/farm.md`,
+//!   "Viscosity does not settle the hourly current").
 //!
 //! Velocities are east and north, in m/s; times are Unix seconds.
 
@@ -422,13 +425,20 @@ impl CurrentSkill {
     }
 }
 
-/// What a site survey's report prints of a current.
+/// What a site survey's report prints of a current, and its speed's
+/// distribution.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurrentStatistics {
     /// Samples
     pub n: usize,
     /// Mean speed (m/s)
     pub mean_speed: f64,
+    /// Median speed (m/s)
+    pub median_speed: f64,
+    /// The speed that 90 % of the samples are at or under (m/s)
+    pub p90_speed: f64,
+    /// ... and 99 %: close to the largest for fewer than some hundred samples
+    pub p99_speed: f64,
     /// Largest speed of a sample (m/s)
     pub max_speed: f64,
     /// Share of the samples under 1 cm/s
@@ -449,11 +459,15 @@ impl CurrentStatistics {
         if series.is_empty() {
             return None;
         }
-        let speeds = series.speeds();
+        let mut speeds = series.speeds();
+        speeds.sort_by(f64::total_cmp);
         let under = |v: f64| speeds.iter().filter(|&&s| s < v).count() as f64 / speeds.len() as f64;
         Some(Self {
             n: series.len(),
             mean_speed: series.mean_speed(),
+            median_speed: quantile(&speeds, 0.5),
+            p90_speed: quantile(&speeds, 0.9),
+            p99_speed: quantile(&speeds, 0.99),
             max_speed: speeds.iter().copied().fold(0.0, f64::max),
             under_1_cm_s: under(0.01),
             under_3_cm_s: under(0.03),
@@ -461,6 +475,16 @@ impl CurrentStatistics {
             tidal_share: fit.map(|f| f.r_squared(&series.u_values(), &series.v_values())),
         })
     }
+}
+
+/// The value that the share `p` of `sorted` (ascending, not empty) is at or
+/// under, linear between the samples: the `k`-th of `n` stands at
+/// `p = k/(n − 1)` (Hyndman & Fan 1996, *Sample quantiles in statistical
+/// packages*, Am. Stat. 50, definition 7; NumPy's default).
+fn quantile(sorted: &[f64], p: f64) -> f64 {
+    let at = p * (sorted.len() - 1) as f64;
+    let (below, above) = (sorted[at.floor() as usize], sorted[at.ceil() as usize]);
+    below + at.fract() * (above - below)
 }
 
 /// A measured current: its finite samples (Unix times) and their tidal
@@ -749,9 +773,56 @@ mod tests {
         assert_eq!((s.n, s.max_speed), (4, 0.5));
         assert!((s.mean_speed - (0.005 + 0.02 + 0.5 + 0.1) / 4.0).abs() < 1e-15);
         assert_eq!((s.under_1_cm_s, s.under_3_cm_s), (0.25, 0.5));
+        // 0.005, 0.02, 0.1 and 0.5 stand at 0, 1/3, 2/3 and 1
+        for (speed, exact) in [
+            (s.median_speed, 0.06),
+            (s.p90_speed, 0.1 + 0.7 * 0.4),
+            (s.p99_speed, 0.1 + 0.97 * 0.4),
+        ] {
+            assert!((speed - exact).abs() < 1e-15, "{speed} {exact}");
+        }
         assert!((s.residual[0] - 0.203 / 4.0).abs() < 1e-15);
         assert!((s.residual[1] - 0.384 / 4.0).abs() < 1e-15);
         assert!(CurrentStatistics::of(&w.between(9.0, 10.0), None).is_none());
+        // One sample is its own distribution
+        let one = CurrentStatistics::of(&w.between(2.0, 2.0), None).unwrap();
+        assert_eq!(
+            [one.median_speed, one.p90_speed, one.p99_speed],
+            [one.max_speed; 3]
+        );
+    }
+
+    /// A tide `A cos ωt` along a line has the speed `|A cos ωt|`, which is
+    /// under `A sin(πp/2)` for the share `p` of the time; the tide an hour
+    /// late is another series of the same distribution.
+    #[test]
+    fn a_tides_speeds_have_their_distribution_whenever_they_come() {
+        let (a, period, n) = (0.4, 12.42 * 3600.0, 20_000);
+        let times: Vec<f64> = (0..n)
+            .map(|k| 10.0 * period * k as f64 / n as f64)
+            .collect();
+        let tide = |late: f64| {
+            let w: Vec<f64> = times
+                .iter()
+                .map(|t| a * (2.0 * PI * (t - late) / period).cos())
+                .collect();
+            let [u, v] = [0.6, 0.8].map(|d| w.iter().map(|w| d * w).collect::<Vec<_>>());
+            CurrentTimeSeries::new(&times, &u, &v)
+        };
+        let (on_time, late) = (tide(0.0), tide(3600.0));
+        for series in [&on_time, &late] {
+            let s = CurrentStatistics::of(series, None).unwrap();
+            for (p, speed) in [
+                (0.5, s.median_speed),
+                (0.9, s.p90_speed),
+                (0.99, s.p99_speed),
+            ] {
+                let exact = a * (0.5 * PI * p).sin();
+                assert!((speed - exact).abs() < 1e-3 * a, "{p}: {speed} {exact}");
+            }
+        }
+        let skill = CurrentSkill::compute(&late, &on_time).unwrap();
+        assert!(skill.speed_rmse > 0.2 * a, "{skill:?}");
     }
 
     /// East and north of the tides `ellipses` at `times`.

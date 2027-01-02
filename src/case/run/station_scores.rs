@@ -378,9 +378,9 @@ fn write_files<const N: usize>(dir: &Path, files: [(&str, String); N]) -> Result
 /// `current_skill.csv` (each station's current and its parent's against the
 /// record and the record's tidal prediction, the run's against its parent's),
 /// `current_constituents.csv` (their tidal ellipses against the record's) and
-/// `current_statistics.csv` (what a site survey prints: of the run and its
-/// parent, of the observations at the run's samples, and of the whole
-/// record) in `dir`.
+/// `current_statistics.csv` (what a site survey prints and the speed's
+/// distribution, [`CurrentStatistics`]: of the run and its parent, of the
+/// observations at the run's samples, and of the whole record) in `dir`.
 fn write_current_scores(dir: &Path, stations: &[StationSeries]) -> Result<(), CaseError> {
     let mut skill = String::from(
         "station,series,depth_m,reference,reference_depth_m,samples,rms_difference_m_s,rms_reference_m_s,bias_east_m_s,bias_north_m_s,speed_rmse_m_s,speed_bias_m_s,correlation,veering_deg\n",
@@ -389,7 +389,7 @@ fn write_current_scores(dir: &Path, stations: &[StationSeries]) -> Result<(), Ca
         "station,series,constituent,major_m_s,minor_m_s,inclination_deg,lag_deg,inferred,record_major_m_s,record_minor_m_s,record_inclination_deg,record_lag_deg,abs_dw_m_s\n",
     );
     let mut statistics = String::from(
-        "station,series,depth_m,samples,mean_speed_m_s,max_speed_m_s,share_under_1_cm_s,share_under_3_cm_s,residual_east_m_s,residual_north_m_s,tidal_share\n",
+        "station,series,depth_m,samples,mean_speed_m_s,median_speed_m_s,p90_speed_m_s,p99_speed_m_s,max_speed_m_s,share_under_1_cm_s,share_under_3_cm_s,residual_east_m_s,residual_north_m_s,tidal_share\n",
     );
     for s in stations {
         let Some(score) = &s.current else { continue };
@@ -449,11 +449,14 @@ fn write_current_scores(dir: &Path, stations: &[StationSeries]) -> Result<(), Ca
                 let Some(v) = of else { return };
                 let _ = writeln!(
                     statistics,
-                    "{},{series},{},{},{},{},{},{},{},{},{}",
+                    "{},{series},{},{},{},{},{},{},{},{},{},{},{},{}",
                     s.name,
                     level.column(),
                     v.n,
                     v.mean_speed,
+                    v.median_speed,
+                    v.p90_speed,
+                    v.p99_speed,
                     v.max_speed,
                     v.under_1_cm_s,
                     v.under_3_cm_s,
