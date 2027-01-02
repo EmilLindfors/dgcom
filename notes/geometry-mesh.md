@@ -1925,6 +1925,34 @@ The choice above in runs of half an hour: the 8 km about 63.8225°N 8.549°E of 
 
 **The judge.** A run on two beds writes the layers' bed and speeds, so `run_against_finer.py` scored those for the flow's. `<run>@<other run>` takes its transport over the bed of a run on the same mesh without the bound (above: over the equal heights'). The figures of 2026-12-27 have both rows and stand.
 
+### The whole day on the bed as it is (2027-01-02, F.5/P1.3)
+
+Frøya's scored day, 12 June 2026, all 24 h on the RTX 3090 (main at `e753555`, the contracted build, after every device gate had held on it): at equal heights (`slopes_3d = false`, `equal_heights = true`), on the one bounded bed (today's default), in 2D, and the judge, 2D on elements of half the size. `scripts/run_against_finer.py`, hours 4–24:
+
+| | transports, currents off (1.5 km blocks) | ... 0–30 m | 30–60 m | 60–120 m | 120–500 m | 43 farms: speed (quartiles) | r of ln speed | vectors apart | depth, m (46.5) |
+|---|---|---|---|---|---|---|---|---|---|
+| 3D, one bounded bed | 38, 48 % | 73 % | 59 % | 48 % | 32 % | 1.18 (0.90, 1.59) | 0.78 | 0.97 | 34.9 |
+| **3D, equal heights** | 36, 38 % | 47 % | 44 % | 43 % | 31 % | 0.68 (0.56, 0.93) | 0.84 | 0.66 | 45.5 |
+| 2D | 21, 21 % | 31 % | 29 % | 26 % | 7 % | 0.83 (0.69, 0.96) | 0.91 | 0.58 | 45.1 |
+
+- **It holds for the day on the whole coast.** No depth clipped; T 7.00 to 12.34 °C at 24 h for the bounded bed's 7.00 to 12.28. Mausund's η is 4.4 cm off the observations (centred RMSE) for 4.2.
+- **The currents are nearer the finer run's, most where the farms are**: in 0–60 m of water 44–47 % off for 59–73. In deep water the two beds are one.
+- **The farms' speeds are too low, where the bounded bed's are too high.** 0.68 of the finer run's for 1.18, the 2D model on the same mesh having 0.83. The vectors are a third nearer, and which farm has more current than which is better told (r 0.84 for 0.78). The judge has no stratification, and a stratified stream is slower at the farms (one density 0.94 of 2D's for 0.84, "The shore scheme over a whole day"); against stratified 3D runs on a finer mesh equal heights had 0.98 ("The three beds on a cut-out"). So 0.68 is not an error of that size, and how large it is this judge cannot say.
+- **T at the farms** (43 sites, NorKyst's nearest wet cell within 1.2 km, `snapshot_sample_3d`), the run less NorKyst, medians, °C:
+
+  | hours | 3 m: equal heights | one bed | 10 m: equal heights | one bed |
+  |---|---|---|---|---|
+  | 1–6 | +0.01 | +0.03 | +0.00 | +0.01 |
+  | 6–12 | −0.22 | −0.13 | −0.06 | −0.01 |
+  | 12–18 | −0.77 | −0.64 | −0.15 | −0.09 |
+  | 18–24 | −0.63 | −0.47 | −0.16 | −0.08 |
+
+  Equal heights is the colder by 0.10 °C at 3 m in the last six hours (median of the farms' differences; quartiles 0.02 and 0.25), less than half of what the cut-out showed at 2–5 m: a run that starts from the parent's columns has less of a shock. The farms' own thermometers were 0.54 °C under NorKyst that week (2026 week 24, `notes/3d-validation.md`), between the two. T rules out neither.
+- **Time:** 2,366 s at equal heights, 1,191 on the bounded bed, 1,687 for the finer 2D run and 395 for 2D. Gates, tests and builds shared the machine, more of them beside the first, so the ratio of 2 is no measurement (the cut-out's was 1.3 to 1.45 against two beds).
+- **December's farm figures are another judge's.** Until 2026-12-29 the script took a farm at one point, now over the 150 m round its stations. Over hours 4–10 the blocks repeat those of 2026-12-27 (17, 33 and 46 % for 2D, equal heights and one bed, then 16, 32 and 45), while the farms' speeds are 0.82, 0.63 and 1.16 for 0.95, 0.88 and 1.18.
+
+**What follows.** The day gives no reason against equal heights as a 3D run's default, and the currents one for it. Not changed here. Before it: the whole mesh at rest for a day ("The blend to the parent put cliffs back into the 3D bed"). What the farms' speeds lack is for a stratified judge, a 3D day on the finer mesh or on 100 m elements at the farms.
+
 ### The blend to the parent put cliffs back into the 3D bed (P1.3, done 2026-12-27)
 
 **The finding.** A disturbance of 1e-3 °C on Frøya's bed with the slope bound, at rest, walls all round, grew: 0.04 °C and 1 cm/s after 5 h on the whole mesh, in two elements at (27.3, 22.0) km. They lie across a cliff, 22 m beside 83, which the bound (r_x0 ≤ 0.15 below 19 m) does not allow. The bound was met when the bed was made ("0 elements left over"). Then the bed is blended to the parent's across the 3 km band, and the blend moves an element's deep nodes and keeps the ones it shares with a shore (`blend_bathymetry`, since 2026-10-05). On the scored mesh that put 461 of 12136 elements over the bound again, all in the band, up to r_x0 0.70 (21 m beside 115 m).
