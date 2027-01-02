@@ -27,11 +27,11 @@
 #       --farms data/froya_farm_soundings.csv
 #
 # (`@`: two beds write the layers' bed and speeds; this is the flow over its
-# own). Over hours 4–10 (2026-12-27) the farms' speeds were 1.18, 0.79 and 0.88
-# of the finer run's, the currents 45, 31 and 32 % off. On a cut-out equal
-# heights came out ahead (`notes/geometry-mesh.md`, "The three beds on a
-# cut-out, against runs on a finer mesh"): it is the one to run first, then
-# two beds. The inputs are `scored_2026-06-12.toml`'s.
+# own). Over hours 4–24 (2027-01-02) the farms' speeds were 1.18 of the finer
+# run's on one bed and 0.68 at equal heights, the currents 48 and 38 % off; two
+# beds' day is not run (`notes/geometry-mesh.md`, "The whole day on the bed as
+# it is" and "The three beds on a cut-out, against runs on a finer mesh"). The
+# inputs are `scored_2026-06-12.toml`'s.
 
 [run]
 name = "froya_3d_2026-06-12"
